@@ -277,7 +277,7 @@ class TestEncryptedVault(Phase4Mixin, unittest.TestCase):
         with self.assertRaises(ApprovalDenied):
             vault.get("GITHUB_TOKEN", gate=DenyAllGate())
 
-    def test_listing_never_contains_a_value(self):
+    def test_listing_never_contains_a_value_or_its_length(self):
         vault = self.vault()
         vault.put("GITHUB_TOKEN", PLACEHOLDER)
         vault.put("TELEGRAM_BOT_TOKEN", PLACEHOLDER_TWO)
@@ -285,6 +285,7 @@ class TestEncryptedVault(Phase4Mixin, unittest.TestCase):
         self.assertEqual([entry["name"] for entry in listing], ["GITHUB_TOKEN", "TELEGRAM_BOT_TOKEN"])
         self.assertNotIn(PLACEHOLDER, json.dumps(listing))
         self.assertTrue(all("value" not in entry for entry in listing))
+        self.assertTrue(all("value_length" not in entry for entry in listing))
 
     def test_status_never_contains_a_value(self):
         vault = self.vault()
@@ -566,7 +567,7 @@ class TestVaultCLI(Phase4Mixin, unittest.TestCase):
             cwd=str(PROJECT_ROOT), input=stdin, env=environment,
         )
 
-    def test_vault_list_shows_names_and_never_values(self):
+    def test_vault_list_shows_names_and_never_values_or_lengths(self):
         key = generate_master_key()
         env = {"VAULT_MASTER_KEY": key}
         with tempfile.TemporaryDirectory() as folder:
@@ -577,6 +578,7 @@ class TestVaultCLI(Phase4Mixin, unittest.TestCase):
         self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
         self.assertIn("GITHUB_TOKEN", listed.stdout)
         self.assertNotIn(PLACEHOLDER, listed.stdout)
+        self.assertNotIn("chars", listed.stdout)
 
     def test_vault_get_prints_the_value(self):
         key = generate_master_key()

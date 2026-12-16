@@ -68,7 +68,11 @@ class VaultEntry:
     note: str = ""
 
     def public(self) -> Dict[str, Any]:
-        """Everything except the value: safe to log, print or hand to a model."""
+        """Everything except the value: safe to log, print or hand to a model.
+
+        Not even the length: a length narrows a search space, and it is the kind
+        of detail that ends up pasted into a bug report.
+        """
         return {
             "name": self.name,
             "created_at": self.created_at,
@@ -76,7 +80,6 @@ class VaultEntry:
             "source": self.source,
             "note": self.note,
             "has_value": bool(self.value),
-            "value_length": len(self.value),
         }
 
 

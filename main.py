@@ -337,7 +337,7 @@ def vault_command(system: Dict[str, Any], args: List[str]) -> int:
                 print("vault: no credentials stored yet")
                 return 0
             for entry in entries:
-                print(f"  {entry['name']:<28} {entry['value_length']:>4} chars  "
+                print(f"  {entry['name']:<28} set  "
                       f"updated {time.strftime('%Y-%m-%d %H:%M', time.localtime(entry['updated_at']))}")
             return 0
         if action == "get":
@@ -356,7 +356,7 @@ def vault_command(system: Dict[str, Any], args: List[str]) -> int:
                 print("vault: nothing on stdin, nothing stored")
                 return 2
             entry = vault.put(rest[0], value, source="cli")
-            print(f"vault: stored {entry['name']} ({entry['value_length']} chars)")
+            print(f"vault: stored {entry['name']}")
             return 0
         if action == "export":
             out = system.get("_out")
