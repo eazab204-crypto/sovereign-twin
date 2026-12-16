@@ -423,6 +423,25 @@ class TestEncryptedVault(Phase4Mixin, unittest.TestCase):
         self.assertEqual(second["imported"], ["GITHUB_TOKEN"])
         self.assertEqual(target.get("GITHUB_TOKEN", gate=AllowAllGate()), PLACEHOLDER)
 
+    def test_a_tampered_export_is_refused_and_changes_nothing(self):
+        source = self.vault()
+        source.put("GITHUB_TOKEN", PLACEHOLDER)
+        backup = self.root / "backup.vault"
+        source.export(path=backup)
+
+        # Flip one byte of the ciphertext: a valid envelope, a broken tag.
+        envelope = json.loads(backup.read_text())
+        body = bytearray(base64.b64decode(envelope["ciphertext"]))
+        body[len(body) // 2] ^= 0x01
+        envelope["ciphertext"] = base64.b64encode(bytes(body)).decode()
+        backup.write_text(json.dumps(envelope))
+
+        target = self.vault(path=self.root / "tampered.vault", master_key=source.master_key)
+        with self.assertRaises(VaultCorrupt) as caught:
+            target.import_from(backup)
+        self.assertIn("cannot decrypt", str(caught.exception))
+        self.assertEqual(target.names(), [])
+
     def test_importing_a_missing_file_is_reported(self):
         vault = self.vault()
         with self.assertRaises(VaultError):
