@@ -7,6 +7,10 @@ no AutoGPT, no LlamaIndex: every part of the loop is code in this repository.
 memory, an isolated code sandbox, a self-evolving skill engine, and a
 plan / execute / self-correct orchestrator that learns from its own failures.
 
+**Stage 2 is the studio.** Four tools hang off that core: a document factory
+(Word, Excel, PowerPoint, PDF), a Blender + Unity engineering bench, an image
+and video bridge to a free Colab GPU worker, and a research + teaching tool.
+
 ```
 $ python main.py
 you > write a script that counts the words in this paragraph and run it
@@ -18,9 +22,9 @@ you > write a script that counts the words in this paragraph and run it
 
 | Stage | Scope | State |
 |-------|-------|-------|
-| **1** | Core brain router, long-term memory, code sandbox, self-evolving skills, self-correction loop | **done, this repository** |
-| 2 | File factory (Word / Excel / PPT / PDF), Unity C# and Blender `bpy` studio, image + video generation bridge over Colab GPU, research and explanation engine | next |
-| 3 | Full GitHub connectors, Gmail API, 24/7 Telegram bot, Docker cloud runtime | planned |
+| **1** | Core brain router, long-term memory, code sandbox, self-evolving skills, self-correction loop | **done** |
+| **2** | File factory (Word / Excel / PPT / PDF), Unity C# and Blender `bpy` studio, image + video bridge over a free Colab GPU, research + teaching tool | **done** |
+| 3 | Full GitHub connectors, Gmail API, 24/7 Telegram bot, Docker cloud runtime | next |
 | 4 | Encrypted account vault, universal browser operator (Set-of-Mark DOM + vision) for any site, file delivery of every format and size | planned |
 
 Stage 1 is built so the later stages bolt on without touching the core: every
@@ -47,8 +51,9 @@ the same registry the evolved skills use.
                                                │
         ┌──────────────────────────────────────▼───────────────────┐
         │                     Tool registry                        │
-        │  CodeSandboxTool            EvolvedSkillTool(s)          │
-        │  subprocess + timeout       skills/*.py, hot-reloaded     │
+        │  stage 1  CodeSandboxTool   EvolvedSkillTool(s)          │
+        │  stage 2  DocArchitectTool  Game3DStudioTool             │
+        │           MediaBridgeTool   ResearchTutorTool            │
         └──────────────────────────────────────────────────────────┘
                                                ▲
                                     ┌──────────┴──────────┐
@@ -88,14 +93,27 @@ sovereign-twin/
 │   └── orchestrator.py      the thinking loop and its self-healing
 ├── tools/
 │   ├── base_tool.py         the contract every capability implements
-│   └── code_sandbox.py      isolated subprocess execution with a timeout
+│   ├── code_sandbox.py      isolated subprocess execution with a timeout
+│   ├── doc_architect.py     docx / xlsx / pptx / pdf: create, edit, read
+│   ├── game_3d_studio.py    Blender bpy scenes, Unity C# scripts
+│   ├── media_bridge.py      image / edit / video client for the GPU worker
+│   └── research_tutor.py    free web research + the four-section tutor
+├── colab_worker/
+│   ├── gpu_server.py        FastAPI worker: /health, /generate-image,
+│   │                        /edit-image, /generate-video (runs on Colab T4)
+│   └── README_COLAB.md      three steps to start it
 ├── skills/                  evolved skills live here (SKILL_META + run)
 ├── workspace/
 │   ├── sandbox/             one throw-away folder per code run
 │   └── outputs/             generated artifacts
+│       ├── docs/            documents
+│       ├── 3d/              Blender scripts and exports
+│       ├── unity/           C# scripts
+│       └── media/           images and video
 ├── data/                    sovereign_memory.db
 ├── tests/
-│   └── test_stage1.py       59 unit tests, no API keys needed
+│   ├── test_stage1.py       core: 59 unit tests
+│   └── test_stage2.py       studio: 52 unit tests, stub servers only
 ├── main.py                  interactive console
 ├── requirements.txt
 └── .env.example
@@ -131,6 +149,9 @@ and `data/` are created automatically on first start.
 | `PRIMARY_PROVIDER` | first provider tried: `gemini`, `groq`, `openrouter`, `local` |
 | `MAX_SELF_HEAL_RETRIES` | repair attempts before giving up on a broken script (default 3) |
 | `REQUEST_TIMEOUT_SECONDS` | per-request timeout (default 60) |
+| `COLAB_WORKER_URL` | public URL of the Colab GPU worker. Empty = media bridge off |
+| `BLENDER_PATH` | Blender executable (default `blender` on PATH) |
+| `UNITY_PATH` | Unity executable (default `Unity` on PATH) |
 
 Any single provider is enough. The router walks the chain: a `429`, a timeout or
 a malformed answer on the primary moves the task to the next provider instead of
@@ -140,6 +161,7 @@ failing it.
 
 ```
 /goal <text>        run a goal through the thinking loop
+/tools              every active tool and skill
 /fact set <k> <v>   teach a durable fact (values parse as JSON when they can)
 /fact get <k>       read one fact back
 /profile            everything the twin knows about you
@@ -153,15 +175,87 @@ failing it.
 Anything that is not a command is treated as a goal. One-shot runs:
 `python main.py --goal "..."`, `python main.py --facts`, `python main.py --skills`.
 
+
+---
+
+## Stage 2: the studio
+
+Four tools, all inheriting `BaseTool`, all registered automatically at boot.
+
+### `doc_architect` - the document factory
+
+| action | what it does |
+|--------|--------------|
+| `create_docx` / `edit_docx` | headings, styled paragraphs, bullets, numbered lists, tables, page breaks |
+| `create_xlsx` / `edit_xlsx` | sheets, tables, formulas (`"=SUM(B2:B3)"`), column widths, cell edits |
+| `create_pptx` | multi-slide decks with bullets, tables and speaker notes |
+| `create_pdf` | clean report PDFs: title, sections, bullets, tables |
+| `read_document` | text and tables back out of any of the four |
+
+Content is a small block schema, so the planner composes documents without
+touching layout code:
+
+```json
+{"action": "create_docx", "filename": "hepatitis.docx", "content": {
+  "title": "Acute hepatitis",
+  "blocks": [
+    {"type": "heading", "text": "Q1", "level": 1},
+    {"type": "paragraph", "text": "Pre-icteric phase", "bold": true},
+    {"type": "bullets", "items": ["fever", "anorexia"]},
+    {"type": "table", "headers": ["Virus", "Genome"], "rows": [["HAV", "RNA"]]}
+  ]}}
+```
+
+Everything lands in `workspace/outputs/docs/`; path traversal is refused.
+
+### `game_3d_studio` - Blender and Unity
+
+* `generate_blender_scene` turns a scene spec into a complete, `ast`-validated
+  `bpy` script: procedural primitives, PBR materials with real Principled BSDF
+  nodes, lights, camera, world colour, render settings, and `.glb` / `.fbx` /
+  `.obj` export.
+* `run_blender_script` validates and executes a `bpy` script.
+* `generate_unity_script` writes real C#: player movement, rotator, spawner,
+  editor menu tool, or a procedural mesh builder, with brace/paren balance and
+  class-name checks.
+* `run_unity_batch` drives `Unity -batchmode -nographics -quit -executeMethod`.
+
+If Blender or Unity is not installed, the tool still saves the finished script
+and returns the exact command to run it. It never fails the goal.
+
+### `media_bridge` - free GPU images and video
+
+`generate_image`, `edit_image` (img2img from a local file), `generate_video`,
+and `health`, all against the FastAPI worker in `colab_worker/gpu_server.py`
+(diffusers, SDXL-turbo / SD1.5 / FLUX-schnell / AnimateDiff). Results are
+decoded and saved under `workspace/outputs/media/`.
+
+No worker yet? The tool returns a plain explanation and a link to
+`colab_worker/README_COLAB.md` instead of throwing, and the rest of the system
+keeps working. Nothing here is paid: free Colab T4, public models, no keys.
+
+### `research_tutor` - research and teaching
+
+* `deep_research` searches DuckDuckGo's HTML endpoint (no API key), reads the top
+  pages, strips them with BeautifulSoup, and has the brain write a report that
+  cites `[1]`, `[2]` against the sources it actually read. If the brain is down,
+  you still get the sources and excerpts.
+* `pro_tutor` explains any topic in four moves: first principles, analogies and
+  memory hooks, a comparison table, and a quiz with an answer key.
+
 ---
 
 ## Test it
 
 ```bash
-python -m unittest tests/test_stage1.py -v
+python -m unittest discover -s tests -v
 ```
 
-59 tests, no network and no API keys. They cover:
+111 tests, no network and no API keys: 59 for the core, 52 for the studio.
+The Stage 2 suite runs a stub Colab worker, stub search pages and stub pages,
+and a fake Blender binary, so nothing leaves the machine.
+
+Stage 1 covers:
 
 * `Settings` creating every folder and deriving paths from an overridden root.
 * `MemoryEngine`: typed facts, profile context, episodic errors with fixes,
@@ -180,6 +274,30 @@ python -m unittest tests/test_stage1.py -v
   with the fix written to memory, retry budget exhaustion, skill promotion from
   a working script, unknown tool handled, step budget, memory reaching the
   planner.
+
+Stage 2 covers:
+
+* `Settings`: the new folders (`docs`, `3d`, `unity`, `media`), the three new
+  env vars, and the Stage 2 packages in `requirements.txt`.
+* `DocArchitectTool`: real `.docx` created and read back (text and tables),
+  edited, `.xlsx` with a live formula, cell edits, `.pptx` with tables and
+  notes, `.pdf` generated and re-read, bad block types, path traversal,
+  unsupported types, missing files.
+* `Game3DStudioTool`: generated `bpy` script is valid Python and contains the
+  real operators; missing Blender returns a command instead of an exception; a
+  fake Blender binary is actually executed and its artifact detected; bad
+  primitives and broken `bpy` code refused; all five Unity templates produce
+  balanced, class-matching C#; parameter overrides applied; unbalanced braces
+  and missing classes refused; Unity batch reports its command.
+* `MediaBridgeTool`: image, edit and video against a stub worker (PNG magic
+  bytes checked on disk, the local file really sent as base64), health, unset
+  URL, unreachable worker, HTTP 503, corrupt base64, missing prompt.
+* `ResearchTutorTool`: DuckDuckGo redirects unwrapped, pages fetched and fed to
+  the brain, report cites sources, explicit URLs skip the search, a dead brain
+  still returns the sources, and the tutor's four sections parse out.
+* Wiring: all five tools registered in the orchestrator, a document call and a
+  Unity call driven through the real loop, `/tools` inventory, and the media
+  bridge degrading cleanly with no worker.
 
 ---
 
@@ -212,3 +330,9 @@ Register it and the orchestrator will plan with it on the next step. Nothing in
 * The sandbox is process isolation, not a security boundary against hostile
   code. Stage 3 adds the containerised runtime for that.
 * Memory lives in `data/sovereign_memory.db`, on your machine, in plain SQLite.
+* Documents and media are written only inside `workspace/outputs/`, and file
+  names are refused if they try to climb out of it.
+* The media worker is a separate process you start yourself; the agent only
+  holds its URL. Nothing is uploaded anywhere unless you start that worker.
+* Blender and Unity runs are local subprocesses with a timeout, and their
+  absence is reported rather than treated as an error.

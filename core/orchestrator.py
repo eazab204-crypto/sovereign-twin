@@ -22,6 +22,10 @@ from core.memory_engine import MemoryEngine
 from core.skill_evolver import SkillEvolver, SkillValidationError
 from tools.base_tool import BaseTool
 from tools.code_sandbox import CodeSandboxTool
+from tools.doc_architect import DocArchitectTool
+from tools.game_3d_studio import Game3DStudioTool
+from tools.media_bridge import MediaBridgeTool
+from tools.research_tutor import ResearchTutorTool
 
 DEFAULT_MAX_STEPS = 8
 
@@ -55,20 +59,43 @@ class SovereignOrchestrator:
             self.skills.load_skills()
         self.session_id = session_id or "default"
         self.max_self_heal_retries = max(0, int(settings.max_self_heal_retries))
+        self.tool_errors: List[Dict[str, str]] = []
+        self.core_tools: List[BaseTool] = self._build_core_tools()
         self.last_run: Optional[Dict[str, Any]] = None
 
     # ------------------------------------------------------------- tools
+    def _build_core_tools(self) -> List[BaseTool]:
+        """Every built-in capability, wired at boot. One bad tool never blocks the rest."""
+        tools: List[BaseTool] = [self.sandbox]
+        builders = (
+            ("doc_architect", lambda: DocArchitectTool(self.settings)),
+            ("game_3d_studio", lambda: Game3DStudioTool(self.settings)),
+            ("media_bridge", lambda: MediaBridgeTool(self.settings)),
+            ("research_tutor", lambda: ResearchTutorTool(self.settings, router=self.router)),
+        )
+        for name, build in builders:
+            try:
+                tools.append(build())
+            except Exception as exc:  # noqa: BLE001 - a missing optional dep is not fatal
+                self.tool_errors.append(
+                    {"tool": name, "error": f"{type(exc).__name__}: {exc}"}
+                )
+        return tools
+
     def available_tools(self) -> List[Dict[str, Any]]:
-        """The sandbox plus every evolved skill, as JSON schemas."""
-        tools: List[Dict[str, Any]] = [self.sandbox.schema()]
+        """Every built-in tool plus every evolved skill, as JSON schemas."""
+        tools: List[Dict[str, Any]] = [tool.schema() for tool in self.core_tools]
+        seen = {schema.get("name") for schema in tools}
         for schema in self.skills.tool_schemas():
-            if schema.get("name") and schema["name"] != self.sandbox.name:
+            if schema.get("name") and schema["name"] not in seen:
                 tools.append(schema)
+                seen.add(schema["name"])
         return tools
 
     def _resolve_tool(self, name: str) -> Optional[BaseTool]:
-        if name == self.sandbox.name:
-            return self.sandbox
+        for tool in self.core_tools:
+            if tool.name == name:
+                return tool
         return self.skills.get_tool(name)
 
     # ----------------------------------------------------------- context
@@ -345,6 +372,8 @@ class SovereignOrchestrator:
             "session_id": self.session_id,
             "brain": self.router.health() if hasattr(self.router, "health") else {},
             "memory": self.memory.stats(),
+            "tools": [tool.name for tool in self.core_tools],
+            "tool_errors": self.tool_errors,
             "skills": [item["name"] for item in self.skills.list_skills()],
             "max_self_heal_retries": self.max_self_heal_retries,
         }

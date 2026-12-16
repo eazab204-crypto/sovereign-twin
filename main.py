@@ -40,6 +40,7 @@ HELP_TEXT = """commands
   /fact set <k> <v>   teach a durable fact (v is parsed as JSON when it can be)
   /fact get <k>       read one fact back
   /profile            everything the twin knows about you
+  /tools              every active tool and skill
   /skills             installed skills
   /history            this session's transcript
   /stats              brain, memory and skill counts
@@ -103,6 +104,25 @@ def _print_run(report: Dict[str, Any]) -> None:
     print()
 
 
+def describe_tools(system: Dict[str, Any]) -> str:
+    """Human-readable inventory of the active tools and skills."""
+    orchestrator = system["orchestrator"]
+    lines = ["active tools"]
+    for tool in orchestrator.core_tools:
+        lines.append(f"  - {tool.name}: {tool.description}")
+    for failure in orchestrator.tool_errors:
+        lines.append(f"  ! {failure['tool']} failed to load: {failure['error']}")
+    skills = orchestrator.skills.list_skills()
+    lines.append("active skills")
+    if not skills:
+        lines.append("  (none installed yet)")
+    for skill in skills:
+        lines.append(f"  - {skill['name']}: {skill['description']}")
+    for failure in orchestrator.skills.load_errors:
+        lines.append(f"  ! {failure['file']} failed to load: {failure['error']}")
+    return "\n".join(lines)
+
+
 def _warn_if_brainless(system: Dict[str, Any]) -> None:
     router: BrainRouter = system["router"]
     if router.providers:
@@ -123,6 +143,7 @@ def repl(system: Dict[str, Any]) -> int:
     print(f"workspace : {settings.workspace_dir}")
     print(f"memory    : {settings.memory_db_path}")
     print(f"skills    : {settings.skills_dir} ({len(skills.list_skills())} loaded)")
+    print(f"tools     : {', '.join(tool.name for tool in orchestrator.core_tools)}")
     print(f"session   : {orchestrator.session_id}")
     _warn_if_brainless(system)
     print("type /help for commands.\n")
@@ -143,6 +164,9 @@ def repl(system: Dict[str, Any]) -> int:
             continue
         if line == "/profile":
             print(memory.get_all_profile_context() or "(nothing stored yet)")
+            continue
+        if line == "/tools":
+            print(describe_tools(system))
             continue
         if line == "/skills":
             installed = skills.list_skills()
@@ -193,6 +217,7 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--session", default="default", help="session id for the transcript")
     parser.add_argument("--facts", action="store_true", help="print the user profile memory")
     parser.add_argument("--skills", action="store_true", help="print installed skills")
+    parser.add_argument("--tools", action="store_true", help="print every active tool and skill")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
 
@@ -204,6 +229,9 @@ def main(argv: Optional[list] = None) -> int:
         return 0
     if args.skills:
         print(json.dumps(system["skills"].list_skills(), indent=2, ensure_ascii=False))
+        return 0
+    if args.tools:
+        print(describe_tools(system))
         return 0
     if args.goal:
         try:

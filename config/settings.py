@@ -66,6 +66,11 @@ class Settings(BaseModel):
     data_dir: Path = PROJECT_ROOT / "data"
     memory_db_path: Path = PROJECT_ROOT / "data" / "sovereign_memory.db"
 
+    docs_dir: Path = PROJECT_ROOT / "workspace" / "outputs" / "docs"
+    three_d_dir: Path = PROJECT_ROOT / "workspace" / "outputs" / "3d"
+    unity_dir: Path = PROJECT_ROOT / "workspace" / "outputs" / "unity"
+    media_dir: Path = PROJECT_ROOT / "workspace" / "outputs" / "media"
+
     primary_provider: str = "gemini"
     max_self_heal_retries: int = 3
     request_timeout: float = 60.0
@@ -75,6 +80,12 @@ class Settings(BaseModel):
     openrouter_api_key: str = ""
     local_llm_url: str = ""
     local_llm_model: str = "llama3.1"
+
+    # --- Stage 2 -----------------------------------------------------
+    colab_worker_url: str = ""
+    blender_path: str = "blender"
+    unity_path: str = "Unity"
+    media_timeout: float = 300.0
 
     gemini_model: str = "gemini-2.0-flash"
     groq_model: str = "llama-3.3-70b-versatile"
@@ -90,6 +101,10 @@ class Settings(BaseModel):
             self.outputs_dir,
             self.skills_dir,
             self.data_dir,
+            self.docs_dir,
+            self.three_d_dir,
+            self.unity_dir,
+            self.media_dir,
         ):
             Path(path).mkdir(parents=True, exist_ok=True)
         Path(self.memory_db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -164,6 +179,9 @@ class Settings(BaseModel):
             "groq_api_key": _env_str("GROQ_API_KEY"),
             "openrouter_api_key": _env_str("OPENROUTER_API_KEY"),
             "local_llm_url": _env_str("LOCAL_LLM_URL", ""),
+            "colab_worker_url": _env_str("COLAB_WORKER_URL", ""),
+            "blender_path": _env_str("BLENDER_PATH", "blender") or "blender",
+            "unity_path": _env_str("UNITY_PATH", "Unity") or "Unity",
             "local_llm_model": _env_str("LOCAL_LLM_MODEL", "llama3.1"),
             "gemini_model": _env_str("GEMINI_MODEL", "gemini-2.0-flash"),
             "groq_model": _env_str("GROQ_MODEL", "llama-3.3-70b-versatile"),
@@ -183,6 +201,14 @@ class Settings(BaseModel):
         if "data_dir" in data:
             data_dir = Path(data["data_dir"])
             data.setdefault("memory_db_path", data_dir / "sovereign_memory.db")
+        outputs = Path(data.get("outputs_dir", PROJECT_ROOT / "workspace" / "outputs"))
+        for key, sub in (
+            ("docs_dir", "docs"),
+            ("three_d_dir", "3d"),
+            ("unity_dir", "unity"),
+            ("media_dir", "media"),
+        ):
+            data.setdefault(key, outputs / sub)
 
         settings = cls(**data)
         return settings.ensure_dirs()
