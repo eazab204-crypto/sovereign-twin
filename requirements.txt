@@ -1,0 +1,4 @@
+# sovereign-twin :: Stage 1 dependencies (deliberately minimal, no agent frameworks)
+httpx>=0.27,<0.29
+pydantic>=2.5,<3
+python-dotenv>=1.0,<2

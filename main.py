@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""sovereign-twin :: Stage 1 console.
+
+Run it, type a goal, watch the twin plan, execute, heal itself and remember.
+
+    python main.py                     # interactive
+    python main.py --goal "..."        # one goal, then exit
+    python main.py --facts             # what it knows about you
+    python main.py --skills            # installed skills
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from config.settings import Settings  # noqa: E402
+from core.brain_router import BrainError, BrainRouter  # noqa: E402
+from core.memory_engine import MemoryEngine  # noqa: E402
+from core.orchestrator import OrchestratorError, SovereignOrchestrator  # noqa: E402
+from core.skill_evolver import SkillEvolver  # noqa: E402
+from tools.code_sandbox import CodeSandboxTool  # noqa: E402
+
+BANNER = r"""
+   ___  ___ _   _ ___ ___ ___  ___ _____   _____ ___ _  _
+  / __|/ _ \ \ / / _ \ __| _ \/ _ \_   _| |_   _|_ _| \| |
+  \__ \ (_) \ V /  __/ _||   / (_) || |     | |  | || .` |
+  |___/\___/ \_/ \___|___|_|_\\___/ |_|     |_| |___|_|\_|
+
+  sovereign-twin :: stage 1 core  (brain . memory . sandbox . skills)
+"""
+
+HELP_TEXT = """commands
+  /goal <text>        run a goal through the thinking loop
+  /fact set <k> <v>   teach a durable fact (v is parsed as JSON when it can be)
+  /fact get <k>       read one fact back
+  /profile            everything the twin knows about you
+  /skills             installed skills
+  /history            this session's transcript
+  /stats              brain, memory and skill counts
+  /clear              clear this session's history
+  /quit               leave
+
+anything you type that is not a command is treated as a goal."""
+
+
+def build_system(settings: Settings, session_id: str = "default") -> Dict[str, Any]:
+    """Wire the five Stage 1 pieces together."""
+    memory = MemoryEngine(settings.memory_db_path)
+    router = BrainRouter(settings)
+    skills = SkillEvolver(settings.skills_dir, memory=memory)
+    skills.load_skills()
+    sandbox = CodeSandboxTool(settings.sandbox_dir)
+    orchestrator = SovereignOrchestrator(
+        settings=settings,
+        router=router,
+        memory=memory,
+        skill_evolver=skills,
+        sandbox=sandbox,
+        session_id=session_id,
+    )
+    return {
+        "settings": settings,
+        "memory": memory,
+        "router": router,
+        "skills": skills,
+        "sandbox": sandbox,
+        "orchestrator": orchestrator,
+    }
+
+
+def _parse_value(raw: str) -> Any:
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return raw
+
+
+def _print_run(report: Dict[str, Any]) -> None:
+    if report.get("ok"):
+        print("\n=== ANSWER ===")
+        print(report.get("answer") or "(no text)")
+    else:
+        print("\n=== STOPPED ===")
+        print(report.get("error") or "unknown failure")
+        for line in report.get("errors") or []:
+            print(f"  - {line}")
+    for step in report.get("steps") or []:
+        mark = "ok" if step.get("ok") else "fail"
+        healed = " (self-healed)" if step.get("healed") else ""
+        print(f"  [{mark}] step {step.get('step')} {step.get('tool')}{healed}")
+        if step.get("self_heal"):
+            for attempt in step["self_heal"]:
+                print(f"        retry {attempt.get('attempt')}: ok={attempt.get('ok')}")
+        promotion = step.get("promotion") or {}
+        if promotion.get("promoted"):
+            print(f"        new skill installed: {promotion.get('skill_name')}")
+    print()
+
+
+def _warn_if_brainless(system: Dict[str, Any]) -> None:
+    router: BrainRouter = system["router"]
+    if router.providers:
+        print(f"brain: {', '.join(router.available_providers)}")
+        return
+    print("brain: NONE. Copy .env.example to .env and add at least one key")
+    print("       (GEMINI_API_KEY / GROQ_API_KEY / OPENROUTER_API_KEY / LOCAL_LLM_URL).")
+    print("       Memory, skills and the sandbox still work; goals cannot run.\n")
+
+
+def repl(system: Dict[str, Any]) -> int:
+    settings: Settings = system["settings"]
+    memory: MemoryEngine = system["memory"]
+    skills: SkillEvolver = system["skills"]
+    orchestrator: SovereignOrchestrator = system["orchestrator"]
+
+    print(BANNER)
+    print(f"workspace : {settings.workspace_dir}")
+    print(f"memory    : {settings.memory_db_path}")
+    print(f"skills    : {settings.skills_dir} ({len(skills.list_skills())} loaded)")
+    print(f"session   : {orchestrator.session_id}")
+    _warn_if_brainless(system)
+    print("type /help for commands.\n")
+
+    while True:
+        try:
+            line = input("you > ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if not line:
+            continue
+
+        if line in ("/quit", "/exit", "quit", "exit"):
+            return 0
+        if line == "/help":
+            print(HELP_TEXT)
+            continue
+        if line == "/profile":
+            print(memory.get_all_profile_context() or "(nothing stored yet)")
+            continue
+        if line == "/skills":
+            installed = skills.list_skills()
+            if not installed:
+                print("(no skills installed yet)")
+            for item in installed:
+                print(f"- {item['name']}: {item['description']}")
+            for failure in skills.load_errors:
+                print(f"  ! {failure['file']}: {failure['error']}")
+            continue
+        if line == "/history":
+            for turn in memory.get_recent_messages(orchestrator.session_id, limit=20):
+                print(f"[{turn['role']}] {turn['content'][:300]}")
+            continue
+        if line == "/stats":
+            print(json.dumps(orchestrator.stats(), indent=2, ensure_ascii=False))
+            continue
+        if line == "/clear":
+            removed = memory.clear_session(orchestrator.session_id)
+            print(f"cleared {removed} turns")
+            continue
+        if line.startswith("/fact"):
+            parts = line.split(maxsplit=3)
+            if len(parts) >= 4 and parts[1] == "set":
+                memory.set_fact(parts[2], _parse_value(parts[3]))
+                print(f"saved {parts[2]}")
+            elif len(parts) >= 3 and parts[1] == "get":
+                print(json.dumps(memory.get_fact(parts[2]), ensure_ascii=False))
+            else:
+                print("usage: /fact set <key> <value> | /fact get <key>")
+            continue
+
+        goal = line[6:].strip() if line.startswith("/goal ") else line
+        if not goal:
+            print("usage: /goal <text>")
+            continue
+        try:
+            report = orchestrator.run_goal_sync(goal)
+        except (OrchestratorError, BrainError) as exc:
+            print(f"cannot run: {exc}")
+            continue
+        _print_run(report)
+
+
+def main(argv: Optional[list] = None) -> int:
+    parser = argparse.ArgumentParser(description="sovereign-twin Stage 1 console")
+    parser.add_argument("--goal", help="run one goal and exit")
+    parser.add_argument("--session", default="default", help="session id for the transcript")
+    parser.add_argument("--facts", action="store_true", help="print the user profile memory")
+    parser.add_argument("--skills", action="store_true", help="print installed skills")
+    parser.add_argument("--json", action="store_true", help="machine-readable output")
+    args = parser.parse_args(argv)
+
+    settings = Settings.load()
+    system = build_system(settings, session_id=args.session)
+
+    if args.facts:
+        print(system["memory"].get_all_profile_context() or "(nothing stored yet)")
+        return 0
+    if args.skills:
+        print(json.dumps(system["skills"].list_skills(), indent=2, ensure_ascii=False))
+        return 0
+    if args.goal:
+        try:
+            report = system["orchestrator"].run_goal_sync(args.goal)
+        except (OrchestratorError, BrainError) as exc:
+            print(f"cannot run: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+        else:
+            _print_run(report)
+        return 0 if report.get("ok") else 1
+
+    return repl(system)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

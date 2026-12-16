@@ -1,0 +1,350 @@
+"""The thinking loop.
+
+    Analyze goal -> Query memory (profile + past fixes) -> Plan & select tool
+    -> Execute -> Observe -> Self-correct (up to MAX_SELF_HEAL_RETRIES)
+
+A failed script never ends the run: the error and every similar past fix go
+back to the brain, the corrected script runs again, and when it finally works
+the winning fix is written to episodic memory. A script that solves a general
+problem can then be promoted into a permanent skill.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from config.settings import Settings
+from core.brain_router import BrainError, BrainRouter
+from core.memory_engine import MemoryEngine
+from core.skill_evolver import SkillEvolver, SkillValidationError
+from tools.base_tool import BaseTool
+from tools.code_sandbox import CodeSandboxTool
+
+DEFAULT_MAX_STEPS = 8
+
+
+class OrchestratorError(RuntimeError):
+    """The loop could not run (no brain, no tools, bad state)."""
+
+
+class SovereignOrchestrator:
+    """Goal in, verified result out, with memory feeding both directions."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        router: Optional[BrainRouter] = None,
+        memory: Optional[MemoryEngine] = None,
+        skill_evolver: Optional[SkillEvolver] = None,
+        sandbox: Optional[CodeSandboxTool] = None,
+        session_id: str = "default",
+    ) -> None:
+        self.settings = settings
+        self.router = router if router is not None else BrainRouter(settings)
+        self.memory = memory if memory is not None else MemoryEngine(settings.memory_db_path)
+        self.sandbox = sandbox if sandbox is not None else CodeSandboxTool(settings.sandbox_dir)
+        self.skills = (
+            skill_evolver
+            if skill_evolver is not None
+            else SkillEvolver(settings.skills_dir, memory=self.memory)
+        )
+        if skill_evolver is None:
+            self.skills.load_skills()
+        self.session_id = session_id or "default"
+        self.max_self_heal_retries = max(0, int(settings.max_self_heal_retries))
+        self.last_run: Optional[Dict[str, Any]] = None
+
+    # ------------------------------------------------------------- tools
+    def available_tools(self) -> List[Dict[str, Any]]:
+        """The sandbox plus every evolved skill, as JSON schemas."""
+        tools: List[Dict[str, Any]] = [self.sandbox.schema()]
+        for schema in self.skills.tool_schemas():
+            if schema.get("name") and schema["name"] != self.sandbox.name:
+                tools.append(schema)
+        return tools
+
+    def _resolve_tool(self, name: str) -> Optional[BaseTool]:
+        if name == self.sandbox.name:
+            return self.sandbox
+        return self.skills.get_tool(name)
+
+    # ----------------------------------------------------------- context
+    def _build_context(self, goal: str) -> str:
+        parts: List[str] = []
+        profile = self.memory.get_all_profile_context()
+        if profile:
+            parts.append(profile)
+        fixes = self.memory.format_past_fixes(goal, limit=3)
+        if fixes:
+            parts.append(fixes)
+        skills = self.skills.list_skills()
+        if skills:
+            names = ", ".join(item["name"] for item in skills)
+            parts.append(f"Skills already installed and callable: {names}")
+        return "\n\n".join(parts)
+
+    def _history(self) -> List[Dict[str, str]]:
+        turns = self.memory.get_recent_messages(self.session_id, limit=6)
+        return [
+            {"role": turn["role"], "content": turn["content"]}
+            for turn in turns
+            if turn.get("role") in ("user", "assistant") and turn.get("content")
+        ]
+
+    @staticmethod
+    def _observation(result: Dict[str, Any]) -> str:
+        tool = result.get("tool") or "tool"
+        if result.get("ok"):
+            if "stdout" in result:
+                return (
+                    f"{tool} succeeded (exit 0). stdout:\n{str(result.get('stdout') or '').strip()[:1500]}"
+                    + (
+                        f"\nfiles created: {', '.join(result['files_created'])}"
+                        if result.get("files_created")
+                        else ""
+                    )
+                )
+            return f"{tool} succeeded: {json.dumps(result, ensure_ascii=False)[:1200]}"
+        if "stderr" in result:
+            return (
+                f"{tool} failed (exit {result.get('exit_code')}). stderr:\n"
+                f"{str(result.get('stderr') or '').strip()[:1500]}"
+            )
+        return f"{tool} failed: {result.get('error') or json.dumps(result, ensure_ascii=False)[:800]}"
+
+    # ------------------------------------------------------ self-healing
+    async def _heal_code(
+        self,
+        goal: str,
+        code: str,
+        failure: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Repair a failing script with memory help, retrying up to the limit."""
+        stderr = str(failure.get("stderr") or failure.get("error") or "")
+        past_fixes = self.memory.find_past_fixes(f"{goal} {stderr}", limit=3)
+        current_code = code
+        attempts: List[Dict[str, Any]] = []
+        error_id = self.memory.record_error(goal, code, stderr)
+
+        for attempt in range(1, self.max_self_heal_retries + 1):
+            try:
+                repaired = await self.router.arepair_code(
+                    task=goal,
+                    code=current_code,
+                    stderr=stderr,
+                    past_fixes=past_fixes,
+                )
+            except BrainError as exc:
+                attempts.append({"attempt": attempt, "error": f"repair failed: {exc}"})
+                break
+
+            if not repaired or not repaired.strip():
+                attempts.append({"attempt": attempt, "error": "brain returned no code"})
+                break
+
+            result = await self.sandbox.safe_execute({"code": repaired})
+            attempts.append(
+                {
+                    "attempt": attempt,
+                    "ok": bool(result.get("ok")),
+                    "exit_code": result.get("exit_code"),
+                    "stderr": str(result.get("stderr") or "")[:400],
+                }
+            )
+            if result.get("ok"):
+                self.memory.attach_fix(error_id, repaired)
+                return {
+                    "ok": True,
+                    "code": repaired,
+                    "result": result,
+                    "attempts": attempts,
+                    "error_id": error_id,
+                }
+            current_code = repaired
+            stderr = str(result.get("stderr") or result.get("error") or "")
+
+        return {
+            "ok": False,
+            "code": current_code,
+            "result": failure,
+            "attempts": attempts,
+            "error_id": error_id,
+        }
+
+    # --------------------------------------------------- skill promotion
+    async def _maybe_promote(
+        self, goal: str, code: str, stdout: str
+    ) -> Optional[Dict[str, Any]]:
+        """Ask the curator whether a working script should become a skill."""
+        if not hasattr(self.router, "decide_skill_promotion"):
+            return None
+        decision = self.router.decide_skill_promotion(goal, code, stdout)
+        if not decision.get("promote"):
+            return {"promoted": False, "reason": decision.get("reason", "")}
+
+        name = (decision.get("skill_name") or "").strip()
+        if not name:
+            return {"promoted": False, "reason": "curator gave no skill_name"}
+        try:
+            outcome = self.skills.promote_to_skill(
+                skill_name=name,
+                description=decision.get("description", ""),
+                parameters_schema=decision.get("parameters_schema") or {},
+                python_code=code,
+            )
+        except SkillValidationError as exc:
+            return {"promoted": False, "reason": str(exc)}
+        return {"promoted": True, **outcome}
+
+    # --------------------------------------------------------- main loop
+    async def run_goal(
+        self,
+        goal: str,
+        max_steps: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Run one goal to an answer, a promoted skill, or a clear failure."""
+        if not isinstance(goal, str) or not goal.strip():
+            raise OrchestratorError("run_goal: 'goal' must be a non-empty string")
+        goal = goal.strip()
+        max_steps = int(max_steps or DEFAULT_MAX_STEPS)
+
+        self.router.require_provider()
+        self.memory.add_message(self.session_id, "user", goal)
+
+        context = self._build_context(goal)
+        history = self._history()
+        tools = self.available_tools()
+        observations: List[str] = []
+        steps: List[Dict[str, Any]] = []
+        promotions: List[Dict[str, Any]] = []
+        started = datetime.now(timezone.utc)
+
+        for step_number in range(1, max_steps + 1):
+            try:
+                decision = await self.router.aplan_tool_call(
+                    goal=goal,
+                    context=context,
+                    tools=tools,
+                    observations=observations,
+                    history=history,
+                )
+            except BrainError as exc:
+                report = {
+                    "ok": False,
+                    "goal": goal,
+                    "error": f"brain unavailable: {exc}",
+                    "errors": getattr(exc, "errors", []),
+                    "steps": steps,
+                    "skills_promoted": promotions,
+                }
+                self.last_run = report
+                return report
+
+            if decision.get("type") != "tool_call":
+                answer = str(decision.get("content") or "").strip()
+                self.memory.add_message(self.session_id, "assistant", answer)
+                report = {
+                    "ok": True,
+                    "goal": goal,
+                    "answer": answer,
+                    "thought": decision.get("thought", ""),
+                    "steps": steps,
+                    "skills_promoted": promotions,
+                    "duration_seconds": round(
+                        (datetime.now(timezone.utc) - started).total_seconds(), 3
+                    ),
+                }
+                self.last_run = report
+                return report
+
+            tool_name = str(decision.get("tool") or "")
+            arguments = decision.get("arguments") or {}
+            tool = self._resolve_tool(tool_name)
+
+            if tool is None:
+                observation = (
+                    f"unknown tool {tool_name!r}; available: "
+                    + ", ".join(schema["name"] for schema in tools)
+                )
+                observations.append(observation)
+                steps.append(
+                    {"step": step_number, "tool": tool_name, "ok": False, "error": observation}
+                )
+                continue
+
+            result = await tool.safe_execute(arguments)
+            step: Dict[str, Any] = {
+                "step": step_number,
+                "tool": tool_name,
+                "ok": bool(result.get("ok")),
+                "arguments": arguments,
+                "exit_code": result.get("exit_code"),
+            }
+
+            if tool_name == self.sandbox.name and arguments.get("code"):
+                code = str(arguments["code"])
+                if not result.get("ok"):
+                    healed = await self._heal_code(goal, code, result)
+                    step["self_heal"] = healed.get("attempts", [])
+                    if healed.get("ok"):
+                        result = healed["result"]
+                        code = healed["code"]
+                        step["ok"] = True
+                        step["healed"] = True
+                    else:
+                        step["ok"] = False
+                        step["heal_failed"] = True
+                if result.get("ok"):
+                    promotion = await self._maybe_promote(
+                        goal, code, str(result.get("stdout") or "")
+                    )
+                    if promotion:
+                        promotions.append(promotion)
+                        step["promotion"] = promotion
+                        if promotion.get("promoted"):
+                            tools = self.available_tools()
+
+            observation = self._observation(result)
+            observations.append(observation)
+            step["observation"] = observation[:600]
+            steps.append(step)
+
+        report = {
+            "ok": False,
+            "goal": goal,
+            "error": f"stopped after {max_steps} steps without a final answer",
+            "steps": steps,
+            "skills_promoted": promotions,
+        }
+        self.last_run = report
+        return report
+
+    def run_goal_sync(self, goal: str, max_steps: Optional[int] = None) -> Dict[str, Any]:
+        """Blocking wrapper for the CLI and for scripts."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(self.run_goal(goal, max_steps=max_steps))
+        raise OrchestratorError(
+            "run_goal_sync() cannot be called inside a running event loop; await run_goal()"
+        )
+
+    # Kept for interface symmetry with BrainRouter.
+    answer = run_goal_sync
+
+    # ------------------------------------------------------------- misc
+    def remember(self, key: str, value: Any) -> Dict[str, Any]:
+        """Teach the twin a durable fact about the owner or his projects."""
+        return self.memory.set_fact(key, value)
+
+    def stats(self) -> Dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "brain": self.router.health() if hasattr(self.router, "health") else {},
+            "memory": self.memory.stats(),
+            "skills": [item["name"] for item in self.skills.list_skills()],
+            "max_self_heal_retries": self.max_self_heal_retries,
+        }
