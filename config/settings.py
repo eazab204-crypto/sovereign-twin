@@ -87,6 +87,11 @@ class Settings(BaseModel):
     unity_path: str = "Unity"
     media_timeout: float = 300.0
 
+    # --- sandbox guardrails ------------------------------------------
+    sandbox_memory_mb: int = 512
+    sandbox_cpu_seconds: int = 60
+    sandbox_max_output_bytes: int = 65536
+
     gemini_model: str = "gemini-2.0-flash"
     groq_model: str = "llama-3.3-70b-versatile"
     openrouter_model: str = "meta-llama/llama-3.3-70b-instruct"
@@ -174,6 +179,9 @@ class Settings(BaseModel):
         data: Dict[str, Any] = {
             "primary_provider": _env_str("PRIMARY_PROVIDER", "gemini").lower() or "gemini",
             "max_self_heal_retries": _env_int("MAX_SELF_HEAL_RETRIES", 3),
+            "sandbox_memory_mb": _env_int("SANDBOX_MEMORY_MB", 512),
+            "sandbox_cpu_seconds": _env_int("SANDBOX_CPU_SECONDS", 60),
+            "sandbox_max_output_bytes": _env_int("SANDBOX_MAX_OUTPUT_BYTES", 65536),
             "request_timeout": _env_float("REQUEST_TIMEOUT_SECONDS", 60.0),
             "gemini_api_key": _env_str("GEMINI_API_KEY"),
             "groq_api_key": _env_str("GROQ_API_KEY"),

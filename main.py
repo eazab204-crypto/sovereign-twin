@@ -56,7 +56,12 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
     router = BrainRouter(settings)
     skills = SkillEvolver(settings.skills_dir, memory=memory)
     skills.load_skills()
-    sandbox = CodeSandboxTool(settings.sandbox_dir)
+    sandbox = CodeSandboxTool(
+        settings.sandbox_dir,
+        memory_mb=settings.sandbox_memory_mb,
+        cpu_seconds=settings.sandbox_cpu_seconds,
+        max_output_bytes=settings.sandbox_max_output_bytes,
+    )
     orchestrator = SovereignOrchestrator(
         settings=settings,
         router=router,

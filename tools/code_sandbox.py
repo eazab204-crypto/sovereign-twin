@@ -1,14 +1,17 @@
 """Isolated Python execution.
 
-Each call gets its own folder under ``workspace/sandbox``, a hard timeout, the
-child's stdout/stderr captured, and a list of the files it left behind. The
-child never inherits API keys or other secrets from the parent environment.
+Each call gets its own folder under ``workspace/sandbox``, a hard wall-clock
+timeout, OS-level limits on memory, CPU time and file size (``setrlimit`` via
+``preexec_fn`` on POSIX), captured stdout/stderr capped at a fixed size, and a
+list of the files it left behind. The child never inherits API keys or other
+secrets from the parent environment.
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
+import signal
 import sys
 import time
 import uuid
@@ -16,6 +19,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 from tools.base_tool import BaseTool, ToolError
+
+try:  # POSIX only; the guardrails degrade to "timeout only" elsewhere.
+    import resource
+except ImportError:  # pragma: no cover - Windows
+    resource = None  # type: ignore[assignment]
 
 #: Substrings that mark an environment variable as secret; such variables are
 #: stripped before the child process starts.
@@ -63,11 +71,89 @@ class CodeSandboxTool(BaseTool):
         "required": ["code"],
     }
 
-    def __init__(self, sandbox_dir: Any, default_timeout: int = 30) -> None:
+    def __init__(
+        self,
+        sandbox_dir: Any,
+        default_timeout: int = 30,
+        memory_mb: int = 512,
+        cpu_seconds: int = 60,
+        max_output_bytes: int = 65536,
+        max_file_mb: int = 64,
+    ) -> None:
         super().__init__()
         self.sandbox_dir = Path(sandbox_dir)
         self.default_timeout = int(default_timeout)
+        self.memory_mb = int(memory_mb)
+        self.cpu_seconds = int(cpu_seconds)
+        self.max_output_bytes = int(max_output_bytes)
+        self.max_file_mb = int(max_file_mb)
         self.sandbox_dir.mkdir(parents=True, exist_ok=True)
+
+    # ------------------------------------------------------------ guardrails
+    @property
+    def limits_enforced(self) -> bool:
+        """True when the OS-level limits below can actually be applied."""
+        return resource is not None
+
+    def limits(self) -> Dict[str, Any]:
+        """The per-run limits, for logs and for the tool result."""
+        return {
+            "memory_mb": self.memory_mb,
+            "cpu_seconds": self.cpu_seconds,
+            "max_output_bytes": self.max_output_bytes,
+            "max_file_mb": self.max_file_mb,
+            "enforced": self.limits_enforced,
+        }
+
+    def _limit_child(self):
+        """Build the ``preexec_fn`` that caps the child's resources.
+
+        Runs in the child between fork and exec, so it can only use
+        async-signal-safe work: ``os`` and ``resource`` calls. Every limit is
+        clamped to the current hard limit, and a limit the platform refuses is
+        skipped rather than killing the run.
+        """
+        if resource is None:  # pragma: no cover - Windows
+            return None
+
+        memory_bytes = self.memory_mb * 1024 * 1024
+        file_bytes = self.max_file_mb * 1024 * 1024
+        cpu_soft = max(1, self.cpu_seconds)
+        wanted = (
+            (resource.RLIMIT_AS, (memory_bytes, memory_bytes)),
+            (resource.RLIMIT_DATA, (memory_bytes, memory_bytes)),
+            (resource.RLIMIT_CPU, (cpu_soft, cpu_soft + 2)),
+            (resource.RLIMIT_FSIZE, (file_bytes, file_bytes)),
+            (resource.RLIMIT_CORE, (0, 0)),
+        )
+
+        def _apply() -> None:
+            # Own process group, so a timeout can take the whole tree down.
+            try:
+                os.setsid()
+            except OSError:
+                pass
+            for what, (soft, hard) in wanted:
+                try:
+                    _, current_hard = resource.getrlimit(what)
+                    if current_hard != resource.RLIM_INFINITY:
+                        soft = min(soft, current_hard)
+                        hard = min(hard, current_hard)
+                    resource.setrlimit(what, (soft, hard))
+                except (ValueError, OSError):
+                    continue
+
+        return _apply
+
+    def _truncate(self, text: str, stream: str) -> str:
+        """Cap captured output so a noisy script cannot exhaust the caller."""
+        if len(text) <= self.max_output_bytes:
+            return text
+        dropped = len(text) - self.max_output_bytes
+        return (
+            text[: self.max_output_bytes]
+            + f"\n[sandbox] {stream} truncated: {dropped} more characters dropped"
+        )
 
     # ------------------------------------------------------------- helpers
     @staticmethod
@@ -131,6 +217,7 @@ class CodeSandboxTool(BaseTool):
             env=self._child_env(),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            preexec_fn=self._limit_child(),
         )
         try:
             raw_out, raw_err = await asyncio.wait_for(
@@ -138,15 +225,19 @@ class CodeSandboxTool(BaseTool):
             )
         except asyncio.TimeoutError:
             timed_out = True
+            # Kill the whole group so a script's own children die with it.
             try:
-                process.kill()
-            except ProcessLookupError:
-                pass
+                os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
             raw_out, raw_err = await process.communicate()
 
         duration = round(time.monotonic() - started, 3)
-        stdout = (raw_out or b"").decode("utf-8", errors="replace")
-        stderr = (raw_err or b"").decode("utf-8", errors="replace")
+        stdout = self._truncate((raw_out or b"").decode("utf-8", errors="replace"), "stdout")
+        stderr = self._truncate((raw_err or b"").decode("utf-8", errors="replace"), "stderr")
         exit_code = process.returncode if process.returncode is not None else -1
 
         created = sorted(self._snapshot(run_dir) - before)
@@ -154,6 +245,12 @@ class CodeSandboxTool(BaseTool):
 
         if timed_out:
             stderr = (stderr + f"\n[sandbox] killed after {timeout}s timeout").strip()
+        elif exit_code == -signal.SIGXCPU:
+            stderr = (
+                stderr + f"\n[sandbox] killed after {self.cpu_seconds}s of CPU time"
+            ).strip()
+        elif exit_code < 0:
+            stderr = (stderr + f"\n[sandbox] killed by signal {-exit_code}").strip()
 
         return {
             "ok": ok,
@@ -166,6 +263,7 @@ class CodeSandboxTool(BaseTool):
             "script_path": str(script_path),
             "duration_seconds": duration,
             "timeout_seconds": timeout,
+            "limits": self.limits(),
         }
 
     # -------------------------------------------------------- maintenance

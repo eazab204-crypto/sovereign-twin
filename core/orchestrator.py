@@ -50,7 +50,16 @@ class SovereignOrchestrator:
         self.settings = settings
         self.router = router if router is not None else BrainRouter(settings)
         self.memory = memory if memory is not None else MemoryEngine(settings.memory_db_path)
-        self.sandbox = sandbox if sandbox is not None else CodeSandboxTool(settings.sandbox_dir)
+        self.sandbox = (
+            sandbox
+            if sandbox is not None
+            else CodeSandboxTool(
+                settings.sandbox_dir,
+                memory_mb=getattr(settings, "sandbox_memory_mb", 512),
+                cpu_seconds=getattr(settings, "sandbox_cpu_seconds", 60),
+                max_output_bytes=getattr(settings, "sandbox_max_output_bytes", 65536),
+            )
+        )
         self.skills = (
             skill_evolver
             if skill_evolver is not None

@@ -18,8 +18,9 @@ and get the same good taste every time.
 from __future__ import annotations
 
 import copy
+import math
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 # --------------------------------------------------------------------------
 # Palettes. Every colour is a hex string so it can go straight into a PDF, a
@@ -144,6 +145,28 @@ DEFAULT_PALETTE = "clean_medical"
 def normalize_key(value: str) -> str:
     """'Modern Dark' / 'modern-dark' -> 'modern_dark'."""
     return re.sub(r"[\s\-]+", "_", str(value or "").strip().lower())
+
+
+def orbit_position(
+    camera_location: Sequence[float],
+    angle_degrees: float,
+    radius: float,
+    height: float,
+) -> List[float]:
+    """A point on a circle around the subject, measured from the camera vector.
+
+    ``angle_degrees = 0`` sits on the camera side, ``180`` directly behind the
+    subject, ``+90`` to one side. The radius is horizontal; height is absolute.
+    """
+    cam_x = float(camera_location[0])
+    cam_y = float(camera_location[1])
+    horizontal = math.hypot(cam_x, cam_y) or 1.0
+    ux, uy = cam_x / horizontal, cam_y / horizontal
+    radians = math.radians(float(angle_degrees))
+    cos_a, sin_a = math.cos(radians), math.sin(radians)
+    x = radius * (cos_a * ux - sin_a * uy)
+    y = radius * (sin_a * ux + cos_a * uy)
+    return [round(x, 4), round(y, 4), round(float(height), 4)]
 
 
 def hex_to_rgb(hex_colour: str) -> Tuple[int, int, int]:
@@ -319,9 +342,21 @@ class CreativeDirector:
                 }
         styled["objects"] = objects
 
+        # The camera decides where the lights go, so resolve it first.
+        camera = styled.get("camera")
+        if not isinstance(camera, dict) or not camera:
+            camera = {"location": [5.2, -5.2, 3.4], "rotation": [1.15, 0.0, 0.78]}
+        camera.setdefault("lens", 55.0)
+        camera_location = list(camera.get("location") or [5.2, -5.2, 3.4])
+        styled["camera"] = camera
+
         lights = [dict(item) for item in (styled.get("lights") or []) if isinstance(item, dict)]
         roles = {str(item.get("role", "")).lower() for item in lights}
         key_energy = 4.0
+        # Three-point lighting placed relative to the camera vector: the key sits
+        # 40 degrees off the camera axis, the fill 55 degrees the other way and
+        # lower, and the rim 180 degrees round - behind the subject - so it draws
+        # an edge instead of flattening the subject.
         three_point = [
             {
                 "role": "key",
@@ -329,23 +364,23 @@ class CreativeDirector:
                 "name": "Key_Light",
                 "energy": key_energy,
                 "size": 2.5,
-                "location": [4.5, -4.5, 5.0],
+                "location": orbit_position(camera_location, 40.0, 6.2, 5.2),
             },
             {
                 "role": "fill",
                 "type": "AREA",
                 "name": "Fill_Light",
-                "energy": key_energy * 0.35,
+                "energy": round(key_energy * 0.35, 3),
                 "size": 4.0,
-                "location": [-5.0, -3.0, 2.5],
+                "location": orbit_position(camera_location, -55.0, 6.5, 2.6),
             },
             {
                 "role": "rim",
                 "type": "AREA",
                 "name": "Rim_Light",
-                "energy": key_energy * 0.6,
+                "energy": round(key_energy * 0.6, 3),
                 "size": 1.5,
-                "location": [-1.5, 5.5, 4.0],
+                "location": orbit_position(camera_location, 180.0, 5.5, 4.2),
             },
         ]
         for light in three_point:
@@ -353,16 +388,6 @@ class CreativeDirector:
                 continue
             lights.append(light)
         styled["lights"] = lights
-
-        camera = styled.get("camera")
-        if not isinstance(camera, dict) or not camera:
-            styled["camera"] = {
-                "location": [5.2, -5.2, 3.4],
-                "rotation": [1.15, 0.0, 0.78],
-                "lens": 55.0,
-            }
-        else:
-            camera.setdefault("lens", 55.0)
 
         world = styled.get("world")
         if not isinstance(world, dict) or not world.get("color"):
@@ -392,6 +417,12 @@ class CreativeDirector:
             "style": self.resolve_style(style or styled.get("style")),
             "palette": theme["label"],
             "lighting": "three-point (key, fill, rim)",
+            "light_placement": "orbited around the subject from the camera vector",
+            "light_positions": {
+                light["role"]: light["location"]
+                for light in lights
+                if light.get("role") and light.get("location")
+            },
             "shading": "smooth shading with beveled edges",
             "materials": "Principled BSDF PBR",
         }

@@ -104,6 +104,7 @@ sovereign-twin/
 ├── colab_worker/
 │   ├── gpu_server.py        FastAPI worker: /health, /generate-image,
 │   │                        /edit-image, /generate-video (runs on Colab T4)
+│   ├── smoke_test.py        end-to-end check against a live worker
 │   └── README_COLAB.md      three steps to start it
 ├── skills/                  evolved skills live here (SKILL_META + run)
 ├── workspace/
@@ -114,9 +115,12 @@ sovereign-twin/
 │       ├── unity/           C# scripts
 │       └── media/           images and video
 ├── data/                    sovereign_memory.db
+├── scripts/
+│   └── blender_render_check.py  real headless render, then inspects the PNG
 ├── tests/
 │   ├── test_stage1.py       core: 59 unit tests
-│   └── test_stage2.py       studio + creative director: 79 unit tests
+│   ├── test_stage2.py       studio + creative director: 80 unit tests
+│   └── test_review_fixes.py code-review fixes: 44 unit tests
 ├── main.py                  interactive console
 ├── requirements.txt
 └── .env.example
@@ -155,6 +159,9 @@ and `data/` are created automatically on first start.
 | `COLAB_WORKER_URL` | public URL of the Colab GPU worker. Empty = media bridge off |
 | `BLENDER_PATH` | Blender executable (default `blender` on PATH) |
 | `UNITY_PATH` | Unity executable (default `Unity` on PATH) |
+| `SANDBOX_MEMORY_MB` | Address-space cap for one sandboxed run (default 512) |
+| `SANDBOX_CPU_SECONDS` | CPU-time cap for one sandboxed run (default 60) |
+| `SANDBOX_MAX_OUTPUT_BYTES` | Captured stdout/stderr cap per run (default 65536) |
 
 Any single provider is enough. The router walks the chain: a `429`, a timeout or
 a malformed answer on the primary moves the task to the next provider instead of
@@ -284,10 +291,25 @@ precise; the tutor runs creative; research runs precise.
 python -m unittest discover -s tests -v
 ```
 
-138 tests, no network and no API keys: 59 for the core, 79 for the studio and
-the creative director.
+183 tests, no network and no API keys: 59 for the core, 80 for the studio and
+the creative director, and 44 for the code-review fixes.
 The Stage 2 suite runs a stub Colab worker, stub search pages and stub pages,
 and a fake Blender binary, so nothing leaves the machine.
+
+Two things the suite cannot prove on its own, because they need a real GPU and
+a real Blender. Both ship as scripts you run once on the machine that has them:
+
+```bash
+# real headless render, then the PNG is inspected: dimensions, pixel spread,
+# luminance. Exits 2 if no Blender is installed, so "not verified" is loud.
+python scripts/blender_render_check.py --blender /path/to/blender
+python scripts/blender_render_check.py --dry-run     # print the command only
+
+# a live Colab worker: health, text-to-image, image-to-image, text-to-video,
+# each response decoded and checked, artifacts and a JSON report written out
+python colab_worker/smoke_test.py --url https://your-tunnel.trycloudflare.com
+python colab_worker/smoke_test.py --url http://127.0.0.1:8000 --skip-video
+```
 
 Stage 1 covers:
 
@@ -367,8 +389,13 @@ Register it and the orchestrator will plan with it on the next step. Nothing in
 
 ## Notes on safety
 
-* The sandbox runs each script in its own folder with a hard timeout, and the
-  child process never inherits API keys or other secrets.
+* The sandbox runs each script in its own folder with a hard wall-clock
+  timeout, and the child process never inherits API keys or other secrets.
+* Each run is also capped with `setrlimit` on POSIX: address space
+  (`SANDBOX_MEMORY_MB`, default 512), CPU seconds (`SANDBOX_CPU_SECONDS`,
+  default 60) and file size (64 MB), in its own process group so a timeout kills
+  the whole tree. Captured output is truncated at `SANDBOX_MAX_OUTPUT_BYTES`
+  (default 65536) so a noisy script cannot exhaust the caller.
 * The sandbox is process isolation, not a security boundary against hostile
   code. Stage 3 adds the containerised runtime for that.
 * Memory lives in `data/sovereign_memory.db`, on your machine, in plain SQLite.

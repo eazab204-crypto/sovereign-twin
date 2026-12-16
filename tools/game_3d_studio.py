@@ -24,7 +24,7 @@ import subprocess
 from string import Formatter
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.creative_director import CreativeDirector
 from tools.base_tool import BaseTool, ToolError
@@ -190,6 +190,7 @@ def setup_world(color):
 
 
 def configure_render(spec):
+    """Apply render settings, and return the still-image path to render to."""
     scene = bpy.context.scene
     engine = spec.get("engine")
     if engine:
@@ -206,6 +207,15 @@ def configure_render(spec):
             scene.eevee.taa_render_samples = int(spec["samples"])
         except AttributeError:
             pass
+    image_path = spec.get("image")
+    if not image_path:
+        return None
+    target = image_path if os.path.isabs(image_path) else os.path.join(OUTPUT_DIR, image_path)
+    os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+    scene.render.filepath = target
+    scene.render.image_settings.file_format = str(spec.get("format", "PNG")).upper()
+    scene.render.film_transparent = bool(spec.get("transparent", False))
+    return target
 
 
 def export_scene(fmt, path):
@@ -239,11 +249,13 @@ def build():
     if world_color:
         setup_world(world_color)
     render_spec = SPEC.get("render")
-    if render_spec:
-        configure_render(render_spec)
+    render_target = configure_render(render_spec) if render_spec else None
     if SPEC.get("export"):
         target = export_scene(EXPORT_FORMAT, EXPORT_PATH)
         print("EXPORTED:" + target)
+    if render_target:
+        bpy.ops.render.render(write_still=True)
+        print("RENDERED:" + render_target)
     print("SCENE_OK:" + str(len(SPEC.get("objects", []))) + " objects")
 
 
@@ -465,7 +477,7 @@ namespace SovereignTwin.Generated
 
             var mesh = new Mesh {{ name = "{class_name}Mesh" }};
             mesh.vertices = vertices;
-            mesh.uv = uv;
+            mesh.uv = uvs;
             mesh.triangles = triangles;
             mesh.RecalculateNormals();
             mesh.RecalculateBounds();
@@ -483,6 +495,215 @@ DEFAULT_UNITY_PARAMS: Dict[str, Dict[str, Any]] = {
     "editor_tool": {"menu_name": "Snap Selection"},
     "procedural_mesh": {"resolution": 24, "size": 10.0},
 }
+
+
+# --------------------------------------------------------------------------
+# C# static analysis. No Unity assemblies are available offline, so these
+# checks are structural: they catch the class of defect a compiler reports
+# first - an identifier that was never declared - plus the using directives a
+# file cannot compile without. When a C# compiler is on PATH it is also run,
+# and its syntax diagnostics are treated as fatal.
+# --------------------------------------------------------------------------
+CSHARP_KEYWORDS = frozenset(
+    """abstract as base bool break byte case catch char checked class const continue
+    decimal default delegate do double else enum event explicit extern false finally
+    fixed float for foreach goto if implicit in int interface internal is lock long
+    namespace new null object operator out override params private protected public
+    readonly ref return sbyte sealed short sizeof stackalloc static string struct
+    switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual
+    void volatile while var await async nameof when where yield get set add remove
+    partial global""".split()
+)
+
+#: Members a MonoBehaviour or UnityEngine.Object brings in for free.
+CSHARP_INHERITED = frozenset(
+    """transform gameObject name tag enabled isActiveAndEnabled hideFlags
+    start update awake onenable ondisable ondestroy onvalidate getcomponent
+    trygetcomponent addcomponent invoke invokerepeating cancelinvoke
+    startcoroutine stopcoroutine stopallcoroutines sendmessage comparetag print
+    equals gethashcode tostring gettype""".split()
+)
+
+#: Namespace-level symbols the templates may use unqualified.
+CSHARP_KNOWN = frozenset(
+    """mathf vector2 vector3 vector4 quaternion color color32 rect matrix4x4
+    time input debug random screen application physics physics2d raycast hit
+    raycast2d camera selection undo editor editorwindow menuitem serializefield
+    header range tooltip space hideininspector executeineditmode requirecomponent
+    disallowmultiplecomponent contextmenu createassetmenuitem assetdatabase
+    meshfilter meshrenderer mesh renderer material gameobject component
+    charactercontroller rigidbody collider boxcollider spherecollider
+    instantiate destroy destroyimmediate findobjectoftype findobjectsoftype
+    findgameobjectswithtag primitive scale wrap clamp lerp abs round floor ceil
+    sqrt sin cos tan pi infinity epsilon deg2rad rad2deg approximately
+    insideunitcircle insideunitsphere onunitcircle""".split()
+)
+
+SYNTAX_ERROR_CODES = frozenset(
+    {"CS1001", "CS1002", "CS1003", "CS1004", "CS1010", "CS1012", "CS1022", "CS1026",
+     "CS1031", "CS1039", "CS1041", "CS1513", "CS1514", "CS1519", "CS1525", "CS1526",
+     "CS1528", "CS1547", "CS1553", "CS1597", "CS1646", "CS1647", "CS1733", "CS8076",
+     "CS8112", "CS8124", "CS8180", "CS8803", "CS8804", "CS8805"}
+)
+
+DECLARATION_TYPE = (
+    r"(?:int|uint|long|ulong|short|ushort|byte|sbyte|float|double|decimal|bool|char|"
+    r"string|object|[A-Z][\w.]*(?:<[^<>;]*>)?(?:\[\s*,?\s*\])?)"
+)
+
+DECLARATION_PATTERNS = (
+    re.compile(r"\bvar\s+(\w+)\s*="),
+    re.compile(DECLARATION_TYPE + r"\s+(\w+)\s*(?:=|;|,|\))"),
+    re.compile(r"\bforeach\s*\(\s*(?:var|" + DECLARATION_TYPE + r")\s+(\w+)\s+in\b"),
+    re.compile(r"\bout\s+(?:var\s+)?" + DECLARATION_TYPE + r"\s+(\w+)"),
+)
+
+IDENTIFIER_RE = re.compile(r"(?<![\w.])([a-z_][A-Za-z0-9_]*)")
+
+
+def strip_csharp_literals(code: str) -> str:
+    """Remove comments and string/char literals, keeping line structure."""
+    out: list = []
+    index = 0
+    length = len(code)
+    while index < length:
+        char = code[index]
+        nxt = code[index + 1] if index + 1 < length else ""
+        if char == "/" and nxt == "/":
+            while index < length and code[index] != "\n":
+                index += 1
+        elif char == "/" and nxt == "*":
+            index += 2
+            while index < length and not (
+                code[index] == "*" and index + 1 < length and code[index + 1] == "/"
+            ):
+                if code[index] == "\n":
+                    out.append("\n")
+                index += 1
+            index += 2
+        elif char == '"' or (char in "@$" and nxt == '"'):
+            verbatim = char == "@"
+            if char in "@$":
+                index += 1
+                if index < length and code[index] == "@":
+                    verbatim = True
+                    index += 1
+            index += 1
+            while index < length:
+                if (
+                    verbatim
+                    and code[index] == '"'
+                    and index + 1 < length
+                    and code[index + 1] == '"'
+                ):
+                    index += 2
+                    continue
+                if not verbatim and code[index] == "\\":
+                    index += 2
+                    continue
+                if code[index] == '"':
+                    index += 1
+                    break
+                index += 1
+            out.append('""')
+        elif char == "'":
+            index += 1
+            while index < length and code[index] != "'":
+                if code[index] == "\\":
+                    index += 1
+                index += 1
+            index += 1
+            out.append("''")
+        else:
+            out.append(char)
+            index += 1
+    return "".join(out)
+
+
+def csharp_declarations(code: str) -> set:
+    """Every local, field, parameter and loop variable the file declares."""
+    declared = set()
+    for pattern in DECLARATION_PATTERNS:
+        for match in pattern.finditer(code):
+            name = match.group(match.lastindex)
+            if name and name not in CSHARP_KEYWORDS:
+                declared.add(name)
+    class_match = re.search(r"\bclass\s+([A-Za-z_]\w*)", code)
+    if class_match:
+        declared.add(class_match.group(1))
+    return declared
+
+
+def csharp_undefined_identifiers(code: str) -> list:
+    """Lower-case identifiers used as values but never declared anywhere."""
+    stripped = strip_csharp_literals(code)
+    stripped = re.sub(r"^\s*using\s+[\w.]+\s*;", "", stripped, flags=re.MULTILINE)
+    declared = csharp_declarations(stripped)
+    undefined: list = []
+    for match in IDENTIFIER_RE.finditer(stripped):
+        name = match.group(1)
+        if name in CSHARP_KEYWORDS or name in declared:
+            continue
+        if name in CSHARP_INHERITED or name in CSHARP_KNOWN:
+            continue
+        rest = stripped[match.end():]
+        if rest[:1] in ("(", "<"):
+            continue
+        before = stripped[max(0, match.start() - 6):match.start()]
+        if "out " in before or "ref " in before:
+            continue
+        if rest[:1] == ":" and before.strip().endswith(("(", ",")):
+            continue
+        if name not in undefined:
+            undefined.append(name)
+    return undefined
+
+
+def csharp_usings(code: str) -> list:
+    return re.findall(r"^\s*using\s+([\w.]+)\s*;", code, flags=re.MULTILINE)
+
+
+def csharp_required_usings(code: str) -> list:
+    required = []
+    if re.search(r"\b(List|Dictionary|IEnumerable|IList)\s*<", code):
+        required.append("System.Collections.Generic")
+    if re.search(r"\b(MenuItem|Undo|Selection|EditorGUILayout|EditorUtility)\b", code):
+        required.append("UnityEditor")
+    if re.search(r"\b(GameObject|MonoBehaviour|Vector3|Quaternion|Mesh|Mathf)\b", code):
+        required.append("UnityEngine")
+    return required
+
+
+def find_csharp_compiler() -> Optional[str]:
+    for name in ("csc", "mcs", "dotnet"):
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+def compiler_syntax_errors(compiler: str, code: str, workdir: Path) -> Tuple[Optional[str], list]:
+    """Run a C# compiler when one exists; return (status, syntax errors)."""
+    if Path(compiler).name.lower() == "dotnet":
+        # `dotnet` alone cannot parse a loose .cs file without a project and the
+        # Unity assemblies, so it is reported rather than misused.
+        return "unavailable (dotnet needs a project and Unity assemblies)", []
+    source = workdir / "Validation.cs"
+    source.write_text(code, encoding="utf-8")
+    command = [compiler, "-nologo", "-target:library", f"-out:{workdir / 'out.dll'}", str(source)]
+    try:
+        completed = subprocess.run(
+            command, capture_output=True, text=True, timeout=60, cwd=str(workdir)
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"error: {exc}", []
+    text = f"{completed.stdout}\n{completed.stderr}"
+    errors = []
+    for line in text.splitlines():
+        match = re.search(r"\b(CS\d{4})\b", line)
+        if match and match.group(1) in SYNTAX_ERROR_CODES:
+            errors.append(line.strip())
+    return ("failed" if errors else "passed"), errors
 
 
 class Game3DStudioTool(BaseTool):
@@ -508,7 +729,8 @@ class Game3DStudioTool(BaseTool):
                 "description": (
                     "Blender scene spec: {name, objects:[{name, primitive, location, scale, "
                     "rotation, material:{color, metallic, roughness}}], lights, camera, "
-                    "world, render, export:{format, path}}."
+                    "world, render:{engine, resolution, samples, image}, "
+                    "export:{format, path}}."
                 ),
             },
             "unity": {
@@ -807,20 +1029,42 @@ class Game3DStudioTool(BaseTool):
         return {"code": code, "class_name": class_name, "template": template_name}
 
     @staticmethod
-    def validate_csharp(code: str, class_name: Optional[str] = None) -> Dict[str, Any]:
+    def validate_csharp(
+        code: str,
+        class_name: Optional[str] = None,
+        check_compiler: bool = True,
+    ) -> Dict[str, Any]:
+        """Structural validation of a C# file, plus a compiler pass when available.
+
+        Catches what a compiler reports first and what a brace counter cannot:
+        unbalanced delimiters, missing using directives, a class that does not
+        match its file, and identifiers that are used but never declared.
+        """
         if not isinstance(code, str) or not code.strip():
             raise ToolError("game_3d_studio: the C# source is empty")
         if code.count("{") != code.count("}"):
             raise ToolError(
-                f"game_3d_studio: unbalanced braces ({code.count('{')} open, {code.count('}')} close)"
+                f"game_3d_studio: unbalanced braces ({code.count('{')} open, "
+                f"{code.count('}')} close)"
             )
         if code.count("(") != code.count(")"):
             raise ToolError(
-                f"game_3d_studio: unbalanced parentheses "
-                f"({code.count('(')} open, {code.count(')')} close)"
+                f"game_3d_studio: unbalanced parentheses ({code.count('(')} open, "
+                f"{code.count(')')} close)"
             )
-        if "using UnityEngine;" not in code and "using UnityEditor;" not in code:
+
+        usings = csharp_usings(code)
+        missing_usings = [
+            name for name in csharp_required_usings(code) if name not in usings
+        ]
+        if missing_usings:
+            raise ToolError(
+                "game_3d_studio: missing using directive(s): "
+                + ", ".join(f"using {name};" for name in missing_usings)
+            )
+        if "UnityEngine" not in usings and "UnityEditor" not in usings:
             raise ToolError("game_3d_studio: C# script must use UnityEngine or UnityEditor")
+
         match = re.search(r"\bclass\s+([A-Za-z_][A-Za-z0-9_]*)", code)
         if match is None:
             raise ToolError("game_3d_studio: C# script declares no class")
@@ -828,12 +1072,43 @@ class Game3DStudioTool(BaseTool):
             raise ToolError(
                 f"game_3d_studio: class name {match.group(1)!r} does not match {class_name!r}"
             )
-        return {
+
+        undefined = csharp_undefined_identifiers(code)
+        if undefined:
+            raise ToolError(
+                "game_3d_studio: undefined identifier(s) in the C# source: "
+                + ", ".join(undefined)
+            )
+
+        declared = csharp_declarations(strip_csharp_literals(code))
+        info: Dict[str, Any] = {
             "class_name": match.group(1),
             "lines": len(code.splitlines()),
             "uses_monobehaviour": "MonoBehaviour" in code,
             "editor_tool": "using UnityEditor;" in code,
+            "usings": usings,
+            "declarations": len(declared),
+            "undefined_identifiers": [],
         }
+
+        if check_compiler:
+            compiler = find_csharp_compiler()
+            if compiler is None:
+                info["compiler"] = None
+                info["syntax_check"] = "skipped (no csc, mcs or dotnet on PATH)"
+            else:
+                import tempfile
+
+                with tempfile.TemporaryDirectory() as directory:
+                    status, errors = compiler_syntax_errors(compiler, code, Path(directory))
+                info["compiler"] = Path(compiler).name
+                info["syntax_check"] = status
+                if errors:
+                    raise ToolError(
+                        "game_3d_studio: the C# compiler rejected the source: "
+                        + " | ".join(errors[:3])
+                    )
+        return info
 
     async def _do_generate_unity_script(self, **kwargs: Any) -> Dict[str, Any]:
         spec = kwargs.get("unity") or {}
@@ -862,6 +1137,7 @@ class Game3DStudioTool(BaseTool):
             "bytes": path.stat().st_size,
             "template": template,
             "validated": True,
+            "validation": info,
             **info,
             "command": (
                 f'"{self.settings.unity_path}" -batchmode -nographics -quit '

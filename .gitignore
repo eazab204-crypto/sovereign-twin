@@ -8,6 +8,7 @@ data/*.db-wal
 data/*.db-shm
 workspace/sandbox/*
 workspace/outputs/*
+workspace/render_check/*
 !workspace/sandbox/.gitkeep
 !workspace/outputs/.gitkeep
 skills/*.pyc
