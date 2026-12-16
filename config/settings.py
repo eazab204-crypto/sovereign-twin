@@ -163,6 +163,32 @@ class Settings(BaseModel):
     vault_master_key: str = Field(default="", repr=False, exclude=True)
     vault_kdf_iterations: int = 600_000
 
+    # --- Phase 4B: browser operator and file delivery -----------------
+    browser_headless: bool = True
+    browser_viewport: str = "1280x800"
+    browser_locale: str = "en-US"
+    browser_timezone: str = "UTC"
+    browser_proxy: str = ""
+    browser_user_agent: str = ""
+    browser_action_timeout_ms: int = 15000
+    browser_navigation_timeout_ms: int = 30000
+    #: Only ever for a fixture served on 127.0.0.1: it lets the SSRF guardrail
+    #: allow loopback. The cloud metadata address stays blocked either way.
+    browser_allow_local_test_urls: bool = False
+    #: Empty means "any public host". A non-empty list is the allowlist.
+    browser_allowed_domains: List[str] = []
+    #: Domains where a stored password may be filled without a fresh approval.
+    browser_auto_login_domains: List[str] = []
+    browser_approval_ttl_seconds: float = 300.0
+    browser_observation_budget: int = 6000
+    browser_max_download_bytes: int = 104_857_600
+    browser_download_dir: str = ""
+    browser_session_state_path: str = ""
+    staging_dir: Path = PROJECT_ROOT / "workspace" / "staging"
+    artifact_store_dir: Path = PROJECT_ROOT / "workspace" / "artifacts"
+    delivery_max_direct_bytes: int = 25 * 1024 * 1024
+    delivery_max_total_bytes: int = 100 * 1024 * 1024
+
     gemini_model: str = "gemini-2.0-flash"
     groq_model: str = "llama-3.3-70b-versatile"
     openrouter_model: str = "meta-llama/llama-3.3-70b-instruct"
@@ -181,6 +207,8 @@ class Settings(BaseModel):
             self.three_d_dir,
             self.unity_dir,
             self.media_dir,
+            self.staging_dir,
+            self.artifact_store_dir,
         ):
             Path(path).mkdir(parents=True, exist_ok=True)
         Path(self.memory_db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -322,6 +350,24 @@ class Settings(BaseModel):
             # Phase 4A
             "vault_master_key": _env_str("VAULT_MASTER_KEY", ""),
             "vault_kdf_iterations": _env_int("VAULT_KDF_ITERATIONS", 600_000),
+            # Phase 4B
+            "browser_headless": _env_bool("BROWSER_HEADLESS", True),
+            "browser_viewport": _env_str("BROWSER_VIEWPORT", "1280x800") or "1280x800",
+            "browser_locale": _env_str("BROWSER_LOCALE", "en-US") or "en-US",
+            "browser_timezone": _env_str("BROWSER_TIMEZONE", "UTC") or "UTC",
+            "browser_proxy": _env_str("BROWSER_PROXY", ""),
+            "browser_user_agent": _env_str("BROWSER_USER_AGENT", ""),
+            "browser_action_timeout_ms": _env_int("BROWSER_ACTION_TIMEOUT_MS", 15000),
+            "browser_navigation_timeout_ms": _env_int("BROWSER_NAVIGATION_TIMEOUT_MS", 30000),
+            "browser_allow_local_test_urls": _env_bool("BROWSER_ALLOW_LOCAL_TEST_URLS", False),
+            "browser_allowed_domains": _env_list("BROWSER_ALLOWED_DOMAINS"),
+            "browser_auto_login_domains": _env_list("BROWSER_AUTO_LOGIN_DOMAINS"),
+            "browser_approval_ttl_seconds": _env_float("BROWSER_APPROVAL_TTL_SECONDS", 300.0),
+            "browser_observation_budget": _env_int("BROWSER_OBSERVATION_BUDGET", 6000),
+            "browser_max_download_bytes": _env_int("BROWSER_MAX_DOWNLOAD_BYTES", 104_857_600),
+            "browser_download_dir": _env_str("BROWSER_DOWNLOAD_DIR", ""),
+            "delivery_max_direct_bytes": _env_int("DELIVERY_MAX_DIRECT_BYTES", 25 * 1024 * 1024),
+            "delivery_max_total_bytes": _env_int("DELIVERY_MAX_TOTAL_BYTES", 100 * 1024 * 1024),
         }
         vault_env = _env_str("VAULT_PATH", "")
         if vault_env:
@@ -341,6 +387,11 @@ class Settings(BaseModel):
         data_dir = Path(data.get("data_dir", PROJECT_ROOT / "data"))
         if not data.get("vault_path"):
             data["vault_path"] = data_dir / "credentials.vault"
+        workspace = Path(data.get("workspace_dir", PROJECT_ROOT / "workspace"))
+        data.setdefault("staging_dir", workspace / "staging")
+        data.setdefault("artifact_store_dir", workspace / "artifacts")
+        if not data.get("browser_session_state_path"):
+            data["browser_session_state_path"] = str(data_dir / "browser_state.enc")
         outputs = Path(data.get("outputs_dir", PROJECT_ROOT / "workspace" / "outputs"))
         for key, sub in (
             ("docs_dir", "docs"),

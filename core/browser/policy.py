@@ -1,0 +1,397 @@
+"""Risk classification and the SHA-256 approval challenge for browser actions.
+
+Every browser action passes through :class:`BrowserPolicy` before it touches a
+page. The policy answers one question, in three grades:
+
+* ``SAFE`` - reading the page. It cannot change anything on the far side, so it
+  runs without asking.
+* ``GUARDED`` - an ordinary interaction: navigating somewhere new, clicking a
+  plain link, typing into a field. It is allowed, but the origin is checked
+  first so a page cannot walk the session onto a host the caller never named.
+* ``CRITICAL`` - money, deletion, publishing, uploading a file, submitting a
+  form, or handing a stored password to a page nobody has marked as safe for
+  automatic login. Nothing here runs on a name alone: the caller has to present
+  a token whose SHA-256 digest covers exactly what is about to happen.
+
+Why a digest and not a yes/no flag. A boolean approval says "the user approved
+something"; it does not say what. Between the approval and the click, the URL,
+the target or the arguments can change - a page can swap a button's label, a
+caller can pass different arguments on a retry - and a boolean would still say
+yes. The token binds the approval to a canonical JSON document containing the
+action, the domain, the SHA-256 of the URL, the target selector and label, the
+SHA-256 of the arguments, a nonce and an expiry. Anything that changes changes
+the digest, and a changed digest is refused.
+
+Tokens are single use. A replayed token is refused even when it is otherwise
+valid, because a replay means either a bug or an attacker holding an old
+approval.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import secrets
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Optional, Pattern, Sequence, Tuple
+
+from core.approval import ApprovalDenied, ApprovalGate
+
+#: Risk grades, low to high.
+SAFE = "safe"
+GUARDED = "guarded"
+CRITICAL = "critical"
+
+RISK_ORDER = {SAFE: 0, GUARDED: 1, CRITICAL: 2}
+
+#: Actions that only read. They cannot change the page or the far side.
+SAFE_ACTIONS = frozenset({"observe", "scroll", "extract", "wait_for", "tabs_list", "tabs_switch"})
+
+#: Actions that interact but do not, on their own, commit anything.
+GUARDED_ACTIONS = frozenset({
+    "navigate", "click", "type_text", "select_option", "tabs_new", "tabs_close", "download",
+})
+
+#: Actions that are always critical, whatever the page says.
+CRITICAL_ACTIONS = frozenset({"upload_file", "fill_secret", "submit"})
+
+#: Labels that mark a control as destructive, financial or a commitment. Both
+#: languages, because a page can say "Pay now" or "ادفع الآن" and the risk is the
+#: same. Word boundaries where the script allows them; Arabic is matched as a
+#: substring because Arabic words carry prefixes and suffixes.
+DESTRUCTIVE_PATTERNS: Tuple[Tuple[str, Pattern[str]], ...] = tuple(
+    (label, re.compile(pattern, re.IGNORECASE))
+    for label, pattern in (
+        ("pay", r"\bpay\b"),
+        ("purchase", r"\bpurchase\b"),
+        ("checkout", r"\bcheck\s?out\b"),
+        ("order", r"\border\b"),
+        ("buy", r"\bbuy\b"),
+        ("transfer", r"\btransfer\b"),
+        ("withdraw", r"\bwithdraw\b"),
+        ("send", r"\bsend\b"),
+        ("submit", r"\bsubmit\b"),
+        ("publish", r"\bpublish\b"),
+        ("post", r"\bpost\b"),
+        ("delete", r"\bdelete\b"),
+        ("remove", r"\bremove\b"),
+        ("destroy", r"\bdestroy\b"),
+        ("confirm", r"\bconfirm\b"),
+        ("authorize", r"\bauthori[sz]e\b"),
+        ("grant", r"\bgrant\b"),
+        ("approve", r"\bapprove\b"),
+        ("subscribe", r"\bsubscribe\b"),
+        ("donate", r"\bdonate\b"),
+        ("checkout_ar", "الدفع|دفع"),
+        ("purchase_ar", "شراء"),
+        ("transfer_ar", "تحويل"),
+        ("withdraw_ar", "سحب"),
+        ("send_ar", "إرسال|ارسال"),
+        ("publish_ar", "نشر"),
+        ("delete_ar", "حذف"),
+        ("confirm_ar", "تأكيد|تاكيد"),
+        ("approve_ar", "موافقة|موافقه"),
+    )
+)
+
+
+class BrowserPolicyError(RuntimeError):
+    """The action is refused before it reaches the page."""
+
+
+class ApprovalRequiredError(BrowserPolicyError):
+    """A critical action arrived without a usable approval token."""
+
+
+class ApprovalTamperError(BrowserPolicyError):
+    """A token arrived, but it does not describe this action."""
+
+
+class DomainNotAllowed(BrowserPolicyError):
+    """The target origin is not one the policy permits."""
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
+
+
+def canonical_json(payload: Dict[str, Any]) -> str:
+    """Deterministic JSON: sorted keys, no incidental whitespace.
+
+    The digest is computed over this, so two calls that mean the same thing
+    produce the same string, and a call that means something else cannot.
+    """
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+@dataclass(frozen=True)
+class ActionContext:
+    """Everything about an action that a person would need to approve it."""
+
+    action: str
+    url: str
+    domain: str = ""
+    target_selector: str = ""
+    target_label: str = ""
+    args: Dict[str, Any] = field(default_factory=dict)
+    risk: str = GUARDED
+
+    def binding(self, nonce: str, expires_at: float) -> Dict[str, Any]:
+        """The canonical document a token is a digest of."""
+        return {
+            "action": self.action,
+            "domain": self.domain,
+            "url_sha256": _sha256(self.url),
+            "target_selector": self.target_selector,
+            "target_label": self.target_label,
+            "args_sha256": _sha256(canonical_json(self.args or {})),
+            "nonce": nonce,
+            "expires_at": round(float(expires_at), 3),
+        }
+
+    def describe(self) -> str:
+        where = self.domain or self.url
+        target = self.target_label or self.target_selector or "-"
+        return f"{self.action} on {where} targeting {target}"
+
+
+@dataclass(frozen=True)
+class ApprovalChallenge:
+    """A request for approval, and the token that satisfies it once."""
+
+    action: str
+    domain: str
+    url: str
+    target_selector: str
+    target_label: str
+    digest: str
+    nonce: str
+    expires_at: float
+    risk: str = CRITICAL
+
+    @property
+    def token(self) -> str:
+        return f"sha256:{self.digest}:{self.nonce}"
+
+    def as_dict(self) -> Dict[str, Any]:
+        """Safe to show a person or a model: no secret, no arguments."""
+        return {
+            "action": self.action,
+            "domain": self.domain,
+            "url": self.url,
+            "target_selector": self.target_selector,
+            "target_label": self.target_label,
+            "risk": self.risk,
+            "digest": self.digest,
+            "token": self.token,
+            "expires_at": self.expires_at,
+        }
+
+
+def looks_destructive(*labels: str) -> Optional[str]:
+    """The first destructive pattern any of these labels matches, if any.
+
+    A button's accessible name is not the only place a risk hides: the text
+    around it ("Delete account") and its ``value`` both count, so the caller
+    passes every string it has.
+    """
+    for label in labels:
+        text = str(label or "")
+        if not text:
+            continue
+        for name, pattern in DESTRUCTIVE_PATTERNS:
+            if pattern.search(text):
+                return name
+    return None
+
+
+class ApprovalTokenStore:
+    """Issues and verifies single-use SHA-256 approval tokens."""
+
+    def __init__(self, ttl_seconds: float = 300.0, clock: Any = None) -> None:
+        self.ttl_seconds = float(ttl_seconds)
+        self.clock = clock or time.time
+        self._used: set = set()
+        self._issued: Dict[str, float] = {}
+
+    def issue(self, context: ActionContext, ttl_seconds: Optional[float] = None) -> ApprovalChallenge:
+        nonce = secrets.token_urlsafe(12)
+        expires_at = self.clock() + float(ttl_seconds or self.ttl_seconds)
+        binding = context.binding(nonce, expires_at)
+        digest = _sha256(canonical_json(binding))
+        self._issued[nonce] = expires_at
+        return ApprovalChallenge(
+            action=context.action,
+            domain=context.domain,
+            url=context.url,
+            target_selector=context.target_selector,
+            target_label=context.target_label,
+            digest=digest,
+            nonce=nonce,
+            expires_at=expires_at,
+            risk=context.risk,
+        )
+
+    def verify(self, token: str, context: ActionContext) -> ApprovalChallenge:
+        """Check a token against the action that is about to run.
+
+        Order matters: shape, then replay, then expiry, then the digest. A
+        tampered token fails on the digest, which is the check that means
+        something; the others give a clearer error.
+        """
+        raw = str(token or "").strip()
+        parts = raw.split(":")
+        if len(parts) != 3 or parts[0] != "sha256":
+            raise ApprovalTamperError(
+                "approval token is not a sha256:<digest>:<nonce> token; "
+                "request approval again with the browser_approve action"
+            )
+        _scheme, digest, nonce = parts
+        if nonce in self._used:
+            raise ApprovalTamperError("this approval token has already been used; approvals are single use")
+        issued_at = self._issued.get(nonce)
+        if issued_at is None:
+            raise ApprovalTamperError("this approval token was not issued here")
+        if self.clock() > issued_at:
+            raise ApprovalRequiredError("the approval token has expired; request approval again")
+        expected = _sha256(canonical_json(context.binding(nonce, issued_at)))
+        if not secrets.compare_digest(expected, digest):
+            raise ApprovalTamperError(
+                "the approval token does not match this action: the url, the target or the "
+                "arguments changed after it was issued"
+            )
+        self._used.add(nonce)
+        return ApprovalChallenge(
+            action=context.action,
+            domain=context.domain,
+            url=context.url,
+            target_selector=context.target_selector,
+            target_label=context.target_label,
+            digest=digest,
+            nonce=nonce,
+            expires_at=issued_at,
+            risk=context.risk,
+        )
+
+
+class BrowserPolicy:
+    """Decide the risk of an action, and hold the line on critical ones."""
+
+    def __init__(
+        self,
+        *,
+        allowed_domains: Optional[Iterable[str]] = None,
+        auto_login_domains: Optional[Iterable[str]] = None,
+        gate: Optional[ApprovalGate] = None,
+        tokens: Optional[ApprovalTokenStore] = None,
+        clock: Any = None,
+    ) -> None:
+        self.allowed_domains = {str(domain).lower().strip(".") for domain in (allowed_domains or [])}
+        self.auto_login_domains = {str(domain).lower().strip(".") for domain in (auto_login_domains or [])}
+        self.gate = gate
+        self.tokens = tokens or ApprovalTokenStore(clock=clock)
+        self.clock = clock or time.time
+
+    # ------------------------------------------------------------ domain
+    def domain_allowed(self, domain: str) -> bool:
+        """An empty allowlist means "any public host", not "every host"."""
+        host = str(domain or "").lower().strip(".")
+        if not host:
+            return False
+        if not self.allowed_domains:
+            return True
+        return any(host == allowed or host.endswith("." + allowed) for allowed in self.allowed_domains)
+
+    def auto_login_allowed(self, domain: str) -> bool:
+        host = str(domain or "").lower().strip(".")
+        return any(host == allowed or host.endswith("." + allowed) for allowed in self.auto_login_domains)
+
+    # -------------------------------------------------------------- risk
+    def classify(self, context: ActionContext) -> str:
+        """The risk grade of one action. Never returns a lower grade by accident."""
+        action = str(context.action or "").lower()
+        labels = (context.target_label, str((context.args or {}).get("text", "")))
+        if action in CRITICAL_ACTIONS:
+            if action == "fill_secret" and self.auto_login_allowed(context.domain):
+                return GUARDED
+            return CRITICAL
+        if action == "type_text":
+            # Typing is ordinary; typing and pressing Enter inside a form submits
+            # it, which is a commitment and needs approval.
+            args = context.args or {}
+            if args.get("press_enter") and args.get("in_form"):
+                return CRITICAL
+        if action in SAFE_ACTIONS:
+            return SAFE
+        if action in ("tabs", "tabs_list", "tabs_switch"):
+            return SAFE
+        destructive = looks_destructive(*labels)
+        if destructive:
+            return CRITICAL
+        if action in GUARDED_ACTIONS:
+            return GUARDED
+        # An action this policy has never heard of is not automatically safe.
+        return CRITICAL
+
+    def check_domain(self, domain: str, *, risk: str) -> None:
+        if risk == SAFE:
+            return
+        if not self.domain_allowed(domain):
+            raise DomainNotAllowed(
+                f"browser policy: {domain or '(no domain)'} is not in BROWSER_ALLOWED_DOMAINS"
+            )
+
+    # ---------------------------------------------------------- approval
+    def challenge(self, context: ActionContext) -> ApprovalChallenge:
+        """Issue a challenge for an action, without running it."""
+        context = ActionContext(
+            action=context.action,
+            url=context.url,
+            domain=context.domain,
+            target_selector=context.target_selector,
+            target_label=context.target_label,
+            args=context.args,
+            risk=self.classify(context),
+        )
+        return self.tokens.issue(context)
+
+    def authorize(self, context: ActionContext, token: Optional[str]) -> Tuple[str, Optional[ApprovalChallenge]]:
+        """Classify, check the domain, and verify a token when one is needed.
+
+        Returns the risk grade and the verified challenge (``None`` when the
+        action needed no approval). Raises rather than returning a maybe.
+        """
+        risk = self.classify(context)
+        self.check_domain(context.domain, risk=risk)
+        if risk != CRITICAL:
+            return risk, None
+        if not token:
+            challenge = self.challenge(context)
+            raise ApprovalRequiredError(
+                "browser policy: this action needs approval. "
+                f"{context.describe()} is {risk}. "
+                f"Approve it with this challenge: {json.dumps(challenge.as_dict(), ensure_ascii=False)}"
+            )
+        if self.gate is not None:
+            # The Phase 4A gate still decides whether this process may act at
+            # all; the token decides whether it may act *this*.
+            try:
+                self.gate.require(context.action, purpose=context.domain or "browser", requester="browser")
+            except ApprovalDenied as exc:
+                raise ApprovalRequiredError(f"browser policy: {exc}") from exc
+        return risk, self.tokens.verify(token, context)
+
+
+def policy_from_settings(settings: Any, gate: Optional[ApprovalGate] = None) -> BrowserPolicy:
+    """Build a policy from Settings, so configuration lives in one place."""
+    allowed = getattr(settings, "browser_allowed_domains", []) or []
+    auto_login = getattr(settings, "browser_auto_login_domains", []) or []
+    ttl = float(getattr(settings, "browser_approval_ttl_seconds", 300.0) or 300.0)
+    return BrowserPolicy(
+        allowed_domains=allowed,
+        auto_login_domains=auto_login,
+        gate=gate,
+        tokens=ApprovalTokenStore(ttl_seconds=ttl),
+    )
