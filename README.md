@@ -32,7 +32,7 @@ you > write a script that counts the words in this paragraph and run it
 | **1** | Core brain router, long-term memory, code sandbox, self-evolving skills, self-correction loop | **done** |
 | **2** | File factory (Word / Excel / PPT / PDF), Unity C# and Blender `bpy` studio, image + video bridge over a free Colab GPU, research + teaching tool | **done** |
 | **3** | Docker sandbox, GitHub + Gmail connectors, 24/7 Telegram daemon, container runtime | **done** |
-| **4** | Encrypted account vault, secret redaction, approval gate, universal browser operator (Set-of-Mark DOM + vision), file delivery of every format and size | **4A done**, operator next |
+| **4** | Encrypted account vault, secret redaction, approval gate, universal browser operator (Set-of-Mark DOM + vision), file delivery of every format and size | **4A and 4B done** |
 
 Stage 1 is built so the later stages bolt on without touching the core: every
 capability is a `BaseTool` subclass, and the orchestrator discovers it through
@@ -101,7 +101,15 @@ sovereign-twin/
 │   ├── orchestrator.py      the thinking loop and its self-healing
 │   ├── secrets.py           finds secrets in text and keeps them out of logs
 │   ├── vault.py             AES-256-GCM credential vault, encrypted export
-│   └── approval.py          the gate every credential read passes through
+│   ├── approval.py          the gate every credential read passes through
+│   ├── browser/
+│   │   ├── som.py           Set-of-Mark grounding: badges, marks, observation
+│   │   ├── credentials.py   vault to page, domain bound, masked, never shown
+│   │   ├── policy.py        risk grades and the SHA-256 approval challenge
+│   │   ├── driver.py        the Playwright seam (imported lazily)
+│   │   └── operator.py      every browser action, guarded and recorded
+│   └── files/
+│       └── delivery.py      one file pipeline: contain, inspect, route, verify
 ├── tools/
 │   ├── base_tool.py         the contract every capability implements
 │   ├── code_sandbox.py      isolated subprocess execution with a timeout
@@ -128,13 +136,15 @@ sovereign-twin/
 ├── scripts/
 │   ├── blender_render_check.py  real headless render, then inspects the PNG
 │   ├── sqlite_stress.py         many threads on the memory database, no locks
+│   ├── browser_smoke_test.py    a real Chromium: marks, masks, downloads, state
 │   └── stage3_smoke_test.py     live check: docker, github, gmail, telegram
 ├── tests/
 │   ├── test_stage1.py       core: 59 unit tests
 │   ├── test_stage2.py       studio + creative director: 80 unit tests
 │   ├── test_review_fixes.py code-review fixes: 44 unit tests
 │   ├── test_stage3.py       connectors, container sandbox, daemon: 108 unit tests
-│   └── test_phase4a.py      vault, redactor, approval gate: 59 unit tests
+│   ├── test_phase4a.py      vault, redactor, approval gate: 59 unit tests
+│   └── test_phase4b.py      browser operator, delivery, real Chromium: 72 unit tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
 ├── main.py                  interactive console, vault CLI, --check
@@ -535,21 +545,135 @@ tested in a throw-away environment. What you have is the code, the CLI and the
 tests. Run `python main.py vault init` on your own machine and that vault is
 yours, on your disk, under your key.
 
+## Stage 4B: the browser operator and file delivery
+
+The agent can now use a website the way a person does: look at it, point at
+something, type, and hand over a file. The parts that matter are the ones that
+stop it doing that badly.
+
+### Set-of-Mark grounding (`core/browser/som.py`)
+
+A page is not a DOM dump. The scanner numbers every visible, enabled interactive
+element, draws a numbered badge over each one in a fixed-position overlay layer,
+and returns a table:
+
+```
+[1] textbox "Email address" @ #email
+[2] textbox "Password" @ #pw  [secret-field]
+[3] button "Sign in" @ #login
+[4] button "Pay now" @ #pay
+```
+
+Badges are placed with a collision pass, so two elements that sit on top of each
+other still get two readable numbers, and they live in their own layer, so a
+badge can never change the page's layout or be typed into. `SoMMap` ties each
+number to a selector, a fingerprint and a DOM hash: when the page changes, the
+map is stale and refuses to resolve, which is what stops a stale number being
+clicked on a new page. Before a screenshot or a text extraction, every badge is
+removed, and the page hash ignores the overlays so it means the same thing
+whether badges are drawn or not.
+
+`PageObservation` is what the model sees: url, title, viewport, scroll position,
+alerts, the element table, and an optional screenshot, all inside a character
+budget that drops rows rather than cutting one in half.
+
+### The credential bridge (`core/browser/credentials.py`)
+
+The model never holds a password. It holds a name, `vault://example.com/password`,
+and the bridge is the only code that turns a name into a value. Three checks
+happen before the vault is even read:
+
+* the page must be `https`;
+* its host must be a domain the entry declares (`domain=example.com` in the
+  entry's note), matched on the registrable domain, so `www.example.com` passes
+  and `evil-example.com` and `example.com.evil.test` do not;
+* the field must not be inside a cross-origin frame, which is how a page would
+  otherwise harvest a credential for a frame it embeds.
+
+The value is passed straight to the driver's `fill`, which is Playwright's
+`locator.fill`, and dropped. The function returns a receipt with the vault key
+and the selector, never the value. Screenshots are taken with a mask over every
+sensitive field and every field the bridge filled.
+
+Cookies and `localStorage` are the other half of a login. They are saved in the
+same AES-256-GCM envelope as the vault, and every restored cookie value is
+registered with the redactor on the way in, so a session token cannot leak the
+way a password cannot.
+
+### The approval gate (`core/browser/policy.py`)
+
+Every action has a risk grade. Reading the page is `SAFE`. Clicking a plain link
+or typing is `GUARDED`. Money, deletion, publishing, uploading, submitting a
+form, and handing a password to a domain that is not marked for automatic login
+are `CRITICAL`, and a critical action does not run on a yes/no flag.
+
+It runs on a token whose SHA-256 digest covers the canonical JSON of the action,
+the domain, the SHA-256 of the URL, the target selector and label, the SHA-256 of
+the arguments, a nonce and an expiry. Change the URL, the target or the
+arguments and the digest changes, so the token is refused. Tokens are single
+use, so a replay is refused too. The labels are matched in English and Arabic,
+because "Pay now" and "ادفع الآن" are the same risk.
+
+### Guardrails and loop detection (`core/browser/operator.py`)
+
+`navigate` refuses `file:`, `javascript:`, `data:`, loopback, the private ranges
+and the cloud metadata address, before a browser is involved. `allow_local_test_urls`
+exists for one case, a fixture on 127.0.0.1, and the metadata address stays
+blocked even then.
+
+The operator also remembers the last actions. Three identical actions with no
+change in the page raise `StuckLoopDetected` with the history, instead of the
+agent clicking the same dead button until its budget runs out.
+
+### File delivery (`core/files/delivery.py`)
+
+One pipeline for every file, whatever produced it. A path is resolved and must
+stay inside the workspace, so `../` and a symlink pointing out are refused by the
+same check. The type comes from the bytes, not the name, and a `.png` that is a
+PDF is reported as a PDF with the mismatch flagged. The strategy is chosen from
+the channel's limits: direct when it fits, a lossless ZIP when that makes it fit,
+ordered `.part001` pieces with a SHA-256 manifest when it does not, and a staged
+reference with a `artifact://<sha256>/<name>` link when it is too large for the
+channel at all. It never silently truncates and never silently fails.
+
+Browser downloads go through the same pipeline: the file lands in staging, its
+digest is checked against the one the browser reported, and only then is it
+delivered.
+
+### What this stage does not claim
+
+The suite drives a real headless Chromium here, but it loads every fixture from
+a route handler, so no real site was opened and no real login was performed. Run
+this on your machine for that:
+
+```bash
+python scripts/browser_smoke_test.py            # or --check som|mask|download|session
+```
+
+It exits `0` when every check passed against a real browser, `1` when a check
+failed, and `2` when Playwright or Chromium is not installed. **Exit 2 is not a
+pass.** The browser is optional: without it the suite still runs, and only the
+seven real-browser tests skip.
+
 ## Test it
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-350 tests, no network and no API keys: 59 for the core, 80 for the studio and
-the creative director, 44 for the code-review fixes, 108 for Stage 3, and 59 for
-the Stage 4 vault, the redactor and the approval gate.
+422 tests, no network and no API keys: 59 for the core, 80 for the studio and
+the creative director, 44 for the code-review fixes, 108 for Stage 3, 59 for the
+Stage 4 vault, the redactor and the approval gate, and 72 for the browser
+operator and file delivery.
 The Stage 2 suite runs a stub Colab worker, stub search pages and stub pages,
 and a fake Blender binary, so nothing leaves the machine. The Stage 3 suite runs
 stub GitHub, Gmail and Telegram APIs and a fake `docker` binary that records the
 argv it was given, so nothing leaves the machine there either. The Stage 4 suite
 uses throw-away vaults in a temporary folder with a low KDF iteration count, so
-it never touches a real key and never needs one.
+it never touches a real key and never needs one. The Phase 4B suite drives a
+fake page for the logic and a real headless Chromium for the browser claims,
+loading every fixture from a route handler, so even the real-browser tests make
+no network call. Where no browser can launch, that class skips and says why.
 
 Two things the suite cannot prove on its own, because they need a real GPU and
 a real Blender. Both ship as scripts you run once on the machine that has them:
@@ -630,6 +754,7 @@ The suite is offline, so it proves behaviour, not connectivity. The line is:
 | GitHub | every action against a stub API: payloads, blob SHA handling, allowlist refusals, rate-limit and 401 messages, token scrubbing | a real token, real repositories, real rate limits |
 | Gmail | every action against a stub API: token refresh, draft interception, label mapping, attachment rules, body sanitisation | a real mailbox and a real OAuth2 grant |
 | Telegram | the allowlist, per-chat sessions, every command, splitting, artifact delivery, backoff, shutdown (fake Bot API) | a real bot token and real messages |
+| Browser operator | the scanner, badges, collision resolution, masking, the domain-bound credential bridge, the SHA-256 challenge, SSRF refusals, loop detection, downloads and the encrypted session state - all of it against a fake page, and the browser half of it again against a real Chromium here | a real site, a real login, a real captcha: run `python scripts/browser_smoke_test.py` on your machine |
 | Vault | the envelope itself: round trip, a tampered ciphertext, a wrong master key refused with nothing written, 0600, no plaintext in the file, export and import agreeing, and the redactor catching tokens in logs | nothing about your machine: the vault this repo can create is only real on the disk you run it on |
 | Docker/compose files | nothing: they are configuration, not code | `docker compose build` on a machine with a daemon |
 
@@ -690,6 +815,16 @@ Register it and the orchestrator will plan with it on the next step. Nothing in
 * `.env`, `data/*.vault` and vault exports are in `.gitignore`. A vault file
   committed to a repository is a leaked vault, so the ignore rules ship with it.
 * Every credential read passes an approval gate that denies by default.
+* A browser action that spends, deletes, publishes, uploads or submits needs a
+  single-use SHA-256 token bound to the exact action, and the token is checked
+  before the page is touched.
+* A stored password only goes to a domain the entry declares, over https, and
+  never into a cross-origin frame.
+* The browser refuses `file:`, `javascript:`, `data:`, loopback, private ranges
+  and the cloud metadata address unless a local fixture is explicitly allowed.
+* Every file delivery is contained to the workspace, typed from its bytes and
+  checked against its SHA-256, and an oversized file is staged rather than
+  truncated.
 * Documents and media are written only inside `workspace/outputs/`, and file
   names are refused if they try to climb out of it.
 * The media worker is a separate process you start yourself; the agent only

@@ -13,3 +13,9 @@ reportlab>=3.6,<5
 pypdf>=3.9,<8
 beautifulsoup4>=4.12,<5
 Pillow>=10.0,<13
+
+# --- Phase 4B: the browser operator (optional) ---------------------------
+# The operator imports Playwright lazily, so the suite runs without it and the
+# seven real-browser tests skip. To use a real browser:
+#   pip install playwright && playwright install chromium
+# playwright>=1.40,<2

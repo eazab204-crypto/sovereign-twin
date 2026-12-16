@@ -30,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import re
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -450,10 +451,13 @@ class TestReadmeCounts(unittest.TestCase):
     def test_readme_test_counts_match_the_suite(self):
         readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
         counts = {}
+        # Both spellings count: an async test is a test, and the Phase 4B suite
+        # is almost entirely async.
+        pattern = re.compile(r"^\s*(?:async\s+)?def test_")
         for path in sorted((PROJECT_ROOT / "tests").glob("test_*.py")):
             counts[path.name] = len(
                 [line for line in path.read_text(encoding="utf-8").splitlines()
-                 if line.strip().startswith("def test_")]
+                 if pattern.match(line)]
             )
         total = sum(counts.values())
 
