@@ -44,6 +44,36 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = _env_str(name).lower()
+    if not raw:
+        return default
+    return raw in ("1", "true", "yes", "on")
+
+
+def _env_list(name: str) -> List[str]:
+    """Comma-separated list, trimmed and de-duplicated, order preserved."""
+    raw = _env_str(name)
+    items: List[str] = []
+    for part in raw.replace(";", ",").split(","):
+        value = part.strip()
+        if value and value not in items:
+            items.append(value)
+    return items
+
+
+def _env_int_list(name: str) -> List[int]:
+    numbers: List[int] = []
+    for part in _env_list(name):
+        try:
+            value = int(part)
+        except ValueError:
+            continue
+        if value not in numbers:
+            numbers.append(value)
+    return numbers
+
+
 def _env_float(name: str, default: float) -> float:
     raw = _env_str(name)
     if not raw:
@@ -91,6 +121,39 @@ class Settings(BaseModel):
     sandbox_memory_mb: int = 512
     sandbox_cpu_seconds: int = 60
     sandbox_max_output_bytes: int = 65536
+
+    # --- Stage 3: sandbox backend ------------------------------------
+    sandbox_backend: str = "process"
+    sandbox_docker_image: str = "sovereign-twin-sandbox:latest"
+    sandbox_docker_network: str = ""
+    sandbox_pids_limit: int = 128
+    sandbox_cpus: float = 1.0
+    sandbox_tmpfs_mb: int = 64
+    docker_path: str = "docker"
+
+    # --- Stage 3: GitHub connector -----------------------------------
+    github_token: str = ""
+    github_api_url: str = "https://api.github.com"
+    github_allowed_owners: List[str] = []
+    github_default_repo: str = ""
+    github_timeout: float = 30.0
+
+    # --- Stage 3: Gmail connector ------------------------------------
+    gmail_credentials_path: str = ""
+    gmail_token_path: str = ""
+    gmail_api_url: str = "https://gmail.googleapis.com"
+    gmail_token_url: str = "https://oauth2.googleapis.com/token"
+    gmail_require_draft_approval: bool = True
+    gmail_allowed_recipients: List[str] = []
+    gmail_max_body_chars: int = 8000
+    gmail_timeout: float = 30.0
+
+    # --- Stage 3: Telegram daemon ------------------------------------
+    telegram_bot_token: str = ""
+    telegram_api_url: str = "https://api.telegram.org"
+    telegram_allowed_user_ids: List[int] = []
+    telegram_poll_timeout: int = 30
+    telegram_max_message_chars: int = 4096
 
     gemini_model: str = "gemini-2.0-flash"
     groq_model: str = "llama-3.3-70b-versatile"
@@ -159,6 +222,19 @@ class Settings(BaseModel):
                 chain.append(provider)
         return [p for p in chain if self.is_provider_configured(p)]
 
+    # ------------------------------------------------------------- stage 3
+    def github_configured(self) -> bool:
+        return bool(self.github_token)
+
+    def gmail_configured(self) -> bool:
+        return bool(self.gmail_credentials_path and self.gmail_token_path)
+
+    def telegram_configured(self) -> bool:
+        return bool(self.telegram_bot_token and self.telegram_allowed_user_ids)
+
+    def docker_backend(self) -> bool:
+        return str(self.sandbox_backend or "").lower() == "docker"
+
     # ---------------------------------------------------------------- load
     @classmethod
     def load(
@@ -196,6 +272,41 @@ class Settings(BaseModel):
             "openrouter_model": _env_str(
                 "OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct"
             ),
+            # Stage 3
+            "sandbox_backend": _env_str("SANDBOX_BACKEND", "process").lower() or "process",
+            "sandbox_docker_image": _env_str(
+                "SANDBOX_DOCKER_IMAGE", "sovereign-twin-sandbox:latest"
+            )
+            or "sovereign-twin-sandbox:latest",
+            "sandbox_docker_network": _env_str("SANDBOX_DOCKER_NETWORK", ""),
+            "sandbox_pids_limit": _env_int("SANDBOX_PIDS_LIMIT", 128),
+            "sandbox_cpus": _env_float("SANDBOX_CPUS", 1.0),
+            "sandbox_tmpfs_mb": _env_int("SANDBOX_TMPFS_MB", 64),
+            "docker_path": _env_str("DOCKER_PATH", "docker") or "docker",
+            "github_token": _env_str("GITHUB_TOKEN", ""),
+            "github_api_url": _env_str("GITHUB_API_URL", "https://api.github.com")
+            or "https://api.github.com",
+            "github_allowed_owners": _env_list("GITHUB_ALLOWED_OWNERS"),
+            "github_default_repo": _env_str("GITHUB_DEFAULT_REPO", ""),
+            "github_timeout": _env_float("GITHUB_TIMEOUT_SECONDS", 30.0),
+            "gmail_credentials_path": _env_str("GMAIL_CREDENTIALS_PATH", ""),
+            "gmail_token_path": _env_str("GMAIL_TOKEN_PATH", ""),
+            "gmail_api_url": _env_str("GMAIL_API_URL", "https://gmail.googleapis.com")
+            or "https://gmail.googleapis.com",
+            "gmail_token_url": _env_str(
+                "GMAIL_TOKEN_URL", "https://oauth2.googleapis.com/token"
+            )
+            or "https://oauth2.googleapis.com/token",
+            "gmail_require_draft_approval": _env_bool("GMAIL_REQUIRE_DRAFT_APPROVAL", True),
+            "gmail_allowed_recipients": _env_list("GMAIL_ALLOWED_RECIPIENTS"),
+            "gmail_max_body_chars": _env_int("GMAIL_MAX_BODY_CHARS", 8000),
+            "gmail_timeout": _env_float("GMAIL_TIMEOUT_SECONDS", 30.0),
+            "telegram_bot_token": _env_str("TELEGRAM_BOT_TOKEN", ""),
+            "telegram_api_url": _env_str("TELEGRAM_API_URL", "https://api.telegram.org")
+            or "https://api.telegram.org",
+            "telegram_allowed_user_ids": _env_int_list("TELEGRAM_ALLOWED_USER_IDS"),
+            "telegram_poll_timeout": _env_int("TELEGRAM_POLL_TIMEOUT", 30),
+            "telegram_max_message_chars": _env_int("TELEGRAM_MAX_MESSAGE_CHARS", 4096),
         }
         if overrides:
             data.update(overrides)

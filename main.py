@@ -7,11 +7,13 @@ Run it, type a goal, watch the twin plan, execute, heal itself and remember.
     python main.py --goal "..."        # one goal, then exit
     python main.py --facts             # what it knows about you
     python main.py --skills            # installed skills
+    python main.py --telegram          # 24/7 Telegram bot daemon (Stage 3)
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -32,7 +34,7 @@ BANNER = r"""
   \__ \ (_) \ V /  __/ _||   / (_) || |     | |  | || .` |
   |___/\___/ \_/ \___|___|_|_\\___/ |_|     |_| |___|_|\_|
 
-  sovereign-twin :: stage 1 core  (brain . memory . sandbox . skills)
+  sovereign-twin :: stage 1 core + stage 2 studio + stage 3 connectors
 """
 
 HELP_TEXT = """commands
@@ -224,6 +226,37 @@ def repl(system: Dict[str, Any]) -> int:
         _print_run(report)
 
 
+def run_telegram(system: Dict[str, Any]) -> int:
+    """Run the Telegram daemon until SIGINT/SIGTERM."""
+    from integrations.telegram_bot import TelegramBot
+
+    settings: Settings = system["settings"]
+    bot = TelegramBot(system["orchestrator"], settings)
+    if not bot.configured():
+        print("telegram: TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_IDS must both be set.")
+        print("          The daemon will not start with an open allowlist.")
+        return 2
+    print(f"telegram: polling as {len(bot.allowed_user_ids)} allowed user id(s); ctrl-c to stop")
+
+    async def _serve() -> Dict[str, Any]:
+        bot.install_signal_handlers()
+        try:
+            me = bot.api.get_me()
+            print(f"telegram: connected as @{me.get('username') or me.get('id')}")
+        except Exception as exc:  # noqa: BLE001 - a bad token should not look like a crash
+            print(f"telegram: could not reach the Bot API: {exc}")
+            return {"ok": False, "error": str(exc)}
+        return await bot.run()
+
+    try:
+        state = asyncio.run(_serve())
+    except KeyboardInterrupt:
+        print("\ntelegram: stopped")
+        return 0
+    print(json.dumps(state, indent=2, ensure_ascii=False, default=str))
+    return 0 if state.get("configured") else 1
+
+
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(description="sovereign-twin Stage 1 console")
     parser.add_argument("--goal", help="run one goal and exit")
@@ -232,11 +265,16 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--skills", action="store_true", help="print installed skills")
     parser.add_argument("--tools", action="store_true", help="print every active tool and skill")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
+    parser.add_argument(
+        "--telegram", action="store_true", help="run the 24/7 Telegram bot daemon"
+    )
     args = parser.parse_args(argv)
 
     settings = Settings.load()
     system = build_system(settings, session_id=args.session)
 
+    if args.telegram:
+        return run_telegram(system)
     if args.facts:
         print(system["memory"].get_all_profile_context() or "(nothing stored yet)")
         return 0

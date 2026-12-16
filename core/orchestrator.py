@@ -24,6 +24,9 @@ from core.skill_evolver import SkillEvolver, SkillValidationError
 from tools.base_tool import BaseTool
 from tools.code_sandbox import CodeSandboxTool
 from tools.doc_architect import DocArchitectTool
+from tools.docker_sandbox import DockerSandboxTool
+from tools.gmail_connector import GmailConnectorTool
+from tools.github_connector import GitHubConnectorTool
 from tools.game_3d_studio import Game3DStudioTool
 from tools.media_bridge import MediaBridgeTool
 from tools.research_tutor import ResearchTutorTool
@@ -89,6 +92,26 @@ class SovereignOrchestrator:
                 ),
             ),
         )
+        # Stage 3 connectors only appear when they are configured, so an
+        # unconfigured deployment never offers the planner a tool that can only
+        # fail, and a missing token never blocks boot.
+        if str(getattr(self.settings, "sandbox_backend", "process")).lower() == "docker":
+            builders = builders + (
+                (
+                    "docker_sandbox",
+                    lambda: DockerSandboxTool(self.settings, process_sandbox=self.sandbox),
+                ),
+            )
+        if str(getattr(self.settings, "github_token", "") or "").strip():
+            builders = builders + (
+                ("github", lambda: GitHubConnectorTool(self.settings)),
+            )
+        if str(getattr(self.settings, "gmail_credentials_path", "") or "").strip() and str(
+            getattr(self.settings, "gmail_token_path", "") or ""
+        ).strip():
+            builders = builders + (
+                ("gmail", lambda: GmailConnectorTool(self.settings)),
+            )
         for name, build in builders:
             try:
                 tools.append(build())
@@ -129,8 +152,8 @@ class SovereignOrchestrator:
             parts.append(f"Skills already installed and callable: {names}")
         return "\n\n".join(parts)
 
-    def _history(self) -> List[Dict[str, str]]:
-        turns = self.memory.get_recent_messages(self.session_id, limit=6)
+    def _history(self, session_id: Optional[str] = None) -> List[Dict[str, str]]:
+        turns = self.memory.get_recent_messages(session_id or self.session_id, limit=6)
         return [
             {"role": turn["role"], "content": turn["content"]}
             for turn in turns
@@ -247,18 +270,25 @@ class SovereignOrchestrator:
         self,
         goal: str,
         max_steps: Optional[int] = None,
+        session_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Run one goal to an answer, a promoted skill, or a clear failure."""
+        """Run one goal to an answer, a promoted skill, or a clear failure.
+
+        ``session_id`` overrides the transcript this run reads and writes, which
+        is how one long-lived process (the Telegram daemon) keeps a separate
+        conversation per chat without sharing context between them.
+        """
         if not isinstance(goal, str) or not goal.strip():
             raise OrchestratorError("run_goal: 'goal' must be a non-empty string")
         goal = goal.strip()
         max_steps = int(max_steps or DEFAULT_MAX_STEPS)
+        session_id = session_id or self.session_id
 
         self.router.require_provider()
-        self.memory.add_message(self.session_id, "user", goal)
+        self.memory.add_message(session_id, "user", goal)
 
         context = self._build_context(goal)
-        history = self._history()
+        history = self._history(session_id)
         tools = self.available_tools()
         observations: List[str] = []
         steps: List[Dict[str, Any]] = []
@@ -288,7 +318,7 @@ class SovereignOrchestrator:
 
             if decision.get("type") != "tool_call":
                 answer = str(decision.get("content") or "").strip()
-                self.memory.add_message(self.session_id, "assistant", answer)
+                self.memory.add_message(session_id, "assistant", answer)
                 report = {
                     "ok": True,
                     "goal": goal,
@@ -365,12 +395,17 @@ class SovereignOrchestrator:
         self.last_run = report
         return report
 
-    def run_goal_sync(self, goal: str, max_steps: Optional[int] = None) -> Dict[str, Any]:
+    def run_goal_sync(
+        self,
+        goal: str,
+        max_steps: Optional[int] = None,
+        session_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Blocking wrapper for the CLI and for scripts."""
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return asyncio.run(self.run_goal(goal, max_steps=max_steps))
+            return asyncio.run(self.run_goal(goal, max_steps=max_steps, session_id=session_id))
         raise OrchestratorError(
             "run_goal_sync() cannot be called inside a running event loop; await run_goal()"
         )

@@ -1,0 +1,22 @@
+# Nothing that is regenerated, secret or local belongs in the image.
+.git
+.gitignore
+.env
+.venv
+venv
+__pycache__
+*.py[cod]
+*.egg-info
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/telegram.log
+workspace/sandbox/*
+workspace/outputs/*
+workspace/render_check/*
+skills/*.pyc
+.DS_Store
+*.pdf
+*.pptx
+*.docx
+*.xlsx

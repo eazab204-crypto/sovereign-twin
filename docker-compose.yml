@@ -1,0 +1,56 @@
+# Run sovereign-twin 24/7.
+#
+#   docker compose build
+#   docker compose run --rm twin python main.py --tools     # check the wiring
+#   docker compose up -d                                    # Telegram daemon
+#   docker compose logs -f
+#
+# Credentials live in .env next to this file (never baked into the image). The
+# workspace, memory database and skills are mounted so they survive a rebuild.
+
+services:
+  twin:
+    build:
+      context: .
+      target: runtime
+    image: sovereign-twin:latest
+    container_name: sovereign-twin
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Keep the sandbox backend on "process" inside this container unless the
+      # socket below is mounted deliberately. Set SANDBOX_BACKEND=docker in .env
+      # only when the Docker socket mount is enabled.
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./workspace:/app/workspace
+      - ./data:/app/data
+      - ./skills:/app/skills
+      # Uncomment together with SANDBOX_BACKEND=docker in .env. Mounting the
+      # socket gives this container root-equivalent power over the host's
+      # Docker daemon: only do it on a machine you control.
+      # - /var/run/docker.sock:/var/run/docker.sock
+    command: ["--telegram"]
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "python", "main.py", "--tools"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Build the sandbox image the docker backend runs untrusted code in.
+  #   docker compose --profile sandbox build sandbox-image
+  sandbox-image:
+    build:
+      context: .
+      target: sandbox
+    image: sovereign-twin-sandbox:latest
+    profiles: ["sandbox"]
+    entrypoint: ["python", "-c", "print('sandbox image built')"]
