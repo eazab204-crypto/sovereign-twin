@@ -1,0 +1,364 @@
+"""The bridge between the vault and a page, and it is deliberately narrow.
+
+The model never holds a password. It holds a *name* for one - ``vault://github/password``
+- and this module is the only code that turns that name into a value. Three
+things make that safe:
+
+* **The value never crosses the model boundary.** :meth:`CredentialBridge.fill_secret`
+  takes a vault key, resolves it inside this process, and hands it straight to
+  the driver's ``fill`` call, which is the Playwright ``locator.fill`` boundary.
+  The function returns a receipt with the vault key and the selector, never the
+  value, so there is nothing to put in a prompt or a log.
+* **The domain is checked before the value is even read.** An entry declares the
+  domains it belongs to. A page on any other host, over ``http``, or inside a
+  cross-origin frame is refused before the vault is touched, which is what stops
+  a lookalike page from harvesting a password that is already in the vault.
+* **Screenshots and observations are masked first.** Every sensitive field, and
+  every field this bridge filled, gets a visual overlay and ``-webkit-text-security``
+  while a screenshot is taken, and the overlay is removed afterwards.
+
+Session state (cookies, ``localStorage``) is the other half of a login, and it is
+just as sensitive as the password. :class:`EncryptedSessionStore` keeps it in the
+same AES-GCM envelope as the vault, and registers every restored cookie value
+with the :class:`~core.secrets.SecretRedactor` on the way in, so a cookie cannot
+leak into a log line or a prompt the way a token can.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from core.approval import ApprovalGate
+from core.secrets import SecretRedactor
+from core.vault import (
+    EncryptedCredentialVault,
+    KDF_ITERATIONS,
+    VaultError,
+    atomic_write_private,
+    decrypt_document,
+    encrypt_document,
+)
+
+#: A vault key is a name, not a value: vault://<alias>/<field>.
+VAULT_KEY_PATTERN = re.compile(r"^vault://(?P<alias>[A-Za-z0-9][A-Za-z0-9._-]*)/(?P<field>[A-Za-z0-9._-]+)$")
+
+#: Hosts where the registrable domain is three labels, not two. A full public
+#: suffix list would be better; this covers the common cases and the conservative
+#: direction (treating more of the host as registrable) only ever *narrows* what
+#: matches.
+TWO_LEVEL_SUFFIXES = frozenset({
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.eg", "org.eg", "com.sa", "com.tr",
+    "com.au", "net.au", "org.au", "co.nz", "co.jp", "co.in", "co.za", "com.br",
+    "com.mx", "com.ar", "co.il", "com.sg", "com.hk", "co.kr", "com.cn",
+})
+
+
+class CredentialError(RuntimeError):
+    """The bridge refused to hand over a credential."""
+
+
+class VaultRefError(CredentialError):
+    """The vault key is not of the form vault://alias/field."""
+
+
+class DomainMismatch(CredentialError):
+    """The page is not a domain this credential belongs to."""
+
+
+def host_of(url: str) -> str:
+    """The lowercase hostname of a URL, without a port or a trailing dot."""
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "https://" + text
+    from urllib.parse import urlsplit
+
+    try:
+        host = urlsplit(text).hostname or ""
+    except ValueError:
+        return ""
+    return host.lower().rstrip(".")
+
+
+def origin_of(url: str) -> str:
+    from urllib.parse import urlsplit
+
+    text = str(url or "").strip()
+    if "://" not in text:
+        return ""
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return ""
+    if not parts.scheme or not parts.hostname:
+        return ""
+    port = f":{parts.port}" if parts.port else ""
+    return f"{parts.scheme.lower()}://{parts.hostname.lower()}{port}"
+
+
+def registrable_domain(host: str) -> str:
+    """The last two labels, or three for a known two-level suffix."""
+    labels = [label for label in str(host or "").lower().strip(".").split(".") if label]
+    if len(labels) <= 2:
+        return ".".join(labels)
+    if ".".join(labels[-2:]) in TWO_LEVEL_SUFFIXES:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
+
+
+def domain_matches(host: str, allowed: str) -> bool:
+    """Exact host, a subdomain of an allowed host, or the same registrable domain.
+
+    ``example.com`` allows ``www.example.com``. It does not allow
+    ``evil-example.com`` or ``example.com.evil.test``, which is the whole point:
+    a prefix or suffix that merely looks similar is a different domain.
+    """
+    left = str(host or "").lower().strip(".")
+    right = str(allowed or "").lower().strip(".")
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    if left.endswith("." + right):
+        return True
+    return registrable_domain(left) == registrable_domain(right)
+
+
+@dataclass(frozen=True)
+class VaultRef:
+    """A parsed ``vault://alias/field`` key."""
+
+    alias: str
+    field: str
+
+    @classmethod
+    def parse(cls, raw: str) -> "VaultRef":
+        match = VAULT_KEY_PATTERN.match(str(raw or "").strip())
+        if not match:
+            raise VaultRefError(
+                f"'{raw}' is not a vault key. A credential is named vault://<alias>/<field>, "
+                "for example vault://github/password. A raw secret is never accepted."
+            )
+        return cls(alias=match.group("alias"), field=match.group("field"))
+
+    @property
+    def name(self) -> str:
+        """The vault entry name for this key."""
+        return f"{self.alias}.{self.field}"
+
+
+def parse_domains(note: str) -> List[str]:
+    """Domains declared in an entry's note, as ``domain=a.com,b.com``."""
+    for part in str(note or "").replace(";", ",").split(","):
+        piece = part.strip()
+        if piece.lower().startswith("domain="):
+            raw = piece.split("=", 1)[1]
+            return [item.strip().lower() for item in raw.split("|") if item.strip()]
+    return []
+
+
+class CredentialBridge:
+    """Resolve a vault key for a page, and fill it without ever showing it."""
+
+    def __init__(
+        self,
+        vault: EncryptedCredentialVault,
+        redactor: Optional[SecretRedactor] = None,
+        *,
+        gate: Optional[ApprovalGate] = None,
+        allow_insecure: bool = False,
+    ) -> None:
+        self.vault = vault
+        self.redactor = redactor
+        self.gate = gate
+        self.allow_insecure = bool(allow_insecure)
+
+    # ------------------------------------------------------------ lookups
+    def domains_for(self, ref: VaultRef) -> List[str]:
+        """The domains an entry belongs to: its note first, then its alias.
+
+        The note is public metadata (``list_entries`` never returns a value), so
+        a domain check never needs the gate and never reads the secret.
+        """
+        note = ""
+        try:
+            for public in self.vault.list_entries():
+                if public.get("name") == ref.name:
+                    note = str(public.get("note") or "")
+                    break
+        except VaultError:
+            note = ""
+        declared = parse_domains(note)
+        if declared:
+            return declared
+        if "." in ref.alias:
+            return [ref.alias.lower()]
+        return []
+
+    def check_domain(self, ref: VaultRef, page_url: str, frame_url: str = "") -> str:
+        """Refuse before the vault is read. Returns the matched domain."""
+        scheme = str(page_url or "").split(":", 1)[0].lower()
+        if scheme != "https" and not self.allow_insecure:
+            raise DomainMismatch(
+                f"refusing to fill {ref.alias} on a {scheme or 'unknown'} page: a stored "
+                "credential only goes to an https page (set allow_insecure only for a local test)"
+            )
+        host = host_of(page_url)
+        if not host:
+            raise DomainMismatch(f"cannot read a host from {page_url!r}")
+        allowed = self.domains_for(ref)
+        if not allowed:
+            raise DomainMismatch(
+                f"{ref.alias} declares no domain, so it is bound to nothing. Put "
+                "domain=<host> in the entry's note when you store it."
+            )
+        if not any(domain_matches(host, domain) for domain in allowed):
+            raise DomainMismatch(
+                f"refusing to fill {ref.alias} on {host}: this credential belongs to "
+                f"{', '.join(allowed)}"
+            )
+        if frame_url:
+            frame_origin = origin_of(frame_url)
+            page_origin = origin_of(page_url)
+            if frame_origin and page_origin and frame_origin != page_origin:
+                raise DomainMismatch(
+                    f"refusing to fill inside a cross-origin frame ({frame_origin} in "
+                    f"{page_origin}): a page does not get a credential for a frame it embeds"
+                )
+        return allowed[0]
+
+    def resolve(self, vault_key: str, page_url: str, frame_url: str = "") -> str:
+        """The plaintext value. Only ever held in memory, only ever passed to fill()."""
+        ref = VaultRef.parse(vault_key)
+        self.check_domain(ref, page_url, frame_url=frame_url)
+        try:
+            value = self.vault.get(ref.name, gate=self.gate)
+        except (VaultError, KeyError, PermissionError) as exc:
+            raise CredentialError(f"{ref.name} cannot be read ({exc})") from exc
+        if not value:
+            raise CredentialError(f"{ref.name} has no value stored")
+        if self.redactor is not None:
+            self.redactor.add(value, name=ref.name)
+        return str(value)
+
+    # ------------------------------------------------------------- filling
+    async def fill_secret(
+        self,
+        page: Any,
+        vault_key: str,
+        *,
+        selector: str,
+        frame_url: str = "",
+        submit: bool = False,
+    ) -> Dict[str, Any]:
+        """Put a stored secret into a field. Returns a receipt, never the value."""
+        page_url = str(getattr(page, "url", "") or "")
+        secret = self.resolve(vault_key, page_url, frame_url=frame_url)
+        try:
+            # The only place the plaintext exists outside the vault: the driver's
+            # fill(), which is Playwright's locator.fill() underneath.
+            await page.fill(selector, secret)
+        finally:
+            secret = None  # noqa: F841 - drop the reference as soon as it is used
+        try:
+            await page.evaluate(
+                "(() => window.__sovereignSoM && window.__sovereignSoM.markFilled("
+                + json.dumps(selector) + "))()"
+            )
+        except Exception:  # noqa: BLE001 - marking is best effort, filling already happened
+            pass
+        if submit:
+            await page.press(selector, "Enter")
+        return {
+            "filled": True,
+            "vault_key": vault_key,
+            "selector": selector,
+            "submitted": bool(submit),
+        }
+
+    @asynccontextmanager
+    async def masking(self, page: Any):
+        """Hide sensitive fields for the duration of a screenshot or a snapshot."""
+        from core.browser.som import SOM_MASK_JS, SOM_UNMASK_JS
+
+        await page.evaluate(SOM_MASK_JS)
+        try:
+            yield
+        finally:
+            await page.evaluate(SOM_UNMASK_JS)
+
+
+class EncryptedSessionStore:
+    """Cookies and localStorage, encrypted at rest with the vault's envelope."""
+
+    def __init__(
+        self,
+        path: Any,
+        master_key: str,
+        iterations: int = KDF_ITERATIONS,
+        redactor: Optional[SecretRedactor] = None,
+    ) -> None:
+        self.path = Path(path)
+        self.master_key = master_key
+        self.iterations = int(iterations)
+        self.redactor = redactor
+        self._last_saved: Optional[Dict[str, Any]] = None
+
+    def exists(self) -> bool:
+        return self.path.is_file()
+
+    def save(self, storage_state: Dict[str, Any]) -> Dict[str, Any]:
+        """Encrypt a Playwright storage_state. Returns counts, never values."""
+        state = dict(storage_state or {})
+        payload = {
+            "kind": "browser-session-state",
+            "saved_at": time.time(),
+            "cookies": state.get("cookies") or [],
+            "origins": state.get("origins") or [],
+        }
+        envelope = encrypt_document(payload, self.master_key, self.iterations)
+        atomic_write_private(self.path, json.dumps(envelope, indent=2).encode("utf-8"))
+        self._last_saved = payload
+        cookies = payload["cookies"]
+        origins = payload["origins"]
+        return {
+            "path": str(self.path),
+            "cookies": len(cookies),
+            "origins": len(origins),
+            "encrypted": True,
+            "cipher": "AES-256-GCM",
+            "mode": oct(self.path.stat().st_mode & 0o777),
+        }
+
+    def load(self) -> Dict[str, Any]:
+        """Decrypt the state and register every restored secret with the redactor."""
+        if not self.path.is_file():
+            raise CredentialError(f"no session state at {self.path}")
+        try:
+            envelope = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise CredentialError(f"cannot read {self.path} ({exc})") from exc
+        payload = decrypt_document(
+            envelope, self.master_key, self.iterations, label="browser", target="the session state"
+        )
+        state = {"cookies": payload.get("cookies") or [], "origins": payload.get("origins") or []}
+        if self.redactor is not None:
+            for cookie in state["cookies"]:
+                self.redactor.add(str(cookie.get("value") or ""), name=f"cookie:{cookie.get('name')}")
+            for origin in state["origins"]:
+                for item in origin.get("localStorage") or []:
+                    self.redactor.add(str(item.get("value") or ""), name=f"localStorage:{item.get('name')}")
+        return state
+
+    def clear(self) -> bool:
+        if self.path.is_file():
+            self.path.unlink()
+            return True
+        return False

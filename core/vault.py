@@ -96,6 +96,103 @@ def derive_key(master_key: str, salt: bytes, iterations: int = KDF_ITERATIONS) -
     return kdf.derive(str(master_key).encode("utf-8"))
 
 
+def encrypt_document(
+    payload: Dict[str, Any],
+    master_key: str,
+    iterations: int = KDF_ITERATIONS,
+    salt: Optional[bytes] = None,
+) -> Dict[str, Any]:
+    """Encrypt any JSON document into the vault envelope.
+
+    The vault file, an export and the browser's session state all use this, so
+    there is one implementation of the crypto to get right and one place to
+    change it.
+    """
+    if not master_key:
+        raise VaultLocked("vault: no master key, so nothing can be encrypted")
+    salt = salt or _secrets.token_bytes(SALT_BYTES)
+    key = derive_key(master_key, salt, iterations)
+    nonce = _secrets.token_bytes(NONCE_BYTES)
+    plaintext = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ciphertext = AESGCM(key).encrypt(nonce, plaintext, None)
+    return {
+        "version": VAULT_VERSION,
+        "kdf": KDF_NAME,
+        "iterations": int(iterations),
+        "salt": base64.b64encode(salt).decode("ascii"),
+        "cipher": "AES-256-GCM",
+        "nonce": base64.b64encode(nonce).decode("ascii"),
+        "ciphertext": base64.b64encode(ciphertext).decode("ascii"),
+    }
+
+
+def decrypt_document(
+    envelope: Dict[str, Any],
+    master_key: str,
+    iterations: int = KDF_ITERATIONS,
+    *,
+    label: str = "vault",
+    target: str = "the file",
+) -> Dict[str, Any]:
+    """Decrypt a vault envelope. Every failure is one clean failure."""
+    if not master_key:
+        raise VaultLocked(f"{label}: no master key, so {target} cannot be opened")
+    try:
+        salt = base64.b64decode(envelope["salt"])
+        nonce = base64.b64decode(envelope["nonce"])
+        ciphertext = base64.b64decode(envelope["ciphertext"])
+        rounds = int(envelope.get("iterations") or iterations)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise VaultCorrupt(f"{label}: {target} is not an encrypted document ({exc})") from exc
+    if int(envelope.get("version") or 0) != VAULT_VERSION:
+        raise VaultCorrupt(f"{label}: unsupported file version {envelope.get('version')!r}")
+    key = derive_key(master_key, salt, rounds)
+    try:
+        plaintext = AESGCM(key).decrypt(nonce, ciphertext, None)
+    except InvalidTag as exc:
+        if label == "vault":
+            # Kept word for word: the delivered Phase 4A report quotes this line.
+            message = (
+                "vault: cannot decrypt. Either VAULT_MASTER_KEY is wrong or the file "
+                "was modified; the vault is authenticated, so it refuses rather than "
+                "returning garbage."
+            )
+        else:
+            message = (
+                f"{label}: cannot decrypt. Either the key is wrong or {target} was "
+                "modified; the envelope is authenticated, so it refuses rather than "
+                "returning garbage."
+            )
+        raise VaultCorrupt(message) from exc
+    try:
+        return json.loads(plaintext.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise VaultCorrupt(f"{label}: the decrypted payload is not JSON ({exc})") from exc
+
+
+def atomic_write_private(path: Any, data: bytes) -> Path:
+    """Write bytes at mode 0600 through a temp file, fsync and rename."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(
+        dir=str(target.parent), prefix=".vault-", suffix=".tmp", delete=False
+    )
+    temp_path = Path(handle.name)
+    try:
+        os.chmod(temp_path, FILE_MODE)
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    finally:
+        handle.close()
+    os.replace(temp_path, target)
+    try:
+        os.chmod(target, FILE_MODE)
+    except OSError:
+        pass
+    return target
+
+
 class EncryptedCredentialVault:
     """Read and write credentials in one authenticated, encrypted file."""
 
@@ -157,45 +254,12 @@ class EncryptedCredentialVault:
 
     # ---------------------------------------------------------- encryption
     def _encrypt(self, payload: Dict[str, Any], salt: bytes) -> Dict[str, Any]:
-        key = derive_key(self.require_master_key(), salt, self.iterations)
-        nonce = _secrets.token_bytes(NONCE_BYTES)
-        plaintext = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
-        ciphertext = AESGCM(key).encrypt(nonce, plaintext, None)
-        return {
-            "version": VAULT_VERSION,
-            "kdf": KDF_NAME,
-            "iterations": self.iterations,
-            "salt": base64.b64encode(salt).decode("ascii"),
-            "cipher": "AES-256-GCM",
-            "nonce": base64.b64encode(nonce).decode("ascii"),
-            "ciphertext": base64.b64encode(ciphertext).decode("ascii"),
-        }
+        return encrypt_document(payload, self.require_master_key(), self.iterations, salt)
 
     def _decrypt(self, envelope: Dict[str, Any]) -> Dict[str, Any]:
-        try:
-            salt = base64.b64decode(envelope["salt"])
-            nonce = base64.b64decode(envelope["nonce"])
-            ciphertext = base64.b64decode(envelope["ciphertext"])
-            iterations = int(envelope.get("iterations") or self.iterations)
-        except (KeyError, TypeError, ValueError) as exc:
-            raise VaultCorrupt(f"vault: {self.path} is not a vault file ({exc})") from exc
-        if int(envelope.get("version") or 0) != VAULT_VERSION:
-            raise VaultCorrupt(
-                f"vault: unsupported file version {envelope.get('version')!r}"
-            )
-        key = derive_key(self.require_master_key(), salt, iterations)
-        try:
-            plaintext = AESGCM(key).decrypt(nonce, ciphertext, None)
-        except InvalidTag as exc:
-            raise VaultCorrupt(
-                "vault: cannot decrypt. Either VAULT_MASTER_KEY is wrong or the file "
-                "was modified; the vault is authenticated, so it refuses rather than "
-                "returning garbage."
-            ) from exc
-        try:
-            payload = json.loads(plaintext.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise VaultCorrupt(f"vault: decrypted payload is not JSON ({exc})") from exc
+        payload = decrypt_document(
+            envelope, self.require_master_key(), self.iterations, target=str(self.path)
+        )
         if not isinstance(payload, dict) or "entries" not in payload:
             raise VaultCorrupt("vault: decrypted payload has no entries")
         return payload
@@ -203,23 +267,7 @@ class EncryptedCredentialVault:
     # -------------------------------------------------------------- storage
     def _atomic_write(self, data: bytes) -> None:
         """Write to a temp file in the same directory, then rename over the vault."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        handle = tempfile.NamedTemporaryFile(
-            dir=str(self.path.parent), prefix=".vault-", suffix=".tmp", delete=False
-        )
-        temp_path = Path(handle.name)
-        try:
-            os.chmod(temp_path, FILE_MODE)
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        finally:
-            handle.close()
-        os.replace(temp_path, self.path)
-        try:
-            os.chmod(self.path, FILE_MODE)
-        except OSError:
-            pass
+        atomic_write_private(self.path, data)
 
     def save(self) -> None:
         """Encrypt the whole vault and write it atomically."""

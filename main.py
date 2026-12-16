@@ -61,6 +61,10 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
     # that leaves for a model, so a key cannot reach either by accident.
     redactor = SecretRedactor.from_settings(settings)
     redactor.add_many(os.getenv(name, "") for name in CHECK_VARIABLES)
+    # Any other secret-named variable (a .env entry neither the settings model
+    # nor CHECK_VARIABLES knows) is registered too, because the browser reads
+    # secrets at run time and a value it never learned cannot be redacted.
+    redactor.add_from_environment()
     redactor.install_logging_filter()
     memory = MemoryEngine(settings.memory_db_path)
     router = BrainRouter(settings, redactor=redactor)

@@ -128,6 +128,24 @@ class SecretRedactor:
     def add_many(self, values: Iterable[Any]) -> int:
         return sum(1 for value in values if self.add(value))
 
+    def add_from_environment(self, environ: Optional[Dict[str, str]] = None) -> int:
+        """Register every secret-looking variable, including ones Settings does not model.
+
+        ``from_settings`` only sees the fields the settings object knows about,
+        and the console also registers a fixed list of variable names. A secret
+        added to .env under a name neither of those lists has would otherwise
+        never be redacted, which is exactly the case a browser session creates.
+        """
+        source = os.environ if environ is None else environ
+        added = 0
+        for name, value in source.items():
+            if is_secret_name(name) and isinstance(value, str):
+                # The name is kept so a redacted log line still says which
+                # variable it was, without saying what it held.
+                if self.add(value, name=name):
+                    added += 1
+        return added
+
     @property
     def count(self) -> int:
         """How many values are registered. Never the values themselves."""
