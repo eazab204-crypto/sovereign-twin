@@ -23,6 +23,7 @@ import hashlib
 import ipaddress
 import json
 import re
+import socket
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -119,6 +120,17 @@ class BrowserConfig:
         )
 
 
+def system_resolver(host: str) -> List[str]:
+    """The resolver a real navigation uses: the platform's own DNS lookup.
+
+    Only ever called from a navigation that is about to happen, and never from a
+    test: the suite injects a resolver that returns chosen answers, so nothing in
+    it depends on a name server being reachable.
+    """
+    infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    return [str(info[4][0]) for info in infos]
+
+
 class UrlGuardrail:
     """Refuse the places a browser agent should never be sent by a model.
 
@@ -126,6 +138,14 @@ class UrlGuardrail:
     cloud metadata address, and the schemes that read local files or execute
     script. ``allow_local_test_urls`` exists for one purpose, a fixture served on
     127.0.0.1, and even then the metadata address stays blocked.
+
+    A literal address can be judged from the string. A host name cannot: an A or
+    AAAA record pointing at 127.0.0.1 or 169.254.169.254 walks straight past a
+    string check, which is the whole of DNS rebinding. So :meth:`check` takes
+    ``resolve=True`` on the paths that actually navigate, resolves the name
+    through ``resolver`` and refuses if *any* answer is internal. ``resolver`` is
+    injectable and defaults to :func:`system_resolver`, which is only reached when
+    a caller asks for resolution, which only a real navigation does.
     """
 
     BLOCKED_SCHEMES = frozenset({
@@ -139,11 +159,20 @@ class UrlGuardrail:
     #: The cloud metadata address is blocked whatever the local flag says.
     ALWAYS_BLOCKED = frozenset({"169.254.169.254", "169.254.170.2", "100.100.100.200"})
 
-    def __init__(self, allow_local_test_urls: bool = False) -> None:
+    def __init__(
+        self,
+        allow_local_test_urls: bool = False,
+        resolver: Optional[Callable[[str], Sequence[str]]] = None,
+    ) -> None:
         self.allow_local_test_urls = bool(allow_local_test_urls)
+        self.resolver: Callable[[str], Sequence[str]] = resolver or system_resolver
 
-    def check(self, url: str) -> str:
-        """Return the normalised URL, or raise :class:`UrlBlocked`."""
+    def check(self, url: str, *, resolve: bool = False) -> str:
+        """Return the normalised URL, or raise :class:`UrlBlocked`.
+
+        ``resolve=True`` is for the paths that are about to navigate. A string
+        check alone cannot see a name that points at a private address.
+        """
         raw = str(url or "").strip()
         if not raw:
             raise UrlBlocked("browser: an empty url")
@@ -191,7 +220,62 @@ class UrlGuardrail:
         if host in self.BLOCKED_HOSTS or host.endswith(".localhost") or host.endswith(".internal"):
             if not (self.allow_local_test_urls and host in ("localhost", "localhost.localdomain")):
                 raise UrlBlocked(f"browser: {host} is a local or internal name")
+        if resolve:
+            self._check_resolution(host)
         return candidate
+
+    def _check_resolution(self, host: str) -> None:
+        """Resolve ``host`` and refuse if any answer is internal.
+
+        Every answer is checked, not the first one: a name with one public and one
+        private record is a name whose private record the browser may pick.
+
+        A name that cannot be resolved is refused rather than allowed. The guard
+        cannot see where it points, and the browser would fail on it anyway, so
+        the only thing allowing it buys is the case where resolution fails in the
+        guard and succeeds in the browser, which is exactly the rebinding window.
+        """
+        try:
+            answers = list(self.resolver(host) or [])
+        except Exception as exc:  # noqa: BLE001 - every failure is a refusal
+            raise UrlBlocked(
+                f"browser: {host} could not be resolved ({type(exc).__name__}); "
+                "a name the guardrail cannot check is not opened"
+            ) from exc
+        if not answers:
+            raise UrlBlocked(
+                f"browser: {host} resolved to no address; "
+                "a name the guardrail cannot check is not opened"
+            )
+        for answer in answers:
+            try:
+                address = ipaddress.ip_address(str(answer).strip().strip("[]").split("%")[0])
+            except ValueError as exc:
+                raise UrlBlocked(
+                    f"browser: {host} resolved to {answer!r}, which is not an address"
+                ) from exc
+            if address in self._always_blocked_addresses():
+                raise UrlBlocked(
+                    f"browser: {host} resolves to {address}, a cloud metadata address; "
+                    "it is never opened from a model"
+                )
+            internal = (
+                address.is_loopback
+                or address.is_private
+                or address.is_link_local
+                or address.is_reserved
+                or address.is_unspecified
+                or address.is_multicast
+            )
+            if internal and not (self.allow_local_test_urls and address.is_loopback):
+                raise UrlBlocked(
+                    f"browser: {host} resolves to {address}, a private or loopback address; "
+                    "set BROWSER_ALLOW_LOCAL_TEST_URLS=true only for a local fixture"
+                )
+
+    @classmethod
+    def _always_blocked_addresses(cls) -> frozenset:
+        return frozenset(ipaddress.ip_address(item) for item in cls.ALWAYS_BLOCKED)
 
 
 @dataclass
@@ -512,7 +596,8 @@ class BrowserOperator:
     # ------------------------------------------------------------- actions
     async def navigate(self, url: str, *, approval_token: Optional[str] = None) -> Dict[str, Any]:
         page = await self.page()
-        target = self.guardrail.check(url)
+        # resolve=True: a name is only cleared once its records are checked.
+        target = self.guardrail.check(url, resolve=True)
         context = self._context("navigate", url=target, args={"url": target})
         risk, challenge = self.policy.authorize(context, approval_token)
         await page.goto(target)
@@ -695,7 +780,7 @@ class BrowserOperator:
         page = await self.page()
         sub = str(action or "list").lower()
         if url and sub == "new":
-            url = self.guardrail.check(url)
+            url = self.guardrail.check(url, resolve=True)
         context = self._context("tabs_" + sub, url=str(page.url), args={"tab_id": tab_id, "url": url})
         risk, challenge = self.policy.authorize(context, approval_token)
         result = await self.session.tabs(sub, tab_id=tab_id, url=url)
@@ -762,7 +847,14 @@ class BrowserOperator:
             },
         )
         if self.delivery is not None:
-            delivery = self.delivery.deliver(download.path, constraints)
+            # deliver_download, not deliver: the file goes into quarantine, its
+            # digest is recomputed there and compared with the one the driver
+            # reported, and only a match reaches the delivery path. Calling
+            # deliver() here would skip both steps on the only path that runs in
+            # production.
+            delivery = self.delivery.deliver_download(
+                download, constraints, expected_sha256=download.sha256
+            )
             result["delivery"] = delivery.as_dict()
         return result
 

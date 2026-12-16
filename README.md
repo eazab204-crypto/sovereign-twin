@@ -144,7 +144,7 @@ sovereign-twin/
 │   ├── test_review_fixes.py code-review fixes: 44 unit tests
 │   ├── test_stage3.py       connectors, container sandbox, daemon: 108 unit tests
 │   ├── test_phase4a.py      vault, redactor, approval gate: 59 unit tests
-│   └── test_phase4b.py      browser operator, delivery, real Chromium: 72 unit tests
+│   └── test_phase4b.py      browser operator, delivery, DNS guard, real Chromium: 85 unit tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
 ├── main.py                  interactive console, vault CLI, --check
@@ -661,10 +661,10 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-422 tests, no network and no API keys: 59 for the core, 80 for the studio and
+435 tests, no network and no API keys: 59 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 59 for the
-Stage 4 vault, the redactor and the approval gate, and 72 for the browser
-operator and file delivery.
+Stage 4 vault, the redactor and the approval gate, and 85 for the browser
+operator, file delivery and the DNS guard.
 The Stage 2 suite runs a stub Colab worker, stub search pages and stub pages,
 and a fake Blender binary, so nothing leaves the machine. The Stage 3 suite runs
 stub GitHub, Gmail and Telegram APIs and a fake `docker` binary that records the

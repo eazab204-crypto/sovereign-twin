@@ -338,6 +338,17 @@ class Phase4BMixin:
     def page(self, url: str = "https://example.com/login") -> FakePage:
         return FakePage(url=url)
 
+    def fake_resolver(self, answers: Dict[str, List[str]]):
+        """A DNS answer table, so nothing in the suite reaches a name server."""
+
+        def resolve(host: str) -> List[str]:
+            key = str(host).lower()
+            if key not in answers:
+                raise OSError(f"the fake resolver has no answer for {key}")
+            return list(answers[key])
+
+        return resolve
+
     def operator(
         self,
         page: Optional[FakePage] = None,
@@ -348,6 +359,7 @@ class Phase4BMixin:
         gate: Any = None,
         redactor: Optional[SecretRedactor] = None,
         delivery: Optional[FileDeliveryEngine] = None,
+        resolver: Any = None,
     ) -> BrowserOperator:
         fake = page or self.page()
         session = session or FakeSession(fake)
@@ -358,6 +370,12 @@ class Phase4BMixin:
                 redactor=redactor or self.redactor,
                 gate=gate if gate is not None else AllowAllGate(),
             )
+        if resolver is None:
+            resolver = self.fake_resolver({
+                "example.com": ["93.184.216.34"],
+                "www.example.com": ["93.184.216.34"],
+                "other.test": ["93.184.216.34"],
+            })
         return BrowserOperator(
             session,
             config=BrowserConfig(observation_budget=2000, download_dir=str(self.root / "downloads")),
@@ -365,6 +383,7 @@ class Phase4BMixin:
             bridge=bridge,
             redactor=redactor or self.redactor,
             delivery=delivery,
+            guardrail=UrlGuardrail(resolver=resolver),
         )
 
     def engine(self, **kwargs: Any) -> FileDeliveryEngine:
@@ -999,6 +1018,163 @@ class TestDownloadBridge(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["file_name"], "invoice.csv")
         self.assertEqual(result["delivery"]["strategy"], DIRECT)
         self.assertEqual(page.download_calls, ["#help"])
+
+
+class TestDownloadDeliveryPath(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
+    """The operator must reach delivery through ``deliver_download``.
+
+    ``deliver()`` on its own skips quarantine and skips the second digest, so a
+    test that only checks that a delivery happened would pass while both safety
+    steps were dead on the path production takes.
+    """
+
+    def recording_engine(self):
+        calls: List[tuple] = []
+
+        class RecordingEngine(FileDeliveryEngine):
+            def deliver(self, path: Any, constraints: Any = None, *, name: Optional[str] = None):
+                calls.append(("deliver", str(path)))
+                return super().deliver(path, constraints, name=name)
+
+            def deliver_download(
+                self, download: Any, constraints: Any = None, *, expected_sha256: Optional[str] = None
+            ):
+                calls.append(("deliver_download", str(getattr(download, "path", ""))))
+                return super().deliver_download(
+                    download, constraints, expected_sha256=expected_sha256
+                )
+
+        engine = RecordingEngine(
+            self.workspace,
+            staging_dir=self.workspace / "staging",
+            artifact_store=self.workspace / "artifacts",
+            chunk_bytes=1024,
+        )
+        return engine, calls
+
+    def configured_download(
+        self, engine: FileDeliveryEngine, *, sha256: Optional[str] = None
+    ) -> DownloadResult:
+        source = self.workspace / "invoice.csv"
+        source.write_bytes(b"id,total\n1,42\n")
+        return DownloadResult(
+            path=str(source),
+            suggested_filename="invoice.csv",
+            byte_size=source.stat().st_size,
+            sha256=sha256 or engine.inspect(source).sha256,
+        )
+
+    async def test_a_download_is_quarantined_verified_and_delivered(self):
+        engine, calls = self.recording_engine()
+        download = self.configured_download(engine)
+        page = self.page()
+        page.download_result = download
+        operator = self.operator(page, delivery=engine)
+        await operator.observe(include_screenshot=False)
+
+        result = await operator.download(mark_id=5)
+
+        self.assertEqual([name for name, _ in calls], ["deliver_download", "deliver"])
+        quarantine = self.workspace / "staging" / "quarantine"
+        self.assertTrue(quarantine.is_dir())
+        self.assertEqual(len(list(quarantine.iterdir())), 1)
+        # The delivery path saw the quarantined copy, not the file the browser wrote.
+        delivered_source = Path(calls[1][1])
+        self.assertEqual(delivered_source.parent, quarantine)
+        self.assertEqual(engine.inspect(delivered_source).sha256, download.sha256)
+        self.assertEqual(result["delivery"]["status"], "delivered")
+        self.assertEqual(result["delivery"]["original_sha256"], download.sha256)
+        self.assertEqual(result["sha256"], download.sha256)
+
+    async def test_a_download_whose_digest_disagrees_is_refused_and_nothing_is_delivered(self):
+        engine, calls = self.recording_engine()
+        download = self.configured_download(engine, sha256="0" * 64)
+        page = self.page()
+        page.download_result = download
+        operator = self.operator(page, delivery=engine)
+        await operator.observe(include_screenshot=False)
+
+        with self.assertRaises(DeliveryError):
+            await operator.download(mark_id=5)
+
+        self.assertEqual([name for name, _ in calls], ["deliver_download"])
+        quarantine = self.workspace / "staging" / "quarantine"
+        self.assertEqual(list(quarantine.iterdir()), [])
+        artifacts = self.workspace / "artifacts"
+        self.assertFalse(artifacts.exists() and any(p.is_file() for p in artifacts.rglob("*")))
+        self.assertEqual(list((self.workspace / "staging").glob("*-invoice*")), [])
+
+
+class TestDnsResolution(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
+    """A name is judged by where it points, not by how it is spelled."""
+
+    def guard(self, answers: Dict[str, List[str]], **kwargs: Any) -> UrlGuardrail:
+        return UrlGuardrail(resolver=self.fake_resolver(answers), **kwargs)
+
+    def test_a_name_that_resolves_to_loopback_is_refused(self):
+        guard = self.guard({"rebind.test": ["127.0.0.1"]})
+        with self.assertRaises(UrlBlocked) as caught:
+            guard.check("http://rebind.test/admin", resolve=True)
+        self.assertIn("private or loopback", str(caught.exception))
+
+    def test_a_name_that_resolves_to_the_metadata_address_is_refused(self):
+        guard = self.guard({"rebind.test": ["169.254.169.254"]})
+        with self.assertRaises(UrlBlocked) as caught:
+            guard.check("http://rebind.test/latest/meta-data", resolve=True)
+        self.assertIn("metadata", str(caught.exception))
+
+    def test_a_name_that_resolves_to_a_public_address_passes(self):
+        guard = self.guard({"example.com": ["93.184.216.34"]})
+        self.assertEqual(
+            guard.check("https://example.com/login", resolve=True), "https://example.com/login"
+        )
+
+    def test_one_private_record_among_public_ones_refuses_the_whole_name(self):
+        guard = self.guard({"mixed.test": ["93.184.216.34", "10.0.0.7"]})
+        with self.assertRaises(UrlBlocked):
+            guard.check("http://mixed.test/", resolve=True)
+
+    def test_a_name_that_cannot_be_resolved_is_refused(self):
+        guard = self.guard({})
+        with self.assertRaises(UrlBlocked) as caught:
+            guard.check("http://gone.test/", resolve=True)
+        self.assertIn("could not be resolved", str(caught.exception))
+
+    def test_a_name_that_resolves_to_nothing_is_refused(self):
+        guard = self.guard({"empty.test": []})
+        with self.assertRaises(UrlBlocked) as caught:
+            guard.check("http://empty.test/", resolve=True)
+        self.assertIn("no address", str(caught.exception))
+
+    def test_a_resolver_that_answers_nonsense_is_refused(self):
+        guard = self.guard({"odd.test": ["not-an-address"]})
+        with self.assertRaises(UrlBlocked):
+            guard.check("http://odd.test/", resolve=True)
+
+    def test_no_lookup_happens_when_resolution_is_not_asked_for(self):
+        def explode(host: str) -> List[str]:
+            raise AssertionError(f"the guardrail resolved {host} when it was not asked to")
+
+        guard = UrlGuardrail(resolver=explode)
+        self.assertEqual(guard.check("https://example.com/login"), "https://example.com/login")
+
+    def test_the_local_flag_also_allows_a_resolved_loopback(self):
+        allowed = self.guard({"fixture.test": ["127.0.0.1"]}, allow_local_test_urls=True)
+        self.assertEqual(allowed.check("http://fixture.test/", resolve=True), "http://fixture.test/")
+        strict = self.guard({"fixture.test": ["169.254.169.254"]}, allow_local_test_urls=True)
+        with self.assertRaises(UrlBlocked):
+            strict.check("http://fixture.test/", resolve=True)
+
+    async def test_the_operator_refuses_a_name_that_points_at_loopback(self):
+        operator = self.operator(resolver=self.fake_resolver({"rebind.test": ["127.0.0.1"]}))
+        with self.assertRaises(UrlBlocked):
+            await operator.navigate("http://rebind.test/")
+
+    async def test_the_operator_navigates_a_name_that_resolves_to_a_public_address(self):
+        operator = self.operator(resolver=self.fake_resolver({"example.com": ["93.184.216.34"]}))
+        result = await operator.navigate("https://example.com/page")
+        self.assertEqual(result["action"], "navigate")
+        self.assertEqual(result["risk"], GUARDED)
 
 
 # ---------------------------------------------------------------------------
