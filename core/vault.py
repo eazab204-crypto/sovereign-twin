@@ -418,10 +418,12 @@ class EncryptedCredentialVault:
         master key or a tampered file leaves this vault exactly as it was.
         Returns names only: never a value.
         """
-        # Importing into a vault that does not exist yet is the normal case on a
-        # new machine, so create it rather than refusing.
-        self.load(create=True)
+        # Decrypt first, create the target second. A refused import (wrong key,
+        # tampered file) must leave no vault file behind on a machine that had
+        # none: an empty credentials.vault would look like a real, openable vault
+        # to the next command that checks for one.
         payload = self.read_export(path)
+        self.load(create=True)
         imported: List[str] = []
         skipped: List[str] = []
         for name, raw in payload["entries"].items():

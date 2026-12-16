@@ -437,11 +437,28 @@ class TestEncryptedVault(Phase4Mixin, unittest.TestCase):
         envelope["ciphertext"] = base64.b64encode(bytes(body)).decode()
         backup.write_text(json.dumps(envelope))
 
-        target = self.vault(path=self.root / "tampered.vault", master_key=source.master_key)
+        target_path = self.root / "tampered.vault"
+        target = self.vault(path=target_path, master_key=source.master_key)
         with self.assertRaises(VaultCorrupt) as caught:
             target.import_from(backup)
         self.assertIn("cannot decrypt", str(caught.exception))
-        self.assertEqual(target.names(), [])
+        # Nothing existed before the refusal, so nothing exists after it.
+        self.assertFalse(target_path.exists())
+
+    def test_a_refused_import_leaves_no_vault_on_a_fresh_machine(self):
+        source = self.vault()
+        source.put("GITHUB_TOKEN", PLACEHOLDER)
+        backup = self.root / "backup.vault"
+        source.export(path=backup)
+
+        fresh_path = self.root / "fresh-machine" / "credentials.vault"
+        fresh = EncryptedCredentialVault(
+            fresh_path, master_key=generate_master_key(), iterations=1000
+        )
+        with self.assertRaises(VaultCorrupt):
+            fresh.import_from(backup)
+        # An empty vault left behind would look like a real one to the next command.
+        self.assertFalse(fresh_path.exists())
 
     def test_importing_a_missing_file_is_reported(self):
         vault = self.vault()

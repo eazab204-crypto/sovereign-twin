@@ -134,7 +134,7 @@ sovereign-twin/
 │   ├── test_stage2.py       studio + creative director: 80 unit tests
 │   ├── test_review_fixes.py code-review fixes: 44 unit tests
 │   ├── test_stage3.py       connectors, container sandbox, daemon: 108 unit tests
-│   └── test_phase4a.py      vault, redactor, approval gate: 55 unit tests
+│   └── test_phase4a.py      vault, redactor, approval gate: 56 unit tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
 ├── main.py                  interactive console, vault CLI, --check
@@ -541,8 +541,8 @@ yours, on your disk, under your key.
 python -m unittest discover -s tests -v
 ```
 
-346 tests, no network and no API keys: 59 for the core, 80 for the studio and
-the creative director, 44 for the code-review fixes, 108 for Stage 3, and 55 for
+347 tests, no network and no API keys: 59 for the core, 80 for the studio and
+the creative director, 44 for the code-review fixes, 108 for Stage 3, and 56 for
 the Stage 4 vault, the redactor and the approval gate.
 The Stage 2 suite runs a stub Colab worker, stub search pages and stub pages,
 and a fake Blender binary, so nothing leaves the machine. The Stage 3 suite runs

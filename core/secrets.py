@@ -176,10 +176,8 @@ class SecretRedactor:
         filter_ = RedactingFilter(self)
         for handler in target.handlers or []:
             handler.addFilter(filter_)
-        if not target.handlers:
-            # A logger with no handler still passes records to its parent; a
-            # filter on the logger covers that path.
-            target.addFilter(filter_)
+        # The logger itself, once: a logger with no handler still passes records
+        # to its parent, and a filter on the logger covers that path too.
         target.addFilter(filter_)
         return filter_
 
