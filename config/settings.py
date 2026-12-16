@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from dotenv import load_dotenv
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ENV_FILE = PROJECT_ROOT / ".env"
@@ -155,6 +155,14 @@ class Settings(BaseModel):
     telegram_poll_timeout: int = 30
     telegram_max_message_chars: int = 4096
 
+    # --- Phase 4A: encrypted credential vault -------------------------
+    vault_path: Path = PROJECT_ROOT / "data" / "credentials.vault"
+    #: Never printed, never logged, never in a repr: see Field(repr=False).
+    #: Excluded from repr AND from model_dump(): it must not travel in a log,
+    #: a config dump or an observation payload.
+    vault_master_key: str = Field(default="", repr=False, exclude=True)
+    vault_kdf_iterations: int = 600_000
+
     gemini_model: str = "gemini-2.0-flash"
     groq_model: str = "llama-3.3-70b-versatile"
     openrouter_model: str = "meta-llama/llama-3.3-70b-instruct"
@@ -232,6 +240,10 @@ class Settings(BaseModel):
     def telegram_configured(self) -> bool:
         return bool(self.telegram_bot_token and self.telegram_allowed_user_ids)
 
+    def vault_configured(self) -> bool:
+        """True when a master key is present. Never reports the key itself."""
+        return bool(self.vault_master_key)
+
     def docker_backend(self) -> bool:
         return str(self.sandbox_backend or "").lower() == "docker"
 
@@ -307,7 +319,13 @@ class Settings(BaseModel):
             "telegram_allowed_user_ids": _env_int_list("TELEGRAM_ALLOWED_USER_IDS"),
             "telegram_poll_timeout": _env_int("TELEGRAM_POLL_TIMEOUT", 30),
             "telegram_max_message_chars": _env_int("TELEGRAM_MAX_MESSAGE_CHARS", 4096),
+            # Phase 4A
+            "vault_master_key": _env_str("VAULT_MASTER_KEY", ""),
+            "vault_kdf_iterations": _env_int("VAULT_KDF_ITERATIONS", 600_000),
         }
+        vault_env = _env_str("VAULT_PATH", "")
+        if vault_env:
+            data["vault_path"] = Path(vault_env)
         if overrides:
             data.update(overrides)
         data.update(kwargs)
@@ -320,6 +338,9 @@ class Settings(BaseModel):
         if "data_dir" in data:
             data_dir = Path(data["data_dir"])
             data.setdefault("memory_db_path", data_dir / "sovereign_memory.db")
+        data_dir = Path(data.get("data_dir", PROJECT_ROOT / "data"))
+        if not data.get("vault_path"):
+            data["vault_path"] = data_dir / "credentials.vault"
         outputs = Path(data.get("outputs_dir", PROJECT_ROOT / "workspace" / "outputs"))
         for key, sub in (
             ("docs_dir", "docs"),

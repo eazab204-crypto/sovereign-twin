@@ -3,6 +3,13 @@ __pycache__/
 .venv/
 venv/
 .env
+.env.*
+!.env.example
+# Encrypted credential vault and any export of it: never in git.
+data/*.vault
+*.vault
+data/*.vault-export*
+backup*.json
 data/*.db
 data/*.db-wal
 data/*.db-shm

@@ -24,6 +24,7 @@ from typing import Any, Dict, Iterable, List, Optional
 import httpx
 
 from config.settings import Settings
+from core.secrets import SecretRedactor
 
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
 GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
@@ -186,8 +187,13 @@ class BrainRouter:
         self,
         settings: Settings,
         providers: Optional[Iterable[ProviderSpec]] = None,
+        redactor: Optional[SecretRedactor] = None,
     ) -> None:
         self.settings = settings
+        #: Every outbound payload passes through this before it leaves the
+        #: process, so a credential in a prompt or an observation cannot reach a
+        #: provider, a log or a transcript.
+        self.redactor = redactor
         self.providers: List[ProviderSpec] = (
             list(providers) if providers is not None else self._build_providers()
         )
@@ -259,8 +265,8 @@ class BrainRouter:
             )
 
     # ------------------------------------------------------------- payloads
-    @staticmethod
     def _build_messages(
+        self,
         prompt: str,
         system: Optional[str] = None,
         history: Optional[Iterable[Dict[str, str]]] = None,
@@ -274,6 +280,8 @@ class BrainRouter:
                 role = "user"
             messages.append({"role": role, "content": str(turn.get("content") or "")})
         messages.append({"role": "user", "content": prompt})
+        if self.redactor is not None:
+            messages = self.redactor.redact_obj(messages)
         return messages
 
     @staticmethod

@@ -32,7 +32,7 @@ you > write a script that counts the words in this paragraph and run it
 | **1** | Core brain router, long-term memory, code sandbox, self-evolving skills, self-correction loop | **done** |
 | **2** | File factory (Word / Excel / PPT / PDF), Unity C# and Blender `bpy` studio, image + video bridge over a free Colab GPU, research + teaching tool | **done** |
 | **3** | Docker sandbox, GitHub + Gmail connectors, 24/7 Telegram daemon, container runtime | **done** |
-| 4 | Encrypted account vault, universal browser operator (Set-of-Mark DOM + vision) for any site, file delivery of every format and size | planned |
+| **4** | Encrypted account vault, secret redaction, approval gate, universal browser operator (Set-of-Mark DOM + vision), file delivery of every format and size | **4A done**, operator next |
 
 Stage 1 is built so the later stages bolt on without touching the core: every
 capability is a `BaseTool` subclass, and the orchestrator discovers it through
@@ -98,7 +98,10 @@ sovereign-twin/
 │   ├── memory_engine.py     SQLite: profile, episodic errors, transcript
 │   ├── skill_evolver.py     load, validate, promote and hot-register skills
 │   ├── creative_director.py palettes, layout rules, prompt and 3D art direction
-│   └── orchestrator.py      the thinking loop and its self-healing
+│   ├── orchestrator.py      the thinking loop and its self-healing
+│   ├── secrets.py           finds secrets in text and keeps them out of logs
+│   ├── vault.py             AES-256-GCM credential vault, encrypted export
+│   └── approval.py          the gate every credential read passes through
 ├── tools/
 │   ├── base_tool.py         the contract every capability implements
 │   ├── code_sandbox.py      isolated subprocess execution with a timeout
@@ -124,15 +127,17 @@ sovereign-twin/
 ├── data/                    sovereign_memory.db
 ├── scripts/
 │   ├── blender_render_check.py  real headless render, then inspects the PNG
+│   ├── sqlite_stress.py         many threads on the memory database, no locks
 │   └── stage3_smoke_test.py     live check: docker, github, gmail, telegram
 ├── tests/
 │   ├── test_stage1.py       core: 59 unit tests
 │   ├── test_stage2.py       studio + creative director: 80 unit tests
 │   ├── test_review_fixes.py code-review fixes: 44 unit tests
-│   └── test_stage3.py       connectors, container sandbox, daemon: 108 unit tests
+│   ├── test_stage3.py       connectors, container sandbox, daemon: 108 unit tests
+│   └── test_phase4a.py      vault, redactor, approval gate: 54 unit tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
-├── main.py                  interactive console
+├── main.py                  interactive console, vault CLI, --check
 ├── requirements.txt
 └── .env.example
 ```
@@ -442,18 +447,109 @@ daemon, so it is commented out with that warning next to it.
 
 ---
 
+## Stage 4A: the vault, the redactor and the gate
+
+The point of this stage is that the agent can hold a token without ever saying
+it, printing it, or writing it into a log.
+
+### `core/vault.py` - the credential vault
+
+One file, `data/credentials.vault`, encrypted with AES-256-GCM. The key comes
+from `VAULT_MASTER_KEY` through PBKDF2-HMAC-SHA256 with a per-file random salt
+and 600,000 iterations by default (`VAULT_KDF_ITERATIONS` to change it). Every
+save uses a new nonce, writes to a temporary file, fsyncs, and renames, so a
+crash mid-write cannot leave a half-written vault. The file is mode 0600 from
+the moment it exists.
+
+```bash
+python main.py vault init                        # create it, or say it already exists
+python main.py vault set GITHUB_TOKEN            # reads the value from stdin, never argv
+python main.py vault list                        # names, sizes, timestamps: no values
+python main.py vault get GITHUB_TOKEN            # the only command that prints a value
+python main.py vault status                      # exists, entries, key present, cipher
+python main.py vault migrate-env                 # pull secret-named env vars into the vault
+python main.py vault export --out backup.vault   # encrypted backup, mode 0600
+python main.py vault import backup.vault         # restore it on another machine
+```
+
+`vault export` does not write your credentials in clear. The backup is the same
+envelope as the vault itself, under the same `VAULT_MASTER_KEY`, so it is only
+readable by someone holding that key, and `vault import` decrypts the whole file
+before it writes anything. Restore a backup with the wrong key and it refuses
+with `cannot decrypt`, changes nothing, and leaves the target vault as it was.
+`vault import` skips names that already exist unless you add `--overwrite`.
+
+The whole reason the file exists is that `.env` is plaintext: it is fine for a
+provider name, not for a bot token. `vault migrate-env` copies the secret-named
+variables into the vault and tells you the names it took; deleting them from
+`.env` afterwards is your call, and the vault keeps working either way.
+
+### `core/secrets.py` - the redactor
+
+`SecretRedactor` holds the values the process is allowed to know and scrubs them
+out of anything on its way out: the brain router redacts the messages it sends,
+and a logging filter redacts every log record. It also catches token shapes it
+was never told about, so a key pasted into a prompt does not reach a log line
+even the first time: GitHub tokens (`ghp_`, `github_pat_`), OpenAI-style `sk-`,
+Google `AIza`, Slack `xoxb-`, Telegram bot tokens, private key blocks, bearer
+headers and JWTs. Names are matched longest-first, so a short value cannot leave
+a fragment of a longer one behind.
+
+A path is not a secret, even when its name says TOKEN: `GMAIL_TOKEN_PATH` and
+`LOCAL_LLM_URL` are not redacted, because a redacted path only makes a
+diagnostic useless.
+
+### `core/approval.py` - the gate
+
+Reading a credential out of the vault goes through an approval gate, and the
+default is `DenyAllGate`: a tool that asks for a token gets an exception, not a
+value, until something deliberately opens the gate. `AllowlistGate` permits a
+named set, `CallbackGate` asks a function, and `AllowAllGate` exists for the
+command line, where the person at the keyboard is the one asking. Reads through
+the API are gated; writes are not, because writing a credential never reveals
+one.
+
+### `--check` and the stress script
+
+```bash
+python main.py --check        # which variables are set, and nothing else
+python scripts/sqlite_stress.py --threads 20 --iterations 90
+```
+
+`--check` prints `SET` or `MISSING` for each variable and exits 0. It never
+prints a value, a length or a fragment, which is what makes it safe to paste
+into a bug report.
+
+`scripts/sqlite_stress.py` opens its own connection per thread and hammers the
+memory database. It exists because the console, the daemon and the orchestrator
+all write to the same SQLite file: 20 threads times 90 iterations is 16,200
+operations across four tables, and it finishes with zero `database is locked`
+errors. The connection sets `busy_timeout` to 10 seconds, which is what makes
+that hold.
+
+### What this stage does not claim
+
+There is no vault of your live credentials in this repository, and there cannot
+be: a vault is created on the machine that runs it, and this one was built and
+tested in a throw-away environment. What you have is the code, the CLI and the
+tests. Run `python main.py vault init` on your own machine and that vault is
+yours, on your disk, under your key.
+
 ## Test it
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-291 tests, no network and no API keys: 59 for the core, 80 for the studio and
-the creative director, 44 for the code-review fixes, and 108 for Stage 3.
+345 tests, no network and no API keys: 59 for the core, 80 for the studio and
+the creative director, 44 for the code-review fixes, 108 for Stage 3, and 54 for
+the Stage 4 vault, the redactor and the approval gate.
 The Stage 2 suite runs a stub Colab worker, stub search pages and stub pages,
 and a fake Blender binary, so nothing leaves the machine. The Stage 3 suite runs
 stub GitHub, Gmail and Telegram APIs and a fake `docker` binary that records the
-argv it was given, so nothing leaves the machine there either.
+argv it was given, so nothing leaves the machine there either. The Stage 4 suite
+uses throw-away vaults in a temporary folder with a low KDF iteration count, so
+it never touches a real key and never needs one.
 
 Two things the suite cannot prove on its own, because they need a real GPU and
 a real Blender. Both ship as scripts you run once on the machine that has them:
@@ -534,6 +630,7 @@ The suite is offline, so it proves behaviour, not connectivity. The line is:
 | GitHub | every action against a stub API: payloads, blob SHA handling, allowlist refusals, rate-limit and 401 messages, token scrubbing | a real token, real repositories, real rate limits |
 | Gmail | every action against a stub API: token refresh, draft interception, label mapping, attachment rules, body sanitisation | a real mailbox and a real OAuth2 grant |
 | Telegram | the allowlist, per-chat sessions, every command, splitting, artifact delivery, backoff, shutdown (fake Bot API) | a real bot token and real messages |
+| Vault | the envelope itself: round trip, a tampered ciphertext, a wrong master key refused with nothing written, 0600, no plaintext in the file, export and import agreeing, and the redactor catching tokens in logs | nothing about your machine: the vault this repo can create is only real on the disk you run it on |
 | Docker/compose files | nothing: they are configuration, not code | `docker compose build` on a machine with a daemon |
 
 `scripts/stage3_smoke_test.py` closes that gap where it can, and is explicit
@@ -587,6 +684,12 @@ Register it and the orchestrator will plan with it on the next step. Nothing in
   else becomes a draft. The Telegram daemon answers only
   `TELEGRAM_ALLOWED_USER_IDS`.
 * Memory lives in `data/sovereign_memory.db`, on your machine, in plain SQLite.
+* Credentials live in `data/credentials.vault`, encrypted with AES-256-GCM under
+  a key derived from `VAULT_MASTER_KEY`. The key itself is never stored in the
+  vault, never printed by the CLI, and never written to a log.
+* `.env`, `data/*.vault` and vault exports are in `.gitignore`. A vault file
+  committed to a repository is a leaked vault, so the ignore rules ship with it.
+* Every credential read passes an approval gate that denies by default.
 * Documents and media are written only inside `workspace/outputs/`, and file
   names are refused if they try to climb out of it.
 * The media worker is a separate process you start yourself; the agent only

@@ -53,6 +53,9 @@ class MemoryEngine:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
+        # Wait rather than raise "database is locked" when another thread or
+        # process is mid-write: the 20-thread stress test depends on this.
+        self._conn.execute("PRAGMA busy_timeout=10000")
         self._init_schema()
 
     # ------------------------------------------------------------- schema

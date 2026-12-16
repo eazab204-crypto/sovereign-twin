@@ -15,15 +15,18 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
+import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from config.settings import Settings  # noqa: E402
 from core.brain_router import BrainError, BrainRouter  # noqa: E402
 from core.memory_engine import MemoryEngine  # noqa: E402
+from core.secrets import SecretRedactor  # noqa: E402
 from core.orchestrator import OrchestratorError, SovereignOrchestrator  # noqa: E402
 from core.skill_evolver import SkillEvolver  # noqa: E402
 from tools.code_sandbox import CodeSandboxTool  # noqa: E402
@@ -53,9 +56,14 @@ anything you type that is not a command is treated as a goal."""
 
 
 def build_system(settings: Settings, session_id: str = "default") -> Dict[str, Any]:
-    """Wire the five Stage 1 pieces together."""
+    """Wire the core, the studio and the connectors together."""
+    # One redactor for the whole process: it filters the logs and every payload
+    # that leaves for a model, so a key cannot reach either by accident.
+    redactor = SecretRedactor.from_settings(settings)
+    redactor.add_many(os.getenv(name, "") for name in CHECK_VARIABLES)
+    redactor.install_logging_filter()
     memory = MemoryEngine(settings.memory_db_path)
-    router = BrainRouter(settings)
+    router = BrainRouter(settings, redactor=redactor)
     skills = SkillEvolver(settings.skills_dir, memory=memory)
     skills.load_skills()
     sandbox = CodeSandboxTool(
@@ -74,6 +82,7 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
     )
     return {
         "settings": settings,
+        "redactor": redactor,
         "memory": memory,
         "router": router,
         "skills": skills,
@@ -257,6 +266,184 @@ def run_telegram(system: Dict[str, Any]) -> int:
     return 0 if state.get("configured") else 1
 
 
+# --------------------------------------------------------------- vault CLI
+VAULT_USAGE = """vault commands
+  python main.py vault init              create the vault (needs VAULT_MASTER_KEY)
+  python main.py vault list              names and metadata, never a value
+  python main.py vault get <KEY>         print one value, for you to copy
+  python main.py vault set <KEY>         store a value read from stdin
+  python main.py vault export [--out F]  encrypted backup (same master key)
+  python main.py vault import <FILE>     restore a backup on this machine
+  python main.py vault migrate-env       copy secret-looking env vars into it
+  python main.py vault status            path, cipher, entry count
+"""
+
+#: The variables the check mode reports on. Status only, never a value.
+CHECK_VARIABLES = (
+    "VAULT_MASTER_KEY",
+    "GEMINI_API_KEY",
+    "GROQ_API_KEY",
+    "OPENROUTER_API_KEY",
+    "LOCAL_LLM_URL",
+    "COLAB_WORKER_URL",
+    "GITHUB_TOKEN",
+    "GMAIL_CREDENTIALS_PATH",
+    "GMAIL_TOKEN_PATH",
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_ALLOWED_USER_IDS",
+    "SANDBOX_BACKEND",
+)
+
+
+def _open_vault(system: Dict[str, Any]):
+    """The vault for CLI use: the person at the keyboard is the approver."""
+    from core.vault import EncryptedCredentialVault
+
+    settings: Settings = system["settings"]
+    return EncryptedCredentialVault(
+        settings.vault_path,
+        master_key=settings.vault_master_key,
+        iterations=settings.vault_kdf_iterations,
+        redactor=system.get("redactor"),
+    )
+
+
+def vault_command(system: Dict[str, Any], args: List[str]) -> int:
+    """`main.py vault ...`. Values are printed only by `get`, and only to you."""
+    from core.approval import AllowAllGate
+    from core.vault import VaultError
+
+    if not args or args[0] in ("help", "-h", "--help"):
+        print(VAULT_USAGE)
+        return 0
+    action = args[0]
+    rest = args[1:]
+    try:
+        vault = _open_vault(system)
+        if action == "init":
+            if not vault.master_key:
+                print("vault: VAULT_MASTER_KEY is not set. Generate one with:")
+                print('  python -c "from core.vault import generate_master_key as g; print(g())"')
+                print("and put it in .env as VAULT_MASTER_KEY (never commit .env).")
+                return 2
+            vault.load(create=True)
+            print(f"vault: ready at {vault.path}")
+            print(f"vault: {len(vault.list_entries())} credential(s), mode "
+                  f"{oct(vault.path.stat().st_mode & 0o777)}")
+            return 0
+        if action == "list":
+            entries = vault.list_entries()
+            if not entries:
+                print("vault: no credentials stored yet")
+                return 0
+            for entry in entries:
+                print(f"  {entry['name']:<28} {entry['value_length']:>4} chars  "
+                      f"updated {time.strftime('%Y-%m-%d %H:%M', time.localtime(entry['updated_at']))}")
+            return 0
+        if action == "get":
+            if not rest:
+                print("usage: python main.py vault get <KEY>")
+                return 2
+            value = vault.get(rest[0], purpose="operator request", gate=AllowAllGate())
+            print(value)
+            return 0
+        if action == "set":
+            if not rest:
+                print("usage: python main.py vault set <KEY>   (value on stdin)")
+                return 2
+            value = sys.stdin.readline().rstrip("\n")
+            if not value:
+                print("vault: nothing on stdin, nothing stored")
+                return 2
+            entry = vault.put(rest[0], value, source="cli")
+            print(f"vault: stored {entry['name']} ({entry['value_length']} chars)")
+            return 0
+        if action == "export":
+            out = system.get("_out")
+            info = vault.export(path=out)
+            print(f"vault: wrote an encrypted backup to {info['path']} (mode 600)")
+            print(f"vault: {info['entries']} credential(s), {info['cipher']}, "
+                  f"restorable with the same VAULT_MASTER_KEY")
+            return 0
+        if action == "import":
+            if not rest:
+                print("usage: python main.py vault import <FILE>")
+                return 2
+            report = vault.import_from(rest[0], overwrite="--overwrite" in rest)
+            print(f"vault: imported {len(report['imported'])}: "
+                  f"{', '.join(report['imported']) or '(none)'}")
+            print(f"vault: skipped {len(report['skipped'])}: "
+                  f"{', '.join(report['skipped']) or '(none)'}")
+            print(f"vault: {report['entries']} credential(s) now stored")
+            return 0
+        if action == "migrate-env":
+            report = vault.migrate_from_env()
+            print(f"vault: imported {len(report['imported'])}: {', '.join(report['imported']) or '(none)'}")
+            print(f"vault: skipped {len(report['skipped'])}: {', '.join(report['skipped']) or '(none)'}")
+            print(f"vault: missing {len(report['missing'])}: {', '.join(report['missing']) or '(none)'}")
+            return 0
+        if action == "status":
+            print(json.dumps(vault.status(), indent=2))
+            return 0
+        print(f"vault: unknown command {action!r}")
+        print(VAULT_USAGE)
+        return 2
+    except VaultError as exc:
+        print(str(exc))
+        return 1
+    except KeyError as exc:
+        print(str(exc).strip("'\""))
+        return 1
+
+
+def check_environment(system: Dict[str, Any]) -> int:
+    """`main.py --check`: report readiness without revealing a single value."""
+    from core.vault import VaultError
+
+    settings: Settings = system["settings"]
+    # Every variable is reported as SET or MISSING. A path is not a secret, but
+    # this line is the one people paste into a bug report, so it stays status
+    # only too: `vault status` prints the path when you want it.
+    print("environment (status only, no values)")
+    for name in CHECK_VARIABLES:
+        print(f"  {name:<28} {'SET' if os.getenv(name, '') else 'MISSING'}")
+
+    problems = 0
+    print("\nvault")
+    try:
+        vault = _open_vault(system)
+        status = vault.status()
+        print(f"  master key                   {status['master_key']}")
+        print(f"  file                         {'present' if status['exists'] else 'absent'}")
+        print(f"  cipher                       {status['cipher']} / {status['kdf']}")
+        if status.get("readable"):
+            print(f"  credentials                  {status.get('entries', 0)}")
+        elif status["exists"] and status["master_key"] == "SET":
+            print(f"  readable                     NO ({status.get('error', 'unknown error')})")
+            problems += 1
+    except VaultError as exc:
+        print(f"  vault error                  {exc}")
+        problems += 1
+
+    print("\nmemory")
+    memory = system["memory"]
+    try:
+        memory.set_fact("_check", "ok")
+        print(f"  sqlite                       writable ({memory.db_path})")
+    except Exception as exc:  # noqa: BLE001 - the check reports, never raises
+        print(f"  sqlite                       FAILED: {exc}")
+        problems += 1
+
+    print("\nsecret redaction")
+    redactor = system.get("redactor")
+    print(f"  registered values            {redactor.count if redactor else 0}")
+    print(f"  token patterns               {len(__import__('core.secrets', fromlist=['TOKEN_PATTERNS']).TOKEN_PATTERNS)}")
+
+    print("\nresult")
+    print(f"  {'OK' if problems == 0 else f'{problems} problem(s)'}")
+    return 0 if problems == 0 else 1
+
+
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(description="sovereign-twin Stage 1 console")
     parser.add_argument("--goal", help="run one goal and exit")
@@ -268,11 +455,27 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument(
         "--telegram", action="store_true", help="run the 24/7 Telegram bot daemon"
     )
+    parser.add_argument(
+        "--check", action="store_true",
+        help="report environment and vault readiness (no values are printed)",
+    )
+    parser.add_argument(
+        "--out", help="destination file for `vault export`",
+    )
+    parser.add_argument(
+        "command", nargs="*",
+        help="`vault list|get|set|export|init|migrate-env|status`",
+    )
     args = parser.parse_args(argv)
 
     settings = Settings.load()
     system = build_system(settings, session_id=args.session)
 
+    if args.command and args.command[0] == "vault":
+        system["_out"] = args.out
+        return vault_command(system, args.command[1:])
+    if args.check:
+        return check_environment(system)
     if args.telegram:
         return run_telegram(system)
     if args.facts:
