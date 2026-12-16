@@ -129,7 +129,7 @@ sovereign-twin/
 │   ├── test_stage1.py       core: 59 unit tests
 │   ├── test_stage2.py       studio + creative director: 80 unit tests
 │   ├── test_review_fixes.py code-review fixes: 44 unit tests
-│   └── test_stage3.py       connectors, container sandbox, daemon: 98 unit tests
+│   └── test_stage3.py       connectors, container sandbox, daemon: 108 unit tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
 ├── main.py                  interactive console
@@ -410,9 +410,16 @@ python main.py --telegram          # or: docker compose up -d
   command runs as a goal.
 * **Artifacts come back.** Files created under `workspace/outputs/` during a
   run are sent to the chat that asked: `sendPhoto`, `sendVideo` or
-  `sendDocument` by extension. Long replies are split at Telegram's 4096
+  `sendDocument` by extension. A local file is uploaded as
+  `multipart/form-data` with its bytes, filename and MIME type; an `http(s)`
+  URL or a Telegram `file_id` is sent as JSON. A local path that does not exist
+  raises before any request is made. Long replies are split at Telegram's 4096
   character limit on paragraph boundaries, and a typing action is sent while
   the agent plans and heals.
+* **Goals run in the background, one per chat.** The poll loop keeps polling
+  `getUpdates` while a goal works, so `/cancel` reaches a running task
+  immediately. A second prompt for the same chat is refused while one is
+  running, and shutdown cancels and awaits whatever is left.
 * **It stays up.** Transient API and network errors back off exponentially
   (1s, 2s, 4s ... capped at 60s), the poll offset advances only after a batch is
   handled, `SIGINT`/`SIGTERM` stop the loop cleanly, and `/health` plus a
@@ -441,8 +448,8 @@ daemon, so it is commented out with that warning next to it.
 python -m unittest discover -s tests -v
 ```
 
-281 tests, no network and no API keys: 59 for the core, 80 for the studio and
-the creative director, 44 for the code-review fixes, and 98 for Stage 3.
+291 tests, no network and no API keys: 59 for the core, 80 for the studio and
+the creative director, 44 for the code-review fixes, and 108 for Stage 3.
 The Stage 2 suite runs a stub Colab worker, stub search pages and stub pages,
 and a fake Blender binary, so nothing leaves the machine. The Stage 3 suite runs
 stub GitHub, Gmail and Telegram APIs and a fake `docker` binary that records the

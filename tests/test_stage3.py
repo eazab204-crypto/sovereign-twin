@@ -122,6 +122,7 @@ class StubAPI:
                         "path": path,
                         "query": self.path.split("?")[1] if "?" in self.path else "",
                         "json": parsed,
+                        "raw": raw,
                         "headers": dict(self.headers),
                     }
                 )
@@ -998,12 +999,27 @@ class TestGmailConnector(Stage3Mixin, unittest.TestCase):
 # Telegram daemon
 # ---------------------------------------------------------------------------
 class FakeTelegramAPI:
-    """Records every Bot API call instead of making one."""
+    """Records every Bot API call instead of making one.
+
+    ``batches`` lets a test drive two polls in a row: each ``get_updates`` call
+    pops the next batch, and an empty queue answers with no updates.
+    """
 
     def __init__(self, updates: Optional[List[Dict[str, Any]]] = None, fail_times: int = 0) -> None:
-        self.updates = list(updates or [])
+        self.batches: List[List[Dict[str, Any]]] = [list(updates or [])]
         self.calls: List[Tuple[str, Dict[str, Any]]] = []
         self.fail_times = fail_times
+
+    @property
+    def updates(self) -> List[Dict[str, Any]]:
+        return self.batches[0] if self.batches else []
+
+    @updates.setter
+    def updates(self, value: List[Dict[str, Any]]) -> None:
+        self.batches = [list(value or [])]
+
+    def queue(self, updates: List[Dict[str, Any]]) -> None:
+        self.batches.append(list(updates))
 
     def _record(self, method: str, payload: Dict[str, Any]) -> None:
         self.calls.append((method, payload))
@@ -1020,7 +1036,7 @@ class FakeTelegramAPI:
         if self.fail_times > 0:
             self.fail_times -= 1
             raise RuntimeError("telegram getUpdates: network error")
-        return self.updates
+        return self.batches.pop(0) if self.batches else []
 
     def send_message(self, chat_id, text):
         self._record("sendMessage", {"chat_id": chat_id, "text": text})
@@ -1067,6 +1083,44 @@ class StubOrchestrator:
 
     def stats(self) -> Dict[str, Any]:
         return {"session_id": "default", "tools": ["code_sandbox"], "memory": {}}
+
+
+def poll_and_wait(bot: TelegramBot) -> None:
+    """One poll, then wait for every scheduled goal to finish."""
+
+    async def scenario() -> None:
+        await bot.poll_once()
+        await bot.wait_idle(timeout=10)
+
+    asyncio.run(scenario())
+
+
+class SlowOrchestrator:
+    """An orchestrator whose goals only finish if nothing cancels them."""
+
+    def __init__(self) -> None:
+        self.calls: List[Tuple[str, Optional[str]]] = []
+        self.started: Optional[asyncio.Event] = None
+        self.cancelled = False
+        self.finished = False
+        self.core_tools: List[Any] = []
+        self.skills = None
+        self.memory = None
+
+    async def run_goal(self, goal: str, max_steps: Optional[int] = None, session_id: Optional[str] = None):
+        self.calls.append((goal, session_id))
+        if self.started is not None:
+            self.started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        self.finished = True
+        return {"ok": True, "answer": "late answer"}
+
+    def stats(self) -> Dict[str, Any]:
+        return {"tools": [], "memory": {}}
 
 
 def update(text: str, user_id: int = 111, chat_id: int = 555) -> Dict[str, Any]:
@@ -1116,14 +1170,14 @@ class TestTelegramDaemon(Stage3Mixin, unittest.TestCase):
     def test_an_authorised_message_runs_as_a_goal_in_its_own_session(self):
         api = FakeTelegramAPI([update("summarise my week", chat_id=555)])
         bot = self.make_bot(api)
-        run(bot.poll_once())
+        poll_and_wait(bot)
         self.assertEqual(bot.orchestrator.calls, [("summarise my week", "telegram_555")])
         self.assertIn("done", api.methods("sendMessage")[0]["text"])
 
     def test_two_chats_get_two_sessions(self):
         api = FakeTelegramAPI([update("one", chat_id=555), update("two", chat_id=556)])
         bot = self.make_bot(api)
-        run(bot.poll_once())
+        poll_and_wait(bot)
         self.assertEqual(
             bot.orchestrator.calls,
             [("one", "telegram_555"), ("two", "telegram_556")],
@@ -1132,7 +1186,7 @@ class TestTelegramDaemon(Stage3Mixin, unittest.TestCase):
     def test_the_goal_command_is_unwrapped(self):
         api = FakeTelegramAPI([update("/goal build a report")])
         bot = self.make_bot(api)
-        run(bot.poll_once())
+        poll_and_wait(bot)
         self.assertEqual(bot.orchestrator.calls[0][0], "build a report")
 
     def test_help_and_start(self):
@@ -1188,7 +1242,7 @@ class TestTelegramDaemon(Stage3Mixin, unittest.TestCase):
         api = FakeTelegramAPI([update("write a long essay")])
         bot = self.make_bot(api, telegram_max_message_chars=100)
         bot.orchestrator.answer = "word " * 200
-        run(bot.poll_once())
+        poll_and_wait(bot)
         texts = [payload["text"] for payload in api.methods("sendMessage")]
         self.assertGreater(len(texts), 1)
         self.assertTrue(all(len(text) <= 100 for text in texts))
@@ -1207,7 +1261,7 @@ class TestTelegramDaemon(Stage3Mixin, unittest.TestCase):
         api = FakeTelegramAPI([update("make the files")])
         orchestrator = StubOrchestrator(artifacts=[str(photo), str(video), str(document)])
         bot = TelegramBot(orchestrator, settings, api=api)
-        run(bot.poll_once())
+        poll_and_wait(bot)
         self.assertEqual(len(api.methods("sendPhoto")), 1)
         self.assertEqual(len(api.methods("sendVideo")), 1)
         self.assertEqual(len(api.methods("sendDocument")), 1)
@@ -1216,7 +1270,7 @@ class TestTelegramDaemon(Stage3Mixin, unittest.TestCase):
     def test_typing_is_signalled_while_a_goal_runs(self):
         api = FakeTelegramAPI([update("think hard")])
         bot = self.make_bot(api)
-        run(bot.poll_once())
+        poll_and_wait(bot)
         self.assertTrue(api.methods("sendChatAction"))
 
     def test_the_poll_offset_advances_past_handled_updates(self):
@@ -1281,6 +1335,121 @@ class TestTelegramDaemon(Stage3Mixin, unittest.TestCase):
         self.assertEqual(bot.stats["errors"], 1)
         self.assertIn("network error", str(bot.stats["last_error"]))
 
+    def test_a_goal_runs_in_the_background_so_polling_never_blocks(self):
+        api = FakeTelegramAPI([update("long job")])
+        orchestrator = SlowOrchestrator()
+
+        async def scenario() -> float:
+            orchestrator.started = asyncio.Event()
+            bot = TelegramBot(orchestrator, self.settings, api=api)
+            started = time.monotonic()
+            await bot.poll_once()
+            elapsed = time.monotonic() - started
+            await asyncio.wait_for(orchestrator.started.wait(), 5)
+            self.assertIn(555, bot.active_runs)
+            await bot.shutdown()
+            return elapsed
+
+        settings = self.make_settings(telegram_bot_token="1:A", telegram_allowed_user_ids=[111])
+        self.settings = settings
+        elapsed = run(scenario())
+        self.assertLess(elapsed, 1.0, "poll_once blocked until the goal finished")
+        self.assertTrue(orchestrator.cancelled)
+        self.assertFalse(orchestrator.finished)
+
+    def test_cancel_reaches_a_running_goal_in_real_time(self):
+        api = FakeTelegramAPI([update("long job")])
+        orchestrator = SlowOrchestrator()
+        settings = self.make_settings(telegram_bot_token="1:A", telegram_allowed_user_ids=[111])
+
+        async def scenario() -> Tuple[float, TelegramBot]:
+            orchestrator.started = asyncio.Event()
+            bot = TelegramBot(orchestrator, settings, api=api)
+            await bot.poll_once()                       # schedules the goal
+            await asyncio.wait_for(orchestrator.started.wait(), 5)
+            api.queue([update("/cancel")])              # next poll carries the cancel
+            started = time.monotonic()
+            await bot.poll_once()                       # must not wait for the goal
+            elapsed = time.monotonic() - started
+            await asyncio.sleep(0)
+            await bot.wait_idle(timeout=5)
+            return elapsed, bot
+
+        elapsed, bot = run(scenario())
+        self.assertLess(elapsed, 1.0, "the cancel poll blocked behind the running goal")
+        self.assertTrue(orchestrator.cancelled, "the goal task was never cancelled")
+        self.assertFalse(orchestrator.finished, "the goal ran to completion despite /cancel")
+        texts = [payload["text"] for payload in api.methods("sendMessage")]
+        self.assertTrue(any("cancelling" in text for text in texts), texts)
+        self.assertEqual(bot.active_runs, {})
+
+    def test_a_second_goal_for_the_same_chat_is_refused_while_one_runs(self):
+        api = FakeTelegramAPI([update("first job"), update("second job")])
+        orchestrator = SlowOrchestrator()
+        settings = self.make_settings(telegram_bot_token="1:A", telegram_allowed_user_ids=[111])
+
+        async def scenario() -> TelegramBot:
+            orchestrator.started = asyncio.Event()
+            bot = TelegramBot(orchestrator, settings, api=api)
+            await bot.poll_once()
+            await asyncio.wait_for(orchestrator.started.wait(), 5)
+            await asyncio.sleep(0)
+            await bot.shutdown()
+            return bot
+
+        bot = run(scenario())
+        self.assertEqual([call[0] for call in orchestrator.calls], ["first job"])
+        texts = [payload["text"] for payload in api.methods("sendMessage")]
+        self.assertTrue(any("already running" in text for text in texts), texts)
+        self.assertEqual(bot.active_runs, {})
+
+    def test_shutdown_cancels_every_running_goal(self):
+        api = FakeTelegramAPI([update("job a", chat_id=555), update("job b", chat_id=556)])
+        orchestrator = SlowOrchestrator()
+        settings = self.make_settings(telegram_bot_token="1:A", telegram_allowed_user_ids=[111])
+
+        async def scenario() -> Dict[str, int]:
+            orchestrator.started = asyncio.Event()
+            bot = TelegramBot(orchestrator, settings, api=api)
+            await bot.poll_once()
+            await asyncio.wait_for(orchestrator.started.wait(), 5)
+            await asyncio.sleep(0)
+            self.assertEqual(len(bot.active_runs), 2)
+            result = await bot.shutdown()
+            self.assertEqual(bot.active_runs, {})
+            return result
+
+        result = run(scenario())
+        self.assertEqual(result["cancelled"], 2)
+        self.assertTrue(orchestrator.cancelled)
+
+    def test_a_failing_goal_tells_the_user_and_frees_the_chat(self):
+        api = FakeTelegramAPI([update("explode")])
+        settings = self.make_settings(telegram_bot_token="1:A", telegram_allowed_user_ids=[111])
+
+        class Exploding:
+            core_tools: List[Any] = []
+            skills = None
+            memory = None
+
+            async def run_goal(self, goal, max_steps=None, session_id=None):
+                raise RuntimeError("brain on fire")
+
+            def stats(self):
+                return {}
+
+        async def scenario() -> TelegramBot:
+            bot = TelegramBot(Exploding(), settings, api=api)
+            await bot.poll_once()
+            await bot.wait_idle(timeout=5)
+            return bot
+
+        bot = run(scenario())
+        texts = [payload["text"] for payload in api.methods("sendMessage")]
+        self.assertTrue(any("brain on fire" in text for text in texts), texts)
+        self.assertEqual(bot.active_runs, {})
+        self.assertGreaterEqual(bot.stats["errors"], 1)
+
     def test_artifact_kind_maps_extensions(self):
         self.assertEqual(artifact_kind(Path("a.png")), "photo")
         self.assertEqual(artifact_kind(Path("a.mp4")), "video")
@@ -1310,18 +1479,138 @@ class TestTelegramHTTPClient(Stage3Mixin, unittest.TestCase):
     def test_methods_go_to_the_right_endpoint(self):
         from integrations.telegram_bot import TelegramAPI
 
+        report = Path(tempfile.mkdtemp()) / "report.pdf"
+        report.write_bytes(b"%PDF-1.4 fake report")
         with StubAPI(self.routes()) as server:
             api = TelegramAPI("123:ABC", server.base_url)
             me = api.get_me()
             sent = api.send_message(555, "hello")
-            document = api.send_document(555, Path("/tmp/report.pdf"), "report")
+            document = api.send_document(555, report, "report")
             calls = server.calls
         self.assertEqual(me["username"], "twin_bot")
         self.assertEqual(sent["message_id"], 5)
         self.assertTrue(document)
         self.assertEqual(calls[0]["path"], "/bot123:ABC/getMe")
         self.assertEqual(calls[1]["json"], {"chat_id": 555, "text": "hello"})
-        self.assertEqual(calls[2]["json"]["document"], "/tmp/report.pdf")
+        self.assertEqual(calls[2]["path"], "/bot123:ABC/sendDocument")
+        self.assertTrue(calls[2]["headers"]["Content-Type"].startswith("multipart/form-data; boundary="))
+        self.assertIn(b"%PDF-1.4 fake report", calls[2]["raw"])
+        self.assertIn(b'name="document"; filename="report.pdf"', calls[2]["raw"])
+
+    def test_each_media_kind_uploads_the_file_bytes(self):
+        from integrations.telegram_bot import TelegramAPI
+
+        routes = {
+            ("POST", "/bot123:ABC/sendPhoto"): Route(200, {"ok": True, "result": {"message_id": 1}}),
+            ("POST", "/bot123:ABC/sendVideo"): Route(200, {"ok": True, "result": {"message_id": 2}}),
+            ("POST", "/bot123:ABC/sendDocument"): Route(200, {"ok": True, "result": {"message_id": 3}}),
+        }
+        folder = Path(tempfile.mkdtemp())
+        photo = folder / "chart.png"
+        photo.write_bytes(b"\x89PNG\r\n\x1a\n fake png bytes")
+        video = folder / "clip.mp4"
+        video.write_bytes(b"\x00\x00\x00\x18ftypmp42 fake video")
+        document = folder / "notes.txt"
+        document.write_bytes(b"plain text attachment")
+        with StubAPI(routes) as server:
+            api = TelegramAPI("123:ABC", server.base_url)
+            api.send_photo(555, photo, "chart")
+            api.send_video(555, video, "clip")
+            api.send_document(555, document, "notes")
+            calls = server.calls
+        for call, filename, payload, field, mime in (
+            (calls[0], "chart.png", b"fake png bytes", "photo", "image/png"),
+            (calls[1], "clip.mp4", b"fake video", "video", "video/mp4"),
+            (calls[2], "notes.txt", b"plain text attachment", "document", "text/plain"),
+        ):
+            header = call["headers"]["Content-Type"]
+            self.assertTrue(header.startswith("multipart/form-data; boundary="), header)
+            boundary = header.split("boundary=")[1]
+            self.assertIn(f'name="{field}"; filename="{filename}"'.encode(), call["raw"])
+            self.assertIn(f"Content-Type: {mime}".encode(), call["raw"])
+            self.assertIn(payload, call["raw"])
+            self.assertTrue(call["raw"].rstrip().endswith(f"--{boundary}--".encode()))
+            self.assertIn(b'name="chat_id"', call["raw"])
+
+    def test_a_url_or_file_id_still_travels_as_json(self):
+        from integrations.telegram_bot import TelegramAPI
+
+        routes = {
+            ("POST", "/bot123:ABC/sendDocument"): Route(200, {"ok": True, "result": True}),
+            ("POST", "/bot123:ABC/sendPhoto"): Route(200, {"ok": True, "result": True}),
+        }
+        with StubAPI(routes) as server:
+            api = TelegramAPI("123:ABC", server.base_url)
+            api.send_document(555, "https://example.com/report.pdf", "remote")
+            api.send_photo(555, "AgACAgQAAxUAAW", "cached")
+            calls = server.calls
+        self.assertEqual(calls[0]["headers"]["Content-Type"], "application/json")
+        self.assertEqual(calls[0]["json"]["document"], "https://example.com/report.pdf")
+        self.assertEqual(calls[1]["json"]["photo"], "AgACAgQAAxUAAW")
+
+    def test_a_missing_local_file_raises_before_any_request(self):
+        from integrations.telegram_bot import TelegramAPI
+
+        with StubAPI(self.routes()) as server:
+            api = TelegramAPI("123:ABC", server.base_url)
+            missing = Path(tempfile.mkdtemp()) / "gone.png"
+            for sender, argument in (
+                (api.send_photo, missing),
+                (api.send_video, str(missing)),
+                (api.send_document, "./relative-gone.pdf"),
+            ):
+                with self.assertRaises(FileNotFoundError):
+                    sender(555, argument)
+            self.assertEqual(server.calls, [])
+
+    def test_the_multipart_body_parses_as_standard_mime(self):
+        """The strongest offline proof: a MIME parser reads back every field."""
+        import email.parser
+        import email.policy
+        from integrations.telegram_bot import TelegramAPI
+
+        routes = {("POST", "/bot123:ABC/sendDocument"): Route(200, {"ok": True, "result": True})}
+        path = Path(tempfile.mkdtemp()) / "quarterly report.pdf"
+        path.write_bytes(b"%PDF-1.4\nbinary\x00bytes\n")
+        with StubAPI(routes) as server:
+            api = TelegramAPI("123:ABC", server.base_url)
+            api.send_document(555, path, "quarterly report")
+            call = server.calls[0]
+        message = email.parser.BytesParser(policy=email.policy.default).parsebytes(
+            b"Content-Type: " + call["headers"]["Content-Type"].encode()
+            + b"\r\nMIME-Version: 1.0\r\n\r\n" + call["raw"]
+        )
+        self.assertTrue(message.is_multipart())
+        self.assertEqual(message.get_content_type(), "multipart/form-data")
+        parts = {
+            part.get_param("name", header="content-disposition"): part
+            for part in message.iter_parts()
+        }
+        self.assertEqual(set(parts), {"chat_id", "caption", "document"})
+        self.assertEqual(parts["chat_id"].get_payload(decode=True), b"555")
+        self.assertEqual(parts["caption"].get_payload(decode=True), b"quarterly report")
+        attachment = parts["document"]
+        self.assertEqual(attachment.get_filename(), "quarterly report.pdf")
+        self.assertEqual(attachment.get_content_type(), "application/pdf")
+        self.assertEqual(attachment.get_payload(decode=True), path.read_bytes())
+
+    def test_encode_multipart_marks_fields_and_file(self):
+        from integrations.telegram_bot import TelegramAPI
+
+        path = Path(tempfile.mkdtemp()) / "a.bin"
+        path.write_bytes(b"payload-bytes")
+        body, content_type = TelegramAPI.encode_multipart(
+            {"chat_id": 42, "caption": "hi", "parse_mode": None}, "document", path
+        )
+        boundary = content_type.split("boundary=")[1]
+        self.assertTrue(content_type.startswith("multipart/form-data; boundary="))
+        self.assertIn(b'name="chat_id"', body)
+        self.assertIn(b"42", body)
+        self.assertIn(b'name="caption"', body)
+        self.assertNotIn(b"parse_mode", body)      # None fields are omitted
+        self.assertIn(b'filename="a.bin"', body)
+        self.assertIn(b"payload-bytes", body)
+        self.assertTrue(body.endswith(f"--{boundary}--\r\n".encode()))
 
     def test_updates_carry_the_offset(self):
         from integrations.telegram_bot import TelegramAPI

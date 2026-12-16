@@ -22,6 +22,7 @@ import asyncio
 import json
 import mimetypes
 import os
+import re
 import signal
 import time
 import urllib.error
@@ -55,6 +56,37 @@ DOCUMENT_SUFFIXES = {
 
 #: How often a typing action is re-sent while a goal runs (Telegram expires it).
 TYPING_INTERVAL = 4.0
+
+_WINDOWS_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def looks_like_local_path(value: Any) -> bool:
+    """True when a media argument is meant to be a file on this machine."""
+    if isinstance(value, Path):
+        return True
+    text = str(value or "")
+    return text.startswith(("/", "./", "../", "~")) or bool(_WINDOWS_PATH_RE.match(text))
+
+
+def resolve_media(value: Any) -> Tuple[str, Any]:
+    """Decide how to send one media argument.
+
+    Returns ``("file", Path)`` for a local file that exists (it must be uploaded
+    as multipart/form-data) and ``("reference", str)`` for an ``http(s)`` URL or a
+    Telegram ``file_id``, which the Bot API accepts inside a JSON body.
+
+    A path that does not exist raises ``FileNotFoundError`` here, before any
+    network call: the real API would otherwise answer with an opaque 400.
+    """
+    if looks_like_local_path(value):
+        path = Path(str(value)).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError(f"telegram: media file not found: {path}")
+        return "file", path
+    text = str(value or "").strip()
+    if not text:
+        raise FileNotFoundError("telegram: media argument is empty")
+    return "reference", text
 
 
 def split_message(text: str, limit: int = 4096) -> List[str]:
@@ -99,23 +131,75 @@ class TelegramAPI:
         self.api_url = str(api_url or "https://api.telegram.org").rstrip("/")
         self.timeout = float(timeout)
 
-    def call(self, method: str, payload: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None) -> Any:
-        url = f"{self.api_url}/bot{self.token}/{method}"
-        data = json.dumps(payload or {}).encode("utf-8")
+    def url_for(self, method: str) -> str:
+        return f"{self.api_url}/bot{self.token}/{method}"
+
+    def _post(self, method: str, body: bytes, content_type: str, timeout: Optional[float] = None) -> Any:
+        """POST a prepared body and unwrap the Bot API envelope."""
         request = urllib.request.Request(
-            url, data=data, headers={"Content-Type": "application/json"}, method="POST"
+            self.url_for(method), data=body, headers={"Content-Type": content_type}, method="POST"
         )
         try:
             with urllib.request.urlopen(request, timeout=timeout or self.timeout) as response:
-                body = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
+                payload = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
         except urllib.error.HTTPError as exc:
             raw = exc.read().decode("utf-8", errors="replace")
             raise RuntimeError(f"telegram {method}: HTTP {exc.code}: {raw[:300]}") from exc
         except (urllib.error.URLError, OSError) as exc:
             raise RuntimeError(f"telegram {method}: network error: {exc}") from exc
-        if not body.get("ok"):
-            raise RuntimeError(f"telegram {method}: {body.get('description') or 'not ok'}")
-        return body.get("result")
+        if not payload.get("ok"):
+            raise RuntimeError(f"telegram {method}: {payload.get('description') or 'not ok'}")
+        return payload.get("result")
+
+    def call(self, method: str, payload: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None) -> Any:
+        """JSON request. Correct for text methods, URLs and Telegram file_ids."""
+        body = json.dumps(payload or {}).encode("utf-8")
+        return self._post(method, body, "application/json", timeout)
+
+    @staticmethod
+    def encode_multipart(
+        fields: Dict[str, Any], file_field: str, path: Path, mime: Optional[str] = None
+    ) -> Tuple[bytes, str]:
+        """Encode form fields plus one binary file as multipart/form-data.
+
+        Returns the body and the exact Content-Type header, boundary included.
+        The real Bot API rejects a local filesystem path inside a JSON body, so
+        media has to travel as bytes.
+        """
+        boundary = f"----sovereign-twin-{uuid.uuid4().hex}"
+        chunks: List[bytes] = []
+        for name, value in fields.items():
+            if value is None:
+                continue
+            chunks.append(
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8")
+            )
+            chunks.append(str(value).encode("utf-8"))
+            chunks.append(b"\r\n")
+        target = Path(path)
+        data = target.read_bytes()
+        filename = target.name
+        content_type = mime or mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        chunks.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{file_field}"; filename="{filename}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n".encode("utf-8")
+        )
+        chunks.append(data)
+        chunks.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+        return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+    def call_multipart(
+        self,
+        method: str,
+        fields: Dict[str, Any],
+        file_field: str,
+        path: Path,
+        timeout: Optional[float] = None,
+    ) -> Any:
+        body, content_type = self.encode_multipart(fields, file_field, path)
+        return self._post(method, body, content_type, timeout)
 
     # ------------------------------------------------------------- methods
     def get_me(self) -> Dict[str, Any]:
@@ -133,26 +217,44 @@ class TelegramAPI:
     def send_chat_action(self, chat_id: Any, action: str = "typing") -> Any:
         return self.call("sendChatAction", {"chat_id": chat_id, "action": action})
 
-    def send_photo(self, chat_id: Any, path: Path, caption: str = "") -> Any:
+    def send_media(
+        self,
+        method: str,
+        field: str,
+        chat_id: Any,
+        media: Any,
+        caption: str = "",
+        timeout: float = 120.0,
+    ) -> Any:
+        """Send a photo, video or document.
+
+        A local file is uploaded as multipart/form-data; an ``http(s)`` URL or a
+        Telegram ``file_id`` is sent in a JSON body, which is what the Bot API
+        expects for a reference it already holds.
+        """
+        kind, target = resolve_media(media)
+        if kind == "file":
+            return self.call_multipart(
+                method,
+                {"chat_id": chat_id, "caption": caption[:1000] or None},
+                field,
+                target,
+                timeout=timeout,
+            )
         return self.call(
-            "sendPhoto",
-            {"chat_id": chat_id, "photo": str(path), "caption": caption[:1000]},
-            timeout=120.0,
+            method,
+            {"chat_id": chat_id, field: str(target), "caption": caption[:1000]},
+            timeout=timeout,
         )
 
-    def send_video(self, chat_id: Any, path: Path, caption: str = "") -> Any:
-        return self.call(
-            "sendVideo",
-            {"chat_id": chat_id, "video": str(path), "caption": caption[:1000]},
-            timeout=180.0,
-        )
+    def send_photo(self, chat_id: Any, media: Any, caption: str = "") -> Any:
+        return self.send_media("sendPhoto", "photo", chat_id, media, caption, timeout=120.0)
 
-    def send_document(self, chat_id: Any, path: Path, caption: str = "") -> Any:
-        return self.call(
-            "sendDocument",
-            {"chat_id": chat_id, "document": str(path), "caption": caption[:1000]},
-            timeout=180.0,
-        )
+    def send_video(self, chat_id: Any, media: Any, caption: str = "") -> Any:
+        return self.send_media("sendVideo", "video", chat_id, media, caption, timeout=180.0)
+
+    def send_document(self, chat_id: Any, media: Any, caption: str = "") -> Any:
+        return self.send_media("sendDocument", "document", chat_id, media, caption, timeout=180.0)
 
 
 class TelegramBot:
@@ -182,7 +284,9 @@ class TelegramBot:
         self._clock = clock or time.time
         self.offset: Optional[int] = None
         self.stop_event = asyncio.Event()
-        self.active_runs: Dict[int, asyncio.Task] = {}
+        #: One background goal per chat, so /cancel can reach a running goal
+        #: while the poll loop keeps polling getUpdates.
+        self._active_tasks: Dict[int, asyncio.Task] = {}
         self.stats: Dict[str, Any] = {
             "started_at": None,
             "updates_seen": 0,
@@ -209,6 +313,11 @@ class TelegramBot:
                 handle.write(json.dumps(record, ensure_ascii=False) + "\n")
         except OSError:
             pass
+
+    @property
+    def active_runs(self) -> Dict[int, asyncio.Task]:
+        """The running goal tasks, keyed by chat id. Read-only view."""
+        return self._active_tasks
 
     def session_for(self, chat_id: Any) -> str:
         return f"telegram_{chat_id}"
@@ -328,9 +437,10 @@ class TelegramBot:
             removed = memory.clear_session(session) if memory is not None else 0
             return f"cleared {removed} turns from this chat"
         if head == "/cancel":
-            task = self.active_runs.get(int(chat_id)) if chat_id is not None else None
+            task = self._active_tasks.get(int(chat_id)) if chat_id is not None else None
             if task is not None and not task.done():
                 task.cancel()
+                self.log("cancel", chat_id=chat_id)
                 return "cancelling the run in progress"
             return "nothing is running"
         if head == "/health":
@@ -355,7 +465,7 @@ class TelegramBot:
             report = await self.orchestrator.run_goal(goal)
         except asyncio.CancelledError:
             typing_task.cancel()
-            self.send_text(chat_id, "cancelled")
+            self.log("goal_cancelled", chat_id=chat_id)
             raise
         finally:
             typing_task.cancel()
@@ -383,6 +493,54 @@ class TelegramBot:
                 mark = "ok" if step.get("ok") else "fail"
                 body += f"\n[{mark}] {step.get('step')} {step.get('tool')}"
         return body
+
+    async def _run_goal_task(self, chat_id: Any, goal: str) -> None:
+        """Background wrapper: run one goal, then clean up after itself.
+
+        Cancellation is a normal outcome (``/cancel``, shutdown), so it is logged
+        and re-raised rather than reported as a failure. Any other exception is
+        caught, recorded and told to the user, because a dead task must never
+        take the poll loop with it.
+        """
+        key = int(chat_id)
+        task = asyncio.current_task()
+        try:
+            await self.run_goal_for_chat(chat_id, goal)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - one failed goal must not stop the daemon
+            self.stats["errors"] += 1
+            self.stats["last_error"] = str(exc)
+            self.log("goal_error", chat_id=chat_id, error=str(exc))
+            try:
+                self.send_text(chat_id, f"the run failed: {exc}")
+            except Exception:  # noqa: BLE001 - reporting the failure may itself fail
+                pass
+        finally:
+            if self._active_tasks.get(key) is task:
+                self._active_tasks.pop(key, None)
+
+    async def wait_idle(self, timeout: Optional[float] = None) -> None:
+        """Await every running goal. Used by tests and by shutdown."""
+        tasks = [task for task in self._active_tasks.values() if not task.done()]
+        if not tasks:
+            return
+        await asyncio.wait(tasks, timeout=timeout)
+
+    async def shutdown(self) -> Dict[str, int]:
+        """Cancel and await every running goal. Safe to call twice."""
+        tasks = [task for task in self._active_tasks.values() if not task.done()]
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001 - shutting down
+                pass
+        self._active_tasks.clear()
+        if tasks:
+            self.log("shutdown", cancelled=len(tasks))
+        return {"cancelled": len(tasks)}
 
     async def _keep_typing(self, chat_id: Any) -> None:
         while True:
@@ -429,14 +587,20 @@ class TelegramBot:
             self.send_text(chat_id, "usage: /goal <text>")
             return False
 
-        task = asyncio.create_task(self.run_goal_for_chat(chat_id, goal))
-        self.active_runs[int(chat_id)] = task
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        finally:
-            self.active_runs.pop(int(chat_id), None)
+        key = int(chat_id)
+        running = self._active_tasks.get(key)
+        if running is not None and not running.done():
+            self.log("busy", chat_id=chat_id)
+            self.send_text(
+                chat_id,
+                "a task is already running for this chat; send /cancel first",
+            )
+            return False
+
+        # Schedule, do not await: the poll loop has to keep running so /cancel
+        # can reach this task while it works.
+        task = asyncio.create_task(self._run_goal_task(chat_id, goal))
+        self._active_tasks[key] = task
         return True
 
     async def poll_once(self) -> int:
@@ -482,6 +646,7 @@ class TelegramBot:
                 break
             # Yield to the loop without counting as a backoff delay.
             await asyncio.sleep(0)
+        await self.shutdown()
         self.log("stop", handled=self.stats["updates_handled"])
         return self.health()
 
