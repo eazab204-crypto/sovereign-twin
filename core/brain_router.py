@@ -32,6 +32,10 @@ OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
 #: HTTP statuses that mean "this provider cannot serve right now, move on".
 FALLBACK_STATUS_CODES = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 529})
 
+#: Creativity dial. ``creative`` is for brainstorming, design and analogies;
+#: ``precise`` is for code, tool calls and anything that must be reproducible.
+MODE_TEMPERATURES = {"creative": 0.85, "balanced": 0.4, "precise": 0.15}
+
 
 class BrainError(RuntimeError):
     """Base class for routing failures."""
@@ -422,6 +426,19 @@ class BrainRouter:
             return f"transport error: {exc}"
         return f"{type(exc).__name__}: {exc}"
 
+    # ------------------------------------------------------------- modes
+    @staticmethod
+    def resolve_temperature(mode: Optional[str], temperature: float) -> float:
+        """Translate a mode name into a temperature, or keep the explicit one."""
+        if mode is None:
+            return float(temperature)
+        key = str(mode).strip().lower()
+        if key not in MODE_TEMPERATURES:
+            raise ValueError(
+                f"unknown mode {mode!r}; use one of {', '.join(sorted(MODE_TEMPERATURES))}"
+            )
+        return MODE_TEMPERATURES[key]
+
     # ------------------------------------------------------------ fallback
     def complete(
         self,
@@ -430,8 +447,10 @@ class BrainRouter:
         history: Optional[Iterable[Dict[str, str]]] = None,
         temperature: float = 0.2,
         max_output_tokens: int = 2048,
+        mode: Optional[str] = None,
     ) -> str:
         """Synchronous completion, walking the fallback chain."""
+        temperature = self.resolve_temperature(mode, temperature)
         self.require_provider()
         messages = self._build_messages(prompt, system, history)
         errors: List[str] = []
@@ -455,8 +474,10 @@ class BrainRouter:
         history: Optional[Iterable[Dict[str, str]]] = None,
         temperature: float = 0.2,
         max_output_tokens: int = 2048,
+        mode: Optional[str] = None,
     ) -> str:
         """Asynchronous completion, walking the fallback chain."""
+        temperature = self.resolve_temperature(mode, temperature)
         self.require_provider()
         messages = self._build_messages(prompt, system, history)
         errors: List[str] = []
@@ -540,6 +561,7 @@ class BrainRouter:
         tools: Optional[Iterable[Dict[str, Any]]] = None,
         observations: Optional[Iterable[str]] = None,
         history: Optional[Iterable[Dict[str, str]]] = None,
+        mode: Optional[str] = "precise",
     ) -> Dict[str, Any]:
         """Ask the brain for the next step: a tool call or a final answer."""
         prompt = self._planning_prompt(goal, context, tools or [], observations)
@@ -549,6 +571,7 @@ class BrainRouter:
             history=history,
             temperature=0.1,
             max_output_tokens=2048,
+            mode=mode,
         )
         try:
             return self._normalise_decision(extract_json(raw))
@@ -562,6 +585,7 @@ class BrainRouter:
         tools: Optional[Iterable[Dict[str, Any]]] = None,
         observations: Optional[Iterable[str]] = None,
         history: Optional[Iterable[Dict[str, str]]] = None,
+        mode: Optional[str] = "precise",
     ) -> Dict[str, Any]:
         """Async twin of :meth:`plan_tool_call`."""
         prompt = self._planning_prompt(goal, context, tools or [], observations)
@@ -571,6 +595,7 @@ class BrainRouter:
             history=history,
             temperature=0.1,
             max_output_tokens=2048,
+            mode=mode,
         )
         try:
             return self._normalise_decision(extract_json(raw))
@@ -611,6 +636,7 @@ class BrainRouter:
         code: str,
         stderr: str,
         past_fixes: Optional[Iterable[Dict[str, Any]]] = None,
+        mode: Optional[str] = "precise",
     ) -> str:
         """Ask the brain for a corrected script (sync)."""
         prompt = self._repair_prompt(task, code, stderr, past_fixes)
@@ -619,6 +645,7 @@ class BrainRouter:
             system="You are a senior Python engineer who fixes broken scripts.",
             temperature=0.1,
             max_output_tokens=3000,
+            mode=mode,
         )
         return strip_code_fences(raw)
 
@@ -628,6 +655,7 @@ class BrainRouter:
         code: str,
         stderr: str,
         past_fixes: Optional[Iterable[Dict[str, Any]]] = None,
+        mode: Optional[str] = "precise",
     ) -> str:
         """Ask the brain for a corrected script (async)."""
         prompt = self._repair_prompt(task, code, stderr, past_fixes)
@@ -636,6 +664,7 @@ class BrainRouter:
             system="You are a senior Python engineer who fixes broken scripts.",
             temperature=0.1,
             max_output_tokens=3000,
+            mode=mode,
         )
         return strip_code_fences(raw)
 
@@ -689,6 +718,7 @@ class BrainRouter:
         system: Optional[str] = None,
         temperature: float = 0.0,
         max_output_tokens: int = 1024,
+        mode: Optional[str] = None,
     ) -> Any:
         """One call whose whole purpose is a JSON object."""
         raw = self.complete(
@@ -696,6 +726,7 @@ class BrainRouter:
             system=system,
             temperature=temperature,
             max_output_tokens=max_output_tokens,
+            mode=mode,
         )
         return extract_json(raw)
 
@@ -705,4 +736,5 @@ class BrainRouter:
             "providers": self.available_providers,
             "primary": self.providers[0].label() if self.providers else None,
             "configured": bool(self.providers),
+            "modes": dict(MODE_TEMPERATURES),
         }

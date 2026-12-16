@@ -20,6 +20,7 @@ from typing import Any, Dict, Optional, Tuple
 
 import httpx
 
+from core.creative_director import CreativeDirector
 from tools.base_tool import BaseTool, ToolError
 
 ACTIONS = ("generate_image", "edit_image", "generate_video", "health")
@@ -90,14 +91,24 @@ class MediaBridgeTool(BaseTool):
             "fps": {"type": "integer"},
             "seed": {"type": "integer"},
             "filename": {"type": "string", "description": "Output file name (extension optional)."},
+            "style": {
+                "type": "string",
+                "description": "Art direction for the prompt: cinematic, medical, editorial, product, concept_art.",
+            },
             "timeout": {"type": "integer", "description": "Seconds to wait for the worker."},
         },
         "required": ["action"],
     }
 
-    def __init__(self, settings: Any, client_factory: Optional[Any] = None) -> None:
+    def __init__(
+        self,
+        settings: Any,
+        client_factory: Optional[Any] = None,
+        director: Optional[CreativeDirector] = None,
+    ) -> None:
         super().__init__()
         self.settings = settings
+        self.director = director if director is not None else CreativeDirector()
         self.media_dir = Path(settings.media_dir)
         self.media_dir.mkdir(parents=True, exist_ok=True)
         self._client_factory = client_factory
@@ -208,13 +219,25 @@ class MediaBridgeTool(BaseTool):
             payload = {"raw": response.text[:200]}
         return {"ok": True, "action": "health", "worker": self.worker_url, "status": payload}
 
+    def _direct(self, prompt: str, style: Optional[str]) -> tuple:
+        """Run the prompt through the creative director: (raw, directed, style)."""
+        resolved = self.director.resolve_style(style)
+        try:
+            directed = self.director.enhance_visual_prompt(prompt, style=resolved)
+        except ValueError:
+            directed = prompt
+        return prompt, directed, resolved
+
     async def _generate_image(self, kwargs: Dict[str, Any], timeout: float) -> Dict[str, Any]:
         prompt = str(kwargs.get("prompt") or "").strip()
         if not prompt:
             raise ToolError("media_bridge: generate_image needs a 'prompt'")
+        raw_prompt, directed, style = self._direct(prompt, kwargs.get("style"))
         body = {
-            "prompt": prompt,
-            "negative_prompt": str(kwargs.get("negative_prompt") or ""),
+            "prompt": directed,
+            "negative_prompt": str(
+                kwargs.get("negative_prompt") or self.director.negative_prompt_for(style)
+            ),
             "width": int(kwargs.get("width") or 1024),
             "height": int(kwargs.get("height") or 1024),
             "steps": int(kwargs.get("steps") or 30),
@@ -238,7 +261,9 @@ class MediaBridgeTool(BaseTool):
             "path": str(path),
             "bytes": len(data),
             "mime": mime or "image/png",
-            "prompt": prompt,
+            "prompt": raw_prompt,
+            "enhanced_prompt": directed,
+            "style": style,
             "seed": payload.get("seed", body.get("seed")),
             "worker": self.worker_url,
         }
@@ -257,10 +282,13 @@ class MediaBridgeTool(BaseTool):
             raise ToolError(f"media_bridge: image not found: {source}")
 
         encoded = base64.b64encode(source.read_bytes()).decode()
+        raw_prompt, directed, style = self._direct(prompt, kwargs.get("style"))
         body = {
-            "prompt": prompt,
+            "prompt": directed,
             "image_base64": encoded,
-            "negative_prompt": str(kwargs.get("negative_prompt") or ""),
+            "negative_prompt": str(
+                kwargs.get("negative_prompt") or self.director.negative_prompt_for(style)
+            ),
             "strength": float(kwargs.get("strength") or 0.6),
             "steps": int(kwargs.get("steps") or 30),
         }
@@ -284,7 +312,9 @@ class MediaBridgeTool(BaseTool):
             "bytes": len(data),
             "mime": mime or "image/png",
             "source": str(source),
-            "prompt": prompt,
+            "prompt": raw_prompt,
+            "enhanced_prompt": directed,
+            "style": style,
             "worker": self.worker_url,
         }
 
@@ -292,9 +322,12 @@ class MediaBridgeTool(BaseTool):
         prompt = str(kwargs.get("prompt") or "").strip()
         if not prompt:
             raise ToolError("media_bridge: generate_video needs a 'prompt'")
+        raw_prompt, directed, style = self._direct(prompt, kwargs.get("style"))
         body = {
-            "prompt": prompt,
-            "negative_prompt": str(kwargs.get("negative_prompt") or ""),
+            "prompt": directed,
+            "negative_prompt": str(
+                kwargs.get("negative_prompt") or self.director.negative_prompt_for(style)
+            ),
             "num_frames": int(kwargs.get("num_frames") or 16),
             "fps": int(kwargs.get("fps") or 8),
             "steps": int(kwargs.get("steps") or 25),
@@ -318,7 +351,9 @@ class MediaBridgeTool(BaseTool):
             "path": str(path),
             "bytes": len(data),
             "mime": mime or "video/mp4",
-            "prompt": prompt,
+            "prompt": raw_prompt,
+            "enhanced_prompt": directed,
+            "style": style,
             "frames": body["num_frames"],
             "fps": body["fps"],
             "worker": self.worker_url,

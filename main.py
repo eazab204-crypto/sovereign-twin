@@ -112,6 +112,14 @@ def describe_tools(system: Dict[str, Any]) -> str:
         lines.append(f"  - {tool.name}: {tool.description}")
     for failure in orchestrator.tool_errors:
         lines.append(f"  ! {failure['tool']} failed to load: {failure['error']}")
+    brief = orchestrator.director.brief()
+    lines.append(
+        "creative director: palettes "
+        + ", ".join(brief["palettes"])
+        + " | styles "
+        + ", ".join(brief["styles"])
+        + f" | max {brief['layout_rules']['max_bullets_per_slide']} bullets per slide"
+    )
     skills = orchestrator.skills.list_skills()
     lines.append("active skills")
     if not skills:

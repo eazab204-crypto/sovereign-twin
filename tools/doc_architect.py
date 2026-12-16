@@ -18,12 +18,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from core.creative_director import CreativeDirector, hex_to_rgb
 from tools.base_tool import BaseTool, ToolError
 
 try:  # optional at import time so the core still boots without Stage 2 deps
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH
-    from docx.shared import Pt
+    from docx.shared import Pt, RGBColor
 
     _HAS_DOCX = True
 except Exception:  # pragma: no cover - exercised only on a bare install
@@ -40,6 +41,7 @@ except Exception:  # pragma: no cover
 
 try:
     from pptx import Presentation
+    from pptx.dml.color import RGBColor as PptxRGBColor
     from pptx.util import Inches, Pt as PptxPt
 
     _HAS_PPTX = True
@@ -140,9 +142,10 @@ class DocArchitectTool(BaseTool):
         "required": ["action"],
     }
 
-    def __init__(self, settings: Any) -> None:
+    def __init__(self, settings: Any, director: Optional[CreativeDirector] = None) -> None:
         super().__init__()
         self.settings = settings
+        self.director = director if director is not None else CreativeDirector()
         self.docs_dir = Path(settings.docs_dir)
         self.docs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -201,7 +204,14 @@ class DocArchitectTool(BaseTool):
         }
 
     # ================================================================ DOCX
-    def _add_docx_blocks(self, document: Any, blocks: Sequence[Dict[str, Any]]) -> int:
+    def _add_docx_blocks(
+        self,
+        document: Any,
+        blocks: Sequence[Dict[str, Any]],
+        theme: Optional[Dict[str, Any]] = None,
+    ) -> int:
+        theme = theme or {}
+        accent = theme.get("accent")
         added = 0
         for block in blocks or []:
             if not isinstance(block, dict):
@@ -209,9 +219,19 @@ class DocArchitectTool(BaseTool):
             kind = str(block.get("type") or "paragraph").lower()
             if kind == "heading":
                 level = int(block.get("level") or 1)
-                document.add_heading(str(block.get("text") or ""), level=max(1, min(level, 9)))
+                heading = document.add_heading(
+                    str(block.get("text") or ""), level=max(1, min(level, 9))
+                )
+                if accent:
+                    for run in heading.runs:
+                        run.font.color.rgb = RGBColor(*hex_to_rgb(accent))
             elif kind in ("title", "subtitle"):
-                document.add_heading(str(block.get("text") or ""), level=0 if kind == "title" else 2)
+                heading = document.add_heading(
+                    str(block.get("text") or ""), level=0 if kind == "title" else 2
+                )
+                if accent:
+                    for run in heading.runs:
+                        run.font.color.rgb = RGBColor(*hex_to_rgb(accent))
             elif kind == "paragraph":
                 paragraph = document.add_paragraph()
                 run = paragraph.add_run(str(block.get("text") or ""))
@@ -261,10 +281,16 @@ class DocArchitectTool(BaseTool):
     ) -> Dict[str, Any]:
         _need(_HAS_DOCX, "python-docx")
         target = self._output_path(filename, ".docx", "document.docx")
+        content = self.director.style_document(content)
+        theme = content.get("theme") or {}
+        accent = theme.get("accent")
         document = Document()
         title = str(content.get("title") or "").strip()
         if title:
-            document.add_heading(title, level=0)
+            heading = document.add_heading(title, level=0)
+            if accent:
+                for run in heading.runs:
+                    run.font.color.rgb = RGBColor(*hex_to_rgb(accent))
             document.core_properties.title = title
         subtitle = str(content.get("subtitle") or "").strip()
         if subtitle:
@@ -272,9 +298,11 @@ class DocArchitectTool(BaseTool):
         blocks = content.get("blocks") or []
         if not isinstance(blocks, list):
             raise ToolError("doc_architect: content.blocks must be a list")
-        count = self._add_docx_blocks(document, blocks)
+        count = self._add_docx_blocks(document, blocks, theme)
         document.save(str(target))
-        return self._result(target, "create_docx", blocks=count)
+        return self._result(
+            target, "create_docx", blocks=count, palette=content.get("palette")
+        )
 
     def _do_edit_docx(
         self,
@@ -287,15 +315,19 @@ class DocArchitectTool(BaseTool):
         if source.suffix.lower() != ".docx":
             raise ToolError("doc_architect: edit_docx needs a .docx file")
         document = Document(str(source))
+        content = self.director.style_document(content)
+        theme = content.get("theme") or {}
         blocks = content.get("blocks") or []
         if not isinstance(blocks, list):
             raise ToolError("doc_architect: content.blocks must be a list")
-        count = self._add_docx_blocks(document, blocks)
+        count = self._add_docx_blocks(document, blocks, theme)
         target = source
         if filename and str(filename).strip():
             target = self._output_path(filename, ".docx", source.name)
         document.save(str(target))
-        return self._result(target, "edit_docx", blocks=count, source=str(source))
+        return self._result(
+            target, "edit_docx", blocks=count, source=str(source), palette=content.get("palette")
+        )
 
     # ================================================================ XLSX
     @staticmethod
@@ -391,6 +423,30 @@ class DocArchitectTool(BaseTool):
         )
 
     # ================================================================ PPTX
+    @staticmethod
+    def _paint_background(slide: Any, theme: Dict[str, Any]) -> None:
+        """Fill the slide background from the palette, when python-pptx allows it."""
+        colour = theme.get("background")
+        if not colour:
+            return
+        try:
+            fill = slide.background.fill
+            fill.solid()
+            fill.fore_color.rgb = PptxRGBColor(*hex_to_rgb(colour))
+        except Exception:  # noqa: BLE001 - older python-pptx has no slide background
+            return
+
+    @staticmethod
+    def _colour_runs(text_frame: Any, colour: Optional[str], size: Optional[float] = None) -> None:
+        if not colour:
+            return
+        rgb = PptxRGBColor(*hex_to_rgb(colour))
+        for paragraph in text_frame.paragraphs:
+            for run in paragraph.runs:
+                run.font.color.rgb = rgb
+                if size:
+                    run.font.size = PptxPt(float(size))
+
     def _do_create_pptx(
         self,
         filename: Optional[str],
@@ -399,14 +455,27 @@ class DocArchitectTool(BaseTool):
     ) -> Dict[str, Any]:
         _need(_HAS_PPTX, "python-pptx")
         target = self._output_path(filename, ".pptx", "presentation.pptx")
+        content = self.director.style_document(content)
+        theme = content.get("theme") or {}
+        layout = content.get("layout") or self.director.layout_rules()
         deck = Presentation()
+
         title = str(content.get("title") or "").strip()
         subtitle = str(content.get("subtitle") or "").strip()
         if title:
             slide = deck.slides.add_slide(deck.slide_layouts[0])
+            self._paint_background(slide, theme)
             slide.shapes.title.text = title
+            self._colour_runs(
+                slide.shapes.title.text_frame,
+                theme.get("heading"),
+                int(layout["title_font_size"]) + 12,
+            )
             if subtitle and len(slide.placeholders) > 1:
                 slide.placeholders[1].text = subtitle
+                self._colour_runs(
+                    slide.placeholders[1].text_frame, theme.get("muted"), int(layout["body_font_size"]) + 2
+                )
 
         slides = content.get("slides") or []
         if not isinstance(slides, list):
@@ -416,7 +485,11 @@ class DocArchitectTool(BaseTool):
             if not isinstance(spec, dict):
                 raise ToolError("doc_architect: every slide must be an object")
             slide = deck.slides.add_slide(deck.slide_layouts[1])
+            self._paint_background(slide, theme)
             slide.shapes.title.text = str(spec.get("title") or "")
+            self._colour_runs(
+                slide.shapes.title.text_frame, theme.get("heading"), int(layout["title_font_size"])
+            )
             body = slide.placeholders[1].text_frame
             body.clear()
             bullets = [str(item) for item in (spec.get("bullets") or [])]
@@ -424,6 +497,8 @@ class DocArchitectTool(BaseTool):
                 paragraph = body.paragraphs[0] if index == 0 else body.add_paragraph()
                 paragraph.text = bullet
                 paragraph.level = 0
+            self._colour_runs(body, theme.get("text"), int(layout["body_font_size"]))
+
             table_spec = spec.get("table") or None
             if isinstance(table_spec, dict):
                 headers = list(table_spec.get("headers") or [])
@@ -439,12 +514,27 @@ class DocArchitectTool(BaseTool):
                     if headers:
                         for column in range(columns):
                             value = headers[column] if column < len(headers) else ""
-                            table.cell(0, column).text = str(value)
+                            cell = table.cell(0, column)
+                            cell.text = str(value)
+                            if theme.get("accent"):
+                                cell.fill.solid()
+                                cell.fill.fore_color.rgb = PptxRGBColor(*hex_to_rgb(theme["accent"]))
+                            self._colour_runs(
+                                cell.text_frame, theme.get("background") or theme.get("heading")
+                            )
                         row_index = 1
+                    body_fill = theme.get("surface") or theme.get("surface_alt")
                     for row in rows:
                         for column in range(columns):
                             value = row[column] if column < len(row) else ""
-                            table.cell(row_index, column).text = str(value)
+                            cell = table.cell(row_index, column)
+                            cell.text = str(value)
+                            if body_fill:
+                                # PowerPoint's default table style is light; on a dark
+                                # deck that leaves light text on a pale cell.
+                                cell.fill.solid()
+                                cell.fill.fore_color.rgb = PptxRGBColor(*hex_to_rgb(body_fill))
+                            self._colour_runs(cell.text_frame, theme.get("text"))
                         row_index += 1
             notes = str(spec.get("notes") or "").strip()
             if notes:
@@ -457,7 +547,14 @@ class DocArchitectTool(BaseTool):
             made = 1
 
         deck.save(str(target))
-        return self._result(target, "create_pptx", slides=made)
+        return self._result(
+            target,
+            "create_pptx",
+            slides=made,
+            palette=content.get("palette"),
+            layout_rules=layout,
+            layout_trimmed=content.get("layout_trimmed") or [],
+        )
 
     # ================================================================= PDF
     def _do_create_pdf(
@@ -468,20 +565,36 @@ class DocArchitectTool(BaseTool):
     ) -> Dict[str, Any]:
         _need(_HAS_PDF, "reportlab")
         target = self._output_path(filename, ".pdf", "report.pdf")
+        content = self.director.style_document(content)
+        theme = content.get("theme") or {}
+        accent = theme.get("accent", "#3B82F6")
+        muted = theme.get("muted", "#555555")
 
         styles = getSampleStyleSheet()
         title_style = ParagraphStyle(
-            "SovereignTitle", parent=styles["Title"], fontSize=22, spaceAfter=14
+            "SovereignTitle",
+            parent=styles["Title"],
+            fontSize=22,
+            spaceAfter=14,
+            textColor=colors.HexColor(accent),
         )
         subtitle_style = ParagraphStyle(
             "SovereignSubtitle", parent=styles["Normal"], fontSize=12,
-            textColor=colors.HexColor("#555555"), spaceAfter=18,
+            textColor=colors.HexColor(muted), spaceAfter=18,
         )
         heading_style = ParagraphStyle(
-            "SovereignHeading", parent=styles["Heading2"], spaceBefore=14, spaceAfter=8
+            "SovereignHeading",
+            parent=styles["Heading2"],
+            spaceBefore=14,
+            spaceAfter=8,
+            textColor=colors.HexColor(accent),
         )
         body_style = ParagraphStyle(
-            "SovereignBody", parent=styles["BodyText"], fontSize=10.5, leading=15
+            "SovereignBody",
+            parent=styles["BodyText"],
+            fontSize=10.5,
+            leading=15,
+            textColor=colors.HexColor(self.director.print_safe_text(content.get("palette"))),
         )
 
         document = SimpleDocTemplate(
@@ -534,8 +647,8 @@ class DocArchitectTool(BaseTool):
                     table.setStyle(
                         TableStyle(
                             [
-                                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cccccc")),
-                                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef2f7")),
+                                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor(theme.get("border", "#CCCCCC"))),
+                                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(theme.get("surface_alt", "#EEF2F7"))),
                                 ("FONTSIZE", (0, 0), (-1, -1), 9),
                                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
                             ]
@@ -550,7 +663,9 @@ class DocArchitectTool(BaseTool):
             story.append(Paragraph(str(content.get("text") or "Empty report"), body_style))
 
         document.build(story)
-        return self._result(target, "create_pdf", sections=len(sections))
+        return self._result(
+            target, "create_pdf", sections=len(sections), palette=content.get("palette")
+        )
 
     # ================================================================ READ
     def _do_read_document(

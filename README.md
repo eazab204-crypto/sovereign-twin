@@ -10,6 +10,8 @@ plan / execute / self-correct orchestrator that learns from its own failures.
 **Stage 2 is the studio.** Four tools hang off that core: a document factory
 (Word, Excel, PowerPoint, PDF), a Blender + Unity engineering bench, an image
 and video bridge to a free Colab GPU worker, and a research + teaching tool.
+A creative director gives all four the same taste: directed prompts, coherent
+palettes, layout rules, and three-point lit 3D scenes.
 
 ```
 $ python main.py
@@ -90,6 +92,7 @@ sovereign-twin/
 │   │                        safe JSON extraction, tool calling, code repair
 │   ├── memory_engine.py     SQLite: profile, episodic errors, transcript
 │   ├── skill_evolver.py     load, validate, promote and hot-register skills
+│   ├── creative_director.py palettes, layout rules, prompt and 3D art direction
 │   └── orchestrator.py      the thinking loop and its self-healing
 ├── tools/
 │   ├── base_tool.py         the contract every capability implements
@@ -113,7 +116,7 @@ sovereign-twin/
 ├── data/                    sovereign_memory.db
 ├── tests/
 │   ├── test_stage1.py       core: 59 unit tests
-│   └── test_stage2.py       studio: 52 unit tests, stub servers only
+│   └── test_stage2.py       studio + creative director: 79 unit tests
 ├── main.py                  interactive console
 ├── requirements.txt
 └── .env.example
@@ -243,6 +246,36 @@ keeps working. Nothing here is paid: free Colab T4, public models, no keys.
 * `pro_tutor` explains any topic in four moves: first principles, analogies and
   memory hooks, a comparison table, and a quiz with an answer key.
 
+
+### `core/creative_director.py` - the artistic sense
+
+One object, shared by all four tools, so the output of any of them looks like it
+came from the same studio.
+
+* **Prompt craft.** `enhance_visual_prompt("a liver", style="cinematic")` returns
+  a directed prompt: lighting, camera and composition, textures, colour palette,
+  quality tags. Five styles (cinematic, medical, editorial, product, concept
+  art), each with its own negative prompt. The media bridge sends the directed
+  prompt and keeps the original in its result.
+* **Design system.** Three palettes (Modern Dark, Clean Medical, Vibrant Tech)
+  with real hex codes, plus layout rules the document factory enforces on its
+  own: at most four short bullets per slide, clear heading contrast, tables over
+  prose. Word and PDF outputs are themed from the same palette.
+* **3D aesthetics.** Every Blender scene gets three-point lighting (key, fill,
+  rim), bevel modifiers, smooth shading and Principled BSDF materials with
+  palette-derived colours. Pass `"raw": true` in the scene to skip it.
+
+The brain has a matching creativity dial: `mode="creative"` runs at
+temperature 0.85 (brainstorming, design, analogies), `mode="precise"` at 0.15
+(code, tool calls), `balanced` at 0.4. Tool calls and code repair always run
+precise; the tutor runs creative; research runs precise.
+
+```json
+{"action": "generate_image", "prompt": "a liver", "style": "medical"}
+{"action": "create_pptx", "palette": "Modern Dark", "content": {"...": "..."}}
+{"action": "generate_blender_scene", "palette": "vibrant_tech", "scene": {"...": "..."}}
+```
+
 ---
 
 ## Test it
@@ -251,7 +284,8 @@ keeps working. Nothing here is paid: free Colab T4, public models, no keys.
 python -m unittest discover -s tests -v
 ```
 
-111 tests, no network and no API keys: 59 for the core, 52 for the studio.
+138 tests, no network and no API keys: 59 for the core, 79 for the studio and
+the creative director.
 The Stage 2 suite runs a stub Colab worker, stub search pages and stub pages,
 and a fake Blender binary, so nothing leaves the machine.
 
@@ -298,6 +332,14 @@ Stage 2 covers:
 * Wiring: all five tools registered in the orchestrator, a document call and a
   Unity call driven through the real loop, `/tools` inventory, and the media
   bridge degrading cleanly with no worker.
+* Creative director: prompt enhancement per style with fallbacks, palette
+  lookups and aliases, layout rules that trim and shorten, scene aesthetics that
+  add exactly one key/fill/rim light and stay idempotent, print-safe text on
+  dark palettes, colour conversions, the creative/precise temperatures reaching
+  the provider, and the integration itself: a directed prompt leaving for the
+  worker, a beveled three-point Blender script, a deck trimmed to four bullets,
+  a dark table whose cells carry the palette fill, and the tutor running in
+  creative mode.
 
 ---
 

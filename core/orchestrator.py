@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from config.settings import Settings
 from core.brain_router import BrainError, BrainRouter
+from core.creative_director import CreativeDirector
 from core.memory_engine import MemoryEngine
 from core.skill_evolver import SkillEvolver, SkillValidationError
 from tools.base_tool import BaseTool
@@ -59,6 +60,7 @@ class SovereignOrchestrator:
             self.skills.load_skills()
         self.session_id = session_id or "default"
         self.max_self_heal_retries = max(0, int(settings.max_self_heal_retries))
+        self.director = CreativeDirector()
         self.tool_errors: List[Dict[str, str]] = []
         self.core_tools: List[BaseTool] = self._build_core_tools()
         self.last_run: Optional[Dict[str, Any]] = None
@@ -68,10 +70,15 @@ class SovereignOrchestrator:
         """Every built-in capability, wired at boot. One bad tool never blocks the rest."""
         tools: List[BaseTool] = [self.sandbox]
         builders = (
-            ("doc_architect", lambda: DocArchitectTool(self.settings)),
-            ("game_3d_studio", lambda: Game3DStudioTool(self.settings)),
-            ("media_bridge", lambda: MediaBridgeTool(self.settings)),
-            ("research_tutor", lambda: ResearchTutorTool(self.settings, router=self.router)),
+            ("doc_architect", lambda: DocArchitectTool(self.settings, director=self.director)),
+            ("game_3d_studio", lambda: Game3DStudioTool(self.settings, director=self.director)),
+            ("media_bridge", lambda: MediaBridgeTool(self.settings, director=self.director)),
+            (
+                "research_tutor",
+                lambda: ResearchTutorTool(
+                    self.settings, router=self.router, director=self.director
+                ),
+            ),
         )
         for name, build in builders:
             try:
@@ -373,6 +380,7 @@ class SovereignOrchestrator:
             "brain": self.router.health() if hasattr(self.router, "health") else {},
             "memory": self.memory.stats(),
             "tools": [tool.name for tool in self.core_tools],
+            "creative": self.director.brief(),
             "tool_errors": self.tool_errors,
             "skills": [item["name"] for item in self.skills.list_skills()],
             "max_self_heal_retries": self.max_self_heal_retries,

@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import httpx
 
+from core.creative_director import CreativeDirector
 from tools.base_tool import BaseTool, ToolError
 
 try:
@@ -108,10 +109,12 @@ class ResearchTutorTool(BaseTool):
         search_endpoint: Optional[str] = None,
         user_agent: Optional[str] = None,
         page_chars: int = 4000,
+        director: Optional[CreativeDirector] = None,
     ) -> None:
         super().__init__()
         self.settings = settings
         self.router = router
+        self.director = director if director is not None else CreativeDirector()
         self.search_endpoint = search_endpoint or DEFAULT_SEARCH_ENDPOINT
         self.user_agent = user_agent or DEFAULT_USER_AGENT
         self.page_chars = int(page_chars)
@@ -128,20 +131,25 @@ class ResearchTutorTool(BaseTool):
         return await self._pro_tutor(kwargs)
 
     # --------------------------------------------------------------- brain
-    async def _complete(self, prompt: str, system: str, max_tokens: int = 2500) -> str:
+    async def _complete(
+        self,
+        prompt: str,
+        system: str,
+        max_tokens: int = 2500,
+        mode: Optional[str] = None,
+    ) -> str:
         if self.router is None:
             raise ToolError("research_tutor: no brain router is wired in")
+        options: Dict[str, Any] = {
+            "system": system,
+            "temperature": 0.2,
+            "max_output_tokens": max_tokens,
+        }
+        if mode:
+            options["mode"] = mode
         if hasattr(self.router, "acomplete"):
-            return await self.router.acomplete(
-                prompt, system=system, temperature=0.2, max_output_tokens=max_tokens
-            )
-        return await asyncio.to_thread(
-            self.router.complete,
-            prompt,
-            system=system,
-            temperature=0.2,
-            max_output_tokens=max_tokens,
-        )
+            return await self.router.acomplete(prompt, **options)
+        return await asyncio.to_thread(self.router.complete, prompt, **options)
 
     def _headers(self) -> Dict[str, str]:
         return {
@@ -260,7 +268,7 @@ class ResearchTutorTool(BaseTool):
             {"title": source["title"], "url": source["url"]} for source in sources
         ]
         try:
-            report = await self._complete(prompt, RESEARCH_SYSTEM)
+            report = await self._complete(prompt, RESEARCH_SYSTEM, mode="precise")
         except Exception as exc:  # noqa: BLE001 - sources are still worth returning
             return {
                 "ok": False,
@@ -292,22 +300,26 @@ class ResearchTutorTool(BaseTool):
         level = str(kwargs.get("level") or "an ambitious university student").strip()
         focus = str(kwargs.get("focus") or "").strip()
 
+        style_guide = self.director.tutor_style_guide()
         prompt = (
             f"Topic: {topic}\n"
             f"Audience: {level}\n"
             + (f"Emphasis: {focus}\n" if focus else "")
+            + f"\n{style_guide}\n"
             + "\nWrite the four sections now. In section 3 use a real markdown table. "
             "In section 4 write 5 exam-style questions, then the answer key with the "
             "reasoning for each."
         )
-        lesson = await self._complete(prompt, TUTOR_SYSTEM, max_tokens=3000)
+        lesson = await self._complete(prompt, TUTOR_SYSTEM, max_tokens=3000, mode="creative")
         return {
             "ok": True,
             "action": "pro_tutor",
             "topic": topic,
             "level": level,
+            "mode": "creative",
             "lesson": lesson.strip(),
             "sections": split_sections(lesson),
+            "style_guide": style_guide,
             "provider": getattr(self.router, "last_provider", None),
         }
 

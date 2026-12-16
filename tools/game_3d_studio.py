@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from core.creative_director import CreativeDirector
 from tools.base_tool import BaseTool, ToolError
 
 BLENDER_ACTIONS = ("generate_blender_scene", "run_blender_script")
@@ -148,6 +149,12 @@ def add_object(spec):
     if spec.get("subdivision"):
         modifier = obj.modifiers.new(name="Subdivision", type="SUBSURF")
         modifier.levels = int(spec["subdivision"])
+    bevel = spec.get("bevel")
+    if bevel:
+        modifier = obj.modifiers.new(name="Bevel", type="BEVEL")
+        modifier.width = float(bevel.get("width", 0.02))
+        modifier.segments = int(bevel.get("segments", 3))
+        modifier.limit_method = str(bevel.get("limit_method", "ANGLE"))
     return obj
 
 
@@ -516,14 +523,23 @@ class Game3DStudioTool(BaseTool):
                 "type": "string",
                 "description": "Unity -executeMethod target, e.g. SovereignTwin.Build.Run.",
             },
+            "palette": {
+                "type": "string",
+                "description": "Colour palette for the scene: modern_dark, clean_medical, vibrant_tech.",
+            },
+            "style": {
+                "type": "string",
+                "description": "Art direction: cinematic, medical, editorial, product, concept_art.",
+            },
             "timeout": {"type": "integer", "description": "Seconds before the engine run is killed."},
         },
         "required": ["action"],
     }
 
-    def __init__(self, settings: Any) -> None:
+    def __init__(self, settings: Any, director: Optional[CreativeDirector] = None) -> None:
         super().__init__()
         self.settings = settings
+        self.director = director if director is not None else CreativeDirector()
         self.three_d_dir = Path(settings.three_d_dir)
         self.unity_dir = Path(settings.unity_dir)
         self.three_d_dir.mkdir(parents=True, exist_ok=True)
@@ -650,19 +666,32 @@ class Game3DStudioTool(BaseTool):
     async def _do_generate_blender_scene(self, **kwargs: Any) -> Dict[str, Any]:
         scene = kwargs.get("scene")
         code = kwargs.get("code")
+        aesthetics: Optional[Dict[str, Any]] = None
+
         if code:
             self.validate_python_script(code)
             script = code
             scene = scene if isinstance(scene, dict) else {}
         elif isinstance(scene, dict):
-            script = self.build_blender_script(scene, "scene.py")
+            scene = dict(scene)
+            if not scene.get("raw"):
+                # The director adds three-point lighting, bevels, smooth shading
+                # and PBR materials unless the caller asked for a raw scene.
+                scene = self.director.aesthetic_scene(
+                    scene, palette=kwargs.get("palette"), style=kwargs.get("style")
+                )
+                aesthetics = scene.get("aesthetics")
+            script = self.build_blender_script(
+                scene, f"{str(scene.get('name') or 'blender_scene')}.py"
+            )
         else:
             raise ToolError("game_3d_studio: pass 'scene' (spec) or 'code' (raw bpy)")
 
         name = self._safe_name(
             kwargs.get("filename"), ".py", f"{str((scene or {}).get('name') or 'blender_scene')}.py"
         )
-        script = self.build_blender_script(scene, name) if not code else script
+        if not code:
+            script = self.build_blender_script(scene, name)
         script_path = self.three_d_dir / name
         script_path.write_text(script, encoding="utf-8")
         self.validate_python_script(script_path.read_text(encoding="utf-8"))
@@ -676,6 +705,9 @@ class Game3DStudioTool(BaseTool):
             "export_format": str(((scene or {}).get("export") or {}).get("format", "glb")).lower(),
             "validated": True,
         }
+        if aesthetics:
+            result["aesthetics"] = aesthetics
+            result["palette"] = (scene or {}).get("palette")
         return await self._maybe_run_blender(script_path, result, kwargs.get("timeout"))
 
     async def _do_run_blender_script(self, **kwargs: Any) -> Dict[str, Any]:

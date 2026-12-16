@@ -167,16 +167,22 @@ class StubBrain:
         self.reply = reply
         self.prompts: List[str] = []
         self.systems: List[str] = []
+        self.temperatures: List[float] = []
+        self.modes: List[Optional[str]] = []
         self.last_provider = "stub:test"
 
-    async def acomplete(self, prompt, system=None, temperature=0.2, max_output_tokens=2048):
+    def _record(self, prompt, system, temperature, kwargs) -> None:
         self.prompts.append(prompt)
         self.systems.append(system or "")
+        self.temperatures.append(temperature)
+        self.modes.append(kwargs.get("mode"))
+
+    async def acomplete(self, prompt, system=None, temperature=0.2, max_output_tokens=2048, **kwargs):
+        self._record(prompt, system, temperature, kwargs)
         return self.reply
 
-    def complete(self, prompt, system=None, temperature=0.2, max_output_tokens=2048):
-        self.prompts.append(prompt)
-        self.systems.append(system or "")
+    def complete(self, prompt, system=None, temperature=0.2, max_output_tokens=2048, **kwargs):
+        self._record(prompt, system, temperature, kwargs)
         return self.reply
 
 
@@ -682,9 +688,14 @@ class TestMediaBridge(Stage2Mixin, unittest.TestCase):
         self.assertEqual(path.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
         self.assertEqual(result["mime"], "image/png")
         sent = self.server.requests[-1]["json"]
-        self.assertEqual(sent["prompt"], "a liver render")
+        self.assertTrue(sent["prompt"].startswith("a liver render"))
+        self.assertIn("cinematic three-point lighting", sent["prompt"])
+        self.assertIn("negative_prompt", sent)
         self.assertEqual(sent["seed"], 7)
         self.assertEqual(sent["width"], 1024)
+        self.assertEqual(result["prompt"], "a liver render")
+        self.assertEqual(result["style"], "cinematic")
+        self.assertIn("rule-of-thirds", result["enhanced_prompt"])
 
     def test_edit_image_sends_the_local_file_as_base64(self):
         tool = self.make_tool()
@@ -696,7 +707,9 @@ class TestMediaBridge(Stage2Mixin, unittest.TestCase):
         self.assertTrue(result["ok"], result)
         sent = self.server.requests[-1]["json"]
         self.assertEqual(base64.b64decode(sent["image_base64"]), self.png)
-        self.assertEqual(sent["prompt"], "make it brighter")
+        self.assertTrue(sent["prompt"].startswith("make it brighter"))
+        self.assertIn("lighting", sent["prompt"])
+        self.assertEqual(result["prompt"], "make it brighter")
         self.assertTrue(Path(result["path"]).is_file())
 
     def test_generate_video_saves_mp4(self):
@@ -917,6 +930,397 @@ class TestResearchTutor(Stage2Mixin, unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+class TestCreativeDirector(unittest.TestCase):
+    def setUp(self):
+        from core.creative_director import CreativeDirector
+
+        self.director = CreativeDirector()
+
+    def test_prompt_enhancer_adds_lighting_camera_texture_palette(self):
+        enhanced = self.director.enhance_visual_prompt("a human liver")
+        self.assertTrue(enhanced.startswith("a human liver"))
+        for token in ("lighting", "lens", "materials", "colour palette", "8k detail"):
+            self.assertIn(token, enhanced)
+        self.assertGreater(len(enhanced), len("a human liver") * 4)
+
+    def test_prompt_enhancer_respects_the_style(self):
+        cinematic = self.director.enhance_visual_prompt("a liver", style="cinematic")
+        medical = self.director.enhance_visual_prompt("a liver", style="medical")
+        self.assertNotEqual(cinematic, medical)
+        self.assertIn("clinical", medical)
+        self.assertIn("cinematic", cinematic)
+
+    def test_unknown_style_falls_back_to_the_default(self):
+        fallback = self.director.enhance_visual_prompt("a liver", style="interpretive-dance")
+        default = self.director.enhance_visual_prompt("a liver", style=self.director.default_style)
+        self.assertEqual(fallback, default)
+
+    def test_empty_prompt_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.director.enhance_visual_prompt("   ")
+
+    def test_negative_prompt_per_style(self):
+        self.assertIn("watermark", self.director.negative_prompt_for("cinematic"))
+        self.assertIn("gore", self.director.negative_prompt_for("medical"))
+        self.assertEqual(
+            self.director.negative_prompt_for("nonsense"),
+            self.director.negative_prompt_for(self.director.default_style),
+        )
+
+    def test_palettes_and_aliases(self):
+        dark = self.director.palette("Modern Dark")
+        self.assertEqual(dark["label"], "Modern Dark")
+        self.assertTrue(dark["accent"].startswith("#"))
+        self.assertEqual(self.director.resolve_palette_name("tech"), "vibrant_tech")
+        self.assertEqual(self.director.resolve_palette_name("CLEAN-MEDICAL"), "clean_medical")
+        self.assertEqual(
+            self.director.resolve_palette_name("nope"), self.director.default_palette
+        )
+        self.assertEqual(len(self.director.palette_names()), 3)
+
+    def test_palette_copy_cannot_be_mutated(self):
+        theme = self.director.palette("modern_dark")
+        theme["accent"] = "#000000"
+        self.assertNotEqual(self.director.palette("modern_dark")["accent"], "#000000")
+
+    def test_layout_rules(self):
+        rules = self.director.layout_rules()
+        self.assertEqual(rules["max_bullets_per_slide"], 4)
+        self.assertEqual(rules["min_contrast_ratio"], 4.5)
+        rules["max_bullets_per_slide"] = 99
+        self.assertEqual(self.director.layout_rules()["max_bullets_per_slide"], 4)
+
+    def test_layout_rules_trim_and_shorten(self):
+        deck = {
+            "slides": [
+                {"title": "Dense", "bullets": ["a", "b", "c", "d", "e", "f"]},
+                {
+                    "title": "Wordy",
+                    "bullets": [
+                        "this bullet goes on and on and on well past the fourteen word limit we set for readability here"
+                    ],
+                },
+            ]
+        }
+        styled = self.director.apply_layout_rules(deck)
+        self.assertEqual(len(styled["slides"][0]["bullets"]), 4)
+        self.assertEqual(styled["layout_trimmed"][0]["dropped"], 2)
+        self.assertTrue(styled["slides"][1]["bullets"][0].endswith("..."))
+        self.assertLessEqual(len(styled["slides"][1]["bullets"][0].split()), 15)
+
+    def test_style_document_attaches_theme_and_rules(self):
+        styled = self.director.style_document(
+            {"title": "x", "slides": [{"title": "t", "bullets": ["1", "2", "3", "4", "5"]}]},
+            palette="vibrant_tech",
+        )
+        self.assertEqual(styled["palette"], "vibrant_tech")
+        self.assertEqual(styled["theme"]["label"], "Vibrant Tech")
+        self.assertEqual(len(styled["slides"][0]["bullets"]), 4)
+        self.assertIn("layout", styled)
+
+    def test_scene_aesthetics_add_three_point_lighting_and_pbr(self):
+        scene = {"name": "lobe", "objects": [{"name": "Lobe", "primitive": "sphere"}]}
+        styled = self.director.aesthetic_scene(scene)
+        roles = {light["role"] for light in styled["lights"]}
+        self.assertEqual(roles, {"key", "fill", "rim"})
+        obj = styled["objects"][0]
+        self.assertTrue(obj["smooth"])
+        self.assertEqual(obj["bevel"]["segments"], 3)
+        self.assertIn("color", obj["material"])
+        self.assertEqual(len(obj["material"]["color"]), 4)
+        self.assertEqual(styled["aesthetics"]["lighting"], "three-point (key, fill, rim)")
+        self.assertEqual(styled["render"]["resolution"], [1600, 900])
+        self.assertNotIn("lights", scene)
+
+    def test_scene_aesthetics_is_idempotent(self):
+        scene = {"objects": [{"name": "A", "primitive": "cube"}]}
+        once = self.director.aesthetic_scene(scene)
+        twice = self.director.aesthetic_scene(once)
+        self.assertEqual(len(once["lights"]), 3)
+        self.assertEqual(len(twice["lights"]), 3)
+
+    def test_scene_keeps_a_light_the_caller_provided(self):
+        scene = {
+            "objects": [{"name": "A", "primitive": "cube"}],
+            "lights": [{"role": "key", "type": "SUN", "energy": 9.0}],
+        }
+        styled = self.director.aesthetic_scene(scene)
+        keys = [light for light in styled["lights"] if light.get("role") == "key"]
+        self.assertEqual(len(keys), 1)
+        self.assertEqual(keys[0]["energy"], 9.0)
+
+    def test_print_safe_text_stays_dark_on_paper(self):
+        self.assertEqual(self.director.print_safe_text("modern_dark"), "#1B2733")
+        self.assertEqual(
+            self.director.print_safe_text("clean_medical"),
+            self.director.palette("clean_medical")["text"],
+        )
+
+    def test_colour_conversions(self):
+        from core.creative_director import hex_to_linear_rgba, hex_to_rgb
+
+        self.assertEqual(hex_to_rgb("#3B82F6"), (59, 130, 246))
+        self.assertEqual(hex_to_rgb("fff"), (255, 255, 255))
+        self.assertEqual(hex_to_linear_rgba("#FFFFFF"), [1.0, 1.0, 1.0, 1.0])
+        self.assertLess(hex_to_linear_rgba("#0E1116")[0], 0.01)
+        with self.assertRaises(ValueError):
+            hex_to_rgb("not-a-colour")
+
+    def test_tutor_style_guide_sets_the_tone(self):
+        guide = self.director.tutor_style_guide("modern_dark")
+        self.assertIn("Modern Dark", guide)
+        self.assertIn("4", guide)
+
+    def test_brief_lists_everything(self):
+        brief = self.director.brief()
+        self.assertEqual(len(brief["palettes"]), 3)
+        self.assertIn("cinematic", brief["styles"])
+        self.assertIn("max_bullets_per_slide", brief["layout_rules"])
+
+
+class TestBrainRouterModes(unittest.TestCase):
+    def test_mode_temperatures(self):
+        from core.brain_router import BrainRouter
+
+        self.assertEqual(BrainRouter.resolve_temperature("creative", 0.2), 0.85)
+        self.assertEqual(BrainRouter.resolve_temperature("precise", 0.9), 0.15)
+        self.assertEqual(BrainRouter.resolve_temperature("balanced", 0.9), 0.4)
+        self.assertEqual(BrainRouter.resolve_temperature(None, 0.33), 0.33)
+        with self.assertRaises(ValueError):
+            BrainRouter.resolve_temperature("wild", 0.2)
+
+    def test_complete_sends_the_mode_temperature(self):
+        from core.brain_router import BrainRouter
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings.load(
+                env_file=Path(tmp) / "none.env",
+                overrides={
+                    "workspace_dir": Path(tmp) / "w",
+                    "data_dir": Path(tmp) / "d",
+                    "skills_dir": Path(tmp) / "s",
+                    "gemini_api_key": "g",
+                    "local_llm_url": "",
+                },
+            )
+            router = BrainRouter(settings)
+            seen: Dict[str, Any] = {}
+
+            def fake_post(self, spec, messages, temperature, max_output_tokens):
+                seen["temperature"] = temperature
+                return "ok"
+
+            original = BrainRouter._post_sync
+            BrainRouter._post_sync = fake_post
+            try:
+                router.complete("hello", mode="creative")
+                creative = seen["temperature"]
+                router.complete("hello", mode="precise")
+                precise = seen["temperature"]
+                router.complete("hello", temperature=0.42)
+                explicit = seen["temperature"]
+            finally:
+                BrainRouter._post_sync = original
+
+            self.assertEqual(creative, 0.85)
+            self.assertEqual(precise, 0.15)
+            self.assertEqual(explicit, 0.42)
+
+
+class TestCreativeIntegration(Stage2Mixin, unittest.TestCase):
+    """The director actually changes what the four tools produce."""
+
+    def test_media_bridge_sends_a_directed_prompt(self):
+        png = _png_bytes()
+        server = StubServer(
+            {
+                "/generate-image": Route(
+                    json.dumps({"image_base64": base64.b64encode(png).decode()}).encode()
+                )
+            }
+        )
+        server.__enter__()
+        self.addCleanup(server.stop)
+        settings = self.make_settings(colab_worker_url=server.base_url)
+        tool = MediaBridgeTool(settings)
+
+        import asyncio
+
+        result = asyncio.run(
+            tool.safe_execute(
+                {"action": "generate_image", "prompt": "a liver", "style": "medical"}
+            )
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["style"], "medical")
+        self.assertIn("clinical", result["enhanced_prompt"])
+        sent = server.requests[-1]["json"]
+        self.assertIn("clinical", sent["prompt"])
+        self.assertIn("gore", sent["negative_prompt"])
+
+    def test_blender_scene_gets_three_point_lighting_and_bevels(self):
+        import ast
+
+        settings = self.make_settings(blender_path="not-installed")
+        tool = Game3DStudioTool(settings)
+        import asyncio
+
+        result = asyncio.run(
+            tool.safe_execute(
+                {
+                    "action": "generate_blender_scene",
+                    "filename": "styled_scene.py",
+                    "scene": {"name": "lobe", "objects": [{"name": "Lobe", "primitive": "sphere"}]},
+                }
+            )
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["aesthetics"]["lighting"], "three-point (key, fill, rim)")
+        source = Path(result["script_path"]).read_text()
+        ast.parse(source)
+        for token in ("Key_Light", "Fill_Light", "Rim_Light", "BEVEL", "use_smooth"):
+            self.assertIn(token, source)
+
+    def test_raw_scene_skips_the_director(self):
+        settings = self.make_settings(blender_path="not-installed")
+        tool = Game3DStudioTool(settings)
+        import asyncio
+
+        result = asyncio.run(
+            tool.safe_execute(
+                {
+                    "action": "generate_blender_scene",
+                    "filename": "raw.py",
+                    "scene": {"raw": True, "objects": [{"name": "A", "primitive": "cube"}]},
+                }
+            )
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertNotIn("aesthetics", result)
+        self.assertNotIn("Key_Light", Path(result["script_path"]).read_text())
+
+    def test_pptx_is_trimmed_to_the_layout_rules(self):
+        settings = self.make_settings()
+        tool = DocArchitectTool(settings)
+        import asyncio
+
+        result = asyncio.run(
+            tool.safe_execute(
+                {
+                    "action": "create_pptx",
+                    "filename": "styled.pptx",
+                    "content": {
+                        "title": "Deck",
+                        "slides": [
+                            {"title": "Busy", "bullets": ["1", "2", "3", "4", "5", "6"]}
+                        ],
+                    },
+                }
+            )
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["palette"], "clean_medical")
+        self.assertEqual(result["layout_trimmed"][0]["dropped"], 2)
+        read = asyncio.run(tool.safe_execute({"action": "read_document", "path": "styled.pptx"}))
+        self.assertEqual(len(read["slides"][1]["texts"]), 4)
+
+    def test_dark_deck_table_cells_follow_the_palette(self):
+        """Regression: light text on PowerPoint's default pale cell is unreadable."""
+        import zipfile
+
+        settings = self.make_settings()
+        tool = DocArchitectTool(settings)
+        import asyncio
+
+        result = asyncio.run(
+            tool.safe_execute(
+                {
+                    "action": "create_pptx",
+                    "filename": "dark-table.pptx",
+                    "content": {
+                        "title": "Dark deck",
+                        "palette": "Modern Dark",
+                        "slides": [
+                            {
+                                "title": "Table",
+                                "bullets": ["one"],
+                                "table": {"headers": ["Stage", "Marker"], "rows": [["icteric", "bilirubin"]]},
+                            }
+                        ],
+                    },
+                }
+            )
+        )
+        self.assertTrue(result["ok"], result)
+        with zipfile.ZipFile(result["path"]) as archive:
+            slides = "".join(
+                archive.read(name).decode()
+                for name in archive.namelist()
+                if name.startswith("ppt/slides/slide") and name.endswith(".xml")
+            )
+        self.assertIn("161B22", slides.upper())  # the palette surface fill
+        self.assertIn("3B82F6", slides.upper())  # the accent header fill
+
+    def test_documents_report_their_palette(self):
+        settings = self.make_settings()
+        tool = DocArchitectTool(settings)
+        import asyncio
+
+        docx = asyncio.run(
+            tool.safe_execute(
+                {
+                    "action": "create_docx",
+                    "filename": "themed.docx",
+                    "content": {"title": "T", "palette": "Modern Dark", "blocks": []},
+                }
+            )
+        )
+        self.assertEqual(docx["palette"], "modern_dark")
+        pdf = asyncio.run(
+            tool.safe_execute(
+                {
+                    "action": "create_pdf",
+                    "filename": "themed.pdf",
+                    "content": {"title": "T", "palette": "Vibrant Tech", "sections": []},
+                }
+            )
+        )
+        self.assertEqual(pdf["palette"], "vibrant_tech")
+
+    def test_tutor_runs_in_creative_mode_with_a_style_guide(self):
+        settings = self.make_settings()
+        brain = StubBrain("## 1. From first principles\nok")
+        tool = ResearchTutorTool(settings, router=brain)
+        import asyncio
+
+        result = asyncio.run(tool.safe_execute({"action": "pro_tutor", "topic": "hepatitis"}))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["mode"], "creative")
+        self.assertEqual(brain.modes[0], "creative")
+        self.assertIn("Creative direction", brain.prompts[0])
+        self.assertIn("Clean Medical", brain.prompts[0])
+
+    def test_orchestrator_shares_one_director_with_every_tool(self):
+        settings = self.make_settings()
+        orchestrator = SovereignOrchestrator(settings=settings, router=FakeRouter([]))
+        self.assertIn("creative", orchestrator.stats())
+        for name in ("doc_architect", "game_3d_studio", "media_bridge", "research_tutor"):
+            tool = orchestrator._resolve_tool(name)
+            self.assertIs(tool.director, orchestrator.director, name)
+
+    def test_tools_inventory_mentions_the_creative_director(self):
+        from main import build_system, describe_tools
+
+        settings = self.make_settings()
+        system = build_system(settings)
+        try:
+            text = describe_tools(system)
+        finally:
+            system["memory"].close()
+        self.assertIn("creative director", text)
+        self.assertIn("clean_medical", text)
+
+
 class FakeRouter:
     """Scripted brain for the orchestrator wiring test."""
 
