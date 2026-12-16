@@ -122,7 +122,12 @@ class EncryptedCredentialVault:
         if not path:
             raise VaultError("vault: settings.vault_path is not set")
         key = getattr(settings, "vault_master_key", "") or os.getenv("VAULT_MASTER_KEY", "")
-        return cls(path, master_key=key, **kwargs)
+        # Default to a redactor built from the same settings, so a caller that
+        # forgets one still gets every decrypted value registered.
+        redactor = kwargs.pop("redactor", None)
+        if redactor is None:
+            redactor = SecretRedactor.from_settings(settings)
+        return cls(path, master_key=key, redactor=redactor, **kwargs)
 
     def require_master_key(self) -> str:
         if not self.master_key:
@@ -137,6 +142,18 @@ class EncryptedCredentialVault:
 
     def _new_salt(self) -> bytes:
         return _secrets.token_bytes(SALT_BYTES)
+
+    def _register_with_redactor(self, name: str, value: str) -> None:
+        """Teach the redactor a value that is now in memory.
+
+        Called on every path that holds a secret, not only on put(). A vault
+        opened in a new process decrypts its entries in load(), and a site
+        password has no token prefix for the pattern list to catch, so without
+        this the redactor would never learn a stored secret and it would reach a
+        log line or a provider payload intact.
+        """
+        if self.redactor is not None and value:
+            self.redactor.add(value, name=name)
 
     # ---------------------------------------------------------- encryption
     def _encrypt(self, payload: Dict[str, Any], salt: bytes) -> Dict[str, Any]:
@@ -259,7 +276,7 @@ class EncryptedCredentialVault:
         for name, raw in (payload.get("entries") or {}).items():
             if not isinstance(raw, dict):
                 continue
-            self._entries[str(name)] = VaultEntry(
+            entry = VaultEntry(
                 name=str(name),
                 value=str(raw.get("value") or ""),
                 created_at=float(raw.get("created_at") or 0.0),
@@ -267,6 +284,8 @@ class EncryptedCredentialVault:
                 source=str(raw.get("source") or "manual"),
                 note=str(raw.get("note") or ""),
             )
+            self._entries[entry.name] = entry
+            self._register_with_redactor(entry.name, entry.value)
         self._loaded = True
         return self
 
@@ -296,8 +315,7 @@ class EncryptedCredentialVault:
             note=note,
         )
         self.save()
-        if self.redactor is not None:
-            self.redactor.add(text, name=key)
+        self._register_with_redactor(key, text)
         return self._entries[key].public()
 
     def get(
@@ -446,6 +464,7 @@ class EncryptedCredentialVault:
                 source="import",
                 note=str((raw or {}).get("note") or "restored from an encrypted export"),
             )
+            self._register_with_redactor(str(name), value)
             imported.append(str(name))
         if imported:
             self.save()

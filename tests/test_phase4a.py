@@ -21,8 +21,10 @@ Covered:
 from __future__ import annotations
 
 import base64
+import io
 import json
 import logging
+import uuid
 import os
 import stat
 import subprocess
@@ -48,6 +50,7 @@ from core.approval import (  # noqa: E402
     DenyAllGate,
     default_gate,
 )
+from core.brain_router import BrainRouter  # noqa: E402
 from core.memory_engine import MemoryEngine  # noqa: E402
 from core.secrets import (  # noqa: E402
     REDACTED,
@@ -519,6 +522,95 @@ class TestEncryptedVault(Phase4Mixin, unittest.TestCase):
 # ---------------------------------------------------------------------------
 # SQLite under concurrency
 # ---------------------------------------------------------------------------
+class TestLoadedSecretsAreRedacted(Phase4Mixin, unittest.TestCase):
+    """A secret that comes off disk must be as redacted as one just written.
+
+    The value is generated per test, has no token prefix and no recognisable
+    shape, which is exactly a site password. The assertions check that the
+    redactor replaced it; nothing here prints it.
+    """
+
+    def secret(self) -> str:
+        return "zq" + uuid.uuid4().hex + "Wm"
+
+    def settings(self) -> Settings:
+        return Settings.load(
+            env_file=self.root / "missing.env",
+            overrides={
+                "workspace_dir": self.root / "ws",
+                "data_dir": self.root / "data",
+                "vault_master_key": PLACEHOLDER,
+            },
+        )
+
+    def test_a_secret_written_in_this_process_is_redacted(self):
+        redactor = SecretRedactor()
+        vault = self.vault(redactor=redactor)
+        secret = self.secret()
+        vault.put("SITE_PASSWORD", secret)
+        self.assertTrue(redactor.contains_secret(secret))
+        rendered = redactor.redact(f"signing in with {secret} now")
+        self.assertNotIn(secret, rendered)
+        self.assertIn(REDACTED, rendered)
+
+    def test_a_secret_loaded_from_an_existing_vault_is_redacted(self):
+        secret = self.secret()
+        writer = self.vault(path=self.root / "existing.vault", redactor=SecretRedactor())
+        writer.put("SITE_PASSWORD", secret)
+
+        # A fresh process: a new vault object and a redactor that knows nothing.
+        redactor = SecretRedactor()
+        self.assertEqual(redactor.count, 0)
+        reopened = EncryptedCredentialVault(
+            self.root / "existing.vault",
+            master_key=writer.master_key,
+            iterations=1000,
+            redactor=redactor,
+        )
+        reopened.load()
+        self.assertGreaterEqual(redactor.count, 1)
+
+        # A log record on a logger with the redacting filter installed.
+        stream = io.StringIO()
+        logger = logging.getLogger(f"phase4a-loaded-{id(self)}")
+        logger.handlers = []
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
+        handler = logging.StreamHandler(stream)
+        logger.addHandler(handler)
+        redactor.install_logging_filter(logger)
+        logger.error("login failed for %s", secret)
+        logged = stream.getvalue()
+        self.assertNotIn(secret, logged)
+        self.assertIn(REDACTED, logged)
+
+        # A payload on its way to a provider.
+        router = BrainRouter(self.settings(), redactor=redactor)
+        messages = router._build_messages(f"use the password {secret} to sign in")
+        payload = json.dumps(messages)
+        self.assertNotIn(secret, payload)
+        self.assertIn(REDACTED, payload)
+
+    def test_a_secret_restored_by_import_is_redacted(self):
+        secret = self.secret()
+        source = self.vault(path=self.root / "source.vault", redactor=SecretRedactor())
+        source.put("SITE_PASSWORD", secret)
+        backup = self.root / "backup.vault"
+        source.export(path=backup)
+
+        redactor = SecretRedactor()
+        target = EncryptedCredentialVault(
+            self.root / "restored.vault",
+            master_key=source.master_key,
+            iterations=1000,
+            redactor=redactor,
+        )
+        target.import_from(backup)
+        rendered = redactor.redact(f"the password is {secret}")
+        self.assertNotIn(secret, rendered)
+        self.assertIn(REDACTED, rendered)
+
+
 class TestSQLiteConcurrency(Phase4Mixin, unittest.TestCase):
     def test_twenty_threads_read_and_write_without_a_lock_error(self):
         db_path = self.root / "stress.db"
