@@ -2253,6 +2253,27 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
 # 8. Third pass: the frame/keyboard gap, the ring buffer, and the small holes
 # ---------------------------------------------------------------------------
 class TestThirdPassFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
+    async def test_an_unreadable_focus_probe_makes_the_key_critical(self):
+        # The probe used to answer "nothing is focused, cross_origin false" when
+        # it could not read the page, which turned an Enter in a frame nobody can
+        # inspect into a guarded key press. A page that cannot be read is not a
+        # safe page, so the answer is cross_origin true and the press is critical.
+        page = self.page()
+        original = page.evaluate
+
+        async def blind(expression: str) -> Any:
+            if "activeElement" in expression:
+                raise DriverError("frame detached while reading focus")
+            return await original(expression)
+
+        page.evaluate = blind  # type: ignore[assignment]
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.press_key("Enter")
+        # A key that commits nothing stays guarded even when the probe is blind.
+        self.assertEqual((await operator.press_key("ArrowDown"))["risk"], GUARDED)
+
     async def test_a_frame_id_with_no_target_is_refused(self):
         # press_keyboard sends the key to whatever the browser has focused, which
         # is not frame-scoped, so a caller-named frame would be a fiction.
