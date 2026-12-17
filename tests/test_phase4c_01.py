@@ -2042,11 +2042,16 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         for label in ("للحجز", "وإلغاء", "بالتوقيع"):
             self.assertIsNone(looks_destructive(label), label)
 
-    def test_sign_on_behalf_of_is_a_known_false_negative(self):
-        # "Sign on behalf of" is signing, and it is benign here because the sign
-        # pattern excludes "sign on" to keep every single-sign-on button calm.
-        # Documented tradeoff, pinned so it is a decision rather than a surprise.
-        self.assertIsNone(looks_destructive("Sign on behalf of Acme"))
+    def test_signing_on_behalf_of_is_a_signature(self):
+        # The exclusion is now narrow - "single sign on" and the hyphenated
+        # "sign-on" only - so the phrases that really are a signature are back.
+        for label in (
+            "Sign on behalf of Acme", "Sign on the dotted line", "Sign contract", "Sign off",
+            # The lookbehind is bound to the "on", so this one is not calmed by
+            # the single-sign-on exclusion.
+            "Single sign contract",
+        ):
+            self.assertEqual(looks_destructive(label), "sign", label)
 
     def test_single_sign_on_is_not_a_signature(self):
         for label in ("Sign-on", "Single sign on", "single sign-on", "Sign in with Google"):
@@ -2231,6 +2236,97 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         await page.fire_dialog("beforeunload", "Leave site?")
         with self.assertRaises(DriverError):
             await operator.navigate("https://example.com/other")
+
+
+# ---------------------------------------------------------------------------
+# 8. Third pass: the frame/keyboard gap, the ring buffer, and the small holes
+# ---------------------------------------------------------------------------
+class TestThirdPassFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
+    async def test_a_frame_id_with_no_target_is_refused(self):
+        # press_keyboard sends the key to whatever the browser has focused, which
+        # is not frame-scoped, so a caller-named frame would be a fiction.
+        page = self.page()
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        with self.assertRaises(BrowserPolicyError):
+            await operator.press_key("Enter", frame_id="f1")
+        self.assertEqual(page.keyboard, [])
+
+    async def test_a_beforeunload_is_found_after_the_ring_buffer_fills(self):
+        class HoldingPage(FakePage):
+            async def goto(self, url: str) -> None:
+                await self.fire_dialog("beforeunload", "Leave site?")
+                raise DriverError("navigation was interrupted")
+
+        page = HoldingPage()
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        # Twenty-six dialogs is past the 25-event ring, so a length-based check
+        # would see nothing new; the monotonic sequence still sees this one.
+        for index in range(26):
+            await page.fire_dialog("alert", f"notice {index}")
+        with self.assertRaises(BrowserPolicyError) as caught:
+            await operator.navigate("https://example.com/other")
+        self.assertIn("beforeunload", str(caught.exception))
+
+    async def test_a_fractional_mark_id_is_refused(self):
+        page = self.page()
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        with self.assertRaises(VisualGroundingError):
+            await operator._visual_target(
+                "x", target={"strategy": "mark_hit", "mark_id": 3.7, "confidence": 0.9}
+            )
+
+    async def test_a_confidence_above_one_is_refused(self):
+        page = self.page()
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        with self.assertRaises(VisualGroundingError):
+            await operator._visual_target(
+                "x", target={"strategy": "coordinate_fallback", "x": 1, "y": 2, "confidence": 1.4}
+            )
+
+    async def test_a_threshold_outside_zero_to_one_is_refused(self):
+        page = self.page()
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        for threshold in (1.5, -0.1, float("nan")):
+            with self.assertRaises(VisualGroundingError, msg=str(threshold)):
+                await operator._visual_target(
+                    "x",
+                    target={"strategy": "coordinate_fallback", "x": 1, "y": 2, "confidence": 0.9},
+                    min_confidence=threshold,
+                )
+
+    def test_parse_domains_ignores_spaces_around_the_equals(self):
+        self.assertEqual(parse_domains("domain=a.com, env = prod"), ["a.com"])
+        self.assertEqual(parse_domains("domain=a.com, b.com, env = prod"), ["a.com", "b.com"])
+
+    async def test_the_refused_tab_is_closed_by_its_id(self):
+        class LandingSession(FakeSession):
+            async def tabs(self, action, tab_id=None, url=None):
+                self.tab_calls.append((action, tab_id, url))
+                return {"action": action, "tabs": 3, "active": 2, "url": "https://blocked.example/x"}
+
+        page = self.page()
+        session = LandingSession(page)
+        operator = self.operator_with(page, session=session, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        with self.assertRaises(BrowserPolicyError):
+            await operator.tabs("new", url="https://example.com/next")
+        self.assertIn(("close", "2", None), session.tab_calls)
+
+    async def test_a_selector_drag_without_a_map_is_refused(self):
+        page = self.page()
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        page.dom_hash = "h-changed"  # any change drops the map
+        await operator.click(mark_id=1, approval_token=None) if False else None
+        operator._invalidate()
+        with self.assertRaises(SoMError):
+            await operator.drag_and_drop(source_selector="#help", target_selector="#email")
+        self.assertEqual(page.drags, [])
 
 
 if __name__ == "__main__":

@@ -180,19 +180,27 @@ const spec = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
 const snippet = fs.readFileSync(process.argv[2], 'utf8');
 const seen = [];
 function element(leaf) {
-  return {
+  const node = {
     tagName: leaf.tag || 'div',
     value: leaf.value === undefined ? '' : leaf.value,
-    form: leaf.inForm ? {} : null,
+    form: leaf.formTag ? {tagName: 'FORM'} : undefined,
     innerText: leaf.text || '',
     textContent: leaf.text || '',
     getAttribute: (name) => (leaf.attrs || {})[name] || '',
     getBoundingClientRect: () => ({left: 0, top: 0, width: 100, height: 30}),
-    closest: (selector) => (leaf.inForm ? {} : null),
+    closest: (selector) => (selector === 'form' && leaf.inForm ? {tagName: 'FORM'} : null),
     getRootNode: () => document,
     shadowRoot: null,
     contentDocument: null
   };
+  if (leaf.shadowHit) {
+    const inner = element(leaf.shadowHit);
+    node.shadowRoot = {elementFromPoint: (x, y) => (inside(x, y, {}) ? inner : null)};
+  }
+  return node;
+}
+function inside(x, y, rect) {
+  return x >= 0 && y >= 0 && x <= (rect.width || 400) && y <= (rect.height || 300);
 }
 function frame(level) {
   const node = element({tag: 'iframe'});
@@ -203,7 +211,9 @@ function frame(level) {
     return node;
   }
   const child = level.child ? build(level.child) : element(level.leaf || {});
-  node.contentDocument = {elementFromPoint: (x, y) => { seen.push([x, y]); return child; }};
+  node.contentDocument = {
+    elementFromPoint: (x, y) => { seen.push([x, y]); return inside(x, y, {}) ? child : null; }
+  };
   return node;
 }
 function build(level) {
@@ -212,7 +222,7 @@ function build(level) {
 }
 global.document = {
   body: element({}),
-  elementFromPoint: (x, y) => { seen.push([x, y]); return build(spec.top); }
+  elementFromPoint: (x, y) => { seen.push([x, y]); return inside(x, y, {}) ? build(spec.top) : null; }
 };
 global.window = {__sovereignSoM: {selectorFor: () => '#resolved'}};
 const result = eval(snippet.replace('%s', spec.x).replace('%s', spec.y));
@@ -280,6 +290,37 @@ class TestHitTestExecutes(unittest.TestCase):
         )
         self.assertNotIn("hunter2", json.dumps(result["result"]))
 
+    def test_a_bare_button_value_is_not_a_label(self):
+        result = self.hit(
+            {
+                "kind": "iframe",
+                "rect": {"left": 0, "top": 0},
+                "leaf": {"tag": "button", "attrs": {}, "value": "session-token"},
+            }
+        )
+        self.assertNotIn("session-token", json.dumps(result["result"]))
+
+    def test_a_point_inside_an_open_shadow_root_reaches_the_inner_element(self):
+        result = self.hit(
+            {
+                "kind": "iframe",
+                "rect": {"left": 0, "top": 0},
+                "leaf": {"tag": "div", "shadowHit": {"tag": "button", "text": "Shadow button", "attrs": {"aria-label": "Shadow button"}}},
+            }
+        )
+        self.assertEqual(result["result"]["label"], "Shadow button")
+
+    def test_a_point_outside_the_frame_fails_closed(self):
+        # The mock now answers only for a point inside the box, so a wrong offset
+        # lands nowhere and the answer has to be "unreadable", not "nothing there".
+        result = self.hit(
+            {"kind": "iframe", "rect": {"left": 1000, "top": 1000}, "leaf": {"tag": "button", "text": "Pay"}},
+            x=10,
+            y=10,
+        )
+        self.assertTrue(result["result"]["is_cross_origin_frame"])
+        self.assertEqual(result["result"]["tag"], "iframe")
+
     def test_a_submit_button_still_uses_its_value_as_its_label(self):
         result = self.hit(
             {
@@ -299,20 +340,33 @@ const fs = require('fs');
 const spec = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
 const snippet = fs.readFileSync(process.argv[2], 'utf8');
 function element(leaf) {
+  // Faithful to real HTML: a div has no .form at all, and closest('form') only
+  // answers when the element is actually inside a form. An earlier mock made
+  // .form a truthy object on every element, which let a test pass without the
+  // closest('form') branch ever running.
   const node = {
     tagName: leaf.tag || 'div',
     value: leaf.value === undefined ? '' : leaf.value,
-    form: leaf.inForm ? {} : null,
+    form: leaf.formTag ? {tagName: 'FORM'} : undefined,
     isContentEditable: Boolean(leaf.editable),
     innerText: leaf.text || '',
     textContent: leaf.text || '',
+    ownerDocument: {body: {tagName: 'BODY'}},
     getAttribute: (name) => (leaf.attrs || {})[name] || '',
-    closest: (selector) => (leaf.inForm ? {} : null),
+    closest: (selector) => (selector === 'form' && leaf.inForm ? {tagName: 'FORM'} : null),
+    getRootNode: () => ({host: null}),
     shadowRoot: null,
     contentDocument: null
   };
   if (leaf.shadowActive) {
     node.shadowRoot = {activeElement: build(leaf.shadowActive)};
+  }
+  if (leaf.shadowHit) {
+    const inner = element(leaf.shadowHit);
+    node.shadowRoot = {
+      activeElement: null,
+      elementFromPoint: (x, y) => (inside(x, y, {}) ? inner : null)
+    };
   }
   if (leaf.tag === 'iframe') {
     if (leaf.crossOrigin) {
@@ -380,6 +434,10 @@ class TestFocusExecutes(unittest.TestCase):
         self.assertNotIn("hunter2", json.dumps(result["result"]))
         self.assertEqual(result["result"]["label"], "")
 
+    def test_a_focused_button_value_is_not_a_label(self):
+        result = self.focus({"tag": "button", "attrs": {}, "value": "session-token"})
+        self.assertNotIn("session-token", json.dumps(result["result"]))
+
     def test_a_focused_one_time_code_field_never_reveals_its_value(self):
         result = self.focus(
             {"tag": "input", "attrs": {"type": "text", "autocomplete": "one-time-code"}, "value": "482913"}
@@ -395,6 +453,15 @@ class TestFocusExecutes(unittest.TestCase):
         )
         result = run_node(FOCUS_JSDOM_HARNESS, FOCUS_JS, {"html": html, "focus": "#editor"})
         self.assertTrue(result["result"]["found"])
+        self.assertTrue(result["result"]["in_form"])
+
+    def test_a_textarea_content_is_not_the_label(self):
+        html = (
+            "<!doctype html><html><body><form>"
+            "<textarea id='note'>hunter2-secret</textarea></form></body></html>"
+        )
+        result = run_node(FOCUS_JSDOM_HARNESS, FOCUS_JS, {"html": html, "focus": "#note"})
+        self.assertNotIn("hunter2", json.dumps(result["result"]))
         self.assertTrue(result["result"]["in_form"])
 
     def test_a_password_value_in_a_real_dom_is_not_the_label(self):
@@ -425,8 +492,28 @@ class TestFocusExecutes(unittest.TestCase):
         self.assertTrue(result["result"]["cross_origin"])
 
     def test_an_editable_element_inside_a_form_counts_as_in_form(self):
+        # A div[contenteditable] has no .form; only closest('form') finds the form.
+        # Against the old Boolean(el.form) line this test fails.
         result = self.focus({"tag": "div", "editable": True, "inForm": True, "text": "Reply"})
         self.assertTrue(result["result"]["in_form"])
+
+    def test_a_focused_body_is_not_a_control(self):
+        # Focus on the body of a focused document used to return found: true with
+        # that document's whole text as the label.
+        result = self.focus({"tag": "body", "text": "Delete account Pay now"})
+        self.assertFalse(result["result"]["found"])
+        self.assertEqual(result["result"]["label"], "")
+
+    def test_focus_descends_nested_iframes_and_fails_closed(self):
+        # A same-origin frame whose focused element is a cross-origin frame: the
+        # answer has to be "unreadable", not "calm".
+        result = self.focus(
+            {
+                "tag": "iframe",
+                "innerActive": {"tag": "iframe", "crossOrigin": True},
+            }
+        )
+        self.assertTrue(result["result"]["cross_origin"])
 
 
 if __name__ == "__main__":

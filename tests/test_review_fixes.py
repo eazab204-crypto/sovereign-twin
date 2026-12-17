@@ -471,6 +471,33 @@ class TestReadmeCounts(unittest.TestCase):
         for label, needle in claims.items():
             self.assertTrue(needle in readme, f"README does not state the real {label} count: {needle}")
 
+        # The per-file numbers are load-bearing too: a stale count in the tree
+        # listing or the prose sentence has shipped before, so pair every file
+        # name with its own count instead of trusting the total alone.
+        for name, count in counts.items():
+            lines = [line for line in readme.splitlines() if name in line]
+            self.assertTrue(lines, f"README does not mention {name}")
+            self.assertTrue(
+                any(f"{count} unit tests" in line or f"{count} tests" in line for line in lines),
+                f"README states the wrong count for {name}: the suite has {count}",
+            )
+
+        # And the prose sentence that walks the same numbers has to agree with
+        # them: it has carried a stale per-file figure while the listing was
+        # right, which the per-file pairing above cannot see.
+        paragraph, seen_total = [], False
+        for line in readme.splitlines():
+            if f"{total} tests, no network" in line:
+                seen_total = True
+            if seen_total:
+                if not line.strip():
+                    break
+                paragraph.append(line)
+        self.assertTrue(seen_total, "README has no 'N tests, no network' sentence")
+        numbers = {int(n) for n in re.findall(r"\b\d+\b", " ".join(paragraph))}
+        missing = {name: count for name, count in counts.items() if count not in numbers}
+        self.assertFalse(missing, f"the 'N tests' sentence omits these per-file counts: {missing}")
+
 
 # ---------------------------------------------------------------------------
 # Finding 5a: sandbox resource limits

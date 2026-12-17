@@ -181,7 +181,10 @@ def parse_domains(note: str) -> List[str]:
             pieces_after = [piece.split("=", 1)[1]] + pieces[index + 1:]
             stopped = False
             for candidate in pieces_after:
-                for token in re.split(r"[\s|]+", str(candidate or "")):
+                # "env = prod" is the same key=value as "env=prod": the spaces go
+                # before the split, or "env" would be read as a domain.
+                normalised = re.sub(r"\s*=\s*", "=", str(candidate or ""))
+                for token in re.split(r"[\s|]+", normalised):
                     if not token:
                         continue
                     if "=" in token:

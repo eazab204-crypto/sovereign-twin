@@ -482,7 +482,9 @@ HIT_TEST_JS = r"""
     } catch (err) { selector = ''; }
     const type = attr(el, 'type').toLowerCase();
     const tag = (el.tagName || '').toLowerCase();
-    const isButton = tag === 'button' || type === 'submit' || type === 'button' || type === 'reset';
+    // A <button> renders its content, not its value attribute, so only a submit,
+    // button or reset input has a value that is shown to a person.
+    const isButton = type === 'submit' || type === 'button' || type === 'reset';
     // A field's value is not a label: a password, a token or a one-time code
     // would otherwise be read out into an approval error.
     const label = attr(el, 'aria-label') || attr(el, 'title') || textOf(el) || (isButton ? String(el.value || '') : '');
@@ -524,7 +526,12 @@ HIT_TEST_JS = r"""
     if (!doc) return describe(hit, true);
     cx -= rect.left;
     cy -= rect.top;
-    let inner = doc.elementFromPoint(cx, cy);
+    let inner = null;
+    try {
+      inner = doc.elementFromPoint(cx, cy);
+    } catch (err) {
+      return describe(hit, true);
+    }
     let innerGuard = 0;
     while (inner && inner.shadowRoot && innerGuard < 8) {
       const deeper = inner.shadowRoot.elementFromPoint(cx, cy);
@@ -548,54 +555,85 @@ FOCUS_JS = r"""
 (() => {
   const attr = (el, name) => (el.getAttribute ? (el.getAttribute(name) || '') : '');
   const textOf = (el) => ((el && (el.innerText || el.textContent)) || '').replace(/\s+/g, ' ').trim();
+  // Text-entry controls carry a value, and a textarea's initial content IS its
+  // value, so their text is never used as a label.
+  const TEXT_ENTRY = /^(text|password|email|tel|url|search|number|date|datetime-local|month|time|week|color|file|hidden|range)$/;
+  const isTextEntry = (el, tag, type) => tag === 'textarea'
+    || (tag === 'input' && (type === '' || TEXT_ENTRY.test(type)));
+  // A form can be outside the shadow root an element lives in, so the lookup
+  // walks out to the host as well.
+  const formOf = (node) => {
+    let el = node;
+    let guard = 0;
+    while (el && guard < 12) {
+      if (el.form) return el.form;
+      if (el.closest) {
+        try { const found = el.closest('form'); if (found) return found; } catch (err) { /* not a form */ }
+      }
+      const root = el.getRootNode ? el.getRootNode() : null;
+      if (root && root.host) { el = root.host; guard += 1; continue; }
+      break;
+    }
+    return null;
+  };
   const describe = (el, crossOrigin) => {
-    if (!el || el === document.body) {
-      return {found: false, label: '', in_form: false, tag: '', cross_origin: Boolean(crossOrigin)};
-    }
+    if (!el) return {found: false, label: '', in_form: false, tag: '', cross_origin: Boolean(crossOrigin)};
     const tag = (el.tagName || '').toLowerCase();
-    const type = attr(el, 'type').toLowerCase();
-    const isButton = tag === 'button' || type === 'submit' || type === 'button' || type === 'reset';
-    // A field's value is not a label. Without this, focusing a password field
-    // and pressing Enter put the password into the approval error.
-    const label = attr(el, 'aria-label') || attr(el, 'title') || textOf(el)
-      || (isButton ? String(el.value || '') : '');
-    let inForm = Boolean(el.form);
-    if (!inForm && el.closest) {
-      try { inForm = Boolean(el.closest('form')); } catch (err) { inForm = false; }
+    const ownerBody = el.ownerDocument ? el.ownerDocument.body : null;
+    if (tag === 'body' || tag === 'html' || (ownerBody && el === ownerBody)) {
+      // The body of the focused document is not a control. Treating it as one
+      // pulled a whole document's text in as a "label", which could match any
+      // destructive word anywhere on the page.
+      return {found: false, label: '', in_form: false, tag: tag, cross_origin: Boolean(crossOrigin)};
     }
+    const type = attr(el, 'type').toLowerCase();
+    const isButton = type === 'submit' || type === 'button' || type === 'reset';
+    const label = attr(el, 'aria-label') || attr(el, 'title')
+      || (isTextEntry(el, tag, type) ? '' : textOf(el))
+      || (isButton ? String(el.value || '') : '');
     return {
       found: true,
       label: String(label || '').slice(0, 160),
-      in_form: inForm,
+      in_form: Boolean(formOf(el)),
       tag: tag,
       cross_origin: Boolean(crossOrigin)
     };
   };
-  let el = document.activeElement;
-  let guard = 0;
-  while (el && el.shadowRoot && el.shadowRoot.activeElement && guard < 8) {
-    el = el.shadowRoot.activeElement;
-    guard += 1;
-  }
-  if (el && el.tagName && el.tagName.toLowerCase() === 'iframe') {
+  const deepActive = (root, limit) => {
+    let el = root ? root.activeElement : null;
+    let guard = 0;
+    while (el && el.shadowRoot && el.shadowRoot.activeElement && guard < limit) {
+      el = el.shadowRoot.activeElement;
+      guard += 1;
+    }
+    return el;
+  };
+  let el = deepActive(document, 8);
+  let depth = 0;
+  // Iframes nest, so this is a loop. At the cap, or when the frame cannot be
+  // read, the answer is "focused inside a frame nobody can inspect", which the
+  // operator treats as committing.
+  while (el && el.tagName && el.tagName.toLowerCase() === 'iframe') {
+    if (depth >= 5) return describe(el, true);
     let doc = null;
     try { doc = el.contentDocument; } catch (err) { return describe(el, true); }
     if (!doc) return describe(el, true);
-    let innerEl = doc.activeElement;
-    let innerGuard = 0;
-    while (innerEl && innerEl.shadowRoot && innerEl.shadowRoot.activeElement && innerGuard < 8) {
-      innerEl = innerEl.shadowRoot.activeElement;
-      innerGuard += 1;
+    let inner = null;
+    try {
+      inner = deepActive(doc, 8);
+    } catch (err) {
+      return describe(el, true);
     }
-    if (innerEl) return describe(innerEl, false);
-    return describe(el, true);
+    if (!inner) return describe(el, true);
+    el = inner;
+    depth += 1;
   }
   return describe(el, false);
 })()
 """
 
 
-def _visual_number(value: Any, name: str) -> float:
+def _visual_number(value: Any, name: str, *, integral: bool = False) -> float:
     """A finite number from a resolved target, or a refusal.
 
     ``bool`` is a subclass of ``int`` in Python, so True would otherwise sail
@@ -609,6 +647,8 @@ def _visual_number(value: Any, name: str) -> float:
         raise VisualGroundingError(f"{name} has to be numeric, not {value!r}") from exc
     if not math.isfinite(number):
         raise VisualGroundingError(f"{name} has to be finite, not {value!r}")
+    if integral and number != int(number):
+        raise VisualGroundingError(f"{name} has to be a whole number, not {value!r}")
     return number
 
 
@@ -1244,7 +1284,7 @@ class BrowserOperator:
         target = self.guardrail.check(url, resolve=True)
         context = self._context("navigate", url=target, args={"url": target})
         risk, challenge = self.policy.authorize(context, approval_token)
-        seen = len(self.dialogs.recent())
+        mark = self.dialogs.sequence()
         try:
             await page.goto(target)
         except Exception as exc:  # noqa: BLE001 - a held beforeunload lands here
@@ -1257,7 +1297,7 @@ class BrowserOperator:
             # one from earlier in the session says nothing about this navigation.
             pending = [
                 event
-                for event in self.dialogs.recent()[seen:]
+                for event in self.dialogs.since(mark)
                 if event.dialog_type == "beforeunload" and event.decision == "dismiss"
             ]
             if pending:
@@ -1525,7 +1565,10 @@ class BrowserOperator:
                     # browser's current tab. Close it rather than leave it there for
                     # a later SAFE command to read, then re-raise the refusal.
                     try:
-                        await self.session.tabs("close")
+                        opened = result.get("active") if isinstance(result, dict) else None
+                        await self.session.tabs(
+                            "close", tab_id=str(opened) if opened is not None else None
+                        )
                     except Exception:  # noqa: BLE001 - closing must not mask the refusal
                         pass
                     raise
@@ -1689,13 +1732,21 @@ class BrowserOperator:
         return found
 
     async def _focused_element(self, page: PageDriver, frame_id: Optional[str] = None) -> Dict[str, Any]:
-        """What has focus, in the frame the caller named, if it named one."""
-        empty = {"found": False, "label": "", "in_form": False, "cross_origin": False}
+        """What has focus, in the frame the caller named, if it named one.
+
+        A page that cannot be read is not trusted: the answer says the focus may
+        be inside a frame nobody can inspect, which makes the key press critical
+        rather than calm.
+        """
+        unreadable = {"found": False, "label": "", "in_form": False, "cross_origin": True}
         try:
-            info = await self._frame_evaluate(page, frame_id, FOCUS_JS) or {}
-        except Exception:  # noqa: BLE001 - a page that cannot be read is not trusted
-            return empty
-        return info if isinstance(info, dict) else empty
+            info = await self._frame_evaluate(page, frame_id, FOCUS_JS)
+        except Exception:  # noqa: BLE001 - an unreadable page is not a safe page
+            return unreadable
+        if not isinstance(info, dict) or "found" not in info:
+            # Nothing came back, which is not the same as "nothing is focused".
+            return unreadable
+        return info
 
     async def _press_key_target(
         self,
@@ -1710,6 +1761,14 @@ class BrowserOperator:
         target: Optional[ResolvedTarget] = None
         if mark_id is not None or selector:
             target = await self._resolve_target(page, mark_id, selector, frame_id)
+        elif frame_id not in (None, "", "main"):
+            # A key with no element goes to whatever the browser has focused, which
+            # is not scoped to a frame: accepting a frame_id here would let a caller
+            # name a safe frame while the key lands somewhere else.
+            raise BrowserPolicyError(
+                "browser: a key press with no mark id or selector goes to the focused element, "
+                "which is not frame-scoped; name the element, or omit frame_id"
+            )
         in_form = bool(target.in_form) if target is not None else False
         label = target.label if target is not None else ""
         focused_cross = False
@@ -1880,6 +1939,15 @@ class BrowserOperator:
         page = await self.page()
         start: Optional[ResolvedTarget] = None
         end: Optional[ResolvedTarget] = None
+        if (source_selector and source_mark_id is None) or (target_selector and target_mark_id is None):
+            # A bare selector's shadow path comes from the map, and an empty map
+            # would mean shadow_path=() and Playwright's .first picking whichever
+            # host came first. Refuse rather than drag the wrong element.
+            if self._map is None:
+                raise SoMError(
+                    "a drag by selector needs a current map: call observe first, so the shadow "
+                    "path of each end is known"
+                )
         if source_mark_id is not None or source_selector:
             start = await self._resolve_target(page, source_mark_id, source_selector, source_frame_id)
         if target_mark_id is not None or target_selector:
@@ -2077,14 +2145,25 @@ class BrowserOperator:
                 # branch and click whatever was at (0, 0) of the page.
                 raise VisualGroundingError(f"{strategy!r} is not a visual strategy")
             if strategy in ("mark_hit", "nearest_mark"):
-                payload["mark_id"] = int(_visual_number(payload.get("mark_id"), "mark_id"))
+                payload["mark_id"] = int(
+                    _visual_number(payload.get("mark_id"), "mark_id", integral=True)
+                )
             else:
                 payload["x"] = _visual_number(payload.get("x"), "x")
                 payload["y"] = _visual_number(payload.get("y"), "y")
+            threshold = float(min_confidence)
+            if not math.isfinite(threshold) or threshold < 0.0 or threshold > 1.0:
+                raise VisualGroundingError(
+                    f"min_confidence has to be a probability between 0 and 1, not {min_confidence!r}"
+                )
             confidence = payload.get("confidence")
             if confidence is None:
                 raise VisualGroundingError("a resolved target has to carry its confidence")
             payload["confidence"] = _visual_number(confidence, "confidence")
+            if payload["confidence"] > 1.0:
+                raise VisualGroundingError(
+                    f"a confidence is a probability, so it cannot be {payload['confidence']:.2f}"
+                )
             if payload["confidence"] < float(min_confidence):
                 # A target that arrives from outside is re-checked: the threshold
                 # is the caller's, not the producer's.

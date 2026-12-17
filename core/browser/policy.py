@@ -106,7 +106,12 @@ DESTRUCTIVE_PATTERNS: Tuple[Tuple[str, Pattern[str]], ...] = tuple(
         # "Sign in", "sign-in", "sign up", "sign out" and "sign into" are how a
         # page gets you into an account; signing a contract or signing off is a
         # commitment. The lookahead is what tells them apart.
-        ("sign", r"\bsign\b(?![\s-]+(?:in|into|up|out|on)\b)"),
+        # "Sign in", "sign-in", "sign up", "sign out" and "sign into" are how a
+        # page gets you into an account, and "Sign-on", "Single sign on" and
+        # "Single sign-on" are the same thing by another name. Everything else -
+        # "Sign contract", "Sign off", "Sign on behalf of Acme", "Sign on the
+        # dotted line" - is a signature and stays destructive.
+        ("sign", r"\bsign\b(?![\s-]+(?:in|into|up|out)\b|-on\b|(?<=\bsingle[\s-]sign)[\s-]+on\b)"),
         ("deploy", r"\bdeploy\b"),
         ("merge", r"\bmerge\b"),
         ("erase", r"\berase\b"),

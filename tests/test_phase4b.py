@@ -344,7 +344,7 @@ class FakePage:
             return {"pct": 0, "w": 1280, "h": 800}
         if "scrollIntoView" in expression:
             return None
-        if "document.activeElement" in expression:
+        if "activeElement" in expression and "shadowRoot.activeElement" in expression:
             return dict(self.focus_info)
         if "document.elementFromPoint" in expression:
             return dict(self.hit_test)

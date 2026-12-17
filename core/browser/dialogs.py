@@ -91,6 +91,10 @@ class DialogEvent:
     destructive_match: Optional[str] = None
     sensitive_match: bool = False
     requires_approval: bool = False
+    #: A number that only ever goes up. The ring buffer is bounded, so a length
+    #: stops growing once it is full and "everything after N" silently becomes
+    #: nothing; a caller that needs "what happened during this action" uses this.
+    sequence: int = 0
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -127,6 +131,7 @@ class DialogController:
         self.clock = clock or time.time
         self._events: Deque[DialogEvent] = deque(maxlen=int(max_events))
         self._armed: List[DialogDecision] = []
+        self._sequence = 0
 
     # ---------------------------------------------------------------- arming
     def arm(self, decision: DialogDecision) -> None:
@@ -137,6 +142,15 @@ class DialogController:
         return len(self._armed)
 
     # --------------------------------------------------------------- records
+    def sequence(self) -> int:
+        """The number of dialogs handled so far. It never goes down, even when
+        the ring buffer starts dropping the oldest event."""
+        return self._sequence
+
+    def since(self, sequence: int) -> List[DialogEvent]:
+        """Every event handled after ``sequence``, oldest first."""
+        return [event for event in self._events if event.sequence > int(sequence)]
+
     def recent(self, clear: bool = False) -> List[DialogEvent]:
         events = list(self._events)
         if clear:
@@ -186,6 +200,7 @@ class DialogController:
             requires_approval = requires_approval or bool(
                 (destructive or sensitive) and dialog_type in ("confirm", "prompt")
             )
+        self._sequence += 1
         event = DialogEvent(
             dialog_id=uuid.uuid4().hex,
             dialog_type=dialog_type,
@@ -199,6 +214,7 @@ class DialogController:
             destructive_match=destructive,
             sensitive_match=sensitive,
             requires_approval=requires_approval,
+            sequence=self._sequence,
         )
         self._events.append(event)
         return action, text
