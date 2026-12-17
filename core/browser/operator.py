@@ -1077,14 +1077,15 @@ class BrowserOperator:
         if action == "click_visual":
             # A visual click has no digest of its own: it resolves the target and
             # then runs click() or click_at(), and those are what a person
-            # approves. approve("click_visual", query=...) resolves the same way
-            # and returns the challenge for the action that will actually run, so
-            # the token matches the click rather than the description of it.
-            located = await self.locate_visual(
+            # approves. approve("click_visual", query=..., target=<resolved>) is
+            # the supported shape: the same resolved target is passed to
+            # click_visual, so the vision model is not asked twice and the pixel
+            # the token covers is the pixel that gets clicked.
+            resolved = await self._visual_target(
                 str(kwargs.get("query") or ""),
+                target=kwargs.get("target"),
                 min_confidence=float(kwargs.get("min_confidence") or 0.5),
             )
-            resolved = located.get("target") or {}
             if resolved.get("mark_id") is not None and str(resolved.get("strategy")) in (
                 "mark_hit",
                 "nearest_mark",
@@ -1877,10 +1878,31 @@ class BrowserOperator:
         self._map = SoMMap(observation.url, observation.dom_hash, observation.elements)
         return observation
 
-    async def locate_visual(
-        self, query: str, *, min_confidence: float = 0.5
+    async def _visual_target(
+        self,
+        query: str,
+        *,
+        target: Optional[Dict[str, Any]] = None,
+        min_confidence: float = 0.5,
     ) -> Dict[str, Any]:
-        """Resolve a description to a mark or a point, without clicking anything."""
+        """The resolved target, reusing a resolved one instead of asking again.
+
+        A vision model is not deterministic, and it is not free. If a caller
+        resolves a target, gets it approved and then clicks it, the pixel has to
+        be the pixel the approval was issued for: asking the model twice can move
+        the point and the digest would refuse the click. So a target that is
+        already resolved is passed straight through, and only an absent one is
+        looked up.
+        """
+        if isinstance(target, dict) and target.get("strategy"):
+            payload = dict(target)
+            if payload.get("strategy") in ("mark_hit", "nearest_mark") and payload.get("mark_id") is None:
+                raise VisualGroundingError("a mark target needs its mark_id")
+            if payload.get("strategy") == "coordinate_fallback" and (
+                payload.get("x") is None or payload.get("y") is None
+            ):
+                raise VisualGroundingError("a coordinate target needs its x and y")
+            return payload
         grounder = self.visual or VisualGrounder()
         page = await self.page()
         observation = await self._visual_observation(page)
@@ -1895,6 +1917,13 @@ class BrowserOperator:
         payload = resolved.as_dict()
         if self.redactor is not None:
             payload = json.loads(self.redactor.redact(json.dumps(payload, ensure_ascii=False)))
+        return payload
+
+    async def locate_visual(
+        self, query: str, *, min_confidence: float = 0.5
+    ) -> Dict[str, Any]:
+        """Resolve a description to a mark or a point, without clicking anything."""
+        payload = await self._visual_target(query, min_confidence=min_confidence)
         return self._result("locate_visual", SAFE, None, {"query": str(query), "target": payload})
 
     async def click_visual(
@@ -1904,6 +1933,7 @@ class BrowserOperator:
         min_confidence: float = 0.5,
         button: str = "left",
         click_count: int = 1,
+        target: Optional[Dict[str, Any]] = None,
         approval_token: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Click what a description points at, through click() or click_at().
@@ -1913,10 +1943,11 @@ class BrowserOperator:
         destructive classifier, the SHA-256 digest and the stuck-loop record - so
         there is no second, weaker path to a click.
         """
-        located = await self.locate_visual(query, min_confidence=min_confidence)
-        target = located.get("target") or {}
-        mark_id = target.get("mark_id")
-        if mark_id is not None and str(target.get("strategy")) in ("mark_hit", "nearest_mark"):
+        resolved = await self._visual_target(
+            query, target=target, min_confidence=min_confidence
+        )
+        mark_id = resolved.get("mark_id")
+        if mark_id is not None and str(resolved.get("strategy")) in ("mark_hit", "nearest_mark"):
             result = await self.click(
                 mark_id=int(mark_id),
                 button=button,
@@ -1925,16 +1956,16 @@ class BrowserOperator:
             )
         else:
             result = await self.click_at(
-                float(target.get("x") or 0.0),
-                float(target.get("y") or 0.0),
+                float(resolved.get("x") or 0.0),
+                float(resolved.get("y") or 0.0),
                 button=button,
                 click_count=int(click_count),
                 approval_token=approval_token,
             )
         result["visual"] = {
-            "strategy": target.get("strategy"),
-            "label": target.get("label"),
-            "confidence": target.get("confidence"),
+            "strategy": resolved.get("strategy"),
+            "label": resolved.get("label"),
+            "confidence": resolved.get("confidence"),
         }
         return result
 

@@ -103,7 +103,10 @@ DESTRUCTIVE_PATTERNS: Tuple[Tuple[str, Pattern[str]], ...] = tuple(
         ("unsubscribe", r"\bunsubscribe\b"),
         ("deactivate", r"\bdeactivate\b"),
         ("terminate", r"\bterminate\b"),
-        ("sign", r"\bsign\b"),
+        # "Sign in", "sign-in", "sign up", "sign out" and "sign into" are how a
+        # page gets you into an account; signing a contract or signing off is a
+        # commitment. The lookahead is what tells them apart.
+        ("sign", r"\bsign\b(?![\s-]+(?:in|into|up|out)\b)"),
         ("deploy", r"\bdeploy\b"),
         ("merge", r"\bmerge\b"),
         ("erase", r"\berase\b"),
@@ -146,17 +149,34 @@ DESTRUCTIVE_PATTERNS: Tuple[Tuple[str, Pattern[str]], ...] = tuple(
 )
 
 
-#: Keys that commit something when pressed on a control, or inside a form.
-COMMITTING_KEYS = frozenset({"Enter", "Space", "Control+Enter", "Meta+Enter", "Delete", "Backspace"})
+#: Keys that send what a field holds, and the keypad spelling of one of them.
+SEND_BASES = frozenset({"Enter", "NumpadEnter"})
 
-#: Keys that send whatever the field holds, wherever they are pressed.
-SEND_KEYS = frozenset({"Enter", "Control+Enter", "Meta+Enter"})
+#: Keys that commit something when pressed on a control, or inside a form.
+COMMIT_BASES = frozenset({"Enter", "NumpadEnter", "Space", "Delete", "Backspace"})
+
+#: Modifiers that turn a plain Enter into "send it now".
+SENDING_MODIFIERS = frozenset({"Control", "Meta"})
+
+
+def split_key(key: str) -> Tuple[str, Tuple[str, ...]]:
+    """A key expression split into its base key and its modifiers.
+
+    The base key is what decides the risk: ``Shift+Delete`` is Delete with a
+    modifier, and ``NumpadEnter`` is Enter with a different name, so comparing
+    whole strings would miss both.
+    """
+    parts = str(key or "").split("+")
+    return parts[-1], tuple(parts[:-1])
 
 
 #: Keys a page can be sent, by name, before the modifier grammar is applied.
 NAMED_KEYS = frozenset({
     "Enter", "Escape", "Tab", "Backspace", "Delete", "Space", "Home", "End",
     "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Insert",
+    # The keypad's Enter is the same commitment as the main one, and a model that
+    # names it must not be refused for the spelling.
+    "NumpadEnter",
 } | {f"F{index}" for index in range(1, 13)})
 
 MODIFIER_KEYS = frozenset({"Control", "Shift", "Alt", "Meta"})
@@ -478,13 +498,16 @@ class BrowserPolicy:
             args = context.args or {}
             key = str(args.get("key") or "")
             label = str(context.target_label or "")
-            if key in ("Control+Enter", "Meta+Enter"):
+            base, modifiers = split_key(key)
+            if base in SEND_BASES and SENDING_MODIFIERS.intersection(modifiers):
                 # A modifier-plus-Enter sends the message, the comment or the post
                 # on almost every site, in a form or out of one.
                 return CRITICAL
-            if key in SEND_KEYS and args.get("in_form"):
+            if base in SEND_BASES and args.get("in_form"):
                 return CRITICAL
-            if key in COMMITTING_KEYS and looks_destructive(label):
+            if base in COMMIT_BASES and looks_destructive(label):
+                # Covers Shift+Delete and Control+Backspace too: the base key is
+                # what does the damage, the modifier only changes how.
                 return CRITICAL
             return GUARDED
         if action == "handle_dialog":

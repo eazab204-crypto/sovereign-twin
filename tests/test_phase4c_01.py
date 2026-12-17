@@ -909,11 +909,20 @@ class TestDestructivePatterns(unittest.TestCase):
             self.assertIsNone(looks_destructive(label), label)
 
     def test_a_benign_label_is_still_benign(self):
-        for label in ("Need help?", "Email", "Sign in to continue", "Next page", ""):
-            if label == "Sign in to continue":
-                # "sign" is on the list deliberately: signing is a commitment.
-                self.assertIsNotNone(looks_destructive(label))
-                continue
+        # MIGRATED ASSERTION (close-out pass, 4C-1 follow-up): this test used to
+        # assert that "Sign in to continue" IS destructive, because the old `sign`
+        # pattern matched the bare word. That made every sign-in button a critical
+        # action, which is both wrong and the reason a login could never run
+        # unattended. The pattern now excludes signing in/up/out/into, so the
+        # assertion is the opposite one, and the commitment cases are covered by
+        # test_sign_is_a_commitment_but_signing_in_is_not below.
+        for label in ("Need help?", "Email", "Sign in to continue", "Sign up now", "Next page", ""):
+            self.assertIsNone(looks_destructive(label), label)
+
+    def test_sign_is_a_commitment_but_signing_in_is_not(self):
+        for label in ("Sign contract", "Sign off", "Sign"):
+            self.assertEqual(looks_destructive(label), "sign", label)
+        for label in ("Sign in", "Sign-in", "Sign up", "Sign-out", "Sign into"):
             self.assertIsNone(looks_destructive(label), label)
 
     def test_the_existing_twenty_english_and_nine_arabic_patterns_are_intact(self):
@@ -1171,6 +1180,30 @@ class TestMultiFrameAndShadowDOM(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase
         self.assertTrue(observation["observation"]["elements"])
         self.assertEqual(observation["observation"]["elements"][0]["frame_id"], "main")
 
+    async def test_a_skipped_frame_leaves_no_gap_in_the_badge_numbering(self):
+        page = DetachingPage(dead_frame="f1")
+        page.add_frame(FakeFrame("f1", "https://example.com/dead", bbox=(0, 0, 100, 100)))
+        page.add_frame(
+            FakeFrame(
+                "f2",
+                "https://example.com/frame",
+                bbox=(0, 300, 200, 100),
+                elements=[FakeElement(1, "#a", "A"), FakeElement(2, "#b", "B")],
+            )
+        )
+        operator = self.operator_with(page)
+        som_map = await operator.som.mark(page)
+        self.assertEqual([element.mark_id for element in som_map.elements], list(range(1, 9)))
+        # The live frame was told to start numbering after the six main-frame
+        # elements, and the dead frame contributed nothing, so there is no gap.
+        offsets = [
+            expression for frame_id, expression in page.frame_evaluations if frame_id == "f2" and "mark(" in expression
+        ]
+        self.assertTrue(offsets)
+        self.assertIn("mark(6)", offsets[0])
+        scanned = await operator.som.scan(page)
+        self.assertEqual([element.mark_id for element in scanned], list(range(1, 9)))
+
     async def test_a_mark_cannot_be_used_with_a_different_frame(self):
         page = self.framed_page()
         operator = self.operator_with(page)
@@ -1378,6 +1411,29 @@ class TestKeyboardAndPointer(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
             await operator.press_key("Control+Enter", selector="#help")
         with self.assertRaises(ApprovalRequiredError):
             await operator.press_key("Meta+Enter", selector="#help")
+
+    async def test_the_keypad_enter_is_the_enter_key(self):
+        page = self.page()
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.press_key("NumpadEnter", selector="#email")
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.press_key("Control+NumpadEnter", selector="#help")
+
+    async def test_a_modified_delete_on_a_destructive_control_is_critical(self):
+        page = self.page()
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        for key in ("Shift+Delete", "Control+Backspace", "Delete"):
+            with self.assertRaises(ApprovalRequiredError, msg=key):
+                await operator.press_key(key, selector="#delete")
+
+    async def test_a_modified_delete_on_an_ordinary_field_stays_guarded(self):
+        page = self.page()
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        self.assertEqual((await operator.press_key("Shift+Delete", selector="#help"))["risk"], GUARDED)
 
     async def test_hover_reaches_an_element_and_a_point(self):
         page = self.page()
@@ -1638,6 +1694,36 @@ class TestVisualGrounding(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
             await operator.click_visual("the pay area")
         self.assertEqual(page.clicks_at, [])
 
+    async def test_approving_a_visual_click_returns_only_the_public_half(self):
+        page = self.page()
+        provider = StaticVisualProvider([VisualPoint(x=100, y=130, confidence=0.9)])
+        operator = self.operator_with(page)
+        operator.visual = VisualGrounder(provider)
+        target = (await operator.locate_visual("the delete button"))["target"]
+        public = await operator.approve("click_visual", query="the delete button", target=target)
+        payload = json.dumps(public)
+        self.assertNotIn("token", payload)
+        self.assertNotIn("nonce", payload)
+        self.assertNotIn("sha256:", payload)
+        self.assertEqual(public["action"], "click")
+
+    async def test_a_resolved_target_is_not_looked_up_twice(self):
+        page = self.page()
+        provider = StaticVisualProvider([VisualPoint(x=60, y=110, confidence=0.9)])
+        operator = self.operator_with(page)
+        operator.visual = VisualGrounder(provider)
+        target = (await operator.locate_visual("the help link"))["target"]
+        calls_after_locating = len(provider.calls)
+        challenge = await operator.issue_approval_challenge(
+            "click_visual", query="the help link", target=target
+        )
+        result = await operator.click_visual(
+            "the help link", target=target, approval_token=challenge.token
+        )
+        self.assertEqual(len(provider.calls), calls_after_locating, "the model must not be asked again")
+        self.assertEqual(result["risk"], GUARDED)
+        self.assertEqual(page.clicks, ["#help"])
+
     async def test_click_visual_through_a_mark_click_reaches_the_page(self):
         page = self.page()
         provider = StaticVisualProvider([VisualPoint(x=60, y=110, confidence=0.9)])
@@ -1656,10 +1742,19 @@ _CHROMIUM_OK, _CHROMIUM_NOTE = chromium_available()
 
 @unittest.skipUnless(_CHROMIUM_OK, f"no real browser here: {_CHROMIUM_NOTE}")
 class TestRealChromium4C1(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
-    """The browser half of 4C-1: two loopback origins, one page, one Chromium.
+    """The browser half of 4C-1, on one Chromium and two loopback origins.
 
-    Everything is served from two ports on 127.0.0.1, so the cross-origin frame is
-    genuinely cross-origin and nothing here reaches the network.
+    This is the class that has to disagree with the fake page, so it is built
+    around the four places where a fake and Playwright diverge:
+
+    * ``page.frames`` and ``bounding_box()``: real frame handles, real geometry,
+      a genuinely cross-origin child on a second port;
+    * ``context.route()`` with a real 302 to the cloud metadata address and to a
+      host the allowlist does not permit;
+    * ``page.on("dialog")`` timing: a confirm and a beforeunload must be answered
+      while the page is frozen, or the test hangs rather than fails;
+    * ``shadowRoot`` plus ``drag_and_drop``: an open shadow root that only the
+      scanner can see into, and a pointer drag that only the mouse can perform.
     """
 
     @classmethod
@@ -1667,24 +1762,37 @@ class TestRealChromium4C1(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         import http.server
         import threading
 
+        routes = {
+            "/": (200, {}, cls.main_document()),
+            "/frame": (200, {}, cls.child_document()),
+            "/slider": (200, {}, cls.slider_document()),
+            "/redirect-metadata": (302, {"Location": "http://169.254.169.254/latest/meta-data/"}, ""),
+            "/redirect-blocked": (302, {"Location": "https://blocked.example/landing"}, ""),
+        }
         cls.servers: List[Any] = []
         cls.ports: List[int] = []
-        for body in (cls.main_document(), cls.child_document()):
-            handler = type(
-                "Handler",
-                (http.server.BaseHTTPRequestHandler,),
-                {
-                    "do_GET": lambda self, _body=body: (
-                        self.send_response(200),
-                        self.send_header("Content-Type", "text/html; charset=utf-8"),
-                        self.send_header("Content-Length", str(len(_body.encode()))),
-                        self.end_headers(),
-                        self.wfile.write(_body.encode()),
-                    )[-1],
-                    "log_message": lambda *args: None,
-                },
-            )
-            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        for port_index in range(2):
+            def handler_for(port_index: int):
+                class Handler(http.server.BaseHTTPRequestHandler):
+                    def do_GET(self) -> None:  # noqa: N802 - http.server's spelling
+                        status, headers, body = routes.get(
+                            self.path.split("?")[0], (404, {}, "not found")
+                        )
+                        payload = body.encode()
+                        self.send_response(status)
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.send_header("Content-Length", str(len(payload)))
+                        for name, value in headers.items():
+                            self.send_header(name, value)
+                        self.end_headers()
+                        self.wfile.write(payload)
+
+                    def log_message(self, *args: Any) -> None:
+                        return None
+
+                return Handler
+
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_for(port_index))
             threading.Thread(target=server.serve_forever, daemon=True).start()
             cls.servers.append(server)
             cls.ports.append(server.server_address[1])
@@ -1694,55 +1802,110 @@ class TestRealChromium4C1(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         for server in cls.servers:
             server.shutdown()
 
-    @staticmethod
-    def main_document() -> str:
-        return """<!doctype html><html><body>
-        <button id="pay">Pay now</button>
+    @classmethod
+    def main_document(cls) -> str:
+        child = f"http://127.0.0.1:{cls.ports[1]}/frame"
+        return f"""<!doctype html><html><body>
+        <button id="pay" style="margin:8px">Pay now</button>
         <div id="host"></div>
-        <iframe id="same" src="/frame" width="400" height="200"></iframe>
+        <iframe id="child" src="{child}" width="400" height="200" style="position:absolute;left:40px;top:240px"></iframe>
         <button id="ask" onclick="alert('Saved'); return false;">Ask</button>
+        <button id="confirm" onclick="return confirm('Delete this account?');">Confirm</button>
+        <a id="leave" href="/slider">Leave</a>
         <script>
-          const root = document.getElementById('host').attachShadow({mode: 'open'});
+          window.addEventListener('beforeunload', (event) => {{ event.preventDefault(); event.returnValue = 'x'; }});
+          const root = document.getElementById('host').attachShadow({{mode: 'open'}});
           root.innerHTML = '<button id="inner">Shadow button</button>';
         </script>
         </body></html>"""
 
     @staticmethod
     def child_document() -> str:
-        return """<!doctype html><html><body><input id="email" name="email"></body></html>"""
+        return """<!doctype html><html><body><input id="email" name="email" aria-label="Email"></body></html>"""
 
-    async def test_frames_shadow_dialogs_keyboard_and_pointer(self):
+    @staticmethod
+    def slider_document() -> str:
+        return """<!doctype html><html><body>
+        <div id="track" style="position:absolute;left:20px;top:20px;width:300px;height:20px;background:#eee">
+          <div id="knob" style="width:20px;height:20px;background:#333"></div>
+        </div>
+        <script>
+          const knob = document.getElementById('knob');
+          knob.addEventListener('mousedown', () => {
+            document.addEventListener('mousemove', (event) => {
+              knob.style.position = 'absolute';
+              knob.style.left = Math.max(0, event.clientX - 20) + 'px';
+            }, {once: false});
+          });
+        </script>
+        </body></html>"""
+
+    async def open_operator(self) -> Any:
         from core.browser.driver import PlaywrightBrowserDriver
 
         config = BrowserConfig(allow_local_test_urls=True, viewport=(1000, 800))
         session = await PlaywrightBrowserDriver.launch(config)
         self.addAsyncCleanup(session.close)
-        operator = BrowserOperator(
+        return BrowserOperator(
             session,
             config=config,
             policy=BrowserPolicy(gate=AllowAllGate()),
             guardrail=UrlGuardrail(allow_local_test_urls=True),
         )
-        url = f"http://127.0.0.1:{self.ports[0]}/"
-        await operator.navigate(url)
+
+    async def test_frames_shadow_dialogs_keyboard_and_pointer(self):
+        operator = await self.open_operator()
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/")
         observation = await operator.observe(include_screenshot=True)
         selectors = {element["css_selector"]: element for element in observation["observation"]["elements"]}
         self.assertIn("#inner", selectors, "the open shadow root has to be scanned")
         self.assertTrue(selectors["#inner"]["in_shadow"])
-        self.assertTrue(any(element["frame_id"] != "main" for element in observation["observation"]["elements"]))
-        frames = await (await operator.page()).frames()
-        self.assertGreaterEqual(len(frames), 2)
-        # A native alert is answered, and shows up in the next observation.
+        # A real cross-origin child on a second port: frame handles, geometry and
+        # the origin comparison are all Playwright's answer, not the fake's.
+        page = await operator.page()
+        frames = await page.frames()
+        child = next(frame for frame in frames if not frame.is_main)
+        self.assertTrue(child.is_cross_origin)
+        self.assertGreaterEqual(child.bbox[2], 100, "bounding_box() has to place the iframe")
+        self.assertIn("#email", selectors)
+        self.assertEqual(selectors["#email"]["frame_id"], child.frame_id)
+        # A native alert is answered while the page is frozen, and shows up next.
         await operator.click(selector="#ask")
         await operator.wait_for(state="domcontentloaded", timeout_ms=5000)
         text = (await operator.observe(include_screenshot=False))["text"]
         self.assertIn("[native-dialog:alert:accept]", text)
+        # A destructive confirm is dismissed by default, not accepted.
+        await operator.click(selector="#confirm")
+        await operator.wait_for(state="domcontentloaded", timeout_ms=5000)
+        events = operator.recent_dialogs()["dialogs"]
+        self.assertTrue(any(event["dialog_type"] == "confirm" and event["decision"] == "dismiss" for event in events))
+        self.assertTrue(any(event["requires_approval"] for event in events))
         # Keyboard and pointer reach the page.
         await operator.press_key("Escape")
         await operator.hover(selector="#pay")
-        await operator.drag_and_drop(source_xy=(20, 20), target_xy=(200, 120), steps=5)
         await operator.click_at(60, 30)
-        self.assertTrue(operator.recent_dialogs()["count"] >= 1)
+        # A pointer drag on a real element, which the mouse has to perform.
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/slider")
+        await operator.drag_and_drop(source_selector="#knob", target_selector="#track", steps=8)
+        moved = await (await operator.page()).evaluate(
+            "(() => document.getElementById('knob').getBoundingClientRect().left)()"
+        )
+        self.assertGreater(float(moved), 0.0, "the drag has to move the knob")
+
+    async def test_a_redirect_to_the_metadata_address_is_aborted(self):
+        operator = await self.open_operator()
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/")
+        # The route guard sees the 302 itself, which goto() never sees.
+        with self.assertRaises(Exception):
+            await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/redirect-metadata")
+        self.assertNotIn("169.254.169.254", str(await (await operator.page()).url))
+
+    async def test_a_redirect_to_a_disallowed_domain_is_aborted(self):
+        operator = await self.open_operator()
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/")
+        with self.assertRaises(Exception):
+            await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/redirect-blocked")
+        self.assertNotIn("blocked.example", str(await (await operator.page()).url))
 
 
 if __name__ == "__main__":
