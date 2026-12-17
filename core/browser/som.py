@@ -284,16 +284,46 @@ SOM_JS_DEFS = r"""
     return true;
   };
 
+  // The text of a subtree, including every open shadow root under it.
+  // cloneNode() cannot be used for this: ShadowRoot.clonable defaults to false,
+  // so a clone silently drops shadow content and a change that happened only
+  // inside a web component would leave the digest identical.
+  const deepText = (root) => {
+    const parts = [];
+    const visit = (node, depth) => {
+      if (!node || depth > MAX_SHADOW_DEPTH) return;
+      if (node.nodeType === 3) { parts.push(node.nodeValue || ''); return; }
+      if (node.nodeType !== 1 && node.nodeType !== 11) return;
+      if (node.nodeType === 1 && node.classList
+          && (node.classList.contains(BADGE_CLASS) || node.classList.contains(MASK_CLASS))) return;
+      if (node.nodeType === 1 && node.shadowRoot) visit(node.shadowRoot, depth + 1);
+      const children = node.childNodes || [];
+      for (let i = 0; i < children.length; i += 1) visit(children[i], depth + 1);
+    };
+    visit(root, 0);
+    return parts.join(' ').replace(/\s+/g, ' ');
+  };
+
+  // The same walk, counting matches of one selector in every root.
+  const deepCount = (selector) => {
+    let total = 0;
+    const visit = (root, depth) => {
+      if (!root || depth > MAX_SHADOW_DEPTH) return;
+      try { total += root.querySelectorAll(selector).length; } catch (err) { /* a closed root */ }
+      for (const host of shadowHosts(root)) visit(host.shadowRoot, depth + 1);
+    };
+    visit(document, 0);
+    return total;
+  };
+
   const domHash = () => {
     const body = document.body;
     if (!body) return 'empty';
-    // Hash a copy with the overlay layers removed, so a page has the same hash
-    // whether or not badges and masks are currently drawn on it.
-    const clone = body.cloneNode(true);
-    Array.from(clone.querySelectorAll('.' + BADGE_CLASS + ',.' + MASK_CLASS)).forEach((node) => node.remove());
+    // The text is collected with the overlay layers skipped, so a page has the
+    // same hash whether or not badges and masks are currently drawn on it.
     // Input values are properties, not text nodes, so a typed password is never
     // part of this string. Only text the page itself rendered is hashed.
-    let text = (clone.textContent || '').replace(/\s+/g, ' ');
+    let text = deepText(body);
     const fullLength = text.length;
     // A cap that only keeps the first 4,000 characters cannot see a paginated
     // list grow, a comment thread append, or a table page over: the page changed
@@ -307,12 +337,12 @@ SOM_JS_DEFS = r"""
         + '\u0001' + text.slice(fullLength - HASH_TEXT_TAIL);
     }
     const counts = [
-      clone.querySelectorAll('input,textarea,select').length,
-      clone.querySelectorAll('button,[role="button"]').length,
-      clone.querySelectorAll('a[href]').length,
-      clone.querySelectorAll('table').length,
-      clone.querySelectorAll('img').length,
-      clone.querySelectorAll('iframe').length
+      deepCount('input,textarea,select'),
+      deepCount('button,[role="button"]'),
+      deepCount('a[href]'),
+      deepCount('table'),
+      deepCount('img'),
+      deepCount('iframe')
     ].join(',');
     const source = counts + '|' + (document.title || '') + '|' + fullLength + '|' + text;
     return 'h' + djb2(source).toString(16) + '_' + fnv1a(source).toString(16) + '_' + fullLength;
@@ -870,8 +900,13 @@ class SoMGrounder:
                 continue
             payload = result.get("items")
             if not isinstance(payload, list):
-                # A minimal page double answers mark() without the items list.
-                payload = await self._evaluate(page, frame.frame_id, SOM_SCAN_JS) or []
+                # A minimal page double answers mark() without the items list. The
+                # fallback is inside its own try, so a frame that dies between the
+                # two calls is skipped rather than aborting the whole scan.
+                try:
+                    payload = await self._evaluate(page, frame.frame_id, SOM_SCAN_JS) or []
+                except Exception:  # noqa: BLE001 - a detached frame is skipped, not fatal
+                    continue
             for item in payload:
                 elements.append(self._decorate(ElementDescriptor.from_payload(item), frame))
             parts.append((frame.frame_id, frame.url, str(result.get("dom_hash") or "")))

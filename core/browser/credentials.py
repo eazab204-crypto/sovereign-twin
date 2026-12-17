@@ -174,9 +174,18 @@ def parse_domains(note: str) -> List[str]:
                 continue
             values = [piece.split("=", 1)[1]]
             for following in pieces[index + 1:]:
-                if not following or "=" in following:
+                # An empty segment ("domain=a.com, , b.com") is a separator, not
+                # the end of the list, and a segment can carry a domain and the
+                # next key=value without a comma ("b.com env=prod"), so each
+                # token is read and the first one with an "=" stops the run.
+                stopped = False
+                for token in str(following or "").split():
+                    if "=" in token:
+                        stopped = True
+                        break
+                    values.append(token)
+                if stopped:
                     break
-                values.append(following)
             found: List[str] = []
             for value in values:
                 for item in re.split(r"[|,\s]+", value):
@@ -337,7 +346,7 @@ class CredentialBridge:
         try:
             # The only place the plaintext exists outside the vault: the driver's
             # fill(), which is Playwright's locator.fill() underneath.
-            await page.fill(selector, secret, frame_id=target_frame)
+            await page.fill(selector, secret, frame_id=target_frame, shadow_path=tuple(shadow_path or ()))
         finally:
             secret = None  # noqa: F841 - drop the reference as soon as it is used
         try:
@@ -349,7 +358,9 @@ class CredentialBridge:
         except Exception:  # noqa: BLE001 - marking is best effort, filling already happened
             pass
         if submit:
-            await page.press(selector, "Enter", frame_id=target_frame)
+            await page.press(
+                selector, "Enter", frame_id=target_frame, shadow_path=tuple(shadow_path or ())
+            )
         return {
             "filled": True,
             "vault_key": vault_key,

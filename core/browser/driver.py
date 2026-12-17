@@ -22,7 +22,9 @@ import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Tuple, runtime_checkable
+from typing import (
+    Any, Awaitable, Callable, Dict, List, Optional, Protocol, Sequence, Tuple, runtime_checkable,
+)
 from urllib.parse import urlsplit
 
 from core.browser.dialogs import DialogPrompt
@@ -155,7 +157,9 @@ class PageDriver(Protocol):
 
     async def goto(self, url: str) -> None: ...
 
-    async def fill(self, selector: str, value: str, *, frame_id: Optional[str] = None) -> None: ...
+    async def fill(
+        self, selector: str, value: str, *, frame_id: Optional[str] = None, shadow_path: Sequence[str] = ()
+    ) -> None: ...
 
     async def click(
         self,
@@ -164,6 +168,7 @@ class PageDriver(Protocol):
         button: str = "left",
         click_count: int = 1,
         frame_id: Optional[str] = None,
+        shadow_path: Sequence[str] = (),
     ) -> None: ...
 
     async def type_text(
@@ -174,9 +179,12 @@ class PageDriver(Protocol):
         clear_first: bool = True,
         press_enter: bool = False,
         frame_id: Optional[str] = None,
+        shadow_path: Sequence[str] = (),
     ) -> None: ...
 
-    async def press(self, selector: str, key: str, *, frame_id: Optional[str] = None) -> None: ...
+    async def press(
+        self, selector: str, key: str, *, frame_id: Optional[str] = None, shadow_path: Sequence[str] = ()
+    ) -> None: ...
 
     async def press_keyboard(self, key: str) -> None: ...
 
@@ -187,9 +195,12 @@ class PageDriver(Protocol):
         value: Optional[str] = None,
         label: Optional[str] = None,
         frame_id: Optional[str] = None,
+        shadow_path: Sequence[str] = (),
     ) -> None: ...
 
-    async def hover(self, selector: str, *, frame_id: Optional[str] = None) -> None: ...
+    async def hover(
+        self, selector: str, *, frame_id: Optional[str] = None, shadow_path: Sequence[str] = ()
+    ) -> None: ...
 
     async def hover_at(self, x: float, y: float) -> None: ...
 
@@ -223,11 +234,17 @@ class PageDriver(Protocol):
     ) -> None: ...
 
     async def set_input_files(
-        self, selector: str, path: str, *, frame_id: Optional[str] = None
+        self, selector: str, path: str, *, frame_id: Optional[str] = None, shadow_path: Sequence[str] = ()
     ) -> None: ...
 
     async def download(
-        self, selector: str, *, max_bytes: int, destination: str, frame_id: Optional[str] = None
+        self,
+        selector: str,
+        *,
+        max_bytes: int,
+        destination: str,
+        frame_id: Optional[str] = None,
+        shadow_path: Sequence[str] = (),
     ) -> DownloadResult: ...
 
 
@@ -366,19 +383,32 @@ class PlaywrightPageDriver:
             return await self._page.evaluate(expression)
         return await self._frame(frame_id).evaluate(expression)
 
-    def _locator(self, selector: str, frame_id: Optional[str] = None) -> Any:
+    def _locator(
+        self, selector: str, frame_id: Optional[str] = None, shadow_path: Sequence[str] = ()
+    ) -> Any:
+        """The element a locator names, inside its frame and its shadow hosts.
+
+        Playwright's CSS engine pierces open shadow roots, but it pierces all of
+        them: two open hosts in one frame that both contain ``#submit`` are two
+        matches for one selector, and ``.first`` picks whichever comes first in
+        the frame. Chaining the hosts with ``>>`` names the path explicitly, which
+        is the same path the scanner recorded and the label reader walks.
+        """
+        scoped = " >> ".join([*shadow_path, selector]) if shadow_path else selector
         if self._is_main(frame_id):
-            return self._page.locator(selector).first
-        return self._frame(frame_id).locator(selector).first
+            return self._page.locator(scoped).first
+        return self._frame(frame_id).locator(scoped).first
 
     # ------------------------------------------------------------- actions
     async def goto(self, url: str) -> None:
         await self._page.goto(url, wait_until="domcontentloaded")
 
-    async def fill(self, selector: str, value: str, *, frame_id: Optional[str] = None) -> None:
+    async def fill(
+        self, selector: str, value: str, *, frame_id: Optional[str] = None, shadow_path: Sequence[str] = ()
+    ) -> None:
         # The boundary the credential bridge relies on: the value reaches this
         # call and nothing above it.
-        await self._locator(selector, frame_id).fill(value)
+        await self._locator(selector, frame_id, shadow_path).fill(value)
 
     async def click(
         self,
@@ -387,8 +417,11 @@ class PlaywrightPageDriver:
         button: str = "left",
         click_count: int = 1,
         frame_id: Optional[str] = None,
+        shadow_path: Sequence[str] = (),
     ) -> None:
-        await self._locator(selector, frame_id).click(button=button, click_count=int(click_count))
+        await self._locator(selector, frame_id, shadow_path).click(
+            button=button, click_count=int(click_count)
+        )
 
     async def type_text(
         self,
@@ -398,16 +431,19 @@ class PlaywrightPageDriver:
         clear_first: bool = True,
         press_enter: bool = False,
         frame_id: Optional[str] = None,
+        shadow_path: Sequence[str] = (),
     ) -> None:
-        locator = self._locator(selector, frame_id)
+        locator = self._locator(selector, frame_id, shadow_path)
         if clear_first:
             await locator.fill("")
         await locator.type(text)
         if press_enter:
             await locator.press("Enter")
 
-    async def press(self, selector: str, key: str, *, frame_id: Optional[str] = None) -> None:
-        await self._locator(selector, frame_id).press(key)
+    async def press(
+        self, selector: str, key: str, *, frame_id: Optional[str] = None, shadow_path: Sequence[str] = ()
+    ) -> None:
+        await self._locator(selector, frame_id, shadow_path).press(key)
 
     async def press_keyboard(self, key: str) -> None:
         """A key with no element: whatever is focused, or the page itself."""
@@ -420,8 +456,9 @@ class PlaywrightPageDriver:
         value: Optional[str] = None,
         label: Optional[str] = None,
         frame_id: Optional[str] = None,
+        shadow_path: Sequence[str] = (),
     ) -> None:
-        locator = self._locator(selector, frame_id)
+        locator = self._locator(selector, frame_id, shadow_path)
         if value is not None:
             await locator.select_option(value=value)
         elif label is not None:
@@ -429,8 +466,10 @@ class PlaywrightPageDriver:
         else:
             raise DriverError("select_option needs a value or a label")
 
-    async def hover(self, selector: str, *, frame_id: Optional[str] = None) -> None:
-        await self._locator(selector, frame_id).hover()
+    async def hover(
+        self, selector: str, *, frame_id: Optional[str] = None, shadow_path: Sequence[str] = ()
+    ) -> None:
+        await self._locator(selector, frame_id, shadow_path).hover()
 
     async def hover_at(self, x: float, y: float) -> None:
         await self._page.mouse.move(float(x), float(y))
@@ -531,12 +570,18 @@ class PlaywrightPageDriver:
         await self._page.wait_for_load_state(state or "networkidle", timeout=int(timeout_ms))
 
     async def set_input_files(
-        self, selector: str, path: str, *, frame_id: Optional[str] = None
+        self, selector: str, path: str, *, frame_id: Optional[str] = None, shadow_path: Sequence[str] = ()
     ) -> None:
-        await self._locator(selector, frame_id).set_input_files(path)
+        await self._locator(selector, frame_id, shadow_path).set_input_files(path)
 
     async def download(
-        self, selector: str, *, max_bytes: int, destination: str, frame_id: Optional[str] = None
+        self,
+        selector: str,
+        *,
+        max_bytes: int,
+        destination: str,
+        frame_id: Optional[str] = None,
+        shadow_path: Sequence[str] = (),
     ) -> DownloadResult:
         """Click something that downloads, then keep the file inside the limit.
 
@@ -547,7 +592,7 @@ class PlaywrightPageDriver:
         keeps, not what the far side sends.
         """
         async with self._page.expect_download() as pending:
-            await self._locator(selector, frame_id).click()
+            await self._locator(selector, frame_id, shadow_path).click()
         download = await pending.value
         source = Path(await download.path())
         size = source.stat().st_size

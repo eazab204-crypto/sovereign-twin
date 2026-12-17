@@ -28,7 +28,7 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -201,6 +201,8 @@ class FakePage:
         self.clicks_at: List[tuple] = []
         self.drags: List[tuple] = []
         self.hit_test: Dict[str, Any] = {}
+        self.shadow_paths: List[tuple] = []
+        self.focus_info: Dict[str, Any] = {"found": False, "label": "", "in_form": False, "tag": ""}
         self.elements = elements if elements is not None else [
             FakeElement(1, "#email", "Email", role="textbox", tag="input", input_type="email", in_form=True),
             FakeElement(2, "#password", "Password", role="textbox", tag="input", input_type="password", sensitive=True, in_form=True),
@@ -342,6 +344,8 @@ class FakePage:
             return {"pct": 0, "w": 1280, "h": 800}
         if "scrollIntoView" in expression:
             return None
+        if "document.activeElement" in expression:
+            return dict(self.focus_info)
         if "document.elementFromPoint" in expression:
             return dict(self.hit_test)
         if "document.body.innerText" in expression or "root.innerText" in expression:
@@ -359,7 +363,10 @@ class FakePage:
             return selector
         return f"{frame_id}::{selector}"
 
-    async def fill(self, selector: str, value: str, *, frame_id: Optional[str] = None) -> None:
+    async def fill(
+        self, selector: str, value: str, *, frame_id: Optional[str] = None, shadow_path: Sequence[str] = ()
+    ) -> None:
+        self.shadow_paths.append((selector, tuple(shadow_path)))
         self.filled[self._key(selector, frame_id)] = value
         self.dom_hash = f"{self.dom_hash}+f"
 
@@ -370,7 +377,9 @@ class FakePage:
         button: str = "left",
         click_count: int = 1,
         frame_id: Optional[str] = None,
+        shadow_path: Sequence[str] = (),
     ) -> None:
+        self.shadow_paths.append((selector, tuple(shadow_path)))
         self.clicks.append(self._key(selector, frame_id))
 
     async def type_text(
@@ -381,17 +390,30 @@ class FakePage:
         clear_first: bool = True,
         press_enter: bool = False,
         frame_id: Optional[str] = None,
+        shadow_path: Sequence[str] = (),
     ) -> None:
+        self.shadow_paths.append((selector, tuple(shadow_path)))
         self.typed.append((self._key(selector, frame_id), text, clear_first, press_enter))
         self.dom_hash = f"{self.dom_hash}+t"
 
-    async def press(self, selector: str, key: str, *, frame_id: Optional[str] = None) -> None:
+    async def press(
+        self,
+        selector: str,
+        key: str,
+        *,
+        frame_id: Optional[str] = None,
+        shadow_path: Sequence[str] = (),
+    ) -> None:
+        self.shadow_paths.append((selector, tuple(shadow_path)))
         self.typed.append((self._key(selector, frame_id), key, False, True))
 
     async def press_keyboard(self, key: str) -> None:
         self.keyboard.append(key)
 
-    async def hover(self, selector: str, *, frame_id: Optional[str] = None) -> None:
+    async def hover(
+        self, selector: str, *, frame_id: Optional[str] = None, shadow_path: Sequence[str] = ()
+    ) -> None:
+        self.shadow_paths.append((selector, tuple(shadow_path)))
         self.hovers.append((self._key(selector, frame_id), "selector"))
 
     async def hover_at(self, x: float, y: float) -> None:
@@ -430,7 +452,9 @@ class FakePage:
         value: Optional[str] = None,
         label: Optional[str] = None,
         frame_id: Optional[str] = None,
+        shadow_path: Sequence[str] = (),
     ) -> None:
+        self.shadow_paths.append((selector, tuple(shadow_path)))
         self.selected.append((self._key(selector, frame_id), value, label))
 
     async def scroll(self, *, direction: str = "down", amount: int = 600) -> None:
@@ -451,12 +475,22 @@ class FakePage:
     ) -> None:
         return None
 
-    async def set_input_files(self, selector: str, path: str, *, frame_id: Optional[str] = None) -> None:
+    async def set_input_files(
+        self, selector: str, path: str, *, frame_id: Optional[str] = None, shadow_path: Sequence[str] = ()
+    ) -> None:
+        self.shadow_paths.append((selector, tuple(shadow_path)))
         self.uploads.append((self._key(selector, frame_id), path))
 
     async def download(
-        self, selector: str, *, max_bytes: int, destination: str, frame_id: Optional[str] = None
+        self,
+        selector: str,
+        *,
+        max_bytes: int,
+        destination: str,
+        frame_id: Optional[str] = None,
+        shadow_path: Sequence[str] = (),
     ) -> DownloadResult:
+        self.shadow_paths.append((selector, tuple(shadow_path)))
         self.download_calls.append(self._key(selector, frame_id))
         if self.download_result is None:
             raise DriverError("this fake page has no download configured")

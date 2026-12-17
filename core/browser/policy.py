@@ -106,7 +106,7 @@ DESTRUCTIVE_PATTERNS: Tuple[Tuple[str, Pattern[str]], ...] = tuple(
         # "Sign in", "sign-in", "sign up", "sign out" and "sign into" are how a
         # page gets you into an account; signing a contract or signing off is a
         # commitment. The lookahead is what tells them apart.
-        ("sign", r"\bsign\b(?![\s-]+(?:in|into|up|out)\b)"),
+        ("sign", r"\bsign\b(?![\s-]+(?:in|into|up|out|on)\b)"),
         ("deploy", r"\bdeploy\b"),
         ("merge", r"\bmerge\b"),
         ("erase", r"\berase\b"),
@@ -132,18 +132,18 @@ DESTRUCTIVE_PATTERNS: Tuple[Tuple[str, Pattern[str]], ...] = tuple(
         # "طبيعي", "ربيع" or "مبيعات". A boundary is a lookaround, not a \b,
         # because \b treats every Arabic letter as a word character and would
         # match the middle of a word.
-        ("book_ar", r"(?<![\u0621-\u064A])(?:حجز|احجز|أحجز)(?![\u0621-\u064A])"),
-        ("cancel_ar", r"(?<![\u0621-\u064A])(?:إلغاء|الغاء|إلغي|الغي|ألغي)(?![\u0621-\u064A])"),
-        ("sell_ar", r"(?<![\u0621-\u064A])(?:بيع|أبيع|ابيع)(?![\u0621-\u064A])"),
+        ("book_ar", r"(?<![\u0621-\u064A])(?:ال)?(?:حجز|احجز|أحجز)(?![\u0621-\u064A])"),
+        ("cancel_ar", r"(?<![\u0621-\u064A])(?:ال)?(?:إلغاء|الغاء|إلغي|الغي|ألغي)(?![\u0621-\u064A])"),
+        ("sell_ar", r"(?<![\u0621-\u064A])(?:ال)?(?:بيع|أبيع|ابيع)(?![\u0621-\u064A])"),
         ("list_for_sale_ar", r"(?:اعرض|أعرض)\s+للبيع"),
-        ("bid_ar", r"(?<![\u0621-\u064A])(?:مزايدة|مزايده)(?![\u0621-\u064A])"),
-        ("settle_ar", r"(?<![\u0621-\u064A])سداد(?![\u0621-\u064A])"),
-        ("refund_ar", r"(?<![\u0621-\u064A])استرداد(?![\u0621-\u064A])"),
-        ("subscribe_ar", r"(?<![\u0621-\u064A])اشتراك(?![\u0621-\u064A])"),
-        ("donate_ar", r"(?<![\u0621-\u064A])تبرع(?![\u0621-\u064A])"),
-        ("authorize_ar", r"(?<![\u0621-\u064A])اعتماد(?![\u0621-\u064A])"),
-        ("sign_ar", r"(?<![\u0621-\u064A])توقيع(?![\u0621-\u064A])"),
-        ("deactivate_ar", r"(?<![\u0621-\u064A])تعطيل(?![\u0621-\u064A])"),
+        ("bid_ar", r"(?<![\u0621-\u064A])(?:ال)?(?:مزايدة|مزايده)(?![\u0621-\u064A])"),
+        ("settle_ar", r"(?<![\u0621-\u064A])(?:ال)?سداد(?![\u0621-\u064A])"),
+        ("refund_ar", r"(?<![\u0621-\u064A])(?:ال)?استرداد(?![\u0621-\u064A])"),
+        ("subscribe_ar", r"(?<![\u0621-\u064A])(?:ال)?اشتراك(?![\u0621-\u064A])"),
+        ("donate_ar", r"(?<![\u0621-\u064A])(?:ال)?تبرع(?![\u0621-\u064A])"),
+        ("authorize_ar", r"(?<![\u0621-\u064A])(?:ال)?اعتماد(?![\u0621-\u064A])"),
+        ("sign_ar", r"(?<![\u0621-\u064A])(?:ال)?توقيع(?![\u0621-\u064A])"),
+        ("deactivate_ar", r"(?<![\u0621-\u064A])(?:ال)?تعطيل(?![\u0621-\u064A])"),
         ("reply_ar", r"(?<![\u0621-\u064A])(?:رد|الرد|إضافة\s+رد|اضافة\s+رد|أضف\s+رد|اضف\s+رد)(?![\u0621-\u064A])"),
     )
 )
@@ -207,6 +207,12 @@ def validate_key(key: str) -> str:
             raise BrowserPolicyError(
                 f"browser: {modifier!r} is not a modifier; use Control, Shift, Alt or Meta"
             )
+    if base == " ":
+        # A literal space is the Space key. Without this, press_key(" ") passed
+        # validation as "a single printable character" and then missed every
+        # rule that keys off the named key, so Space on a destructive control
+        # stayed guarded.
+        return "+".join(list(modifiers) + ["Space"]) if modifiers else "Space"
     if base in NAMED_KEYS or base in MODIFIER_KEYS:
         return raw
     if len(base) == 1 and base.isprintable():
@@ -518,9 +524,16 @@ class BrowserPolicy:
             decision = str(args.get("decision") or "dismiss").lower()
             dialog_type = str(args.get("dialog_type") or "confirm").lower()
             if decision == "accept":
-                if dialog_type == "beforeunload":
-                    return CRITICAL
-                if args.get("prompt_sensitive") or looks_destructive(str(args.get("message_pattern") or "")):
+                # Accepting is the only thing a dialog can do that commits. An
+                # alert says something and accepting it commits nothing, but a
+                # confirm asks "do it?" and a prompt supplies an answer, so both
+                # are critical whatever the message says: a model that can choose
+                # the text of message_pattern can always choose a neutral one,
+                # and "Delete this account?" would then be accepted on a name
+                # alone. DialogController already flags every accept on confirm
+                # and prompt as requiring approval; this is the same rule, in the
+                # place that can actually refuse.
+                if dialog_type in ("confirm", "prompt", "beforeunload"):
                     return CRITICAL
             return GUARDED
         if action == "drag_and_drop":

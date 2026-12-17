@@ -808,21 +808,40 @@ class TestDomHashV2(unittest.TestCase):
         self.assertIn("Math.imul", SOM_JS_DEFS)
         self.assertIn("'h' + djb2(source).toString(16) + '_' + fnv1a(source).toString(16)", SOM_JS_DEFS)
 
+    # MIGRATED (pre-4C-2 fix pass): these three tests asserted the clone-based
+    # implementation. The digest had to start covering open shadow roots, and
+    # cloneNode() cannot: ShadowRoot.clonable is false, so a clone drops shadow
+    # content and a change inside a web component left the digest unchanged. The
+    # assertions now name the deep walk that replaced it; what they check - text
+    # nodes only, badges and masks skipped, structural counts, the title - is the
+    # same intent.
     def test_the_structural_counts_and_the_title_are_in_the_source(self):
-        self.assertIn("clone.querySelectorAll('input,textarea,select').length", SOM_JS_DEFS)
-        self.assertIn("clone.querySelectorAll('table').length", SOM_JS_DEFS)
-        self.assertIn("clone.querySelectorAll('iframe').length", SOM_JS_DEFS)
+        self.assertIn("deepCount('input,textarea,select')", SOM_JS_DEFS)
+        self.assertIn("deepCount('table')", SOM_JS_DEFS)
+        self.assertIn("deepCount('iframe')", SOM_JS_DEFS)
         self.assertIn("(document.title || '')", SOM_JS_DEFS)
 
     def test_badges_and_masks_are_still_stripped_before_hashing(self):
-        self.assertIn("const clone = body.cloneNode(true);", SOM_JS_DEFS)
-        self.assertIn("'.' + BADGE_CLASS + ',.' + MASK_CLASS", SOM_JS_DEFS)
+        self.assertIn("node.classList.contains(BADGE_CLASS)", SOM_JS_DEFS)
+        self.assertIn("node.classList.contains(MASK_CLASS)", SOM_JS_DEFS)
+        self.assertNotIn("const clone = body.cloneNode(true);", SOM_JS_DEFS)
 
     def test_a_typed_value_is_never_hashed(self):
-        # textContent is text nodes only: an input's current value is a property,
-        # so a password typed into a field is not in the string that gets hashed.
-        self.assertIn("clone.textContent", SOM_JS_DEFS)
-        self.assertNotIn("clone.querySelectorAll('input').forEach((el) => el.value", SOM_JS_DEFS)
+        # Text nodes only: an input's current value is a property, so a password
+        # typed into a field is not in the string that gets hashed.
+        self.assertIn("node.nodeType === 3", SOM_JS_DEFS)
+        self.assertIn("node.nodeValue", SOM_JS_DEFS)
+        self.assertNotIn("querySelectorAll('input').forEach((el) => el.value", SOM_JS_DEFS)
+
+    def test_the_hash_covers_open_shadow_roots(self):
+        # A change that happens only inside an open shadow root has to move the
+        # digest, or a web component can change the page without invalidating a
+        # SoMMap or tripping the stuck-loop detector.
+        self.assertIn("const deepText = (root) => {", SOM_JS_DEFS)
+        self.assertIn("if (node.nodeType === 1 && node.shadowRoot) visit(node.shadowRoot, depth + 1);", SOM_JS_DEFS)
+        self.assertIn("const deepCount = (selector) => {", SOM_JS_DEFS)
+        self.assertIn("for (const host of shadowHosts(root)) visit(host.shadowRoot, depth + 1);", SOM_JS_DEFS)
+        self.assertIn("let text = deepText(body);", SOM_JS_DEFS)
 
 
 # ---------------------------------------------------------------------------
@@ -1906,6 +1925,222 @@ class TestRealChromium4C1(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Exception):
             await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/redirect-blocked")
         self.assertNotIn("blocked.example", str(await (await operator.page()).url))
+
+
+# ---------------------------------------------------------------------------
+# 7. Pre-4C-2 fix pass: the eight items from the diff review
+# ---------------------------------------------------------------------------
+class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
+    async def ready(self, page: Optional[FakePage] = None) -> tuple:
+        page = page or self.page()
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        return page, operator
+
+    # 1. accepting a confirm or a prompt is critical whatever it says ----------
+    async def test_accepting_a_neutral_confirm_still_needs_a_token(self):
+        page, operator = await self.ready()
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.handle_dialog("accept", dialog_type="confirm", message_pattern="")
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.handle_dialog("accept", dialog_type="confirm", message_pattern="account")
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.handle_dialog("accept", dialog_type="prompt", message_pattern="nickname")
+
+    async def test_accepting_an_alert_is_still_guarded(self):
+        page, operator = await self.ready()
+        self.assertEqual((await operator.handle_dialog("accept", dialog_type="alert"))["risk"], GUARDED)
+
+    async def test_the_policy_and_the_controller_agree_on_accept(self):
+        page, operator = await self.ready()
+        challenge = await operator.issue_approval_challenge(
+            "handle_dialog", decision="accept", dialog_type="confirm", message_pattern="account"
+        )
+        await operator.handle_dialog(
+            "accept", dialog_type="confirm", message_pattern="account", approval_token=challenge.token
+        )
+        self.assertEqual(await page.fire_dialog("confirm", "Delete this account?"), ("accept", None))
+        event = operator.recent_dialogs()["dialogs"][0]
+        self.assertTrue(event["requires_approval"])
+
+    # 2. the frame walk reaches a cross-origin child ---------------------------
+    async def test_a_cross_origin_child_inside_a_same_origin_frame_is_seen(self):
+        page = self.page()
+        page.add_frame(FakeFrame("f1", "https://example.com/outer", bbox=(0, 0, 800, 600)))
+        page.add_frame(
+            FakeFrame("f2", "https://pay.example.net/inner", is_cross_origin=True, bbox=(0, 0, 400, 300))
+        )
+        page.hit_test = {"found": False}
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        # The point is inside both frames. Stopping at the first containing frame
+        # (the same-origin parent) would call this an inspectable point.
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.click_at(100, 100)
+
+    async def test_the_hit_test_js_descends_more_than_one_iframe(self):
+        from core.browser.operator import HIT_TEST_JS
+
+        self.assertIn("while (hit && hit.tagName && hit.tagName.toLowerCase() === 'iframe' && depth < 5)", HIT_TEST_JS)
+        self.assertIn("let depth = 0;", HIT_TEST_JS)
+        self.assertIn("hit = inner;\n    depth += 1;", HIT_TEST_JS)
+
+    # 4. the two press_key gaps ----------------------------------------------
+    async def test_a_literal_space_is_the_space_key(self):
+        page = self.page()
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.press_key(" ", selector="#delete")
+        result = await operator.press_key(" ", selector="#help")
+        self.assertEqual(result["key"], "Space")
+        self.assertEqual(result["risk"], GUARDED)
+
+    async def test_a_focus_only_enter_inside_a_form_is_critical(self):
+        page = self.page()
+        page.focus_info = {"found": True, "label": "Sign in", "in_form": True, "tag": "button"}
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.press_key("Enter")
+
+    async def test_a_focus_only_space_on_a_destructive_button_is_critical(self):
+        page = self.page()
+        page.focus_info = {"found": True, "label": "Delete account", "in_form": False, "tag": "button"}
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.press_key("Space")
+        self.assertEqual((await operator.press_key("ArrowDown"))["risk"], GUARDED)
+
+    # 5. the al- forms, and single sign-on ------------------------------------
+    def test_the_arabic_al_forms_are_destructive(self):
+        for label in (
+            "الإلغاء", "الغاء", "البيع", "التوقيع", "الاشتراك", "الحجز", "المزايدة",
+            "الاسترداد", "التبرع", "الاعتماد", "التعطيل", "السداد",
+        ):
+            self.assertIsNotNone(looks_destructive(label), label)
+
+    def test_the_arabic_negatives_still_do_not_fire(self):
+        for label in ("حجوزاتي", "صفحة الردود", "مبيعات", "المبيعات", "طبيعي", "ربيع", "تردد", "ورد"):
+            self.assertIsNone(looks_destructive(label), label)
+
+    def test_single_sign_on_is_not_a_signature(self):
+        for label in ("Sign-on", "Single sign on", "single sign-on", "Sign in with Google"):
+            self.assertIsNone(looks_destructive(label), label)
+        self.assertEqual(looks_destructive("Sign contract"), "sign")
+
+    # 6. a passed-in visual target is validated ------------------------------
+    async def test_an_unknown_visual_strategy_is_refused(self):
+        page, operator = await self.ready()
+        with self.assertRaises(VisualGroundingError):
+            await operator._visual_target("x", target={"strategy": "telepathy", "x": 1, "y": 2})
+
+    async def test_a_passed_in_target_is_rechecked_against_the_threshold(self):
+        page, operator = await self.ready()
+        with self.assertRaises(VisualGroundingError):
+            await operator._visual_target(
+                "x",
+                target={"strategy": "coordinate_fallback", "x": 1, "y": 2, "confidence": 0.1},
+                min_confidence=0.5,
+            )
+
+    async def test_a_non_numeric_target_is_refused_rather_than_clicked_at_zero(self):
+        page, operator = await self.ready()
+        with self.assertRaises(VisualGroundingError):
+            await operator._visual_target("x", target={"strategy": "mark_hit", "mark_id": "six"})
+        with self.assertRaises(VisualGroundingError):
+            await operator._visual_target("x", target={"strategy": "coordinate_fallback", "x": "left", "y": 2})
+
+    # 7. a refused landing URL must still drop the page handle ----------------
+    async def test_a_refused_new_tab_leaves_no_stale_page_handle(self):
+        class LandingSession(FakeSession):
+            async def tabs(self, action, tab_id=None, url=None):
+                self.tab_calls.append((action, tab_id, url))
+                return {"action": action, "tabs": 2, "url": "https://blocked.example/landing"}
+
+        page = self.page()
+        operator = self.operator_with(page, session=LandingSession(page), allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        with self.assertRaises(BrowserPolicyError):
+            await operator.tabs("new", url="https://example.com/next")
+        self.assertIsNone(operator._page)
+
+    # 8. shadow_path reaches the locator, and the two parse_domains cases -----
+    async def test_a_shadow_path_is_passed_to_the_page_action(self):
+        page = self.page()
+        page.elements.append(ShadowElement(7, "#shadow-submit", "Sign in", shadow_path=("my-login",)))
+        operator = self.operator_with(page)
+        observation = await operator.observe(include_screenshot=False)
+        mark = next(
+            element["mark_id"]
+            for element in observation["observation"]["elements"]
+            if element["css_selector"] == "#shadow-submit"
+        )
+        await operator.click(mark_id=mark)
+        self.assertIn(("#shadow-submit", ("my-login",)), page.shadow_paths)
+
+    def test_the_driver_chains_the_shadow_hosts_into_the_selector(self):
+        class StubLocatorPage:
+            def __init__(self) -> None:
+                self.seen: List[str] = []
+                self.main_frame = None
+
+            def set_default_timeout(self, timeout: int) -> None:
+                return None
+
+            def locator(self, selector: str) -> Any:
+                self.seen.append(selector)
+
+                class Handle:
+                    first = self
+
+                return Handle()
+
+        stub = StubLocatorPage()
+        driver = PlaywrightPageDriver(stub)
+        driver._locator("#submit", None, ("host-a", "host-b"))
+        self.assertEqual(stub.seen, ["host-a >> host-b >> #submit"])
+        driver._locator("#submit", None, ())
+        self.assertEqual(stub.seen[-1], "#submit")
+
+    def test_parse_domains_survives_an_empty_segment_and_a_trailing_pair(self):
+        self.assertEqual(parse_domains("domain=a.com, , b.com"), ["a.com", "b.com"])
+        self.assertEqual(parse_domains("domain=a.com, b.com env=prod"), ["a.com", "b.com"])
+
+    async def test_a_frame_that_dies_between_mark_and_scan_is_skipped(self):
+        class MarklessPage(FakePage):
+            """mark() returns no items, and the scan fallback fails: a dead frame."""
+
+            async def frame_evaluate(self, frame_id, expression):
+                if frame_id == "f1" and "scan()" in expression and "mark(" not in expression:
+                    raise DriverError("detached")
+                return await super().frame_evaluate(frame_id, expression)
+
+            def _evaluate(self, expression, frame):
+                if frame is not None and "window.__sovereignSoM.mark(" in expression:
+                    return {"count": 0, "dom_hash": frame.dom_hash}
+                return super()._evaluate(expression, frame)
+
+        page = MarklessPage()
+        page.add_frame(FakeFrame("f1", "https://example.com/frame", bbox=(0, 0, 100, 100)))
+        operator = self.operator_with(page)
+        som_map = await operator.som.mark(page)
+        self.assertEqual(len(som_map), 6, "the main frame's marks survive a dead child frame")
+
+    # 10. a beforeunload hold says what to do ---------------------------------
+    async def test_a_navigation_held_by_beforeunload_explains_itself(self):
+        class HoldingPage(FakePage):
+            async def goto(self, url: str) -> None:
+                raise DriverError("navigation was interrupted")
+
+        page = HoldingPage()
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        await page.fire_dialog("beforeunload", "Leave site?")
+        with self.assertRaises(BrowserPolicyError) as caught:
+            await operator.navigate("https://example.com/other")
+        self.assertIn("beforeunload", str(caught.exception))
 
 
 if __name__ == "__main__":

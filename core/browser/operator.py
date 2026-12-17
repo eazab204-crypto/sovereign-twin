@@ -59,7 +59,9 @@ from core.browser.policy import (
     SAFE,
     looks_destructive,
     policy_from_settings,
+    split_key,
     validate_key,
+    COMMIT_BASES,
 )
 from core.browser.som import (
     ElementDescriptor,
@@ -499,27 +501,51 @@ HIT_TEST_JS = r"""
     hit = inner;
     guard += 1;
   }
-  if (hit && hit.tagName && hit.tagName.toLowerCase() === 'iframe') {
+  // Iframes nest, so this is a loop, not an if: a cross-origin frame inside a
+  // same-origin one is two hops down and must still be reported as unreadable.
+  let depth = 0;
+  while (hit && hit.tagName && hit.tagName.toLowerCase() === 'iframe' && depth < 5) {
     const rect = hit.getBoundingClientRect();
+    let doc = null;
     try {
-      const doc = hit.contentDocument;
-      if (doc) {
-        let inner = doc.elementFromPoint(x - rect.left, y - rect.top);
-        let innerGuard = 0;
-        while (inner && inner.shadowRoot && innerGuard < 8) {
-          const deeper = inner.shadowRoot.elementFromPoint(x - rect.left, y - rect.top);
-          if (!deeper || deeper === inner) break;
-          inner = deeper;
-          innerGuard += 1;
-        }
-        if (inner) return describe(inner, false);
-      }
+      doc = hit.contentDocument;
     } catch (err) {
       return describe(hit, true);
     }
-    return describe(hit, true);
+    if (!doc) return describe(hit, true);
+    let inner = doc.elementFromPoint(x - rect.left, y - rect.top);
+    let innerGuard = 0;
+    while (inner && inner.shadowRoot && innerGuard < 8) {
+      const deeper = inner.shadowRoot.elementFromPoint(x - rect.left, y - rect.top);
+      if (!deeper || deeper === inner) break;
+      inner = deeper;
+      innerGuard += 1;
+    }
+    if (!inner) return describe(hit, true);
+    hit = inner;
+    depth += 1;
   }
   return describe(hit, false);
+})()
+"""
+
+
+#: What has focus, for a key press that names no element. A key with no target
+#: goes to the active element, so that element is the one whose form membership
+#: and label decide the risk of pressing Enter or Space.
+FOCUS_JS = r"""
+(() => {
+  const el = document.activeElement;
+  if (!el || el === document.body) return {found: false, label: '', in_form: false, tag: ''};
+  const attr = (name) => (el.getAttribute ? (el.getAttribute(name) || '') : '');
+  const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+  const label = attr('aria-label') || attr('title') || text || String(el.value || '');
+  return {
+    found: true,
+    label: String(label || '').slice(0, 160),
+    in_form: Boolean(el.form),
+    tag: el.tagName.toLowerCase()
+  };
 })()
 """
 
@@ -988,14 +1014,14 @@ class BrowserOperator:
             times = int(kwargs.get("repeat") or 1)
             if times < 1 or times > 20:
                 raise BrowserPolicyError(f"browser: repeat must be between 1 and 20, not {times}")
-            target, args = await self._press_key_target(
+            target, args, label = await self._press_key_target(
                 page, validated, times, kwargs.get("mark_id"), kwargs.get("selector"), kwargs.get("frame_id")
             )
             return self._context(
                 "press_key",
                 url=str(page.url),
                 selector=target.selector if target is not None else "",
-                label=target.label if target is not None else "",
+                label=label,
                 args=args,
             )
         if action == "hover":
@@ -1156,7 +1182,23 @@ class BrowserOperator:
         target = self.guardrail.check(url, resolve=True)
         context = self._context("navigate", url=target, args={"url": target})
         risk, challenge = self.policy.authorize(context, approval_token)
-        await page.goto(target)
+        try:
+            await page.goto(target)
+        except Exception as exc:  # noqa: BLE001 - a refused beforeunload lands here
+            # Once a dialog handler is registered, Playwright stops auto-dismissing
+            # beforeunload and leaves the decision to it. The controller's default
+            # is dismiss, which means "stay on the page", so a navigation away from
+            # a page with unsaved work waits and then fails rather than leaving.
+            # That is the safe default, and this is the error that says what to do.
+            pending = [event for event in self.dialogs.recent() if event.dialog_type == "beforeunload"]
+            if pending:
+                raise BrowserPolicyError(
+                    "browser: this page has a beforeunload handler and the navigation was held by "
+                    "its dialog, which is dismissed by default to keep unsaved work. Arm "
+                    "handle_dialog('accept', dialog_type='beforeunload', message_pattern=..., "
+                    "approval_token=...) and navigate again."
+                ) from exc
+            raise
         # A redirect, a meta refresh or a script can land somewhere the guardrail
         # never saw; this is the second look, and it needs no route layer.
         self._check_final_url(str(page.url))
@@ -1210,7 +1252,11 @@ class BrowserOperator:
         )
         risk, challenge = self.policy.authorize(context, approval_token)
         await page.click(
-            target.selector, button=button, click_count=int(click_count), frame_id=target.frame_id
+            target.selector,
+            button=button,
+            click_count=int(click_count),
+            frame_id=target.frame_id,
+            shadow_path=target.shadow_path,
         )
         await self._record(page, "click", target.selector)
         return self._result(
@@ -1251,6 +1297,7 @@ class BrowserOperator:
             clear_first=clear_first,
             press_enter=press_enter,
             frame_id=target.frame_id,
+            shadow_path=target.shadow_path,
         )
         await self._record(page, "type_text", target.selector)
         return self._result(
@@ -1318,7 +1365,13 @@ class BrowserOperator:
             "select_option", url=str(page.url), selector=target.selector, label=target.label, args=args
         )
         risk, challenge = self.policy.authorize(context, approval_token)
-        await page.select_option(target.selector, value=value, label=label, frame_id=target.frame_id)
+        await page.select_option(
+            target.selector,
+            value=value,
+            label=label,
+            frame_id=target.frame_id,
+            shadow_path=target.shadow_path,
+        )
         await self._record(page, "select_option", target.selector)
         return self._result("select_option", risk, challenge, {"target": target.selector})
 
@@ -1394,11 +1447,17 @@ class BrowserOperator:
         )
         risk, challenge = self.policy.authorize(context, approval_token)
         result = await self.session.tabs(sub, tab_id=tab_id, url=target_url)
-        if sub == "new" and isinstance(result, dict) and result.get("url"):
-            self._check_final_url(str(result["url"]))
-        if sub in ("switch", "new", "close"):
-            self._page = None
-            self._invalidate()
+        try:
+            if sub == "new" and isinstance(result, dict) and result.get("url"):
+                self._check_final_url(str(result["url"]))
+        finally:
+            # The tab changed before the landing URL was judged. If the judgement
+            # refuses it, the cached page handle must still be dropped, or the
+            # operator would keep acting on the old tab while the browser's
+            # current tab is the one it just refused.
+            if sub in ("switch", "new", "close"):
+                self._page = None
+                self._invalidate()
         return self._result("tabs", risk, challenge, {"tabs": result})
 
     async def upload_file(
@@ -1430,7 +1489,9 @@ class BrowserOperator:
             raise BrowserPolicyError(
                 "browser: the upload file changed after it was approved; the digest no longer matches"
             )
-        await page.set_input_files(target.selector, str(path), frame_id=target.frame_id)
+        await page.set_input_files(
+            target.selector, str(path), frame_id=target.frame_id, shadow_path=target.shadow_path
+        )
         await self._record(page, "upload_file", target.selector)
         return self._result(
             "upload_file", risk, challenge, {"target": target.selector, "file_name": path.name}
@@ -1464,6 +1525,7 @@ class BrowserOperator:
             max_bytes=self.config.max_download_bytes,
             destination=destination,
             frame_id=target.frame_id,
+            shadow_path=target.shadow_path,
         )
         await self._record(page, "download", target.selector)
         result = self._result(
@@ -1536,13 +1598,24 @@ class BrowserOperator:
             inside = int(box[0]) <= x <= int(box[0]) + int(box[2]) and int(box[1]) <= y <= int(box[1]) + int(box[3])
             if not inside:
                 continue
+            # Every containing frame is checked, not just the first: a same-origin
+            # frame can contain a cross-origin one, and stopping at the parent
+            # would report a point inside a frame nobody can read as inspectable.
             if bool(getattr(frame, "is_cross_origin", False)):
                 found["is_cross_origin_frame"] = True
                 found["frame_id"] = str(getattr(frame, "frame_id", ""))
                 found.setdefault("found", True)
                 found.setdefault("tag", "iframe")
-            break
+                break
         return found
+
+    async def _focused_element(self, page: PageDriver) -> Dict[str, Any]:
+        """What has focus, in the shape a target's label and in_form have."""
+        try:
+            info = await page.evaluate(FOCUS_JS) or {}
+        except Exception:  # noqa: BLE001 - a page that cannot be read is not trusted
+            return {"found": False, "label": "", "in_form": False}
+        return info if isinstance(info, dict) else {"found": False, "label": "", "in_form": False}
 
     async def _press_key_target(
         self,
@@ -1552,19 +1625,25 @@ class BrowserOperator:
         mark_id: Optional[int],
         selector: Optional[str],
         frame_id: Optional[str],
-    ) -> Tuple[Optional[ResolvedTarget], Dict[str, Any]]:
+    ) -> Tuple[Optional[ResolvedTarget], Dict[str, Any], str]:
         """The element a key goes to, if any, and the arguments that describe it."""
         target: Optional[ResolvedTarget] = None
         if mark_id is not None or selector:
             target = await self._resolve_target(page, mark_id, selector, frame_id)
-        args: Dict[str, Any] = {
-            "key": key,
-            "repeat": int(repeat),
-            "in_form": bool(target.in_form) if target is not None else False,
-        }
+        in_form = bool(target.in_form) if target is not None else False
+        label = target.label if target is not None else ""
+        if target is None and split_key(key)[0] in COMMIT_BASES:
+            # With no element named, the key goes to whatever is focused, so the
+            # focused element is the target: Enter inside a form submits it, and
+            # Space on a destructive button presses it. Assuming "no form, no
+            # label" made both of those guarded.
+            focused = await self._focused_element(page)
+            in_form = bool(focused.get("in_form"))
+            label = str(focused.get("label") or "")
+        args: Dict[str, Any] = {"key": key, "repeat": int(repeat), "in_form": in_form}
         if target is not None:
             args.update(self._frame_args(target))
-        return target, args
+        return target, args, label
 
     async def _click_at_args(
         self, page: PageDriver, x: float, y: float, button: str, click_count: int
@@ -1627,18 +1706,22 @@ class BrowserOperator:
         if times < 1 or times > 20:
             raise BrowserPolicyError(f"browser: repeat must be between 1 and 20, not {times}")
         page = await self.page()
-        target, args = await self._press_key_target(page, validated, times, mark_id, selector, frame_id)
+        target, args, label = await self._press_key_target(
+            page, validated, times, mark_id, selector, frame_id
+        )
         context = self._context(
             "press_key",
             url=str(page.url),
             selector=target.selector if target is not None else "",
-            label=target.label if target is not None else "",
+            label=label,
             args=args,
         )
         risk, challenge = self.policy.authorize(context, approval_token)
         for _ in range(times):
             if target is not None:
-                await page.press(target.selector, validated, frame_id=target.frame_id)
+                await page.press(
+                    target.selector, validated, frame_id=target.frame_id, shadow_path=target.shadow_path
+                )
             else:
                 await page.press_keyboard(validated)
         target_key = target.selector if target is not None else f"keyboard:{validated}"
@@ -1680,7 +1763,7 @@ class BrowserOperator:
             "hover", url=str(page.url), selector=target.selector, label=target.label, args=args
         )
         risk, challenge = self.policy.authorize(context, approval_token)
-        await page.hover(target.selector, frame_id=target.frame_id)
+        await page.hover(target.selector, frame_id=target.frame_id, shadow_path=target.shadow_path)
         await self._record(page, "hover", target.selector)
         return self._result("hover", risk, challenge, {"target": target.selector})
 
@@ -1896,12 +1979,35 @@ class BrowserOperator:
         """
         if isinstance(target, dict) and target.get("strategy"):
             payload = dict(target)
-            if payload.get("strategy") in ("mark_hit", "nearest_mark") and payload.get("mark_id") is None:
-                raise VisualGroundingError("a mark target needs its mark_id")
-            if payload.get("strategy") == "coordinate_fallback" and (
-                payload.get("x") is None or payload.get("y") is None
-            ):
-                raise VisualGroundingError("a coordinate target needs its x and y")
+            strategy = str(payload.get("strategy"))
+            if strategy not in ("mark_hit", "nearest_mark", "coordinate_fallback"):
+                # An unknown strategy used to fall through to the coordinate
+                # branch and click whatever was at (0, 0) of the page.
+                raise VisualGroundingError(f"{strategy!r} is not a visual strategy")
+            if strategy in ("mark_hit", "nearest_mark"):
+                try:
+                    payload["mark_id"] = int(payload["mark_id"])
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise VisualGroundingError("a mark target needs a numeric mark_id") from exc
+            else:
+                try:
+                    payload["x"] = float(payload["x"])
+                    payload["y"] = float(payload["y"])
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise VisualGroundingError("a coordinate target needs numeric x and y") from exc
+            confidence = payload.get("confidence")
+            if confidence is not None:
+                try:
+                    payload["confidence"] = float(confidence)
+                except (TypeError, ValueError) as exc:
+                    raise VisualGroundingError("a target confidence has to be numeric") from exc
+                if payload["confidence"] < float(min_confidence):
+                    # A target that arrives from outside is re-checked: the
+                    # threshold is the caller's, not the producer's.
+                    raise VisualGroundingError(
+                        f"the target confidence {payload['confidence']:.2f} is below the "
+                        f"{float(min_confidence):.2f} minimum"
+                    )
             return payload
         grounder = self.visual or VisualGrounder()
         page = await self.page()
