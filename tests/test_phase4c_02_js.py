@@ -1,0 +1,343 @@
+"""Phase 4C-2 preview: the in-page JavaScript, executed for real in Node.
+
+The first attempt at these fixes was "proven" by asserting on the text of the
+JavaScript, which proves nothing: a snippet can contain the right words and still
+do the wrong thing. The tests here take the exact snippet out of the module, hand
+it to Node, and check what it returns. The DOM comes from jsdom where layout is
+not needed, and from small purpose-built stubs where it is (``elementFromPoint``
+and iframe geometry have no meaning without a layout engine).
+
+Skip conditions are honest and narrow: no Node, no run; no jsdom, no DOM-based
+run. The stub-based tests need only Node.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from core.browser.operator import FOCUS_JS, HIT_TEST_JS  # noqa: E402
+from core.browser.som import SOM_JS_DEFS  # noqa: E402
+
+NODE = shutil.which("node")
+
+
+def jsdom_home() -> Optional[str]:
+    """A directory whose node_modules holds jsdom, or None."""
+    for candidate in (os.environ.get("JSDOM_HOME"), "/tmp/jsh", str(PROJECT_ROOT)):
+        if candidate and (Path(candidate) / "node_modules" / "jsdom").is_dir():
+            return candidate
+    return None
+
+
+JSDOM_HOME = jsdom_home()
+
+
+def run_node(harness: str, snippet: str, spec: Dict[str, Any]) -> Dict[str, Any]:
+    """Run one harness in Node against one snippet, and return its JSON answer."""
+    if NODE is None:
+        raise unittest.SkipTest("node is not installed")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "harness.js").write_text(harness, encoding="utf-8")
+        (root / "snippet.js").write_text(snippet, encoding="utf-8")
+        (root / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
+        env = dict(os.environ)
+        if JSDOM_HOME:
+            env["JSDOM_HOME"] = JSDOM_HOME
+        env["NODE_PATH"] = os.pathsep.join(
+            filter(None, [str(Path(JSDOM_HOME) / "node_modules") if JSDOM_HOME else "", env.get("NODE_PATH", "")])
+        )
+        proc = subprocess.run(
+            [NODE, str(root / "harness.js"), str(root / "snippet.js"), str(root / "spec.json")],
+            capture_output=True, text=True, timeout=120, cwd=tmp, env=env,
+        )
+    if proc.returncode != 0:
+        raise AssertionError(f"node failed: {(proc.stderr or proc.stdout)[-1500:]}")
+    out = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else ""
+    if out.startswith("SKIP:"):
+        raise unittest.SkipTest(out[5:].strip())
+    return json.loads(out)
+
+
+# ---------------------------------------------------------------------------
+# The hash: deepText and deepCount, against a real DOM
+# ---------------------------------------------------------------------------
+HASH_HARNESS = r"""
+const fs = require('fs');
+const path = require('path');
+let jsdom = null;
+const bases = [process.env.JSDOM_HOME, process.cwd()].filter(Boolean);
+for (const base of bases) {
+  try { jsdom = require(path.join(base, 'node_modules', 'jsdom')); break; } catch (err) { /* next */ }
+}
+if (!jsdom) { try { jsdom = require('jsdom'); } catch (err) { console.log('SKIP:jsdom is not installed'); process.exit(0); } }
+const { JSDOM } = jsdom;
+const defs = fs.readFileSync(process.argv[2], 'utf8');
+const spec = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const dom = new JSDOM(spec.html, {runScripts: 'dangerously'});
+global.window = dom.window;
+global.document = dom.window.document;
+const version = eval(defs);
+const before = window.__sovereignSoM.domHash();
+const mutation = spec.mutate || {};
+if (mutation.kind === 'text') {
+  document.querySelector(mutation.selector).textContent = mutation.value;
+} else if (mutation.kind === 'shadowText') {
+  document.querySelector(mutation.host).shadowRoot.querySelector(mutation.selector).textContent = mutation.value;
+} else if (mutation.kind === 'badge') {
+  const badge = document.createElement('div');
+  badge.className = '__sovereign-som-badge';
+  badge.textContent = '7';
+  document.body.appendChild(badge);
+}
+const after = window.__sovereignSoM.domHash();
+console.log(JSON.stringify({version: version, before: before, after: after}));
+"""
+
+
+def deep_document(depth: int, leaf_text: str) -> str:
+    """A page whose only text sits inside ``depth`` nested divs."""
+    inner = f'<span id="leaf">{leaf_text}</span>'
+    for level in range(depth):
+        inner = f'<div class="level-{level}">{inner}</div>'
+    return f"<!doctype html><html><body>{inner}</body></html>"
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class TestShadowDomHashExecutes(unittest.TestCase):
+    def hash_document(self, html: str, mutate: Dict[str, Any]) -> Dict[str, Any]:
+        return run_node(HASH_HARNESS, SOM_JS_DEFS, {"html": html, "mutate": mutate})
+
+    def test_text_deep_in_the_light_dom_is_hashed(self):
+        # The depth guard counts shadow hops, not ordinary children. Twelve nested
+        # divs used to be past the cap, so the leaf text was never in the string.
+        result = self.hash_document(deep_document(12, "DEEP-TEXT"), {"kind": "text", "selector": "#leaf", "value": "DEEP-TEXT-CHANGED"})
+        self.assertEqual(result["version"], 2)
+        self.assertNotEqual(result["before"], result["after"])
+
+    def test_a_change_inside_an_open_shadow_root_moves_the_hash(self):
+        html = (
+            "<!doctype html><html><body><div id='host'></div>"
+            "<script>document.getElementById('host').attachShadow({mode:'open'})"
+            ".innerHTML = \"<span id='inner'>SHADOW-A</span>\";</script></body></html>"
+        )
+        result = self.hash_document(
+            html, {"kind": "shadowText", "host": "#host", "selector": "#inner", "value": "SHADOW-B"}
+        )
+        self.assertNotEqual(result["before"], result["after"])
+
+    def test_the_hash_is_stable_before_and_after_a_badge(self):
+        html = "<!doctype html><html><body><button id='b'>Pay now</button></body></html>"
+        result = self.hash_document(html, {"kind": "badge"})
+        self.assertEqual(result["before"], result["after"])
+
+
+# ---------------------------------------------------------------------------
+# The hit test: nesting, arithmetic, fail-closed, and the value leak
+# ---------------------------------------------------------------------------
+HIT_HARNESS = r"""
+const fs = require('fs');
+const spec = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const snippet = fs.readFileSync(process.argv[2], 'utf8');
+const seen = [];
+function element(leaf) {
+  return {
+    tagName: leaf.tag || 'div',
+    value: leaf.value === undefined ? '' : leaf.value,
+    form: leaf.inForm ? {} : null,
+    innerText: leaf.text || '',
+    textContent: leaf.text || '',
+    getAttribute: (name) => (leaf.attrs || {})[name] || '',
+    getBoundingClientRect: () => ({left: 0, top: 0, width: 100, height: 30}),
+    closest: (selector) => (leaf.inForm ? {} : null),
+    getRootNode: () => document,
+    shadowRoot: null,
+    contentDocument: null
+  };
+}
+function frame(level) {
+  const node = element({tag: 'iframe'});
+  const rect = level.rect || {left: 0, top: 0};
+  node.getBoundingClientRect = () => ({left: rect.left, top: rect.top, width: 400, height: 300});
+  if (level.crossOrigin) {
+    Object.defineProperty(node, 'contentDocument', {get() { throw new Error('cross-origin'); }});
+    return node;
+  }
+  const child = level.child ? build(level.child) : element(level.leaf || {});
+  node.contentDocument = {elementFromPoint: (x, y) => { seen.push([x, y]); return child; }};
+  return node;
+}
+function build(level) {
+  if (level.kind === 'iframe') return frame(level);
+  return element(level);
+}
+global.document = {
+  body: element({}),
+  elementFromPoint: (x, y) => { seen.push([x, y]); return build(spec.top); }
+};
+global.window = {__sovereignSoM: {selectorFor: () => '#resolved'}};
+const result = eval(snippet.replace('%s', spec.x).replace('%s', spec.y));
+console.log(JSON.stringify({result: result, seen: seen}));
+"""
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class TestHitTestExecutes(unittest.TestCase):
+    def hit(self, top: Dict[str, Any], x: float = 100, y: float = 100) -> Dict[str, Any]:
+        return run_node(HIT_HARNESS, HIT_TEST_JS, {"top": top, "x": x, "y": y})
+
+    def test_a_point_inside_a_same_origin_frame_reaches_the_button(self):
+        result = self.hit(
+            {
+                "kind": "iframe",
+                "rect": {"left": 10, "top": 20},
+                "leaf": {"tag": "button", "text": "Pay now", "attrs": {"aria-label": "Pay now"}},
+            }
+        )
+        self.assertTrue(result["result"]["found"])
+        self.assertEqual(result["result"]["label"], "Pay now")
+        self.assertFalse(result["result"]["is_cross_origin_frame"])
+
+    def test_two_nested_iframes_accumulate_their_offsets(self):
+        # Top frame at (10, 20), inner frame at (5, 7): the inner document is
+        # asked about (100-10-5, 100-20-7) = (85, 73), not (90, 80) or (100, 100).
+        result = self.hit(
+            {
+                "kind": "iframe",
+                "rect": {"left": 10, "top": 20},
+                "child": {
+                    "kind": "iframe",
+                    "rect": {"left": 5, "top": 7},
+                    "leaf": {"tag": "button", "text": "Deep", "attrs": {"aria-label": "Deep"}},
+                },
+            }
+        )
+        self.assertEqual(result["result"]["label"], "Deep")
+        self.assertEqual(result["seen"], [[100, 100], [90, 80], [85, 73]])
+
+    def test_a_cross_origin_frame_is_reported_rather_than_read(self):
+        result = self.hit({"kind": "iframe", "rect": {"left": 0, "top": 0}, "crossOrigin": True})
+        self.assertTrue(result["result"]["is_cross_origin_frame"])
+        self.assertEqual(result["result"]["tag"], "iframe")
+
+    def test_the_depth_cap_fails_closed(self):
+        node: Dict[str, Any] = {"leaf": {"tag": "button", "text": "Too deep", "attrs": {"aria-label": "Too deep"}}}
+        for _ in range(7):
+            node = {"kind": "iframe", "rect": {"left": 0, "top": 0}, "child": node}
+        result = self.hit(node)
+        self.assertTrue(result["result"]["is_cross_origin_frame"], "an unreadable depth must not be trusted")
+        self.assertEqual(result["result"]["tag"], "iframe")
+
+    def test_a_password_value_is_not_used_as_a_label(self):
+        result = self.hit(
+            {
+                "kind": "iframe",
+                "rect": {"left": 0, "top": 0},
+                "leaf": {"tag": "input", "attrs": {"type": "password"}, "value": "hunter2-secret"},
+            }
+        )
+        self.assertNotIn("hunter2", json.dumps(result["result"]))
+
+    def test_a_submit_button_still_uses_its_value_as_its_label(self):
+        result = self.hit(
+            {
+                "kind": "iframe",
+                "rect": {"left": 0, "top": 0},
+                "leaf": {"tag": "input", "attrs": {"type": "submit"}, "value": "Place order"},
+            }
+        )
+        self.assertEqual(result["result"]["label"], "Place order")
+
+
+# ---------------------------------------------------------------------------
+# Focus: shadow roots, iframes, form membership, and the value leak
+# ---------------------------------------------------------------------------
+FOCUS_HARNESS = r"""
+const fs = require('fs');
+const spec = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const snippet = fs.readFileSync(process.argv[2], 'utf8');
+function element(leaf) {
+  const node = {
+    tagName: leaf.tag || 'div',
+    value: leaf.value === undefined ? '' : leaf.value,
+    form: leaf.inForm ? {} : null,
+    isContentEditable: Boolean(leaf.editable),
+    innerText: leaf.text || '',
+    textContent: leaf.text || '',
+    getAttribute: (name) => (leaf.attrs || {})[name] || '',
+    closest: (selector) => (leaf.inForm ? {} : null),
+    shadowRoot: null,
+    contentDocument: null
+  };
+  if (leaf.shadowActive) {
+    node.shadowRoot = {activeElement: build(leaf.shadowActive)};
+  }
+  if (leaf.tag === 'iframe') {
+    if (leaf.crossOrigin) {
+      Object.defineProperty(node, 'contentDocument', {get() { throw new Error('cross-origin'); }});
+    } else if (leaf.innerActive) {
+      node.contentDocument = {activeElement: build(leaf.innerActive)};
+    } else {
+      node.contentDocument = {activeElement: null};
+    }
+  }
+  return node;
+}
+function build(leaf) { return element(leaf); }
+global.document = {body: element({tag: 'body'}), activeElement: build(spec.active)};
+global.window = {};
+console.log(JSON.stringify({result: eval(snippet)}));
+"""
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class TestFocusExecutes(unittest.TestCase):
+    def focus(self, active: Dict[str, Any]) -> Dict[str, Any]:
+        return run_node(FOCUS_HARNESS, FOCUS_JS, {"active": active})
+
+    def test_a_focused_password_field_never_reveals_its_value(self):
+        result = self.focus({"tag": "input", "attrs": {"type": "password"}, "value": "hunter2-secret"})
+        self.assertNotIn("hunter2", json.dumps(result["result"]))
+        self.assertEqual(result["result"]["label"], "")
+
+    def test_a_focused_button_inside_a_shadow_root_is_found(self):
+        result = self.focus(
+            {
+                "tag": "div",
+                "shadowActive": {"tag": "button", "text": "Delete account", "inForm": True},
+            }
+        )
+        self.assertTrue(result["result"]["found"])
+        self.assertEqual(result["result"]["label"], "Delete account")
+        self.assertTrue(result["result"]["in_form"])
+
+    def test_focus_inside_a_same_origin_iframe_is_found(self):
+        result = self.focus(
+            {"tag": "iframe", "innerActive": {"tag": "button", "text": "Pay now", "inForm": False}}
+        )
+        self.assertEqual(result["result"]["label"], "Pay now")
+        self.assertFalse(result["result"]["cross_origin"])
+
+    def test_a_focused_cross_origin_iframe_is_flagged(self):
+        result = self.focus({"tag": "iframe", "crossOrigin": True})
+        self.assertTrue(result["result"]["cross_origin"])
+
+    def test_an_editable_element_inside_a_form_counts_as_in_form(self):
+        result = self.focus({"tag": "div", "editable": True, "inForm": True, "text": "Reply"})
+        self.assertTrue(result["result"]["in_form"])
+
+
+if __name__ == "__main__":
+    unittest.main()

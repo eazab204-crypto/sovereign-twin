@@ -434,6 +434,8 @@ class FakePage:
         source_xy: Optional[tuple] = None,
         target_xy: Optional[tuple] = None,
         steps: int = 10,
+        source_shadow_path: Sequence[str] = (),
+        target_shadow_path: Sequence[str] = (),
     ) -> None:
         self.drags.append(
             {
@@ -442,6 +444,8 @@ class FakePage:
                 "source_xy": source_xy,
                 "target_xy": target_xy,
                 "steps": int(steps),
+                "source_shadow_path": tuple(source_shadow_path),
+                "target_shadow_path": tuple(target_shadow_path),
             }
         )
 

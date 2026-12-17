@@ -297,8 +297,11 @@ SOM_JS_DEFS = r"""
       if (node.nodeType === 1 && node.classList
           && (node.classList.contains(BADGE_CLASS) || node.classList.contains(MASK_CLASS))) return;
       if (node.nodeType === 1 && node.shadowRoot) visit(node.shadowRoot, depth + 1);
+      // Only entering a shadow root costs depth. An ordinary child inherits
+      // the current depth, or a page nested ten light-DOM divs deep would
+      // stop being hashed at level eight.
       const children = node.childNodes || [];
-      for (let i = 0; i < children.length; i += 1) visit(children[i], depth + 1);
+      for (let i = 0; i < children.length; i += 1) visit(children[i], depth);
     };
     visit(root, 0);
     return parts.join(' ').replace(/\s+/g, ' ');

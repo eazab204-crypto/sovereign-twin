@@ -511,6 +511,10 @@ class BrowserPolicy:
                 return CRITICAL
             if base in SEND_BASES and args.get("in_form"):
                 return CRITICAL
+            if args.get("focus_cross_origin"):
+                # The focused element is inside a frame nobody can read, so its
+                # label is unknown and the key press is treated as committing.
+                return CRITICAL
             if base in COMMIT_BASES and looks_destructive(label):
                 # Covers Shift+Delete and Control+Backspace too: the base key is
                 # what does the damage, the modifier only changes how.
@@ -526,8 +530,9 @@ class BrowserPolicy:
             if decision == "accept":
                 # Accepting is the only thing a dialog can do that commits. An
                 # alert says something and accepting it commits nothing, but a
-                # confirm asks "do it?" and a prompt supplies an answer, so both
-                # are critical whatever the message says: a model that can choose
+                # confirm asks "do it?", a prompt supplies an answer and a
+                # beforeunload throws away unsaved work, so all three are critical
+                # whatever the message says: a model that can choose
                 # the text of message_pattern can always choose a neutral one,
                 # and "Delete this account?" would then be accepted on a name
                 # alone. DialogController already flags every accept on confirm

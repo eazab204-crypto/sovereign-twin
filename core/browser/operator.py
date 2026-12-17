@@ -480,8 +480,12 @@ HIT_TEST_JS = r"""
         selector = window.__sovereignSoM.selectorFor(el, el.getRootNode ? el.getRootNode() : document);
       }
     } catch (err) { selector = ''; }
-    const label = attr(el, 'aria-label') || attr(el, 'title') || textOf(el) || String(el.value || '');
     const type = attr(el, 'type').toLowerCase();
+    const tag = (el.tagName || '').toLowerCase();
+    const isButton = tag === 'button' || type === 'submit' || type === 'button' || type === 'reset';
+    // A field's value is not a label: a password, a token or a one-time code
+    // would otherwise be read out into an approval error.
+    const label = attr(el, 'aria-label') || attr(el, 'title') || textOf(el) || (isButton ? String(el.value || '') : '');
     return {
       found: true,
       tag: el.tagName.toLowerCase(),
@@ -503,8 +507,13 @@ HIT_TEST_JS = r"""
   }
   // Iframes nest, so this is a loop, not an if: a cross-origin frame inside a
   // same-origin one is two hops down and must still be reported as unreadable.
+  // Each hop subtracts its own rect from the running point, because a child's
+  // coordinates are relative to its parent document, not to the top one.
+  let cx = x;
+  let cy = y;
   let depth = 0;
-  while (hit && hit.tagName && hit.tagName.toLowerCase() === 'iframe' && depth < 5) {
+  while (hit && hit.tagName && hit.tagName.toLowerCase() === 'iframe') {
+    if (depth >= 5) return describe(hit, true);
     const rect = hit.getBoundingClientRect();
     let doc = null;
     try {
@@ -513,10 +522,12 @@ HIT_TEST_JS = r"""
       return describe(hit, true);
     }
     if (!doc) return describe(hit, true);
-    let inner = doc.elementFromPoint(x - rect.left, y - rect.top);
+    cx -= rect.left;
+    cy -= rect.top;
+    let inner = doc.elementFromPoint(cx, cy);
     let innerGuard = 0;
     while (inner && inner.shadowRoot && innerGuard < 8) {
-      const deeper = inner.shadowRoot.elementFromPoint(x - rect.left, y - rect.top);
+      const deeper = inner.shadowRoot.elementFromPoint(cx, cy);
       if (!deeper || deeper === inner) break;
       inner = deeper;
       innerGuard += 1;
@@ -535,19 +546,70 @@ HIT_TEST_JS = r"""
 #: and label decide the risk of pressing Enter or Space.
 FOCUS_JS = r"""
 (() => {
-  const el = document.activeElement;
-  if (!el || el === document.body) return {found: false, label: '', in_form: false, tag: ''};
-  const attr = (name) => (el.getAttribute ? (el.getAttribute(name) || '') : '');
-  const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-  const label = attr('aria-label') || attr('title') || text || String(el.value || '');
-  return {
-    found: true,
-    label: String(label || '').slice(0, 160),
-    in_form: Boolean(el.form),
-    tag: el.tagName.toLowerCase()
+  const attr = (el, name) => (el.getAttribute ? (el.getAttribute(name) || '') : '');
+  const textOf = (el) => ((el && (el.innerText || el.textContent)) || '').replace(/\s+/g, ' ').trim();
+  const describe = (el, crossOrigin) => {
+    if (!el || el === document.body) {
+      return {found: false, label: '', in_form: false, tag: '', cross_origin: Boolean(crossOrigin)};
+    }
+    const tag = (el.tagName || '').toLowerCase();
+    const type = attr(el, 'type').toLowerCase();
+    const isButton = tag === 'button' || type === 'submit' || type === 'button' || type === 'reset';
+    // A field's value is not a label. Without this, focusing a password field
+    // and pressing Enter put the password into the approval error.
+    const label = attr(el, 'aria-label') || attr(el, 'title') || textOf(el)
+      || (isButton ? String(el.value || '') : '');
+    let inForm = Boolean(el.form);
+    if (!inForm && el.closest) {
+      try { inForm = Boolean(el.closest('form')); } catch (err) { inForm = false; }
+    }
+    return {
+      found: true,
+      label: String(label || '').slice(0, 160),
+      in_form: inForm,
+      tag: tag,
+      cross_origin: Boolean(crossOrigin)
+    };
   };
+  let el = document.activeElement;
+  let guard = 0;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement && guard < 8) {
+    el = el.shadowRoot.activeElement;
+    guard += 1;
+  }
+  if (el && el.tagName && el.tagName.toLowerCase() === 'iframe') {
+    let doc = null;
+    try { doc = el.contentDocument; } catch (err) { return describe(el, true); }
+    if (!doc) return describe(el, true);
+    let innerEl = doc.activeElement;
+    let innerGuard = 0;
+    while (innerEl && innerEl.shadowRoot && innerEl.shadowRoot.activeElement && innerGuard < 8) {
+      innerEl = innerEl.shadowRoot.activeElement;
+      innerGuard += 1;
+    }
+    if (innerEl) return describe(innerEl, false);
+    return describe(el, true);
+  }
+  return describe(el, false);
 })()
 """
+
+
+def _visual_number(value: Any, name: str) -> float:
+    """A finite number from a resolved target, or a refusal.
+
+    ``bool`` is a subclass of ``int`` in Python, so True would otherwise sail
+    through as 1 and become a click at coordinate one.
+    """
+    if isinstance(value, bool):
+        raise VisualGroundingError(f"{name} has to be a number, not a boolean")
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise VisualGroundingError(f"{name} has to be numeric, not {value!r}") from exc
+    if not math.isfinite(number):
+        raise VisualGroundingError(f"{name} has to be finite, not {value!r}")
+    return number
 
 
 @dataclass(frozen=True)
@@ -1182,15 +1244,22 @@ class BrowserOperator:
         target = self.guardrail.check(url, resolve=True)
         context = self._context("navigate", url=target, args={"url": target})
         risk, challenge = self.policy.authorize(context, approval_token)
+        seen = len(self.dialogs.recent())
         try:
             await page.goto(target)
-        except Exception as exc:  # noqa: BLE001 - a refused beforeunload lands here
-            # Once a dialog handler is registered, Playwright stops auto-dismissing
-            # beforeunload and leaves the decision to it. The controller's default
-            # is dismiss, which means "stay on the page", so a navigation away from
-            # a page with unsaved work waits and then fails rather than leaving.
-            # That is the safe default, and this is the error that says what to do.
-            pending = [event for event in self.dialogs.recent() if event.dialog_type == "beforeunload"]
+        except Exception as exc:  # noqa: BLE001 - a held beforeunload lands here
+            # With no dialog listener Playwright accepts beforeunload itself. Once
+            # one is registered it stops doing that and hands the dialog over, and
+            # the controller's default is dismiss, which means "stay on the page".
+            # So a navigation away from unsaved work waits and then fails, which is
+            # the safe direction but an opaque error. Only the dialogs raised by
+            # *this* goto count, and only a dismissal does: an accepted dialog or
+            # one from earlier in the session says nothing about this navigation.
+            pending = [
+                event
+                for event in self.dialogs.recent()[seen:]
+                if event.dialog_type == "beforeunload" and event.decision == "dismiss"
+            ]
             if pending:
                 raise BrowserPolicyError(
                     "browser: this page has a beforeunload handler and the navigation was held by "
@@ -1449,7 +1518,17 @@ class BrowserOperator:
         result = await self.session.tabs(sub, tab_id=tab_id, url=target_url)
         try:
             if sub == "new" and isinstance(result, dict) and result.get("url"):
-                self._check_final_url(str(result["url"]))
+                try:
+                    self._check_final_url(str(result["url"]))
+                except Exception:
+                    # The tab we just opened landed somewhere refused, and it is the
+                    # browser's current tab. Close it rather than leave it there for
+                    # a later SAFE command to read, then re-raise the refusal.
+                    try:
+                        await self.session.tabs("close")
+                    except Exception:  # noqa: BLE001 - closing must not mask the refusal
+                        pass
+                    raise
         finally:
             # The tab changed before the landing URL was judged. If the judgement
             # refuses it, the cached page handle must still be dropped, or the
@@ -1609,13 +1688,14 @@ class BrowserOperator:
                 break
         return found
 
-    async def _focused_element(self, page: PageDriver) -> Dict[str, Any]:
-        """What has focus, in the shape a target's label and in_form have."""
+    async def _focused_element(self, page: PageDriver, frame_id: Optional[str] = None) -> Dict[str, Any]:
+        """What has focus, in the frame the caller named, if it named one."""
+        empty = {"found": False, "label": "", "in_form": False, "cross_origin": False}
         try:
-            info = await page.evaluate(FOCUS_JS) or {}
+            info = await self._frame_evaluate(page, frame_id, FOCUS_JS) or {}
         except Exception:  # noqa: BLE001 - a page that cannot be read is not trusted
-            return {"found": False, "label": "", "in_form": False}
-        return info if isinstance(info, dict) else {"found": False, "label": "", "in_form": False}
+            return empty
+        return info if isinstance(info, dict) else empty
 
     async def _press_key_target(
         self,
@@ -1632,15 +1712,22 @@ class BrowserOperator:
             target = await self._resolve_target(page, mark_id, selector, frame_id)
         in_form = bool(target.in_form) if target is not None else False
         label = target.label if target is not None else ""
+        focused_cross = False
         if target is None and split_key(key)[0] in COMMIT_BASES:
             # With no element named, the key goes to whatever is focused, so the
             # focused element is the target: Enter inside a form submits it, and
             # Space on a destructive button presses it. Assuming "no form, no
             # label" made both of those guarded.
-            focused = await self._focused_element(page)
+            focused = await self._focused_element(page, frame_id)
             in_form = bool(focused.get("in_form"))
             label = str(focused.get("label") or "")
-        args: Dict[str, Any] = {"key": key, "repeat": int(repeat), "in_form": in_form}
+            focused_cross = bool(focused.get("cross_origin"))
+        args: Dict[str, Any] = {
+            "key": key,
+            "repeat": int(repeat),
+            "in_form": in_form,
+            "focus_cross_origin": bool(focused_cross),
+        }
         if target is not None:
             args.update(self._frame_args(target))
         return target, args, label
@@ -1838,6 +1925,8 @@ class BrowserOperator:
             source_xy=from_point,
             target_xy=to_point,
             steps=moves,
+            source_shadow_path=start.shadow_path if start is not None else (),
+            target_shadow_path=end.shadow_path if end is not None else (),
         )
         target_key = end.selector if end is not None else f"xy:{int(round(to_point[0]))},{int(round(to_point[1]))}"
         await self._record(page, "drag_and_drop", target_key)
@@ -1977,37 +2066,32 @@ class BrowserOperator:
         already resolved is passed straight through, and only an absent one is
         looked up.
         """
-        if isinstance(target, dict) and target.get("strategy"):
+        if target is not None:
+            if not isinstance(target, dict):
+                raise VisualGroundingError("a resolved target has to be a mapping")
             payload = dict(target)
-            strategy = str(payload.get("strategy"))
+            strategy = str(payload.get("strategy") or "")
             if strategy not in ("mark_hit", "nearest_mark", "coordinate_fallback"):
-                # An unknown strategy used to fall through to the coordinate
+                # A missing strategy used to be ignored and the vision model asked
+                # again; an unknown one used to fall through to the coordinate
                 # branch and click whatever was at (0, 0) of the page.
                 raise VisualGroundingError(f"{strategy!r} is not a visual strategy")
             if strategy in ("mark_hit", "nearest_mark"):
-                try:
-                    payload["mark_id"] = int(payload["mark_id"])
-                except (KeyError, TypeError, ValueError) as exc:
-                    raise VisualGroundingError("a mark target needs a numeric mark_id") from exc
+                payload["mark_id"] = int(_visual_number(payload.get("mark_id"), "mark_id"))
             else:
-                try:
-                    payload["x"] = float(payload["x"])
-                    payload["y"] = float(payload["y"])
-                except (KeyError, TypeError, ValueError) as exc:
-                    raise VisualGroundingError("a coordinate target needs numeric x and y") from exc
+                payload["x"] = _visual_number(payload.get("x"), "x")
+                payload["y"] = _visual_number(payload.get("y"), "y")
             confidence = payload.get("confidence")
-            if confidence is not None:
-                try:
-                    payload["confidence"] = float(confidence)
-                except (TypeError, ValueError) as exc:
-                    raise VisualGroundingError("a target confidence has to be numeric") from exc
-                if payload["confidence"] < float(min_confidence):
-                    # A target that arrives from outside is re-checked: the
-                    # threshold is the caller's, not the producer's.
-                    raise VisualGroundingError(
-                        f"the target confidence {payload['confidence']:.2f} is below the "
-                        f"{float(min_confidence):.2f} minimum"
-                    )
+            if confidence is None:
+                raise VisualGroundingError("a resolved target has to carry its confidence")
+            payload["confidence"] = _visual_number(confidence, "confidence")
+            if payload["confidence"] < float(min_confidence):
+                # A target that arrives from outside is re-checked: the threshold
+                # is the caller's, not the producer's.
+                raise VisualGroundingError(
+                    f"the target confidence {payload['confidence']:.2f} is below the "
+                    f"{float(min_confidence):.2f} minimum"
+                )
             return payload
         grounder = self.visual or VisualGrounder()
         page = await self.page()

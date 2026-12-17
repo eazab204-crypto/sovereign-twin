@@ -1953,15 +1953,19 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
 
     async def test_the_policy_and_the_controller_agree_on_accept(self):
         page, operator = await self.ready()
+        # The neutral case is the one that was broken: a caller can always pick a
+        # harmless message_pattern, so the message must not be what gates it.
         challenge = await operator.issue_approval_challenge(
-            "handle_dialog", decision="accept", dialog_type="confirm", message_pattern="account"
+            "handle_dialog", decision="accept", dialog_type="confirm", message_pattern=""
         )
         await operator.handle_dialog(
-            "accept", dialog_type="confirm", message_pattern="account", approval_token=challenge.token
+            "accept", dialog_type="confirm", message_pattern="", approval_token=challenge.token
         )
         self.assertEqual(await page.fire_dialog("confirm", "Delete this account?"), ("accept", None))
         event = operator.recent_dialogs()["dialogs"][0]
         self.assertTrue(event["requires_approval"])
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.handle_dialog("accept", dialog_type="confirm", message_pattern="neutral")
 
     # 2. the frame walk reaches a cross-origin child ---------------------------
     async def test_a_cross_origin_child_inside_a_same_origin_frame_is_seen(self):
@@ -1979,11 +1983,14 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
             await operator.click_at(100, 100)
 
     async def test_the_hit_test_js_descends_more_than_one_iframe(self):
+        # The behaviour of this snippet is executed for real in
+        # tests/test_phase4c_02_js.py; this only pins the two shapes that matter
+        # in the source, so a rewrite cannot quietly drop them.
         from core.browser.operator import HIT_TEST_JS
 
-        self.assertIn("while (hit && hit.tagName && hit.tagName.toLowerCase() === 'iframe' && depth < 5)", HIT_TEST_JS)
-        self.assertIn("let depth = 0;", HIT_TEST_JS)
-        self.assertIn("hit = inner;\n    depth += 1;", HIT_TEST_JS)
+        self.assertIn("cx -= rect.left;", HIT_TEST_JS)
+        self.assertIn("cy -= rect.top;", HIT_TEST_JS)
+        self.assertIn("if (depth >= 5) return describe(hit, true);", HIT_TEST_JS)
 
     # 4. the two press_key gaps ----------------------------------------------
     async def test_a_literal_space_is_the_space_key(self):
@@ -2060,25 +2067,45 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
                 return {"action": action, "tabs": 2, "url": "https://blocked.example/landing"}
 
         page = self.page()
-        operator = self.operator_with(page, session=LandingSession(page), allowed_domains=["example.com"])
+        session = LandingSession(page)
+        operator = self.operator_with(page, session=session, allowed_domains=["example.com"])
         await operator.observe(include_screenshot=False)
         with self.assertRaises(BrowserPolicyError):
             await operator.tabs("new", url="https://example.com/next")
         self.assertIsNone(operator._page)
+        self.assertIsNone(operator._map, "the marks belonged to a page that is no longer current")
+        # The refused tab is the browser's current tab, so the operator asks the
+        # session to close it rather than leave it there for a later read.
+        self.assertIn(("close", None, None), session.tab_calls)
 
     # 8. shadow_path reaches the locator, and the two parse_domains cases -----
     async def test_a_shadow_path_is_passed_to_the_page_action(self):
         page = self.page()
         page.elements.append(ShadowElement(7, "#shadow-submit", "Sign in", shadow_path=("my-login",)))
+        page.elements.append(
+            ShadowElement(8, "#shadow-field", "Email", role="textbox", tag="input",
+                          shadow_path=("my-login",), in_form=True)
+        )
         operator = self.operator_with(page)
         observation = await operator.observe(include_screenshot=False)
-        mark = next(
-            element["mark_id"]
+        marks = {
+            element["css_selector"]: element["mark_id"]
             for element in observation["observation"]["elements"]
-            if element["css_selector"] == "#shadow-submit"
+        }
+        await operator.click(mark_id=marks["#shadow-submit"])
+        await operator.type_text("hello", mark_id=marks["#shadow-field"])
+        # The shadow path for a bare selector comes from the map, and the map is
+        # dropped as soon as the page changes, so a selector drag needs a fresh
+        # observation. That is the documented order: observe, then act by selector.
+        await operator.observe(include_screenshot=False)
+        await operator.drag_and_drop(
+            source_selector="#shadow-submit", target_selector="#shadow-field"
         )
-        await operator.click(mark_id=mark)
-        self.assertIn(("#shadow-submit", ("my-login",)), page.shadow_paths)
+        seen = {selector: path for selector, path in page.shadow_paths}
+        self.assertEqual(seen["#shadow-submit"], ("my-login",))
+        self.assertEqual(seen["#shadow-field"], ("my-login",))
+        self.assertEqual(page.drags[-1]["source_shadow_path"], ("my-login",))
+        self.assertEqual(page.drags[-1]["target_shadow_path"], ("my-login",))
 
     def test_the_driver_chains_the_shadow_hosts_into_the_selector(self):
         class StubLocatorPage:
@@ -2131,16 +2158,32 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
     # 10. a beforeunload hold says what to do ---------------------------------
     async def test_a_navigation_held_by_beforeunload_explains_itself(self):
         class HoldingPage(FakePage):
+            """The dialog is raised by the navigation itself, as a browser does."""
+
             async def goto(self, url: str) -> None:
+                await self.fire_dialog("beforeunload", "Leave site?")
                 raise DriverError("navigation was interrupted")
 
         page = HoldingPage()
         operator = self.operator_with(page)
         await operator.observe(include_screenshot=False)
-        await page.fire_dialog("beforeunload", "Leave site?")
         with self.assertRaises(BrowserPolicyError) as caught:
             await operator.navigate("https://example.com/other")
         self.assertIn("beforeunload", str(caught.exception))
+
+    async def test_an_earlier_beforeunload_does_not_explain_a_later_failure(self):
+        class FailingPage(FakePage):
+            async def goto(self, url: str) -> None:
+                raise DriverError("net::ERR_TIMED_OUT")
+
+        page = FailingPage()
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        # A dismissed beforeunload from earlier in the session says nothing about
+        # this navigation, so the failure has to stay what it is.
+        await page.fire_dialog("beforeunload", "Leave site?")
+        with self.assertRaises(DriverError):
+            await operator.navigate("https://example.com/other")
 
 
 if __name__ == "__main__":

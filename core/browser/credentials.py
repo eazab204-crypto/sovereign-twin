@@ -172,14 +172,18 @@ def parse_domains(note: str) -> List[str]:
         for index, piece in enumerate(pieces):
             if not piece.lower().startswith("domain="):
                 continue
-            values = [piece.split("=", 1)[1]]
-            for following in pieces[index + 1:]:
-                # An empty segment ("domain=a.com, , b.com") is a separator, not
-                # the end of the list, and a segment can carry a domain and the
-                # next key=value without a comma ("b.com env=prod"), so each
-                # token is read and the first one with an "=" stops the run.
-                stopped = False
-                for token in str(following or "").split():
+            # Every piece is read token by token, including the one that carried
+            # "domain=": "domain=a.com env=prod" ends at env=prod just as
+            # "domain=a.com, b.com env=prod" does. Pipes separate domains, so a
+            # "b.com|env=prod" piece is a domain and then a stop, not one token
+            # containing an "=".
+            values: List[str] = []
+            pieces_after = [piece.split("=", 1)[1]] + pieces[index + 1:]
+            stopped = False
+            for candidate in pieces_after:
+                for token in re.split(r"[\s|]+", str(candidate or "")):
+                    if not token:
+                        continue
                     if "=" in token:
                         stopped = True
                         break

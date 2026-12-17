@@ -218,6 +218,8 @@ class PageDriver(Protocol):
         source_xy: Optional[Tuple[float, float]] = None,
         target_xy: Optional[Tuple[float, float]] = None,
         steps: int = 10,
+        source_shadow_path: Sequence[str] = (),
+        target_shadow_path: Sequence[str] = (),
     ) -> None: ...
 
     async def scroll(self, *, direction: str = "down", amount: int = 600) -> None: ...
@@ -489,6 +491,8 @@ class PlaywrightPageDriver:
         source_xy: Optional[Tuple[float, float]] = None,
         target_xy: Optional[Tuple[float, float]] = None,
         steps: int = 10,
+        source_shadow_path: Sequence[str] = (),
+        target_shadow_path: Sequence[str] = (),
     ) -> None:
         """Drag from one place to another, by selector or by point.
 
@@ -504,11 +508,18 @@ class PlaywrightPageDriver:
             await self._page.mouse.move(float(target_xy[0]), float(target_xy[1]), steps=moves)
             await self._page.mouse.up()
             return
-        if source_selector and target_selector and self._is_main(source_frame_id) and self._is_main(target_frame_id):
-            await self._locator(source_selector).drag_to(self._locator(target_selector))
+        if (
+            source_selector
+            and target_selector
+            and self._is_main(source_frame_id)
+            and self._is_main(target_frame_id)
+        ):
+            await self._locator(source_selector, None, source_shadow_path).drag_to(
+                self._locator(target_selector, None, target_shadow_path)
+            )
             return
-        start = await self._center(source_selector, source_frame_id, source_xy)
-        end = await self._center(target_selector, target_frame_id, target_xy)
+        start = await self._center(source_selector, source_frame_id, source_xy, source_shadow_path)
+        end = await self._center(target_selector, target_frame_id, target_xy, target_shadow_path)
         await self._page.mouse.move(start[0], start[1])
         await self._page.mouse.down()
         await self._page.mouse.move(end[0], end[1], steps=moves)
@@ -519,13 +530,14 @@ class PlaywrightPageDriver:
         selector: Optional[str],
         frame_id: Optional[str],
         point: Optional[Tuple[float, float]],
+        shadow_path: Sequence[str] = (),
     ) -> Tuple[float, float]:
         """The viewport point to press or release at, from a box or a point."""
         if point is not None:
             return float(point[0]), float(point[1])
         if not selector:
             raise DriverError("drag_and_drop needs a selector or a point at each end")
-        locator = self._locator(selector, frame_id)
+        locator = self._locator(selector, frame_id, shadow_path)
         try:
             box = await locator.bounding_box()
         except Exception as exc:  # noqa: BLE001 - an element that cannot be measured
