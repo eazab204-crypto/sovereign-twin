@@ -14,6 +14,7 @@ and can be read without knowing Playwright.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 import secrets
@@ -22,6 +23,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Tuple, runtime_checkable
+from urllib.parse import urlsplit
+
+from core.browser.dialogs import DialogPrompt
 
 
 class DriverError(RuntimeError):
@@ -64,6 +68,41 @@ class RequestCheck:
 
 #: A route guard: return True to let the request through, False to abort it.
 RequestGuard = Callable[[RequestCheck], Awaitable[bool]]
+
+#: A dialog handler: decide now, return ("accept"|"dismiss", prompt_text or None).
+DialogHandler = Callable[[DialogPrompt], Awaitable[Tuple[str, Optional[str]]]]
+
+
+def _origin(url: str) -> str:
+    """scheme://host:port, the part that decides what a frame may read."""
+    try:
+        parts = urlsplit(str(url or ""))
+    except ValueError:
+        return ""
+    if not parts.scheme or not parts.hostname:
+        return ""
+    port = parts.port or (443 if parts.scheme == "https" else 80 if parts.scheme == "http" else 0)
+    return f"{parts.scheme}://{parts.hostname.lower()}:{port}"
+
+
+@dataclass(frozen=True)
+class FrameInfo:
+    """One frame on the page, as Python sees it.
+
+    Frames have to be enumerated here rather than in page script: the Same
+    Origin Policy means script inside the top document cannot read a
+    cross-origin iframe's ``contentDocument`` at all. Playwright drives each
+    frame through its own handle, which is the only way to reach one.
+    """
+
+    frame_id: str
+    parent_frame_id: Optional[str]
+    url: str
+    name: str
+    is_main: bool
+    is_cross_origin: bool
+    bbox: Tuple[int, int, int, int] = (0, 0, 0, 0)
+    accessible: bool = True
 
 
 def sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
@@ -110,20 +149,64 @@ class PageDriver(Protocol):
 
     async def evaluate(self, expression: str) -> Any: ...
 
+    async def frames(self) -> List[FrameInfo]: ...
+
+    async def frame_evaluate(self, frame_id: Optional[str], expression: str) -> Any: ...
+
     async def goto(self, url: str) -> None: ...
 
-    async def fill(self, selector: str, value: str) -> None: ...
+    async def fill(self, selector: str, value: str, *, frame_id: Optional[str] = None) -> None: ...
 
-    async def click(self, selector: str, *, button: str = "left", click_count: int = 1) -> None: ...
-
-    async def type_text(
-        self, selector: str, text: str, *, clear_first: bool = True, press_enter: bool = False
+    async def click(
+        self,
+        selector: str,
+        *,
+        button: str = "left",
+        click_count: int = 1,
+        frame_id: Optional[str] = None,
     ) -> None: ...
 
-    async def press(self, selector: str, key: str) -> None: ...
+    async def type_text(
+        self,
+        selector: str,
+        text: str,
+        *,
+        clear_first: bool = True,
+        press_enter: bool = False,
+        frame_id: Optional[str] = None,
+    ) -> None: ...
+
+    async def press(self, selector: str, key: str, *, frame_id: Optional[str] = None) -> None: ...
+
+    async def press_keyboard(self, key: str) -> None: ...
 
     async def select_option(
-        self, selector: str, *, value: Optional[str] = None, label: Optional[str] = None
+        self,
+        selector: str,
+        *,
+        value: Optional[str] = None,
+        label: Optional[str] = None,
+        frame_id: Optional[str] = None,
+    ) -> None: ...
+
+    async def hover(self, selector: str, *, frame_id: Optional[str] = None) -> None: ...
+
+    async def hover_at(self, x: float, y: float) -> None: ...
+
+    async def click_at(
+        self, x: float, y: float, *, button: str = "left", click_count: int = 1
+    ) -> None: ...
+
+    async def drag_and_drop(
+        self,
+        source_selector: Optional[str] = None,
+        target_selector: Optional[str] = None,
+        *,
+        source_frame_id: Optional[str] = None,
+        target_frame_id: Optional[str] = None,
+        source_xy: Optional[Tuple[float, float]] = None,
+        target_xy: Optional[Tuple[float, float]] = None,
+        steps: int = 10,
     ) -> None: ...
 
     async def scroll(self, *, direction: str = "down", amount: int = 600) -> None: ...
@@ -139,9 +222,13 @@ class PageDriver(Protocol):
         timeout_ms: int = 10000,
     ) -> None: ...
 
-    async def set_input_files(self, selector: str, path: str) -> None: ...
+    async def set_input_files(
+        self, selector: str, path: str, *, frame_id: Optional[str] = None
+    ) -> None: ...
 
-    async def download(self, selector: str, *, max_bytes: int, destination: str) -> DownloadResult: ...
+    async def download(
+        self, selector: str, *, max_bytes: int, destination: str, frame_id: Optional[str] = None
+    ) -> DownloadResult: ...
 
 
 @runtime_checkable
@@ -153,6 +240,8 @@ class BrowserSession(Protocol):
     async def tabs(self, action: str, tab_id: Optional[str] = None, url: Optional[str] = None) -> Dict[str, Any]: ...
 
     async def set_request_guard(self, guard: Optional[RequestGuard]) -> None: ...
+
+    async def set_dialog_handler(self, handler: Optional[DialogHandler]) -> None: ...
 
     async def storage_state(self) -> Dict[str, Any]: ...
 
@@ -168,6 +257,7 @@ class PlaywrightPageDriver:
         self._page = page
         self.action_timeout_ms = int(action_timeout_ms)
         self._page.set_default_timeout(self.action_timeout_ms)
+        self._frame_map: Dict[str, Any] = {}
 
     @property
     def url(self) -> str:
@@ -179,40 +269,239 @@ class PlaywrightPageDriver:
     async def evaluate(self, expression: str) -> Any:
         return await self._page.evaluate(expression)
 
+    # ------------------------------------------------------------- frames
+    @staticmethod
+    def _is_main(frame_id: Optional[str]) -> bool:
+        return frame_id in (None, "", "main")
+
+    async def frames(self) -> List[FrameInfo]:
+        """Every frame on the page, main first, children in tree order.
+
+        The ids are stable for the life of the page (``main``, ``f1``, ``f2``...)
+        and the map is rebuilt on every call, so a frame that appeared or went
+        away is reflected instead of remembered.
+        """
+        try:
+            frames = list(getattr(self._page, "frames", []) or [])
+        except Exception:  # noqa: BLE001 - a closed page has no frames
+            frames = []
+        main = getattr(self._page, "main_frame", None)
+        main_url = str(getattr(main, "url", "") or self.url)
+        main_origin = _origin(main_url)
+        self._frame_map = {}
+        infos: List[FrameInfo] = []
+        if main is not None:
+            self._frame_map["main"] = main
+        infos.append(
+            FrameInfo(
+                frame_id="main",
+                parent_frame_id=None,
+                url=main_url,
+                name=str(getattr(main, "name", "") or ""),
+                is_main=True,
+                is_cross_origin=False,
+            )
+        )
+        index = 0
+        for frame in frames:
+            if frame is main:
+                continue
+            index += 1
+            frame_id = f"f{index}"
+            self._frame_map[frame_id] = frame
+            parent = getattr(frame, "parent_frame", None)
+            parent_id = "main"
+            if parent is not None and parent is not main:
+                for known_id, known in self._frame_map.items():
+                    if known is parent:
+                        parent_id = known_id
+                        break
+            frame_url = str(getattr(frame, "url", "") or "")
+            infos.append(
+                FrameInfo(
+                    frame_id=frame_id,
+                    parent_frame_id=parent_id,
+                    url=frame_url,
+                    name=str(getattr(frame, "name", "") or ""),
+                    is_main=False,
+                    is_cross_origin=bool(main_origin and _origin(frame_url) and _origin(frame_url) != main_origin),
+                    bbox=await self._frame_bbox(frame),
+                )
+            )
+        return infos
+
+    async def _frame_bbox(self, frame: Any) -> Tuple[int, int, int, int]:
+        """Where the iframe sits in the main viewport, so its marks line up."""
+        try:
+            element = await frame.frame_element()
+            box = await element.bounding_box()
+        except Exception:  # noqa: BLE001 - a detached or hidden frame has no box
+            return (0, 0, 0, 0)
+        if not box:
+            return (0, 0, 0, 0)
+        return (
+            int(round(float(box.get("x") or 0))),
+            int(round(float(box.get("y") or 0))),
+            int(round(float(box.get("width") or 0))),
+            int(round(float(box.get("height") or 0))),
+        )
+
+    def _frame(self, frame_id: Optional[str]) -> Any:
+        """The Playwright frame for an id, refused rather than guessed."""
+        if self._is_main(frame_id):
+            return self._page.main_frame
+        frame = self._frame_map.get(str(frame_id))
+        if frame is None:
+            raise DriverError(f"no frame {frame_id!r} on this page; call frames() to see them")
+        try:
+            detached = bool(frame.is_detached())
+        except Exception:  # noqa: BLE001 - a frame we cannot ask about is not usable
+            detached = True
+        if detached:
+            raise DriverError(f"frame {frame_id!r} has been detached from the page")
+        return frame
+
+    async def frame_evaluate(self, frame_id: Optional[str], expression: str) -> Any:
+        if self._is_main(frame_id):
+            return await self._page.evaluate(expression)
+        return await self._frame(frame_id).evaluate(expression)
+
+    def _locator(self, selector: str, frame_id: Optional[str] = None) -> Any:
+        if self._is_main(frame_id):
+            return self._page.locator(selector).first
+        return self._frame(frame_id).locator(selector).first
+
+    # ------------------------------------------------------------- actions
     async def goto(self, url: str) -> None:
         await self._page.goto(url, wait_until="domcontentloaded")
 
-    async def fill(self, selector: str, value: str) -> None:
+    async def fill(self, selector: str, value: str, *, frame_id: Optional[str] = None) -> None:
         # The boundary the credential bridge relies on: the value reaches this
         # call and nothing above it.
-        await self._page.locator(selector).first.fill(value)
+        await self._locator(selector, frame_id).fill(value)
 
-    async def click(self, selector: str, *, button: str = "left", click_count: int = 1) -> None:
-        await self._page.locator(selector).first.click(button=button, click_count=int(click_count))
+    async def click(
+        self,
+        selector: str,
+        *,
+        button: str = "left",
+        click_count: int = 1,
+        frame_id: Optional[str] = None,
+    ) -> None:
+        await self._locator(selector, frame_id).click(button=button, click_count=int(click_count))
 
     async def type_text(
-        self, selector: str, text: str, *, clear_first: bool = True, press_enter: bool = False
+        self,
+        selector: str,
+        text: str,
+        *,
+        clear_first: bool = True,
+        press_enter: bool = False,
+        frame_id: Optional[str] = None,
     ) -> None:
-        locator = self._page.locator(selector).first
+        locator = self._locator(selector, frame_id)
         if clear_first:
             await locator.fill("")
         await locator.type(text)
         if press_enter:
             await locator.press("Enter")
 
-    async def press(self, selector: str, key: str) -> None:
-        await self._page.locator(selector).first.press(key)
+    async def press(self, selector: str, key: str, *, frame_id: Optional[str] = None) -> None:
+        await self._locator(selector, frame_id).press(key)
+
+    async def press_keyboard(self, key: str) -> None:
+        """A key with no element: whatever is focused, or the page itself."""
+        await self._page.keyboard.press(key)
 
     async def select_option(
-        self, selector: str, *, value: Optional[str] = None, label: Optional[str] = None
+        self,
+        selector: str,
+        *,
+        value: Optional[str] = None,
+        label: Optional[str] = None,
+        frame_id: Optional[str] = None,
     ) -> None:
-        locator = self._page.locator(selector).first
+        locator = self._locator(selector, frame_id)
         if value is not None:
             await locator.select_option(value=value)
         elif label is not None:
             await locator.select_option(label=label)
         else:
             raise DriverError("select_option needs a value or a label")
+
+    async def hover(self, selector: str, *, frame_id: Optional[str] = None) -> None:
+        await self._locator(selector, frame_id).hover()
+
+    async def hover_at(self, x: float, y: float) -> None:
+        await self._page.mouse.move(float(x), float(y))
+
+    async def click_at(
+        self, x: float, y: float, *, button: str = "left", click_count: int = 1
+    ) -> None:
+        await self._page.mouse.click(float(x), float(y), button=button, click_count=int(click_count))
+
+    async def drag_and_drop(
+        self,
+        source_selector: Optional[str] = None,
+        target_selector: Optional[str] = None,
+        *,
+        source_frame_id: Optional[str] = None,
+        target_frame_id: Optional[str] = None,
+        source_xy: Optional[Tuple[float, float]] = None,
+        target_xy: Optional[Tuple[float, float]] = None,
+        steps: int = 10,
+    ) -> None:
+        """Drag from one place to another, by selector or by point.
+
+        Selector to selector inside one frame is Playwright's own ``drag_to``.
+        Anything that crosses a frame boundary, or names points, is driven by the
+        mouse: a drag is a press, a series of moves and a release, and a slider
+        or a kanban board only responds to the moves.
+        """
+        moves = max(1, int(steps))
+        if source_xy is not None and target_xy is not None:
+            await self._page.mouse.move(float(source_xy[0]), float(source_xy[1]))
+            await self._page.mouse.down()
+            await self._page.mouse.move(float(target_xy[0]), float(target_xy[1]), steps=moves)
+            await self._page.mouse.up()
+            return
+        if source_selector and target_selector and self._is_main(source_frame_id) and self._is_main(target_frame_id):
+            await self._locator(source_selector).drag_to(self._locator(target_selector))
+            return
+        start = await self._center(source_selector, source_frame_id, source_xy)
+        end = await self._center(target_selector, target_frame_id, target_xy)
+        await self._page.mouse.move(start[0], start[1])
+        await self._page.mouse.down()
+        await self._page.mouse.move(end[0], end[1], steps=moves)
+        await self._page.mouse.up()
+
+    async def _center(
+        self,
+        selector: Optional[str],
+        frame_id: Optional[str],
+        point: Optional[Tuple[float, float]],
+    ) -> Tuple[float, float]:
+        """The viewport point to press or release at, from a box or a point."""
+        if point is not None:
+            return float(point[0]), float(point[1])
+        if not selector:
+            raise DriverError("drag_and_drop needs a selector or a point at each end")
+        locator = self._locator(selector, frame_id)
+        try:
+            box = await locator.bounding_box()
+        except Exception as exc:  # noqa: BLE001 - an element that cannot be measured
+            raise DriverError(f"cannot measure {selector!r} to drag from ({type(exc).__name__})") from exc
+        if not box:
+            raise DriverError(f"{selector!r} has no box to drag from")
+        offset_x = 0.0
+        offset_y = 0.0
+        if not self._is_main(frame_id):
+            frame_box = await self._frame_bbox(self._frame(frame_id))
+            offset_x, offset_y = float(frame_box[0]), float(frame_box[1])
+        return (
+            offset_x + float(box.get("x") or 0) + float(box.get("width") or 0) / 2.0,
+            offset_y + float(box.get("y") or 0) + float(box.get("height") or 0) / 2.0,
+        )
 
     async def scroll(self, *, direction: str = "down", amount: int = 600) -> None:
         delta = -abs(int(amount)) if str(direction).lower() == "up" else abs(int(amount))
@@ -228,21 +517,27 @@ class PlaywrightPageDriver:
         text: Optional[str] = None,
         state: Optional[str] = None,
         timeout_ms: int = 10000,
+        frame_id: Optional[str] = None,
     ) -> None:
+        scope = self._page if self._is_main(frame_id) else self._frame(frame_id)
         if selector:
-            await self._page.wait_for_selector(selector, timeout=int(timeout_ms), state="visible")
+            await scope.wait_for_selector(selector, timeout=int(timeout_ms), state="visible")
             return
         if text:
-            await self._page.get_by_text(text, exact=False).first.wait_for(
+            await scope.get_by_text(text, exact=False).first.wait_for(
                 timeout=int(timeout_ms), state="visible"
             )
             return
         await self._page.wait_for_load_state(state or "networkidle", timeout=int(timeout_ms))
 
-    async def set_input_files(self, selector: str, path: str) -> None:
-        await self._page.locator(selector).first.set_input_files(path)
+    async def set_input_files(
+        self, selector: str, path: str, *, frame_id: Optional[str] = None
+    ) -> None:
+        await self._locator(selector, frame_id).set_input_files(path)
 
-    async def download(self, selector: str, *, max_bytes: int, destination: str) -> DownloadResult:
+    async def download(
+        self, selector: str, *, max_bytes: int, destination: str, frame_id: Optional[str] = None
+    ) -> DownloadResult:
         """Click something that downloads, then keep the file inside the limit.
 
         Playwright hands the download over as a finished file; it does not expose
@@ -252,7 +547,7 @@ class PlaywrightPageDriver:
         keeps, not what the far side sends.
         """
         async with self._page.expect_download() as pending:
-            await self._page.locator(selector).first.click()
+            await self._locator(selector, frame_id).click()
         download = await pending.value
         source = Path(await download.path())
         size = source.stat().st_size
@@ -290,6 +585,7 @@ class PlaywrightBrowserDriver:
         self._current = 0
         self._request_guard: Optional[RequestGuard] = None
         self._route_attached = False
+        self._dialog_handler: Optional[DialogHandler] = None
 
     # ------------------------------------------------------------- launch
     @classmethod
@@ -390,7 +686,61 @@ class PlaywrightBrowserDriver:
     async def page(self) -> PlaywrightPageDriver:
         if not self._pages:
             self._pages.append(await self._context.new_page())
+            self._attach_dialog_handler(self._pages[-1])
         return PlaywrightPageDriver(self._pages[self._current], action_timeout_ms=self.config.action_timeout_ms)
+
+    # -------------------------------------------------------------- dialogs
+    async def set_dialog_handler(self, handler: Optional[DialogHandler]) -> None:
+        """Answer native dialogs from Python, without ever blocking the page.
+
+        Playwright freezes the page's JavaScript inside this event until the
+        handler accepts or dismisses, so the handler it gets must decide
+        immediately. The decision itself is made by the operator's controller;
+        this class only carries it to the dialog.
+        """
+        self._dialog_handler = handler
+        for page in list(self._pages):
+            self._attach_dialog_handler(page)
+
+    def _attach_dialog_handler(self, page: Any) -> None:
+        if self._dialog_handler is None:
+            return
+        try:
+            page.on("dialog", self._on_dialog)
+        except Exception:  # noqa: BLE001 - a closed page has no events left
+            pass
+
+    def _on_dialog(self, dialog: Any) -> None:
+        """Schedule the decision and return at once, so the page is not held."""
+        try:
+            asyncio.ensure_future(self._dispatch_dialog(dialog))
+        except RuntimeError:  # pragma: no cover - no loop means nothing to schedule on
+            pass
+
+    async def _dispatch_dialog(self, dialog: Any) -> None:
+        handler = self._dialog_handler
+        if handler is None:
+            return
+        prompt = DialogPrompt(
+            dialog_type=str(getattr(dialog, "type", "") or "alert").lower(),
+            message=str(getattr(dialog, "message", "") or ""),
+            default_value=str(getattr(dialog, "default_value", "") or ""),
+            url=str(getattr(getattr(dialog, "page", None), "url", "") or ""),
+        )
+        try:
+            action, text = await handler(prompt)
+        except Exception:  # noqa: BLE001 - a handler that fails must still unblock the page
+            action, text = "dismiss", None
+        try:
+            if str(action).lower() == "accept":
+                if text is not None and prompt.dialog_type == "prompt":
+                    await dialog.accept(str(text))
+                else:
+                    await dialog.accept()
+            else:
+                await dialog.dismiss()
+        except Exception:  # noqa: BLE001 - the dialog may already be gone
+            pass
 
     async def tabs(self, action: str, tab_id: Optional[str] = None, url: Optional[str] = None) -> Dict[str, Any]:
         action = str(action or "list").lower()
@@ -403,6 +753,7 @@ class PlaywrightBrowserDriver:
             }
         if action == "new":
             page = await self._context.new_page()
+            self._attach_dialog_handler(page)
             if url:
                 await page.goto(url, wait_until="domcontentloaded")
             self._pages.append(page)
@@ -457,7 +808,8 @@ class PlaywrightBrowserDriver:
         )
         self._pages = []
         self._current = 0
-        # A new context has no routes; the guard has to be put back on it.
+        # A new context has no routes and no pages; the guard goes back on it, and
+        # every page made from here on gets the dialog handler attached in page().
         await self._attach_route()
 
     async def close(self) -> None:

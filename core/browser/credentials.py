@@ -272,6 +272,43 @@ class CredentialBridge:
             self.redactor.add(value, name=ref.name)
         return str(value)
 
+    # ------------------------------------------------------------- frames
+    @staticmethod
+    async def accessible_frames(page: Any) -> List[str]:
+        """The frame ids a page-wide call has to run in: main first, then the rest.
+
+        A login form is very often inside an iframe, and a mask that only reaches
+        the top document leaves the password field visible in the screenshot. The
+        list comes from the driver, which is the only place a cross-origin frame
+        can be reached at all; a page double without ``frames()`` answers with
+        just ``main`` and everything behaves as it did before frames existed.
+        """
+        ids: List[str] = ["main"]
+        getter = getattr(page, "frames", None)
+        if getter is None:
+            return ids
+        try:
+            frames = list(await getter() or [])
+        except Exception:  # noqa: BLE001 - a page mid-navigation has no frame list
+            return ids
+        for frame in frames:
+            frame_id = str(getattr(frame, "frame_id", "") or "")
+            if not frame_id or frame_id == "main" or frame_id in ids:
+                continue
+            if not bool(getattr(frame, "accessible", True)):
+                continue
+            ids.append(frame_id)
+        return ids
+
+    async def _frame_evaluate(self, page: Any, frame_id: Optional[str], expression: str) -> Any:
+        """One expression, inside one frame. Main-frame callers keep working."""
+        if frame_id in (None, "", "main"):
+            return await page.evaluate(expression)
+        runner = getattr(page, "frame_evaluate", None)
+        if runner is None:
+            return await page.evaluate(expression)
+        return await runner(str(frame_id), expression)
+
     # ------------------------------------------------------------- filling
     async def fill_secret(
         self,
@@ -280,43 +317,72 @@ class CredentialBridge:
         *,
         selector: str,
         frame_url: str = "",
+        frame_id: str = "main",
+        shadow_path: Sequence[str] = (),
         submit: bool = False,
     ) -> Dict[str, Any]:
-        """Put a stored secret into a field. Returns a receipt, never the value."""
+        """Put a stored secret into a field. Returns a receipt, never the value.
+
+        ``frame_url`` is what makes the domain check mean something on a page that
+        embeds its login form: the check runs against the frame's own origin, so a
+        credential for the site is never handed to a cross-origin frame that the
+        site happens to embed. It is checked before the vault is read, so a
+        refusal costs no vault access at all.
+        """
+        from core.browser.som import som_mark_filled_js
+
         page_url = str(getattr(page, "url", "") or "")
         secret = self.resolve(vault_key, page_url, frame_url=frame_url)
+        target_frame = str(frame_id or "main")
         try:
             # The only place the plaintext exists outside the vault: the driver's
             # fill(), which is Playwright's locator.fill() underneath.
-            await page.fill(selector, secret)
+            await page.fill(selector, secret, frame_id=target_frame)
         finally:
             secret = None  # noqa: F841 - drop the reference as soon as it is used
         try:
-            await page.evaluate(
-                "(() => window.__sovereignSoM && window.__sovereignSoM.markFilled("
-                + json.dumps(selector) + "))()"
+            # Inside the frame and the shadow root the field actually lives in: a
+            # markFilled() in the top document cannot see either.
+            await self._frame_evaluate(
+                page, target_frame, som_mark_filled_js(selector, tuple(shadow_path or ()))
             )
         except Exception:  # noqa: BLE001 - marking is best effort, filling already happened
             pass
         if submit:
-            await page.press(selector, "Enter")
+            await page.press(selector, "Enter", frame_id=target_frame)
         return {
             "filled": True,
             "vault_key": vault_key,
             "selector": selector,
+            "frame_id": target_frame,
+            "in_shadow": bool(shadow_path),
             "submitted": bool(submit),
         }
 
     @asynccontextmanager
     async def masking(self, page: Any):
-        """Hide sensitive fields for the duration of a screenshot or a snapshot."""
+        """Hide sensitive fields, in every frame, for the duration of a screenshot.
+
+        The unmask runs per frame inside ``finally``: one detached iframe must not
+        leave the rest of the page masked for the next action.
+        """
         from core.browser.som import SOM_MASK_JS, SOM_UNMASK_JS
 
-        await page.evaluate(SOM_MASK_JS)
+        masked: List[str] = []
+        for frame_id in await self.accessible_frames(page):
+            try:
+                await self._frame_evaluate(page, frame_id, SOM_MASK_JS)
+                masked.append(frame_id)
+            except Exception:  # noqa: BLE001 - a detached frame is skipped, not fatal
+                continue
         try:
             yield
         finally:
-            await page.evaluate(SOM_UNMASK_JS)
+            for frame_id in masked:
+                try:
+                    await self._frame_evaluate(page, frame_id, SOM_UNMASK_JS)
+                except Exception:  # noqa: BLE001 - one detached frame does not block the rest
+                    continue
 
 
 class EncryptedSessionStore:

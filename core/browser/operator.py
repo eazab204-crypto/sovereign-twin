@@ -23,6 +23,7 @@ import asyncio
 import hashlib
 import ipaddress
 import json
+import math
 import re
 import socket
 import time
@@ -32,10 +33,17 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 from core.browser.credentials import CredentialBridge, DomainMismatch, EncryptedSessionStore, host_of
+from core.browser.dialogs import (
+    DialogController,
+    DialogDecision,
+    DialogEvent,
+    looks_sensitive,
+)
 from core.browser.driver import (
     BrowserSession,
     DownloadResult,
     DriverError,
+    FrameInfo,
     PageDriver,
     PlaywrightBrowserDriver,
     RequestCheck,
@@ -51,6 +59,7 @@ from core.browser.policy import (
     SAFE,
     looks_destructive,
     policy_from_settings,
+    validate_key,
 )
 from core.browser.som import (
     ElementDescriptor,
@@ -60,7 +69,10 @@ from core.browser.som import (
     SoMMap,
     StaleSoMMap,
     fingerprint_selector,
+    som_label_js,
+    som_scroll_js,
 )
+from core.browser.visual import ResolvedVisualTarget, VisualGrounder, VisualGroundingError
 from core.secrets import SecretRedactor
 
 
@@ -103,6 +115,11 @@ class BrowserConfig:
     max_download_bytes: int = 100 * 1024 * 1024
     download_dir: str = ""
     session_state_path: str = ""
+    #: A coordinate click on an element the page did not describe is a blind
+    #: click. A cross-origin iframe is already critical; this makes every blind
+    #: click critical too, which is what a cautious operator wants and what a
+    #: canvas app cannot live with by default.
+    strict_blind_clicks: bool = False
 
     @classmethod
     def from_settings(cls, settings: Any) -> "BrowserConfig":
@@ -125,6 +142,7 @@ class BrowserConfig:
             max_download_bytes=int(getattr(settings, "browser_max_download_bytes", 104857600) or 104857600),
             download_dir=str(getattr(settings, "browser_download_dir", "") or ""),
             session_state_path=str(getattr(settings, "browser_session_state_path", "") or ""),
+            strict_blind_clicks=bool(getattr(settings, "browser_strict_blind_clicks", False)),
         )
 
 
@@ -441,6 +459,105 @@ def build_extract_js(mode: str, selector: Optional[str] = None) -> str:
 EXTRACT_JS: Dict[str, str] = {name: build_extract_js(name) for name in EXTRACT_TEMPLATES}
 
 
+#: What is actually under a coordinate, so a blind click is never blind.
+#:
+#: It descends into open shadow roots and same-origin iframes because that is
+#: where ``elementFromPoint`` has to be re-asked; a cross-origin iframe cannot be
+#: inspected at all, and the answer says so instead of pretending it saw nothing.
+HIT_TEST_JS = r"""
+(() => {
+  const x = %s;
+  const y = %s;
+  const textOf = (el) => ((el && (el.innerText || el.textContent)) || '').replace(/\s+/g, ' ').trim();
+  const attr = (el, name) => (el.getAttribute ? (el.getAttribute(name) || '') : '');
+  const describe = (el, crossOrigin) => {
+    if (!el) return {found: false, is_cross_origin_frame: false};
+    let selector = '';
+    try {
+      if (window.__sovereignSoM && window.__sovereignSoM.selectorFor) {
+        selector = window.__sovereignSoM.selectorFor(el, el.getRootNode ? el.getRootNode() : document);
+      }
+    } catch (err) { selector = ''; }
+    const label = attr(el, 'aria-label') || attr(el, 'title') || textOf(el) || String(el.value || '');
+    const type = attr(el, 'type').toLowerCase();
+    return {
+      found: true,
+      tag: el.tagName.toLowerCase(),
+      role: attr(el, 'role') || el.tagName.toLowerCase(),
+      label: String(label || '').slice(0, 160),
+      in_form: Boolean(el.form),
+      css_selector: selector || '',
+      is_sensitive: type === 'password' || attr(el, 'autocomplete').toLowerCase().indexOf('password') >= 0,
+      is_cross_origin_frame: Boolean(crossOrigin)
+    };
+  };
+  let hit = document.elementFromPoint(x, y);
+  let guard = 0;
+  while (hit && hit.shadowRoot && guard < 8) {
+    const inner = hit.shadowRoot.elementFromPoint(x, y);
+    if (!inner || inner === hit) break;
+    hit = inner;
+    guard += 1;
+  }
+  if (hit && hit.tagName && hit.tagName.toLowerCase() === 'iframe') {
+    const rect = hit.getBoundingClientRect();
+    try {
+      const doc = hit.contentDocument;
+      if (doc) {
+        let inner = doc.elementFromPoint(x - rect.left, y - rect.top);
+        let innerGuard = 0;
+        while (inner && inner.shadowRoot && innerGuard < 8) {
+          const deeper = inner.shadowRoot.elementFromPoint(x - rect.left, y - rect.top);
+          if (!deeper || deeper === inner) break;
+          inner = deeper;
+          innerGuard += 1;
+        }
+        if (inner) return describe(inner, false);
+      }
+    } catch (err) {
+      return describe(hit, true);
+    }
+    return describe(hit, true);
+  }
+  return describe(hit, false);
+})()
+"""
+
+
+@dataclass(frozen=True)
+class ResolvedTarget:
+    """One target, fully described: where it is, and what it is called.
+
+    The frame and the shadow path are part of the target rather than part of the
+    call because they are part of the *identity* of the element: ``#submit`` in
+    the top document and ``#submit`` in an embedded frame are two different
+    buttons, and an approval for one must not be spendable on the other.
+    """
+
+    selector: str
+    label: str = ""
+    frame_id: str = "main"
+    frame_url: str = ""
+    is_cross_origin: bool = False
+    shadow_path: Tuple[str, ...] = ()
+    in_form: bool = False
+    element_type: str = ""
+    mark_id: Optional[int] = None
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "selector": self.selector,
+            "label": self.label,
+            "frame_id": self.frame_id,
+            "frame_url": self.frame_url,
+            "is_cross_origin": self.is_cross_origin,
+            "shadow_path": list(self.shadow_path),
+            "in_form": self.in_form,
+            "element_type": self.element_type,
+            "mark_id": self.mark_id,
+        }
+
+
 class BrowserOperator:
     """Every browser action, guarded, recorded and reported the same way."""
 
@@ -457,6 +574,7 @@ class BrowserOperator:
         download_dir: Optional[str] = None,
         delivery: Optional[Any] = None,
         clock: Callable[[], float] = None,
+        visual_grounder: Optional[VisualGrounder] = None,
     ) -> None:
         self.session = session
         self.config = config or BrowserConfig()
@@ -469,16 +587,39 @@ class BrowserOperator:
         self.delivery = delivery
         self.clock = clock or time.time
         self.loop = StuckLoopDetector()
+        # Native dialogs are answered here, immediately, by a controller that can
+        # never wait for a person: Playwright freezes the page until the handler
+        # returns, so an approval round trip inside it would hold the page's own
+        # JavaScript hostage.
+        self.dialogs = DialogController(redactor=redactor, clock=self.clock)
+        self.visual = visual_grounder
         self._map: Optional[SoMMap] = None
         self._page: Optional[PageDriver] = None
         self._guard_installed = False
+        self._dialog_installed = False
 
     # ------------------------------------------------------------- helpers
     async def page(self) -> PageDriver:
         if self._page is None:
             await self._install_request_guard()
             self._page = await self.session.page()
+            await self._install_dialog_handler()
         return self._page
+
+    async def _install_dialog_handler(self) -> None:
+        """Register the dialog controller on the session, once, before any click.
+
+        The session re-attaches it on a new tab and after ``set_storage_state``;
+        this is the first attachment, and a session without the seam (a minimal
+        double) is not an error.
+        """
+        if self._dialog_installed:
+            return
+        installer = getattr(self.session, "set_dialog_handler", None)
+        if installer is None:
+            return
+        self._dialog_installed = True
+        await installer(self.dialogs.handle)
 
     async def _install_request_guard(self) -> None:
         """Put the request guard on the session, once, before the first page.
@@ -547,28 +688,136 @@ class BrowserOperator:
         """A page that just changed invalidates its own numbers."""
         self._map = None
 
-    async def _label(self, page: PageDriver, selector: str) -> Dict[str, Any]:
-        try:
-            info = await page.evaluate(LABEL_JS % json.dumps(selector)) or {}
-        except Exception:  # noqa: BLE001 - a page that cannot be read is not a page we trust
-            return {"found": False, "label": "", "in_form": False, "tag": "", "type": ""}
-        return info if isinstance(info, dict) else {"found": False, "label": "", "in_form": False, "tag": "", "type": ""}
+    async def _frame_evaluate(self, page: PageDriver, frame_id: Optional[str], expression: str) -> Any:
+        """One expression inside one frame, with the main frame as the default."""
+        if frame_id in (None, "", "main"):
+            return await page.evaluate(expression)
+        runner = getattr(page, "frame_evaluate", None)
+        if runner is None:
+            return await page.evaluate(expression)
+        return await runner(str(frame_id), expression)
 
-    async def _resolve(self, page: PageDriver, mark_id: Optional[int], selector: Optional[str]) -> Tuple[str, str]:
-        """Turn a mark id or a selector into a selector, plus the label for risk."""
+    async def _label(
+        self,
+        page: PageDriver,
+        selector: str,
+        frame_id: str = "main",
+        shadow_path: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        """One target's label, read in the frame and shadow root it lives in.
+
+        A label read from the wrong root is a label for nothing, and this is the
+        string the risk classifier reads, so the lookup has to happen where the
+        element is: ``document.querySelector`` cannot see into a shadow root, and
+        the top document cannot see into any iframe at all.
+        """
+        empty = {"found": False, "label": "", "in_form": False, "tag": "", "type": ""}
+        try:
+            info = await self._frame_evaluate(
+                page, frame_id, som_label_js(selector, tuple(shadow_path or ()))
+            )
+        except Exception:  # noqa: BLE001 - a page that cannot be read is not a page we trust
+            info = None
+        if not isinstance(info, dict) or not info.get("found"):
+            # The scanner may not be installed in a frame yet (a page that just
+            # navigated), so the plain reader is the fallback rather than a
+            # failure: an unlabelled target would skip the risk check entirely.
+            if frame_id in (None, "", "main") and not shadow_path:
+                try:
+                    fallback = await page.evaluate(LABEL_JS % json.dumps(selector)) or {}
+                except Exception:  # noqa: BLE001
+                    return empty
+                return fallback if isinstance(fallback, dict) else empty
+            return empty
+        return info
+
+    async def _resolve_target(
+        self,
+        page: PageDriver,
+        mark_id: Optional[int] = None,
+        selector: Optional[str] = None,
+        frame_id: Optional[str] = None,
+    ) -> ResolvedTarget:
+        """Everything about the element an action is aimed at.
+
+        A mark id is answered from the map, so the frame, the shadow path and the
+        cross-origin flag come with it. A bare selector has no map entry, so the
+        frame is whatever the caller named and the shadow path is recovered from
+        the map when that selector is on the current page.
+        """
         if mark_id is not None:
             if self._map is None:
                 raise SoMError("there is no map yet; call observe first, then use its mark ids")
             dom_hash = await self.som.dom_hash(page)
             self._map.ensure_fresh(str(page.url), dom_hash)
             element = self._map.get(int(mark_id))
-            return element.css_selector, element.accessible_name
+            if frame_id not in (None, "") and str(frame_id) != element.frame_id:
+                raise SoMError(
+                    f"mark [{mark_id}] is in frame {element.frame_id!r}, not {frame_id!r}"
+                )
+            info = await self._label(page, element.css_selector, element.frame_id, element.shadow_path)
+            return ResolvedTarget(
+                selector=element.css_selector,
+                label=str(info.get("label") or element.accessible_name),
+                frame_id=element.frame_id or "main",
+                frame_url=element.frame_url or str(page.url),
+                is_cross_origin=bool(element.is_cross_origin),
+                shadow_path=tuple(element.shadow_path),
+                in_form=bool(info.get("in_form")),
+                element_type=str(info.get("type") or element.input_type),
+                mark_id=int(mark_id),
+            )
         if not selector:
             raise SoMError("give a mark id from observe, or a css selector")
-        info = await self._label(page, selector)
+        target_frame = str(frame_id or "main")
+        shadow_path: Tuple[str, ...] = ()
+        frame_url = str(page.url)
+        cross_origin = False
+        if self._map is not None:
+            for element in self._map.elements:
+                if element.css_selector == str(selector) and element.frame_id == target_frame:
+                    shadow_path = tuple(element.shadow_path)
+                    frame_url = element.frame_url or frame_url
+                    cross_origin = bool(element.is_cross_origin)
+                    break
+        info = await self._label(page, str(selector), target_frame, shadow_path)
         if not info.get("found"):
             raise SoMError(f"no element matches {selector!r} on this page")
-        return str(selector), str(info.get("label") or "")
+        return ResolvedTarget(
+            selector=str(selector),
+            label=str(info.get("label") or ""),
+            frame_id=target_frame,
+            frame_url=frame_url,
+            is_cross_origin=cross_origin,
+            shadow_path=shadow_path,
+            in_form=bool(info.get("in_form")),
+            element_type=str(info.get("type") or ""),
+        )
+
+    @staticmethod
+    def _frame_args(target: ResolvedTarget) -> Dict[str, Any]:
+        """The frame and shadow binding that goes into the approval digest.
+
+        A token issued for ``#submit`` in the top document carries no frame, and
+        an iframe target carries its frame id, so the two digests differ and one
+        approval cannot be spent on the other. A main-frame target keeps the empty
+        shape it had before frames existed, so existing approvals and callers are
+        unaffected.
+        """
+        bound: Dict[str, Any] = {}
+        if target.frame_id and target.frame_id != "main":
+            bound["frame_id"] = target.frame_id
+            bound["frame_url"] = target.frame_url
+        if target.shadow_path:
+            bound["shadow_path"] = list(target.shadow_path)
+        return bound
+
+    async def _resolve(
+        self, page: PageDriver, mark_id: Optional[int], selector: Optional[str]
+    ) -> Tuple[str, str]:
+        """The selector and label of a target, for callers that need only those."""
+        target = await self._resolve_target(page, mark_id, selector)
+        return target.selector, target.label
     def _upload_target(self, file_path: Any) -> Path:
         """The file an upload will actually read: contained first, measured after.
 
@@ -672,44 +921,187 @@ class BrowserOperator:
             url = self.guardrail.check(str(kwargs.get("url") or ""))
             return self._context("navigate", url=url, args={"url": url})
         if action == "click":
-            selector, label = await self._resolve(page, kwargs.get("mark_id"), kwargs.get("selector"))
+            target = await self._resolve_target(
+                page, kwargs.get("mark_id"), kwargs.get("selector"), kwargs.get("frame_id")
+            )
             args = {
                 "button": str(kwargs.get("button") or "left"),
                 "click_count": int(kwargs.get("click_count") or 1),
             }
-            return self._context("click", url=str(page.url), selector=selector, label=label, args=args)
+            args.update(self._frame_args(target))
+            return self._context(
+                "click", url=str(page.url), selector=target.selector, label=target.label, args=args
+            )
         if action == "type_text":
-            selector, label = await self._resolve(page, kwargs.get("mark_id"), kwargs.get("selector"))
+            target = await self._resolve_target(
+                page, kwargs.get("mark_id"), kwargs.get("selector"), kwargs.get("frame_id")
+            )
             text = str(kwargs.get("text") or "")
-            info = await self._label(page, selector)
             press_enter = bool(kwargs.get("press_enter"))
             args = {
                 "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 "clear_first": bool(kwargs.get("clear_first", True)),
                 "press_enter": press_enter,
-                "in_form": bool(info.get("in_form")),
+                "in_form": bool(target.in_form),
                 # The policy has to be able to see what is being typed without
                 # the text itself entering the digest, the receipt or a log.
                 "text_destructive": bool(looks_destructive(text)),
             }
-            return self._context("type_text", url=str(page.url), selector=selector, label=label, args=args)
+            args.update(self._frame_args(target))
+            return self._context(
+                "type_text", url=str(page.url), selector=target.selector, label=target.label, args=args
+            )
         if action == "fill_secret":
-            selector, label = await self._resolve(page, kwargs.get("mark_id"), kwargs.get("selector"))
+            target = await self._resolve_target(
+                page, kwargs.get("mark_id"), kwargs.get("selector"), kwargs.get("frame_id")
+            )
             args = {"vault_key": str(kwargs.get("vault_key") or ""), "submit": bool(kwargs.get("submit"))}
-            return self._context("fill_secret", url=str(page.url), selector=selector, label=label, args=args)
+            args.update(self._frame_args(target))
+            return self._context(
+                "fill_secret", url=str(page.url), selector=target.selector, label=target.label, args=args
+            )
         if action == "select_option":
-            selector, label = await self._resolve(page, kwargs.get("mark_id"), kwargs.get("selector"))
+            target = await self._resolve_target(
+                page, kwargs.get("mark_id"), kwargs.get("selector"), kwargs.get("frame_id")
+            )
             args = {"value": kwargs.get("value"), "label": kwargs.get("label")}
-            return self._context("select_option", url=str(page.url), selector=selector, label=label, args=args)
+            args.update(self._frame_args(target))
+            return self._context(
+                "select_option", url=str(page.url), selector=target.selector, label=target.label, args=args
+            )
         if action == "upload_file":
-            selector, label = await self._resolve(page, kwargs.get("mark_id"), kwargs.get("selector"))
+            target = await self._resolve_target(
+                page, kwargs.get("mark_id"), kwargs.get("selector"), kwargs.get("frame_id")
+            )
             path = self._upload_target(kwargs.get("file_path"))
             args = {
                 "file_name": path.name,
                 "byte_size": int(path.stat().st_size),
                 "file_sha256": sha256_file(path),
             }
-            return self._context("upload_file", url=str(page.url), selector=selector, label=label, args=args)
+            args.update(self._frame_args(target))
+            return self._context(
+                "upload_file", url=str(page.url), selector=target.selector, label=target.label, args=args
+            )
+        if action == "press_key":
+            validated = validate_key(str(kwargs.get("key") or ""))
+            times = int(kwargs.get("repeat") or 1)
+            if times < 1 or times > 20:
+                raise BrowserPolicyError(f"browser: repeat must be between 1 and 20, not {times}")
+            target, args = await self._press_key_target(
+                page, validated, times, kwargs.get("mark_id"), kwargs.get("selector"), kwargs.get("frame_id")
+            )
+            return self._context(
+                "press_key",
+                url=str(page.url),
+                selector=target.selector if target is not None else "",
+                label=target.label if target is not None else "",
+                args=args,
+            )
+        if action == "hover":
+            if kwargs.get("x") is not None or kwargs.get("y") is not None:
+                px, py = self._point(page, kwargs.get("x"), kwargs.get("y"))
+                return self._context("hover", url=str(page.url), args={"x": px, "y": py, "hit_kind": "point"})
+            target = await self._resolve_target(
+                page, kwargs.get("mark_id"), kwargs.get("selector"), kwargs.get("frame_id")
+            )
+            return self._context(
+                "hover",
+                url=str(page.url),
+                selector=target.selector,
+                label=target.label,
+                args=self._frame_args(target),
+            )
+        if action == "drag_and_drop":
+            moves = int(kwargs.get("steps") or 10)
+            if moves < 1 or moves > 50:
+                raise BrowserPolicyError(f"browser: steps must be between 1 and 50, not {moves}")
+            start = None
+            end = None
+            if kwargs.get("source_mark_id") is not None or kwargs.get("source_selector"):
+                start = await self._resolve_target(
+                    page, kwargs.get("source_mark_id"), kwargs.get("source_selector"), kwargs.get("source_frame_id")
+                )
+            if kwargs.get("target_mark_id") is not None or kwargs.get("target_selector"):
+                end = await self._resolve_target(
+                    page, kwargs.get("target_mark_id"), kwargs.get("target_selector"), kwargs.get("target_frame_id")
+                )
+            from_point = self._point(page, *kwargs["source_xy"]) if kwargs.get("source_xy") else None
+            to_point = self._point(page, *kwargs["target_xy"]) if kwargs.get("target_xy") else None
+            args: Dict[str, Any] = {
+                "steps": moves,
+                "source_label": start.label if start is not None else "",
+                "target_label": end.label if end is not None else "",
+                "source_selector": start.selector if start is not None else "",
+                "target_selector": end.selector if end is not None else "",
+            }
+            if from_point is not None:
+                args["source_xy"] = [from_point[0], from_point[1]]
+            if to_point is not None:
+                args["target_xy"] = [to_point[0], to_point[1]]
+            if start is not None:
+                args.update({f"source_{key}": value for key, value in self._frame_args(start).items()})
+            if end is not None:
+                args.update({f"target_{key}": value for key, value in self._frame_args(end).items()})
+            return self._context(
+                "drag_and_drop",
+                url=str(page.url),
+                selector=end.selector if end is not None else "",
+                label=end.label if end is not None else "",
+                args=args,
+            )
+        if action == "click_at":
+            px, py = self._point(page, kwargs.get("x"), kwargs.get("y"))
+            hit, args = await self._click_at_args(
+                page, px, py, str(kwargs.get("button") or "left"), int(kwargs.get("click_count") or 1)
+            )
+            return self._context(
+                "click_at",
+                url=str(page.url),
+                selector=str(hit.get("css_selector") or ""),
+                label=str(hit.get("label") or ""),
+                args=args,
+            )
+        if action == "handle_dialog":
+            args = self._dialog_args(
+                str(kwargs.get("decision") or "dismiss").lower(),
+                str(kwargs.get("dialog_type") or "confirm").lower(),
+                str(kwargs.get("message_pattern") or ""),
+                kwargs.get("prompt_text"),
+            )
+            return self._context("handle_dialog", url=str(page.url), args=args)
+        if action == "locate_visual":
+            return self._context(
+                "locate_visual", url=str(page.url), args={"query": str(kwargs.get("query") or "")}
+            )
+        if action == "click_visual":
+            # A visual click has no digest of its own: it resolves the target and
+            # then runs click() or click_at(), and those are what a person
+            # approves. approve("click_visual", query=...) resolves the same way
+            # and returns the challenge for the action that will actually run, so
+            # the token matches the click rather than the description of it.
+            located = await self.locate_visual(
+                str(kwargs.get("query") or ""),
+                min_confidence=float(kwargs.get("min_confidence") or 0.5),
+            )
+            resolved = located.get("target") or {}
+            if resolved.get("mark_id") is not None and str(resolved.get("strategy")) in (
+                "mark_hit",
+                "nearest_mark",
+            ):
+                return await self._context_for(
+                    "click",
+                    mark_id=int(resolved["mark_id"]),
+                    button=kwargs.get("button") or "left",
+                    click_count=kwargs.get("click_count") or 1,
+                )
+            return await self._context_for(
+                "click_at",
+                x=float(resolved.get("x") or 0.0),
+                y=float(resolved.get("y") or 0.0),
+                button=kwargs.get("button") or "left",
+                click_count=kwargs.get("click_count") or 1,
+            )
         if action == "scroll":
             return self._context(
                 "scroll",
@@ -744,8 +1136,16 @@ class BrowserOperator:
                 args={"tab_id": kwargs.get("tab_id"), "url": target_url},
             )
         if action == "download":
-            selector, label = await self._resolve(page, kwargs.get("mark_id"), kwargs.get("selector"))
-            return self._context("download", url=str(page.url), selector=selector, label=label, args={})
+            target = await self._resolve_target(
+                page, kwargs.get("mark_id"), kwargs.get("selector"), kwargs.get("frame_id")
+            )
+            return self._context(
+                "download",
+                url=str(page.url),
+                selector=target.selector,
+                label=target.label,
+                args=self._frame_args(target),
+            )
         raise BrowserPolicyError(f"browser: unknown action {action!r}")
 
     # ------------------------------------------------------------- actions
@@ -771,6 +1171,12 @@ class BrowserOperator:
         observation: PageObservation = await self.som.observe(
             page, include_screenshot=include_screenshot, full_page=full_page, mask=mask
         )
+        # Native dialogs are merged in alongside the DOM alerts, in the same
+        # shape and with the same prefix, because a page that just asked
+        # "Delete this account?" is part of what the page looks like now.
+        native = [event.alert_line() for event in self.dialogs.recent()]
+        if native:
+            observation.alerts = (native + list(observation.alerts))[:8]
         self._map = SoMMap(observation.url, observation.dom_hash, observation.elements)
         text = observation.to_text()
         if self.redactor is not None:
@@ -789,18 +1195,29 @@ class BrowserOperator:
         *,
         mark_id: Optional[int] = None,
         selector: Optional[str] = None,
+        frame_id: Optional[str] = None,
         button: str = "left",
         click_count: int = 1,
         approval_token: Optional[str] = None,
     ) -> Dict[str, Any]:
         page = await self.page()
-        selector, label = await self._resolve(page, mark_id, selector)
+        target = await self._resolve_target(page, mark_id, selector, frame_id)
         args = {"button": button, "click_count": int(click_count)}
-        context = self._context("click", url=str(page.url), selector=selector, label=label, args=args)
+        args.update(self._frame_args(target))
+        context = self._context(
+            "click", url=str(page.url), selector=target.selector, label=target.label, args=args
+        )
         risk, challenge = self.policy.authorize(context, approval_token)
-        await page.click(selector, button=button, click_count=int(click_count))
-        await self._record(page, "click", selector)
-        return self._result("click", risk, challenge, {"target": selector, "label": label})
+        await page.click(
+            target.selector, button=button, click_count=int(click_count), frame_id=target.frame_id
+        )
+        await self._record(page, "click", target.selector)
+        return self._result(
+            "click",
+            risk,
+            challenge,
+            {"target": target.selector, "label": target.label, "frame_id": target.frame_id},
+        )
 
     async def type_text(
         self,
@@ -808,25 +1225,39 @@ class BrowserOperator:
         *,
         mark_id: Optional[int] = None,
         selector: Optional[str] = None,
+        frame_id: Optional[str] = None,
         clear_first: bool = True,
         press_enter: bool = False,
         approval_token: Optional[str] = None,
     ) -> Dict[str, Any]:
         page = await self.page()
-        selector, label = await self._resolve(page, mark_id, selector)
-        info = await self._label(page, selector)
+        target = await self._resolve_target(page, mark_id, selector, frame_id)
         args = {
             "text_sha256": hashlib.sha256(str(text).encode("utf-8")).hexdigest(),
             "clear_first": bool(clear_first),
             "press_enter": bool(press_enter),
-            "in_form": bool(info.get("in_form")),
+            "in_form": bool(target.in_form),
             "text_destructive": bool(looks_destructive(str(text))),
         }
-        context = self._context("type_text", url=str(page.url), selector=selector, label=label, args=args)
+        args.update(self._frame_args(target))
+        context = self._context(
+            "type_text", url=str(page.url), selector=target.selector, label=target.label, args=args
+        )
         risk, challenge = self.policy.authorize(context, approval_token)
-        await page.type_text(selector, text, clear_first=clear_first, press_enter=press_enter)
-        await self._record(page, "type_text", selector)
-        return self._result("type_text", risk, challenge, {"target": selector, "length": len(str(text))})
+        await page.type_text(
+            target.selector,
+            text,
+            clear_first=clear_first,
+            press_enter=press_enter,
+            frame_id=target.frame_id,
+        )
+        await self._record(page, "type_text", target.selector)
+        return self._result(
+            "type_text",
+            risk,
+            challenge,
+            {"target": target.selector, "length": len(str(text)), "frame_id": target.frame_id},
+        )
 
     async def fill_secret(
         self,
@@ -834,21 +1265,39 @@ class BrowserOperator:
         *,
         mark_id: Optional[int] = None,
         selector: Optional[str] = None,
+        frame_id: Optional[str] = None,
         submit: bool = False,
         approval_token: Optional[str] = None,
     ) -> Dict[str, Any]:
         if self.bridge is None:
             raise BrowserPolicyError("browser: no credential bridge is configured, so no secret can be filled")
         page = await self.page()
-        selector, label = await self._resolve(page, mark_id, selector)
+        target = await self._resolve_target(page, mark_id, selector, frame_id)
         args = {"vault_key": str(vault_key), "submit": bool(submit)}
-        context = self._context("fill_secret", url=str(page.url), selector=selector, label=label, args=args)
+        args.update(self._frame_args(target))
+        context = self._context(
+            "fill_secret", url=str(page.url), selector=target.selector, label=target.label, args=args
+        )
         risk, challenge = self.policy.authorize(context, approval_token)
-        # The bridge re-checks the domain and is the only thing that ever holds
-        # the plaintext; the operator sees a receipt.
-        receipt = await self.bridge.fill_secret(page, vault_key, selector=selector, submit=submit)
-        await self._record(page, "fill_secret", selector)
-        return self._result("fill_secret", risk, challenge, {"target": selector, "receipt": receipt})
+        # The bridge re-checks the domain - against the frame's own origin, which
+        # is what stops a cross-origin login iframe - and is the only thing that
+        # ever holds the plaintext; the operator sees a receipt.
+        receipt = await self.bridge.fill_secret(
+            page,
+            vault_key,
+            selector=target.selector,
+            frame_url=target.frame_url,
+            frame_id=target.frame_id,
+            shadow_path=target.shadow_path,
+            submit=submit,
+        )
+        await self._record(page, "fill_secret", target.selector)
+        return self._result(
+            "fill_secret",
+            risk,
+            challenge,
+            {"target": target.selector, "frame_id": target.frame_id, "receipt": receipt},
+        )
 
     async def select_option(
         self,
@@ -857,16 +1306,20 @@ class BrowserOperator:
         label: Optional[str] = None,
         mark_id: Optional[int] = None,
         selector: Optional[str] = None,
+        frame_id: Optional[str] = None,
         approval_token: Optional[str] = None,
     ) -> Dict[str, Any]:
         page = await self.page()
-        selector, element_label = await self._resolve(page, mark_id, selector)
+        target = await self._resolve_target(page, mark_id, selector, frame_id)
         args = {"value": value, "label": label}
-        context = self._context("select_option", url=str(page.url), selector=selector, label=element_label, args=args)
+        args.update(self._frame_args(target))
+        context = self._context(
+            "select_option", url=str(page.url), selector=target.selector, label=target.label, args=args
+        )
         risk, challenge = self.policy.authorize(context, approval_token)
-        await page.select_option(selector, value=value, label=label)
-        await self._record(page, "select_option", selector)
-        return self._result("select_option", risk, challenge, {"target": selector})
+        await page.select_option(target.selector, value=value, label=label, frame_id=target.frame_id)
+        await self._record(page, "select_option", target.selector)
+        return self._result("select_option", risk, challenge, {"target": target.selector})
 
     async def scroll(
         self, direction: str = "down", amount: int = 600, mark_id: Optional[int] = None
@@ -877,10 +1330,9 @@ class BrowserOperator:
         )
         risk, challenge = self.policy.authorize(context, None)
         if mark_id is not None:
-            selector, _label = await self._resolve(page, mark_id, None)
-            await page.evaluate(
-                "(() => { const el = document.querySelector(%s); if (el) el.scrollIntoView({block:'center'}); })()"
-                % json.dumps(selector)
+            target = await self._resolve_target(page, mark_id, None)
+            await self._frame_evaluate(
+                page, target.frame_id, som_scroll_js(target.selector, target.shadow_path)
             )
         else:
             await page.scroll(direction=direction, amount=int(amount))
@@ -954,17 +1406,21 @@ class BrowserOperator:
         *,
         mark_id: Optional[int] = None,
         selector: Optional[str] = None,
+        frame_id: Optional[str] = None,
         approval_token: Optional[str] = None,
     ) -> Dict[str, Any]:
         page = await self.page()
         path = self._upload_target(file_path)
-        selector, label = await self._resolve(page, mark_id, selector)
+        target = await self._resolve_target(page, mark_id, selector, frame_id)
         args = {
             "file_name": path.name,
             "byte_size": int(path.stat().st_size),
             "file_sha256": sha256_file(path),
         }
-        context = self._context("upload_file", url=str(page.url), selector=selector, label=label, args=args)
+        args.update(self._frame_args(target))
+        context = self._context(
+            "upload_file", url=str(page.url), selector=target.selector, label=target.label, args=args
+        )
         risk, challenge = self.policy.authorize(context, approval_token)
         # The token covered a digest of the file's bytes. Hashing again here
         # closes the window between the digest and the page call: a file swapped
@@ -973,22 +1429,28 @@ class BrowserOperator:
             raise BrowserPolicyError(
                 "browser: the upload file changed after it was approved; the digest no longer matches"
             )
-        await page.set_input_files(selector, str(path))
-        await self._record(page, "upload_file", selector)
-        return self._result("upload_file", risk, challenge, {"target": selector, "file_name": path.name})
+        await page.set_input_files(target.selector, str(path), frame_id=target.frame_id)
+        await self._record(page, "upload_file", target.selector)
+        return self._result(
+            "upload_file", risk, challenge, {"target": target.selector, "file_name": path.name}
+        )
 
     async def download(
         self,
         *,
         mark_id: Optional[int] = None,
         selector: Optional[str] = None,
+        frame_id: Optional[str] = None,
         constraints: Optional[Any] = None,
         approval_token: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Click a download, keep it inside the byte limit, hand it to delivery."""
         page = await self.page()
-        selector, label = await self._resolve(page, mark_id, selector)
-        context = self._context("download", url=str(page.url), selector=selector, label=label)
+        target = await self._resolve_target(page, mark_id, selector, frame_id)
+        args = self._frame_args(target)
+        context = self._context(
+            "download", url=str(page.url), selector=target.selector, label=target.label, args=args
+        )
         risk, challenge = self.policy.authorize(context, approval_token)
         # Downloads land inside the delivery engine's staging area when there is
         # one, because a file outside the workspace roots is a file the engine is
@@ -997,9 +1459,12 @@ class BrowserOperator:
         if self.delivery is not None:
             destination = str(Path(getattr(self.delivery, "staging_dir", destination)) / "downloads")
         download: DownloadResult = await page.download(
-            selector, max_bytes=self.config.max_download_bytes, destination=destination
+            target.selector,
+            max_bytes=self.config.max_download_bytes,
+            destination=destination,
+            frame_id=target.frame_id,
         )
-        await self._record(page, "download", selector)
+        await self._record(page, "download", target.selector)
         result = self._result(
             "download",
             risk,
@@ -1020,6 +1485,457 @@ class BrowserOperator:
                 download, constraints, expected_sha256=download.sha256
             )
             result["delivery"] = delivery.as_dict()
+        return result
+
+    # ---------------------------------------------- keyboard, pointer, visual
+    def _point(self, page: PageDriver, x: Any, y: Any) -> Tuple[float, float]:
+        """A coordinate inside the viewport, or a refusal.
+
+        A NaN reaches the browser as a mouse move to nowhere, and a point outside
+        the viewport lands on whatever happens to be at the clamped edge, which is
+        a click on a different element than the one that was approved.
+        """
+        try:
+            px = float(x)
+            py = float(y)
+        except (TypeError, ValueError) as exc:
+            raise BrowserPolicyError(f"browser: a point must be numeric, not ({x!r}, {y!r})") from exc
+        if not math.isfinite(px) or not math.isfinite(py):
+            raise BrowserPolicyError("browser: a point must be a finite number, not NaN or infinity")
+        width, height = (int(self.config.viewport[0]), int(self.config.viewport[1]))
+        if px < 0 or py < 0 or px > width or py > height:
+            raise BrowserPolicyError(
+                f"browser: the point ({px:.0f}, {py:.0f}) is outside the {width}x{height} viewport"
+            )
+        return px, py
+
+    async def _hit_test(self, page: PageDriver, x: float, y: float) -> Dict[str, Any]:
+        """What is under a point, so a coordinate click is never a blind one.
+
+        Page script can answer for the top document, for open shadow roots and for
+        same-origin iframes. A cross-origin iframe cannot be inspected at all, and
+        that is exactly the case the policy has to know about: the point is inside
+        a frame nobody can read, so the click is treated as destructive.
+        """
+        try:
+            hit = await page.evaluate(HIT_TEST_JS % (json.dumps(x), json.dumps(y))) or {}
+        except Exception:  # noqa: BLE001 - a page that cannot be read is not a page we trust
+            hit = {}
+        found: Dict[str, Any] = dict(hit) if isinstance(hit, dict) else {}
+        try:
+            frames = list(await page.frames() or [])
+        except Exception:  # noqa: BLE001 - a minimal page double has no frame list
+            frames = []
+        for frame in frames:
+            if bool(getattr(frame, "is_main", True)):
+                continue
+            box = tuple(getattr(frame, "bbox", (0, 0, 0, 0)) or (0, 0, 0, 0))
+            if len(box) < 4 or int(box[2]) <= 0 or int(box[3]) <= 0:
+                continue
+            inside = int(box[0]) <= x <= int(box[0]) + int(box[2]) and int(box[1]) <= y <= int(box[1]) + int(box[3])
+            if not inside:
+                continue
+            if bool(getattr(frame, "is_cross_origin", False)):
+                found["is_cross_origin_frame"] = True
+                found["frame_id"] = str(getattr(frame, "frame_id", ""))
+                found.setdefault("found", True)
+                found.setdefault("tag", "iframe")
+            break
+        return found
+
+    async def _press_key_target(
+        self,
+        page: PageDriver,
+        key: str,
+        repeat: int,
+        mark_id: Optional[int],
+        selector: Optional[str],
+        frame_id: Optional[str],
+    ) -> Tuple[Optional[ResolvedTarget], Dict[str, Any]]:
+        """The element a key goes to, if any, and the arguments that describe it."""
+        target: Optional[ResolvedTarget] = None
+        if mark_id is not None or selector:
+            target = await self._resolve_target(page, mark_id, selector, frame_id)
+        args: Dict[str, Any] = {
+            "key": key,
+            "repeat": int(repeat),
+            "in_form": bool(target.in_form) if target is not None else False,
+        }
+        if target is not None:
+            args.update(self._frame_args(target))
+        return target, args
+
+    async def _click_at_args(
+        self, page: PageDriver, x: float, y: float, button: str, click_count: int
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """The hit test and the arguments a coordinate click is approved with."""
+        hit = await self._hit_test(page, x, y)
+        args = {
+            "x": x,
+            "y": y,
+            "button": str(button or "left"),
+            "click_count": int(click_count),
+            "hit_kind": str(hit.get("tag") or "none"),
+            "hit_selector": str(hit.get("css_selector") or ""),
+            "hit_cross_origin": bool(hit.get("is_cross_origin_frame")),
+            "hit_in_form": bool(hit.get("in_form")),
+            "strict_blind_clicks": bool(self.config.strict_blind_clicks),
+        }
+        if hit.get("frame_id"):
+            args["frame_id"] = str(hit["frame_id"])
+        return hit, args
+
+    @staticmethod
+    def _dialog_args(
+        decision: str, dialog_type: str, message_pattern: str, prompt_text: Optional[str]
+    ) -> Dict[str, Any]:
+        """What a dialog decision is approved on, with the answer hashed.
+
+        The prompt text is what will be typed into the page, and it can be a
+        password or a one-time code, so only its digest and whether it looks
+        sensitive are allowed into the context that becomes a receipt.
+        """
+        return {
+            "decision": decision,
+            "dialog_type": dialog_type,
+            "message_pattern": str(message_pattern or ""),
+            "prompt_text_sha256": (
+                hashlib.sha256(str(prompt_text).encode("utf-8")).hexdigest() if prompt_text else ""
+            ),
+            "prompt_sensitive": bool(prompt_text is not None and looks_sensitive(str(prompt_text))),
+        }
+
+    async def press_key(
+        self,
+        key: str,
+        *,
+        mark_id: Optional[int] = None,
+        selector: Optional[str] = None,
+        frame_id: Optional[str] = None,
+        repeat: int = 1,
+        approval_token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Press a key on an element, or on whatever is focused.
+
+        The key is validated against Playwright's own grammar first: a malformed
+        key is a silent no-op at best, and the whole point of this action is that
+        it does something specific.
+        """
+        validated = validate_key(key)
+        times = int(repeat)
+        if times < 1 or times > 20:
+            raise BrowserPolicyError(f"browser: repeat must be between 1 and 20, not {times}")
+        page = await self.page()
+        target, args = await self._press_key_target(page, validated, times, mark_id, selector, frame_id)
+        context = self._context(
+            "press_key",
+            url=str(page.url),
+            selector=target.selector if target is not None else "",
+            label=target.label if target is not None else "",
+            args=args,
+        )
+        risk, challenge = self.policy.authorize(context, approval_token)
+        for _ in range(times):
+            if target is not None:
+                await page.press(target.selector, validated, frame_id=target.frame_id)
+            else:
+                await page.press_keyboard(validated)
+        target_key = target.selector if target is not None else f"keyboard:{validated}"
+        await self._record(page, "press_key", target_key)
+        return self._result(
+            "press_key",
+            risk,
+            challenge,
+            {"key": validated, "repeat": times, "target": target_key},
+        )
+
+    async def hover(
+        self,
+        *,
+        mark_id: Optional[int] = None,
+        selector: Optional[str] = None,
+        frame_id: Optional[str] = None,
+        x: Optional[float] = None,
+        y: Optional[float] = None,
+        approval_token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Move the mouse over an element, or over a point.
+
+        A hover is how a menu, a tooltip or a submenu is revealed: without it a
+        model can see a menu it cannot open.
+        """
+        page = await self.page()
+        if x is not None or y is not None:
+            px, py = self._point(page, x, y)
+            args = {"x": px, "y": py, "hit_kind": "point"}
+            context = self._context("hover", url=str(page.url), args=args)
+            risk, challenge = self.policy.authorize(context, approval_token)
+            await page.hover_at(px, py)
+            await self._record(page, "hover", f"xy:{int(round(px))},{int(round(py))}")
+            return self._result("hover", risk, challenge, {"x": px, "y": py})
+        target = await self._resolve_target(page, mark_id, selector, frame_id)
+        args = self._frame_args(target)
+        context = self._context(
+            "hover", url=str(page.url), selector=target.selector, label=target.label, args=args
+        )
+        risk, challenge = self.policy.authorize(context, approval_token)
+        await page.hover(target.selector, frame_id=target.frame_id)
+        await self._record(page, "hover", target.selector)
+        return self._result("hover", risk, challenge, {"target": target.selector})
+
+    async def drag_and_drop(
+        self,
+        *,
+        source_mark_id: Optional[int] = None,
+        source_selector: Optional[str] = None,
+        target_mark_id: Optional[int] = None,
+        target_selector: Optional[str] = None,
+        source_frame_id: Optional[str] = None,
+        target_frame_id: Optional[str] = None,
+        source_xy: Optional[Tuple[float, float]] = None,
+        target_xy: Optional[Tuple[float, float]] = None,
+        steps: int = 10,
+        approval_token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Drag from one place to another: a slider, a kanban card, a dropzone.
+
+        Selector to selector in one frame is Playwright's own drag; anything that
+        crosses a frame or names a point is a press, a series of moves and a
+        release, because a slider only responds to the moves.
+        """
+        moves = int(steps)
+        if moves < 1 or moves > 50:
+            raise BrowserPolicyError(f"browser: steps must be between 1 and 50, not {moves}")
+        page = await self.page()
+        start: Optional[ResolvedTarget] = None
+        end: Optional[ResolvedTarget] = None
+        if source_mark_id is not None or source_selector:
+            start = await self._resolve_target(page, source_mark_id, source_selector, source_frame_id)
+        if target_mark_id is not None or target_selector:
+            end = await self._resolve_target(page, target_mark_id, target_selector, target_frame_id)
+        if (start is None) == (source_xy is None):
+            raise BrowserPolicyError(
+                "browser: give a source selector or source coordinates, and not both"
+            )
+        if (end is None) == (target_xy is None):
+            raise BrowserPolicyError(
+                "browser: give a target selector or target coordinates, and not both"
+            )
+        from_point = self._point(page, *source_xy) if source_xy is not None else None
+        to_point = self._point(page, *target_xy) if target_xy is not None else None
+        args: Dict[str, Any] = {
+            "steps": moves,
+            "source_label": start.label if start is not None else "",
+            "target_label": end.label if end is not None else "",
+            "source_selector": start.selector if start is not None else "",
+            "target_selector": end.selector if end is not None else "",
+        }
+        if from_point is not None:
+            args["source_xy"] = [from_point[0], from_point[1]]
+        if to_point is not None:
+            args["target_xy"] = [to_point[0], to_point[1]]
+        if start is not None:
+            args.update({f"source_{key}": value for key, value in self._frame_args(start).items()})
+        if end is not None:
+            args.update({f"target_{key}": value for key, value in self._frame_args(end).items()})
+        context = self._context(
+            "drag_and_drop",
+            url=str(page.url),
+            selector=end.selector if end is not None else "",
+            label=end.label if end is not None else "",
+            args=args,
+        )
+        risk, challenge = self.policy.authorize(context, approval_token)
+        await page.drag_and_drop(
+            start.selector if start is not None else None,
+            end.selector if end is not None else None,
+            source_frame_id=start.frame_id if start is not None else None,
+            target_frame_id=end.frame_id if end is not None else None,
+            source_xy=from_point,
+            target_xy=to_point,
+            steps=moves,
+        )
+        target_key = end.selector if end is not None else f"xy:{int(round(to_point[0]))},{int(round(to_point[1]))}"
+        await self._record(page, "drag_and_drop", target_key)
+        return self._result(
+            "drag_and_drop",
+            risk,
+            challenge,
+            {"source": start.selector if start is not None else None, "target": target_key},
+        )
+
+    async def click_at(
+        self,
+        x: float,
+        y: float,
+        *,
+        button: str = "left",
+        click_count: int = 1,
+        approval_token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Click a point, with a hit test so the click is never blind.
+
+        The point is what a canvas, an image map or a closed shadow root leaves a
+        model to work with. The hit test is what keeps that from being a way to
+        click "Delete" without the classifier ever seeing the word.
+        """
+        page = await self.page()
+        px, py = self._point(page, x, y)
+        hit, args = await self._click_at_args(page, px, py, button, click_count)
+        context = self._context(
+            "click_at",
+            url=str(page.url),
+            selector=str(hit.get("css_selector") or ""),
+            label=str(hit.get("label") or ""),
+            args=args,
+        )
+        risk, challenge = self.policy.authorize(context, approval_token)
+        await page.click_at(px, py, button=str(button or "left"), click_count=int(click_count))
+        await self._record(page, "click_at", f"xy:{int(round(px))},{int(round(py))}")
+        return self._result(
+            "click_at",
+            risk,
+            challenge,
+            {
+                "x": px,
+                "y": py,
+                "hit": {
+                    "tag": str(hit.get("tag") or ""),
+                    "label": str(hit.get("label") or ""),
+                    "selector": str(hit.get("css_selector") or ""),
+                    "cross_origin": bool(hit.get("is_cross_origin_frame")),
+                },
+            },
+        )
+
+    # ------------------------------------------------------------- dialogs
+    async def handle_dialog(
+        self,
+        decision: str,
+        *,
+        dialog_type: str = "confirm",
+        message_pattern: str = "",
+        prompt_text: Optional[str] = None,
+        approval_token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Arm one answer for the next matching native dialog.
+
+        Arming rather than answering is the whole point: the page is frozen while
+        a dialog is open, so the decision has to exist before the click that
+        raises it. One shot, because an approval for this dialog is not an
+        approval for the next one.
+        """
+        action = str(decision or "").strip().lower()
+        if action not in ("accept", "dismiss"):
+            raise BrowserPolicyError(
+                f"browser: a dialog decision is accept or dismiss, not {decision!r}"
+            )
+        kind = str(dialog_type or "confirm").strip().lower()
+        if kind not in ("alert", "confirm", "prompt", "beforeunload"):
+            raise BrowserPolicyError(f"browser: {dialog_type!r} is not a dialog type")
+        page = await self.page()
+        args = self._dialog_args(action, kind, message_pattern, prompt_text)
+        context = self._context("handle_dialog", url=str(page.url), args=args)
+        risk, challenge = self.policy.authorize(context, approval_token)
+        self.dialogs.arm(
+            DialogDecision(
+                action=action,
+                prompt_text=prompt_text,
+                one_shot=True,
+                dialog_type=kind,
+                message_contains=str(message_pattern or "") or None,
+                approved=bool(approval_token),
+            )
+        )
+        return self._result(
+            "handle_dialog",
+            risk,
+            challenge,
+            {"armed": action, "dialog_type": kind, "pending": self.dialogs.pending()},
+        )
+
+    def recent_dialogs(self, clear: bool = False) -> Dict[str, Any]:
+        """Every native dialog this operator answered, newest last.
+
+        Redacted at the source: a dialog can quote back an address, a code or a
+        value the page knows, and none of that belongs in a receipt.
+        """
+        events = self.dialogs.recent(clear=clear)
+        return {
+            "ok": True,
+            "action": "recent_dialogs",
+            "risk": SAFE,
+            "count": len(events),
+            "dialogs": [event.as_dict() for event in events],
+        }
+
+    # -------------------------------------------------------------- visual
+    async def _visual_observation(self, page: PageDriver) -> PageObservation:
+        """A fresh, masked observation: the only screenshot a visual model sees."""
+        mask = self.bridge.masking if self.bridge is not None else None
+        observation = await self.som.observe(page, include_screenshot=True, mask=mask)
+        self._map = SoMMap(observation.url, observation.dom_hash, observation.elements)
+        return observation
+
+    async def locate_visual(
+        self, query: str, *, min_confidence: float = 0.5
+    ) -> Dict[str, Any]:
+        """Resolve a description to a mark or a point, without clicking anything."""
+        grounder = self.visual or VisualGrounder()
+        page = await self.page()
+        observation = await self._visual_observation(page)
+        som_map = self._map or SoMMap(observation.url, observation.dom_hash, observation.elements)
+        resolved: ResolvedVisualTarget = await grounder.locate(
+            query,
+            observation,
+            som_map,
+            min_confidence=min_confidence,
+            fallback_viewport=self.config.viewport,
+        )
+        payload = resolved.as_dict()
+        if self.redactor is not None:
+            payload = json.loads(self.redactor.redact(json.dumps(payload, ensure_ascii=False)))
+        return self._result("locate_visual", SAFE, None, {"query": str(query), "target": payload})
+
+    async def click_visual(
+        self,
+        query: str,
+        *,
+        min_confidence: float = 0.5,
+        button: str = "left",
+        click_count: int = 1,
+        approval_token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Click what a description points at, through click() or click_at().
+
+        The delegation is deliberate: a visual click inherits every check the
+        action it delegates to makes - the stale-map check, the hit test, the
+        destructive classifier, the SHA-256 digest and the stuck-loop record - so
+        there is no second, weaker path to a click.
+        """
+        located = await self.locate_visual(query, min_confidence=min_confidence)
+        target = located.get("target") or {}
+        mark_id = target.get("mark_id")
+        if mark_id is not None and str(target.get("strategy")) in ("mark_hit", "nearest_mark"):
+            result = await self.click(
+                mark_id=int(mark_id),
+                button=button,
+                click_count=int(click_count),
+                approval_token=approval_token,
+            )
+        else:
+            result = await self.click_at(
+                float(target.get("x") or 0.0),
+                float(target.get("y") or 0.0),
+                button=button,
+                click_count=int(click_count),
+                approval_token=approval_token,
+            )
+        result["visual"] = {
+            "strategy": target.get("strategy"),
+            "label": target.get("label"),
+            "confidence": target.get("confidence"),
+        }
         return result
 
     # -------------------------------------------------------------- session

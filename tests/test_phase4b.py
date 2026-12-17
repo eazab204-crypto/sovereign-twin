@@ -47,9 +47,11 @@ from core.browser.credentials import (  # noqa: E402
     host_of,
     registrable_domain,
 )
+from core.browser.dialogs import DialogPrompt  # noqa: E402
 from core.browser.driver import (  # noqa: E402
     DownloadResult,
     DriverError,
+    FrameInfo,
     chromium_available,
 )
 from core.browser.operator import (  # noqa: E402
@@ -144,6 +146,45 @@ class FakeElement:
         }
 
 
+class FakeFrame:
+    """One frame of a fake page: its own URL, its own elements, its own digest."""
+
+    def __init__(
+        self,
+        frame_id: str,
+        url: str,
+        *,
+        is_cross_origin: bool = False,
+        bbox: tuple = (0, 0, 0, 0),
+        parent_frame_id: str = "main",
+        accessible: bool = True,
+        elements: Optional[List["FakeElement"]] = None,
+    ) -> None:
+        self.frame_id = frame_id
+        self.url = url
+        self.is_cross_origin = is_cross_origin
+        self.bbox = bbox
+        self.parent_frame_id = parent_frame_id
+        self.accessible = accessible
+        self.elements: List["FakeElement"] = list(elements or [])
+        self.dom_hash = "h1"
+        self.text = ""
+        #: A frame that goes away between the mask and the unmask.
+        self.fail_unmask = False
+
+    def info(self) -> "FrameInfo":
+        return FrameInfo(
+            frame_id=self.frame_id,
+            parent_frame_id=self.parent_frame_id,
+            url=self.url,
+            name=self.frame_id,
+            is_main=False,
+            is_cross_origin=self.is_cross_origin,
+            bbox=tuple(self.bbox),
+            accessible=self.accessible,
+        )
+
+
 class FakePage:
     """Implements the driver interface the operator uses, in memory."""
 
@@ -151,6 +192,15 @@ class FakePage:
         self._url = url
         self._title = "Sign in"
         self.dom_hash = "h1"
+        self.frames_map: Dict[str, FakeFrame] = {}
+        self.frame_evaluations: List[tuple] = []
+        self.dialog_handler: Any = None
+        self.dialogs_seen: List[tuple] = []
+        self.keyboard: List[str] = []
+        self.hovers: List[tuple] = []
+        self.clicks_at: List[tuple] = []
+        self.drags: List[tuple] = []
+        self.hit_test: Dict[str, Any] = {}
         self.elements = elements if elements is not None else [
             FakeElement(1, "#email", "Email", role="textbox", tag="input", input_type="email", in_form=True),
             FakeElement(2, "#password", "Password", role="textbox", tag="input", input_type="password", sensitive=True, in_form=True),
@@ -171,6 +221,7 @@ class FakePage:
         self.masked_at_screenshot = False
         self.badges = 0
         self.masks = 0
+        self.frame_masks: Dict[str, int] = {}
         self.evaluations: List[str] = []
         self.download_calls: List[str] = []
         self.download_result: Optional[DownloadResult] = None
@@ -187,33 +238,95 @@ class FakePage:
     async def title(self) -> str:
         return self._title
 
+    # ------------------------------------------------------------- frames
+    def add_frame(self, frame: FakeFrame) -> FakeFrame:
+        self.frames_map[frame.frame_id] = frame
+        return frame
+
+    async def frames(self) -> List["FrameInfo"]:
+        return [self._main_frame()] + [frame.info() for frame in self.frames_map.values()]
+
+    def _main_frame(self) -> "FrameInfo":
+        return FrameInfo(
+            frame_id="main",
+            parent_frame_id=None,
+            url=self._url,
+            name="",
+            is_main=True,
+            is_cross_origin=False,
+        )
+
+    async def frame_evaluate(self, frame_id: Optional[str], expression: str) -> Any:
+        self.frame_evaluations.append((frame_id, expression))
+        frame = self.frames_map.get(str(frame_id))
+        if frame is None:
+            raise DriverError(f"no frame {frame_id!r} on this page")
+        if frame.fail_unmask and "unmask()" in expression:
+            raise DriverError(f"frame {frame_id!r} has been detached from the page")
+        return self._evaluate(expression, frame)
+
+    async def fire_dialog(self, dialog_type: str, message: str, default_value: str = "") -> tuple:
+        """Raise a native dialog, the way the browser does: through the handler."""
+        self.dialogs_seen.append((dialog_type, message))
+        if self.dialog_handler is None:
+            return ("none", None)
+        prompt = DialogPrompt(
+            dialog_type=dialog_type,
+            message=message,
+            default_value=default_value,
+            url=self._url,
+        )
+        return tuple(await self.dialog_handler(prompt))
+
     async def evaluate(self, expression: str) -> Any:
         self.evaluations.append(expression)
+        return self._evaluate(expression, None)
+
+    def _evaluate(self, expression: str, frame: Optional[FakeFrame]) -> Any:
+        elements = self.elements if frame is None else frame.elements
+        dom_hash = self.dom_hash if frame is None else frame.dom_hash
+        text = self.text if frame is None else frame.text
         if "window.__sovereignSoM.scan()" in expression:
-            return [element.payload() for element in self.elements]
-        if "window.__sovereignSoM.mark()" in expression:
-            self.badges = len(self.elements)
+            return [element.payload() for element in elements]
+        if "window.__sovereignSoM.mark(" in expression:
+            self.badges += len(elements)
             return {
-                "marks": [{"mark_id": e.mark_id, "css_selector": e.selector} for e in self.elements],
-                "count": len(self.elements),
-                "dom_hash": self.dom_hash,
+                "marks": [{"mark_id": e.mark_id, "css_selector": e.selector} for e in elements],
+                "count": len(elements),
+                "dom_hash": dom_hash,
             }
         if "window.__sovereignSoM.clear()" in expression:
             removed, self.badges = self.badges, 0
             return removed
         if "window.__sovereignSoM.mask()" in expression:
-            self.masks = sum(1 for e in self.elements if e.sensitive)
-            return {"masked": self.masks}
+            count = sum(1 for e in elements if e.sensitive)
+            self.frame_masks["main" if frame is None else frame.frame_id] = count
+            self.masks = sum(self.frame_masks.values())
+            return {"masked": count}
         if "window.__sovereignSoM.unmask()" in expression:
-            removed, self.masks = self.masks, 0
+            key = "main" if frame is None else frame.frame_id
+            removed = self.frame_masks.pop(key, 0)
+            self.masks = sum(self.frame_masks.values())
             return removed
         if "window.__sovereignSoM.domHash()" in expression:
-            return self.dom_hash
-        if "markFilled" in expression:
+            return dom_hash
+        if "window.__sovereignSoM.markFilled(" in expression:
             return True
+        if "window.__sovereignSoM.labelOf(" in expression:
+            selector = json.loads(expression.split("labelOf(", 1)[1].split(",", 1)[0])
+            for element in elements:
+                if element.selector == selector:
+                    return {
+                        "found": True,
+                        "label": element.label,
+                        "in_form": element.in_form,
+                        "tag": element.tag,
+                        "type": element.input_type,
+                    }
+            return {"found": False, "label": "", "in_form": False, "tag": "", "type": ""}
         if "const selector = " in expression:
             selector = json.loads(expression.split("const selector = ", 1)[1].split(";", 1)[0])
-            for element in self.elements:
+            for element in elements:
                 if element.selector == selector:
                     return {
                         "found": True,
@@ -229,34 +342,96 @@ class FakePage:
             return {"pct": 0, "w": 1280, "h": 800}
         if "scrollIntoView" in expression:
             return None
+        if "document.elementFromPoint" in expression:
+            return dict(self.hit_test)
         if "document.body.innerText" in expression or "root.innerText" in expression:
-            return self.text
+            return text
         return None
 
     async def goto(self, url: str) -> None:
         self.gotos.append(url)
         self.navigate_to(url)
 
-    async def fill(self, selector: str, value: str) -> None:
-        self.filled[selector] = value
+    @staticmethod
+    def _key(selector: str, frame_id: Optional[str]) -> str:
+        """A key for a locator action: bare for the main frame, frame-qualified otherwise."""
+        if frame_id in (None, "", "main"):
+            return selector
+        return f"{frame_id}::{selector}"
+
+    async def fill(self, selector: str, value: str, *, frame_id: Optional[str] = None) -> None:
+        self.filled[self._key(selector, frame_id)] = value
         self.dom_hash = f"{self.dom_hash}+f"
 
-    async def click(self, selector: str, *, button: str = "left", click_count: int = 1) -> None:
-        self.clicks.append(selector)
+    async def click(
+        self,
+        selector: str,
+        *,
+        button: str = "left",
+        click_count: int = 1,
+        frame_id: Optional[str] = None,
+    ) -> None:
+        self.clicks.append(self._key(selector, frame_id))
 
     async def type_text(
-        self, selector: str, text: str, *, clear_first: bool = True, press_enter: bool = False
+        self,
+        selector: str,
+        text: str,
+        *,
+        clear_first: bool = True,
+        press_enter: bool = False,
+        frame_id: Optional[str] = None,
     ) -> None:
-        self.typed.append((selector, text, clear_first, press_enter))
+        self.typed.append((self._key(selector, frame_id), text, clear_first, press_enter))
         self.dom_hash = f"{self.dom_hash}+t"
 
-    async def press(self, selector: str, key: str) -> None:
-        self.typed.append((selector, key, False, True))
+    async def press(self, selector: str, key: str, *, frame_id: Optional[str] = None) -> None:
+        self.typed.append((self._key(selector, frame_id), key, False, True))
+
+    async def press_keyboard(self, key: str) -> None:
+        self.keyboard.append(key)
+
+    async def hover(self, selector: str, *, frame_id: Optional[str] = None) -> None:
+        self.hovers.append((self._key(selector, frame_id), "selector"))
+
+    async def hover_at(self, x: float, y: float) -> None:
+        self.hovers.append((float(x), float(y)))
+
+    async def click_at(
+        self, x: float, y: float, *, button: str = "left", click_count: int = 1
+    ) -> None:
+        self.clicks_at.append((float(x), float(y), button, int(click_count)))
+
+    async def drag_and_drop(
+        self,
+        source_selector: Optional[str] = None,
+        target_selector: Optional[str] = None,
+        *,
+        source_frame_id: Optional[str] = None,
+        target_frame_id: Optional[str] = None,
+        source_xy: Optional[tuple] = None,
+        target_xy: Optional[tuple] = None,
+        steps: int = 10,
+    ) -> None:
+        self.drags.append(
+            {
+                "source": self._key(source_selector, source_frame_id) if source_selector else None,
+                "target": self._key(target_selector, target_frame_id) if target_selector else None,
+                "source_xy": source_xy,
+                "target_xy": target_xy,
+                "steps": int(steps),
+            }
+        )
 
     async def select_option(
-        self, selector: str, *, value: Optional[str] = None, label: Optional[str] = None
+        self,
+        selector: str,
+        *,
+        value: Optional[str] = None,
+        label: Optional[str] = None,
+        frame_id: Optional[str] = None,
     ) -> None:
-        self.selected.append((selector, value, label))
+        self.selected.append((self._key(selector, frame_id), value, label))
 
     async def scroll(self, *, direction: str = "down", amount: int = 600) -> None:
         self.scrolls.append((direction, amount))
@@ -276,11 +451,13 @@ class FakePage:
     ) -> None:
         return None
 
-    async def set_input_files(self, selector: str, path: str) -> None:
-        self.uploads.append((selector, path))
+    async def set_input_files(self, selector: str, path: str, *, frame_id: Optional[str] = None) -> None:
+        self.uploads.append((self._key(selector, frame_id), path))
 
-    async def download(self, selector: str, *, max_bytes: int, destination: str) -> DownloadResult:
-        self.download_calls.append(selector)
+    async def download(
+        self, selector: str, *, max_bytes: int, destination: str, frame_id: Optional[str] = None
+    ) -> DownloadResult:
+        self.download_calls.append(self._key(selector, frame_id))
         if self.download_result is None:
             raise DriverError("this fake page has no download configured")
         return self.download_result
@@ -292,6 +469,12 @@ class FakeSession:
         self.state: Dict[str, Any] = {"cookies": [], "origins": []}
         self.closed = False
         self.tab_calls: List[tuple] = []
+        self.dialog_handlers: List[Any] = []
+        self._page.dialog_handler = None
+
+    async def set_dialog_handler(self, handler: Any) -> None:
+        self.dialog_handlers.append(handler)
+        self._page.dialog_handler = handler
 
     async def page(self) -> FakePage:
         return self._page

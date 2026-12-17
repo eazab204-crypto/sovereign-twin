@@ -47,11 +47,16 @@ CRITICAL = "critical"
 RISK_ORDER = {SAFE: 0, GUARDED: 1, CRITICAL: 2}
 
 #: Actions that only read. They cannot change the page or the far side.
-SAFE_ACTIONS = frozenset({"observe", "scroll", "extract", "wait_for", "tabs_list", "tabs_switch"})
+SAFE_ACTIONS = frozenset({
+    "observe", "scroll", "extract", "wait_for", "tabs_list", "tabs_switch", "locate_visual",
+})
 
 #: Actions that interact but do not, on their own, commit anything.
 GUARDED_ACTIONS = frozenset({
     "navigate", "click", "type_text", "select_option", "tabs_new", "tabs_close", "download",
+    # Phase 4C-1: answering a dialog, a key press, a hover, a drag and a coordinate
+    # click all reach the page, so all of them run the domain check first.
+    "handle_dialog", "press_key", "hover", "drag_and_drop", "click_at", "click_visual",
 })
 
 #: Actions that are always critical, whatever the page says.
@@ -139,6 +144,57 @@ DESTRUCTIVE_PATTERNS: Tuple[Tuple[str, Pattern[str]], ...] = tuple(
         ("reply_ar", r"(?<![\u0621-\u064A])(?:رد|الرد|إضافة\s+رد|اضافة\s+رد|أضف\s+رد|اضف\s+رد)(?![\u0621-\u064A])"),
     )
 )
+
+
+#: Keys that commit something when pressed on a control, or inside a form.
+COMMITTING_KEYS = frozenset({"Enter", "Space", "Control+Enter", "Meta+Enter", "Delete", "Backspace"})
+
+#: Keys that send whatever the field holds, wherever they are pressed.
+SEND_KEYS = frozenset({"Enter", "Control+Enter", "Meta+Enter"})
+
+
+#: Keys a page can be sent, by name, before the modifier grammar is applied.
+NAMED_KEYS = frozenset({
+    "Enter", "Escape", "Tab", "Backspace", "Delete", "Space", "Home", "End",
+    "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Insert",
+} | {f"F{index}" for index in range(1, 13)})
+
+MODIFIER_KEYS = frozenset({"Control", "Shift", "Alt", "Meta"})
+
+
+def validate_key(key: str) -> str:
+    """A Playwright key expression, or a refusal.
+
+    The value ends up in ``keyboard.press``, which accepts a small grammar: a
+    named key, one printable character, or modifiers joined to either with ``+``.
+    Anything else - an empty string, a NUL, a newline, a bare ``+`` - is refused
+    here rather than handed to the browser, because a malformed key is a silent
+    no-op at best and a page-side surprise at worst.
+    """
+    raw = str(key or "")
+    if not raw:
+        raise BrowserPolicyError("browser: a key press needs a key")
+    if any(character in raw for character in ("\x00", "\n", "\r", "\t")):
+        raise BrowserPolicyError("browser: a key cannot contain a control character")
+    if len(raw) > 64:
+        raise BrowserPolicyError("browser: a key expression is too long")
+    parts = raw.split("+")
+    if any(part == "" for part in parts):
+        raise BrowserPolicyError(f"browser: {raw!r} is not a key expression")
+    modifiers, base = parts[:-1], parts[-1]
+    for modifier in modifiers:
+        if modifier not in MODIFIER_KEYS:
+            raise BrowserPolicyError(
+                f"browser: {modifier!r} is not a modifier; use Control, Shift, Alt or Meta"
+            )
+    if base in NAMED_KEYS or base in MODIFIER_KEYS:
+        return raw
+    if len(base) == 1 and base.isprintable():
+        return raw
+    raise BrowserPolicyError(
+        f"browser: {base!r} is not a key; use a named key ({', '.join(sorted(NAMED_KEYS)[:6])}...), "
+        "a single printable character, or modifiers joined with +"
+    )
 
 
 class BrowserPolicyError(RuntimeError):
@@ -413,6 +469,56 @@ class BrowserPolicy:
                 return CRITICAL
             if args.get("press_enter") and args.get("text_destructive"):
                 return CRITICAL
+        if action == "press_key":
+            # A key is not a label, so the generic destructive-label rule below is
+            # the wrong question here: "Delete" on an ordinary field is an editing
+            # key, and the risk is the key plus where it lands. The rules are
+            # therefore decided entirely here, and the action is never downgraded
+            # by a label that happens to look calm.
+            args = context.args or {}
+            key = str(args.get("key") or "")
+            label = str(context.target_label or "")
+            if key in ("Control+Enter", "Meta+Enter"):
+                # A modifier-plus-Enter sends the message, the comment or the post
+                # on almost every site, in a form or out of one.
+                return CRITICAL
+            if key in SEND_KEYS and args.get("in_form"):
+                return CRITICAL
+            if key in COMMITTING_KEYS and looks_destructive(label):
+                return CRITICAL
+            return GUARDED
+        if action == "handle_dialog":
+            # Answering a dialog is what the page asked for; accepting one is what
+            # commits. A dismissal, and any answer to an alert, still runs the
+            # domain check, so the grade is guarded rather than safe.
+            args = context.args or {}
+            decision = str(args.get("decision") or "dismiss").lower()
+            dialog_type = str(args.get("dialog_type") or "confirm").lower()
+            if decision == "accept":
+                if dialog_type == "beforeunload":
+                    return CRITICAL
+                if args.get("prompt_sensitive") or looks_destructive(str(args.get("message_pattern") or "")):
+                    return CRITICAL
+            return GUARDED
+        if action == "drag_and_drop":
+            # A drag onto a destructive target is a commitment: a kanban card into
+            # "Completed", a file into "Delete", a slider to the maximum bid.
+            args = context.args or {}
+            if looks_destructive(str(args.get("source_label") or ""), str(args.get("target_label") or "")):
+                return CRITICAL
+            return GUARDED
+        if action == "click_at":
+            # A coordinate click is blind by nature, so the grade comes from what
+            # the hit test found: a cross-origin frame cannot be inspected at all
+            # and is treated as destructive rather than assumed harmless.
+            args = context.args or {}
+            if args.get("hit_cross_origin") or args.get("strict_blind_clicks"):
+                return CRITICAL
+            if looks_destructive(str(context.target_label or "")):
+                return CRITICAL
+            return GUARDED
+        if action == "hover":
+            return GUARDED
         if action in SAFE_ACTIONS:
             return SAFE
         if action in ("tabs", "tabs_list", "tabs_switch"):

@@ -25,8 +25,12 @@ before a screenshot or a text extraction.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass, field
+import json
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from urllib.parse import urlsplit
+
+from core.browser.driver import FrameInfo
 
 #: Installs the scanner and returns its version. Idempotent: a page that already
 #: has it returns the version without touching anything.
@@ -40,6 +44,12 @@ SOM_JS_DEFS = r"""
   const MASK_CLASS = '__sovereign-som-mask';
   const FILLED_ATTR = 'data-som-filled';
   const SENSITIVE = /pass(word|wd)?|passphrase|otp|one[-_]?time|cvv|cvc|card[-_]?number|iban|secret|token|pin\b/i;
+
+  // Open shadow roots are walked to this depth, and a scan stops at this many
+  // controls. A closed shadow root cannot be enumerated by script at all: its
+  // contents are invisible here, and the answer for those is a visual point.
+  const MAX_SHADOW_DEPTH = 8;
+  const MAX_ELEMENTS = 500;
 
   // The page digest keeps a bounded amount of text, and keeps both ends of it.
   const HASH_TEXT_CAP = 250000;
@@ -92,7 +102,7 @@ SOM_JS_DEFS = r"""
     const labelledBy = attr(el, 'aria-labelledby').trim();
     if (labelledBy) {
       const parts = labelledBy.split(/\s+/).map((id) => {
-        const ref = document.getElementById(id);
+        const ref = document.getElementById(id) || (el.getRootNode && el.getRootNode().getElementById ? el.getRootNode().getElementById(id) : null);
         return ref ? textOf(ref) : '';
       }).filter(Boolean);
       if (parts.length) return parts.join(' ').trim();
@@ -149,14 +159,19 @@ SOM_JS_DEFS = r"""
     return el.hasAttribute && el.hasAttribute(FILLED_ATTR);
   };
 
-  const escapeIdent = (value) => {    if (window.CSS && window.CSS.escape) return window.CSS.escape(value);
+  const escapeIdent = (value) => {
+    if (window.CSS && window.CSS.escape) return window.CSS.escape(value);
     return String(value).replace(/[^a-zA-Z0-9_-]/g, (ch) => '\\' + ch);
   };
 
-  const selectorFor = (el) => {
+  // A selector that resolves to one element inside its own root: the document
+  // for light DOM, the shadow root for anything inside one. document.querySelector
+  // cannot see into a shadow root at all, so the scope has to be the root.
+  const selectorFor = (el, scope) => {
+    const root = scope || document;
     if (el.id) {
       const candidate = '#' + escapeIdent(el.id);
-      try { if (document.querySelectorAll(candidate).length === 1) return candidate; } catch (err) { /* fall through */ }
+      try { if (root.querySelectorAll(candidate).length === 1) return candidate; } catch (err) { /* fall through */ }
     }
     const parts = [];
     let node = el;
@@ -184,6 +199,89 @@ SOM_JS_DEFS = r"""
     const attrs = ['name', 'type', 'role', 'aria-label', 'placeholder']
       .map((key) => attr(el, key)).join('|');
     return [el.tagName.toLowerCase(), roleOf(el), selector, attrs, labelFor(el).slice(0, 40)].join('~');
+  };
+
+  // Open shadow roots under a root, in tree order. A closed root (mode
+  // 'closed') is not reachable from here and never appears.
+  const shadowHosts = (root) => {
+    try {
+      return Array.from(root.querySelectorAll('*')).filter((node) => node.shadowRoot);
+    } catch (err) {
+      return [];
+    }
+  };
+
+  const allRoots = () => {
+    const roots = [document];
+    const visit = (root, depth) => {
+      if (!root || depth > MAX_SHADOW_DEPTH) return;
+      for (const host of shadowHosts(root)) {
+        roots.push(host.shadowRoot);
+        visit(host.shadowRoot, depth + 1);
+      }
+    };
+    visit(document, 0);
+    return roots;
+  };
+
+  // Every candidate control, with the chain of shadow hosts that contains it.
+  const walkControls = (root, shadowPath, out, depth) => {
+    if (!root || depth > MAX_SHADOW_DEPTH || out.length >= MAX_ELEMENTS) return;
+    let nodes = [];
+    try { nodes = Array.from(root.querySelectorAll(CANDIDATE_SELECTOR)); } catch (err) { nodes = []; }
+    for (const el of nodes) {
+      out.push({ el: el, scope: root, shadowPath: shadowPath.slice() });
+      if (out.length >= MAX_ELEMENTS) return;
+    }
+    for (const host of shadowHosts(root)) {
+      const hostSelector = selectorFor(host, root);
+      walkControls(host.shadowRoot, shadowPath.concat([hostSelector]), out, depth + 1);
+      if (out.length >= MAX_ELEMENTS) return;
+    }
+  };
+
+  const collect = () => {
+    const out = [];
+    walkControls(document, [], out, 0);
+    return out;
+  };
+
+  // The one lookup every deep operation shares: walk the shadow path, then
+  // query inside the root that owns the element.
+  const queryDeep = (selector, shadowPath) => {
+    let scope = document;
+    const path = shadowPath || [];
+    for (const hostSelector of path) {
+      const host = scope.querySelector(hostSelector);
+      if (!host || !host.shadowRoot) return null;
+      scope = host.shadowRoot;
+    }
+    return scope.querySelector(selector);
+  };
+
+  const labelOf = (selector, shadowPath) => {
+    const el = queryDeep(selector, shadowPath);
+    if (!el) return { found: false, label: '', in_form: false, tag: '', type: '' };
+    let label = attr(el, 'aria-label') || attr(el, 'title') || '';
+    if (!label) label = textOf(el);
+    if (!label && (attr(el, 'type') === 'submit' || attr(el, 'type') === 'button')) label = String(el.value || '');
+    if (!label && el.labels && el.labels.length) {
+      label = Array.from(el.labels).map((n) => (n.innerText || '').trim()).join(' ');
+    }
+    return {
+      found: true,
+      label: label.slice(0, 160),
+      in_form: Boolean(el.form),
+      tag: el.tagName.toLowerCase(),
+      type: attr(el, 'type').toLowerCase()
+    };
+  };
+
+  const scrollIntoViewDeep = (selector, shadowPath) => {
+    const el = queryDeep(selector, shadowPath);
+    if (!el) return false;
+    el.scrollIntoView({ block: 'center' });
+    return true;
   };
 
   const domHash = () => {
@@ -223,10 +321,10 @@ SOM_JS_DEFS = r"""
   const scan = () => {
     const found = [];
     let index = 0;
-    const nodes = Array.from(document.querySelectorAll(CANDIDATE_SELECTOR));
-    for (const el of nodes) {
+    for (const entry of collect()) {
+      const el = entry.el;
       if (!isVisible(el)) continue;
-      const selector = selectorFor(el);
+      const selector = selectorFor(el, entry.scope);
       if (!selector) continue;
       const rect = el.getBoundingClientRect();
       index += 1;
@@ -245,7 +343,9 @@ SOM_JS_DEFS = r"""
         is_sensitive: isSensitive(el),
         dom_fingerprint: fingerprint(el, selector),
         in_viewport: inViewport(rect),
-        enabled: !(el.disabled || attr(el, 'aria-disabled') === 'true')
+        enabled: !(el.disabled || attr(el, 'aria-disabled') === 'true'),
+        shadow_path: entry.shadowPath,
+        in_shadow: entry.shadowPath.length > 0
       });
     }
     return found;
@@ -262,8 +362,12 @@ SOM_JS_DEFS = r"""
 
   const rectsOverlap = (a, b) => !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top);
 
-  const mark = () => {
+  const mark = (offset) => {
     clear();
+    // Marks are numbered across the whole page, not per frame: the frame this
+    // runs in starts its badges at `offset`, so [7] means one element on the
+    // page and not one element in each of several frames.
+    const base = Number.isFinite(offset) ? Number(offset) : 0;
     const size = 18;
     const step = 4;
     const placed = [];
@@ -289,8 +393,8 @@ SOM_JS_DEFS = r"""
       placed.push({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
       const badge = document.createElement('div');
       badge.className = BADGE_CLASS;
-      badge.setAttribute('data-som-mark', String(item.mark_id));
-      badge.textContent = String(item.mark_id);
+      badge.setAttribute('data-som-mark', String(item.mark_id + base));
+      badge.textContent = String(item.mark_id + base);
       badge.style.cssText = [
         'position:fixed', 'z-index:2147483647', 'pointer-events:none',
         'left:' + rect.left + 'px', 'top:' + rect.top + 'px',
@@ -301,63 +405,75 @@ SOM_JS_DEFS = r"""
       ].join(';');
       document.body.appendChild(badge);
       marks.push({
-        mark_id: item.mark_id,
+        mark_id: item.mark_id + base,
         css_selector: item.css_selector,
+        shadow_path: item.shadow_path,
         badge: { x: rect.left, y: rect.top, width: size, height: size }
       });
     }
     return { marks: marks, count: marks.length, dom_hash: domHash(), items: items };
   };
 
+  // Masking has to reach inside every open shadow root as well: a password field
+  // in a web component is still a password field on the screenshot.
   const mask = () => {
     let masked = 0;
-    const nodes = Array.from(document.querySelectorAll('input,textarea,[contenteditable="true"]'));
-    for (const el of nodes) {
-      if (!(isSensitive(el) || el.hasAttribute(FILLED_ATTR))) continue;
-      const rect = el.getBoundingClientRect();
-      if (rect.width < 1 || rect.height < 1) continue;
-      const overlay = document.createElement('div');
-      overlay.className = MASK_CLASS;
-      overlay.style.cssText = [
-        'position:fixed', 'z-index:2147483646', 'pointer-events:none',
-        'left:' + Math.round(rect.x) + 'px', 'top:' + Math.round(rect.y) + 'px',
-        'width:' + Math.round(rect.width) + 'px', 'height:' + Math.round(rect.height) + 'px',
-        'background:#111', 'color:transparent', 'border-radius:2px'
-      ].join(';');
-      document.body.appendChild(overlay);
-      if (!el.getAttribute('data-som-original-security')) {
-        el.setAttribute('data-som-original-security', el.style.getPropertyValue('-webkit-text-security') || '');
-        el.style.setProperty('-webkit-text-security', 'disc');
+    for (const root of allRoots()) {
+      let nodes = [];
+      try { nodes = Array.from(root.querySelectorAll('input,textarea,[contenteditable="true"]')); } catch (err) { nodes = []; }
+      for (const el of nodes) {
+        if (!(isSensitive(el) || el.hasAttribute(FILLED_ATTR))) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 1 || rect.height < 1) continue;
+        const overlay = document.createElement('div');
+        overlay.className = MASK_CLASS;
+        overlay.style.cssText = [
+          'position:fixed', 'z-index:2147483646', 'pointer-events:none',
+          'left:' + Math.round(rect.x) + 'px', 'top:' + Math.round(rect.y) + 'px',
+          'width:' + Math.round(rect.width) + 'px', 'height:' + Math.round(rect.height) + 'px',
+          'background:#111', 'color:transparent', 'border-radius:2px'
+        ].join(';');
+        document.body.appendChild(overlay);
+        if (!el.getAttribute('data-som-original-security')) {
+          el.setAttribute('data-som-original-security', el.style.getPropertyValue('-webkit-text-security') || '');
+          el.style.setProperty('-webkit-text-security', 'disc');
+        }
+        masked += 1;
       }
-      masked += 1;
     }
     return { masked: masked };
   };
 
   const unmask = () => {
     let removed = 0;
-    Array.from(document.querySelectorAll('.' + MASK_CLASS)).forEach((node) => {
-      node.remove();
-      removed += 1;
-    });
-    Array.from(document.querySelectorAll('[data-som-original-security]')).forEach((el) => {
-      const original = el.getAttribute('data-som-original-security') || '';
-      if (original) el.style.setProperty('-webkit-text-security', original);
-      else el.style.removeProperty('-webkit-text-security');
-      el.removeAttribute('data-som-original-security');
-    });
+    for (const root of allRoots()) {
+      let nodes = [];
+      try { nodes = Array.from(root.querySelectorAll('.' + MASK_CLASS + ',[data-som-original-security]')); } catch (err) { nodes = []; }
+      for (const node of nodes) {
+        if (node.classList && node.classList.contains(MASK_CLASS)) {
+          node.remove();
+          removed += 1;
+          continue;
+        }
+        const original = node.getAttribute('data-som-original-security') || '';
+        if (original) node.style.setProperty('-webkit-text-security', original);
+        else node.style.removeProperty('-webkit-text-security');
+        node.removeAttribute('data-som-original-security');
+      }
+    }
     return removed;
   };
 
-  const markFilled = (selector) => {
-    const el = document.querySelector(selector);
+  const markFilled = (selector, shadowPath) => {
+    const el = queryDeep(selector, shadowPath);
     if (!el) return false;
     el.setAttribute(FILLED_ATTR, '1');
     return true;
   };
 
   const api = {
-    version: VERSION, scan, mark, clear, mask, unmask, domHash, markFilled, selectorFor
+    version: VERSION, scan, mark, clear, mask, unmask, domHash, markFilled, selectorFor,
+    queryDeep, labelOf, scrollIntoViewDeep, collect
   };
   window.__sovereignSoM = api;
   return VERSION;
@@ -372,10 +488,34 @@ def som_call(expression: str) -> str:
 
 SOM_SCAN_JS = som_call("scan()")
 SOM_MARK_JS = som_call("mark()")
+
+
+def som_mark_js(offset: int = 0) -> str:
+    """Draw the badges, numbering them from ``offset`` for a child frame."""
+    return som_call(f"mark({int(offset)})")
 SOM_CLEAR_JS = som_call("clear()")
 SOM_MASK_JS = som_call("mask()")
 SOM_UNMASK_JS = som_call("unmask()")
 SOM_DOM_HASH_JS = som_call("domHash()")
+
+
+def som_label_js(selector: str, shadow_path: Sequence[str] = ()) -> str:
+    """One element's label, read inside its own frame and shadow root.
+
+    The label is what the risk classifier reads, so it has to come from the same
+    place the element lives: a lookup from the top document cannot see into a
+    shadow root, and a label read from the wrong root is a label for nothing.
+    """
+    return som_call(f"labelOf({json.dumps(selector)}, {json.dumps(list(shadow_path))})")
+
+
+def som_mark_filled_js(selector: str, shadow_path: Sequence[str] = ()) -> str:
+    """Mark a field as filled, inside the frame and shadow root it lives in."""
+    return som_call(f"markFilled({json.dumps(selector)}, {json.dumps(list(shadow_path))})")
+
+
+def som_scroll_js(selector: str, shadow_path: Sequence[str] = ()) -> str:
+    return som_call(f"scrollIntoViewDeep({json.dumps(selector)}, {json.dumps(list(shadow_path))})")
 
 
 class SoMError(RuntimeError):
@@ -402,6 +542,15 @@ class ElementDescriptor:
     dom_fingerprint: str = ""
     in_viewport: bool = True
     enabled: bool = True
+    #: Which frame the element is in, and whether that frame is cross-origin.
+    frame_id: str = "main"
+    is_cross_origin: bool = False
+    #: The chain of shadow hosts that contains the element, outermost first. An
+    #: empty tuple means it is in the light DOM, where document.querySelector
+    #: reaches it. A non-empty one means every lookup has to walk that chain
+    #: first: a closed shadow root is not reachable from script at all.
+    shadow_path: Tuple[str, ...] = ()
+    in_shadow: bool = False
 
     @classmethod
     def from_payload(cls, payload: Dict[str, Any]) -> "ElementDescriptor":
@@ -424,6 +573,10 @@ class ElementDescriptor:
             dom_fingerprint=str(payload.get("dom_fingerprint") or ""),
             in_viewport=bool(payload.get("in_viewport", True)),
             enabled=bool(payload.get("enabled", True)),
+            frame_id=str(payload.get("frame_id") or "main"),
+            is_cross_origin=bool(payload.get("is_cross_origin")),
+            shadow_path=tuple(str(item) for item in (payload.get("shadow_path") or ())),
+            in_shadow=bool(payload.get("in_shadow")),
         )
 
     def row(self) -> str:
@@ -436,6 +589,18 @@ class ElementDescriptor:
             flags.append("disabled")
         if not self.in_viewport:
             flags.append("offscreen")
+        if self.frame_id not in ("", "main"):
+            if self.is_cross_origin:
+                flags.append("cross-origin-frame")
+            else:
+                host = ""
+                try:
+                    host = (urlsplit(self.frame_url).hostname or "")
+                except ValueError:
+                    host = ""
+                flags.append(f"frame: {host or self.frame_id}")
+        if self.in_shadow:
+            flags.append("shadow")
         suffix = ("  [" + ", ".join(flags) + "]") if flags else ""
         return f"[{self.mark_id}] {self.role} \"{label}\" @ {self.css_selector}{suffix}"
 
@@ -452,6 +617,10 @@ class ElementDescriptor:
             "is_sensitive": self.is_sensitive,
             "in_viewport": self.in_viewport,
             "enabled": self.enabled,
+            "frame_id": self.frame_id,
+            "is_cross_origin": self.is_cross_origin,
+            "shadow_path": list(self.shadow_path),
+            "in_shadow": self.in_shadow,
         }
 
 
@@ -562,44 +731,195 @@ class SoMMap:
 
 
 class SoMGrounder:
-    """Scans, marks and observes a page through a driver handle."""
+    """Scans, marks and observes a page through a driver handle.
+
+    Frames are walked from Python, not from page script. Script inside the top
+    document cannot read a cross-origin iframe's ``contentDocument`` at all, so
+    a scanner that lived only in the page could never number a payment frame -
+    and a scanner that could would be a browser bug. Each frame gets its own
+    evaluation, and the results are merged here:
+
+    * mark ids are globally sequential across frames, so ``[7]`` means one
+      element on the page and not one per frame;
+    * a child frame's boxes are offset by the iframe's own position, so a mark
+      lands where the element is on the full-page screenshot;
+    * the page digest is built from every frame's digest, so a change inside an
+      iframe invalidates the map and trips the stuck-loop detector.
+    """
+
+    #: Deeper than this and a frame tree is not a page any more.
+    MAX_FRAME_DEPTH = 5
 
     def __init__(self, budget: int = 6000) -> None:
         self.budget = int(budget)
 
+    # ------------------------------------------------------------- frames
+    async def frames(self, page: Any) -> List[FrameInfo]:
+        """Every frame on the page, or just the main one for a minimal double."""
+        getter = getattr(page, "frames", None)
+        fallback = [
+            FrameInfo(
+                frame_id="main",
+                parent_frame_id=None,
+                url=str(getattr(page, "url", "") or ""),
+                name="",
+                is_main=True,
+                is_cross_origin=False,
+            )
+        ]
+        if getter is None:
+            return fallback
+        try:
+            found = list(await getter() or [])
+        except Exception:  # noqa: BLE001 - a page mid-navigation has no frame list
+            return fallback
+        return found or fallback
+
+    def _depth(self, frame: FrameInfo, frames: Sequence[FrameInfo]) -> int:
+        depth = 0
+        cursor = frame
+        seen = {frame.frame_id}
+        while cursor.parent_frame_id:
+            if cursor.parent_frame_id in seen:
+                break
+            seen.add(cursor.parent_frame_id)
+            depth += 1
+            parent = next((item for item in frames if item.frame_id == cursor.parent_frame_id), None)
+            if parent is None:
+                break
+            cursor = parent
+        return depth
+
+    def _walkable(self, frames: Sequence[FrameInfo]) -> List[FrameInfo]:
+        return [
+            frame
+            for frame in frames
+            if frame.accessible and self._depth(frame, frames) <= self.MAX_FRAME_DEPTH
+        ]
+
+    async def _evaluate(self, page: Any, frame_id: str, expression: str) -> Any:
+        if frame_id in (None, "", "main"):
+            return await page.evaluate(expression)
+        runner = getattr(page, "frame_evaluate", None)
+        if runner is None:
+            return None
+        return await runner(frame_id, expression)
+
+    # -------------------------------------------------------------- merge
+    @staticmethod
+    def _decorate(descriptor: ElementDescriptor, frame: FrameInfo) -> ElementDescriptor:
+        """Attach the frame, and move the box into the main viewport."""
+        offset_x, offset_y = int(frame.bbox[0]), int(frame.bbox[1])
+        if frame.is_main or (offset_x == 0 and offset_y == 0):
+            bbox = descriptor.bbox
+        else:
+            bbox = (
+                descriptor.bbox[0] + offset_x,
+                descriptor.bbox[1] + offset_y,
+                descriptor.bbox[2],
+                descriptor.bbox[3],
+            )
+        return replace(
+            descriptor,
+            bbox=bbox,
+            frame_id=frame.frame_id,
+            frame_url=descriptor.frame_url or frame.url,
+            is_cross_origin=frame.is_cross_origin,
+        )
+
+    @staticmethod
+    def _number(elements: Sequence[ElementDescriptor]) -> List[ElementDescriptor]:
+        return [
+            replace(element, mark_id=index)
+            for index, element in enumerate(elements, start=1)
+        ]
+
+    @staticmethod
+    def aggregate_hash(parts: Sequence[Tuple[str, str, str]]) -> str:
+        """One digest from every frame's digest, in a fixed order.
+
+        Sorted by frame id so the result does not depend on the order the browser
+        happened to list frames in, and includes the frame's URL so a frame that
+        navigated counts as a change even if its text came out identical.
+        """
+        payload = "|".join(
+            f"{frame_id}:{url}:{digest}" for frame_id, url, digest in sorted(parts)
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest() if payload else ""
+
+    # ------------------------------------------------------------ scanning
     async def scan(self, page: Any) -> List[ElementDescriptor]:
-        payload = await page.evaluate(SOM_SCAN_JS)
-        return [ElementDescriptor.from_payload(item) for item in (payload or [])]
+        elements: List[ElementDescriptor] = []
+        for frame in self._walkable(await self.frames(page)):
+            try:
+                payload = await self._evaluate(page, frame.frame_id, SOM_SCAN_JS)
+            except Exception:  # noqa: BLE001 - a detached frame is skipped, not fatal
+                continue
+            for item in payload or []:
+                elements.append(self._decorate(ElementDescriptor.from_payload(item), frame))
+        return self._number(elements)
 
     async def mark(self, page: Any) -> SoMMap:
-        """Draw the badges and return the map in one round trip.
-
-        The page hands back the elements it drew badges for. Scanning again
-        afterwards was a second read of a page that had just changed under the
-        first one: a control that appeared between the two reads got a badge and
-        no mark, or a mark and no badge. The list that was marked is the list that
-        comes back.
-        """
-        result = await page.evaluate(SOM_MARK_JS) or {}
-        payload = result.get("items")
-        if isinstance(payload, list):
-            elements = [ElementDescriptor.from_payload(item) for item in payload]
-        else:
-            # A minimal page double answers mark() without the items list.
-            elements = await self.scan(page)
+        """Draw the badges and return the map in one round trip per frame."""
+        elements: List[ElementDescriptor] = []
+        parts: List[Tuple[str, str, str]] = []
+        for frame in self._walkable(await self.frames(page)):
+            try:
+                result = await self._evaluate(page, frame.frame_id, som_mark_js(len(elements))) or {}
+            except Exception:  # noqa: BLE001 - a detached frame is skipped, not fatal
+                continue
+            payload = result.get("items")
+            if not isinstance(payload, list):
+                # A minimal page double answers mark() without the items list.
+                payload = await self._evaluate(page, frame.frame_id, SOM_SCAN_JS) or []
+            for item in payload:
+                elements.append(self._decorate(ElementDescriptor.from_payload(item), frame))
+            parts.append((frame.frame_id, frame.url, str(result.get("dom_hash") or "")))
         return SoMMap(
             url=str(getattr(page, "url", "") or ""),
-            dom_hash=str(result.get("dom_hash") or ""),
-            elements=elements,
+            dom_hash=self.aggregate_hash(parts),
+            elements=self._number(elements),
         )
 
     async def cleanup(self, page: Any) -> int:
-        """Remove every badge. Call this before a screenshot or a text extraction."""
-        removed = await page.evaluate(SOM_CLEAR_JS)
-        return int(removed or 0)
+        """Remove every badge, in every frame. Before a screenshot or extraction."""
+        removed = 0
+        for frame in self._walkable(await self.frames(page)):
+            try:
+                removed += int(await self._evaluate(page, frame.frame_id, SOM_CLEAR_JS) or 0)
+            except Exception:  # noqa: BLE001 - a detached frame is skipped, not fatal
+                continue
+        return removed
 
     async def dom_hash(self, page: Any) -> str:
-        return str(await page.evaluate(SOM_DOM_HASH_JS) or "")
+        parts: List[Tuple[str, str, str]] = []
+        for frame in self._walkable(await self.frames(page)):
+            try:
+                digest = await self._evaluate(page, frame.frame_id, SOM_DOM_HASH_JS)
+            except Exception:  # noqa: BLE001 - a detached frame contributes nothing
+                continue
+            parts.append((frame.frame_id, frame.url, str(digest or "")))
+        return self.aggregate_hash(parts)
+
+    async def alerts(self, page: Any) -> List[str]:
+        """DOM alerts and open dialogs, from every frame."""
+        found: List[str] = []
+        expression = (
+            "(() => Array.from(document.querySelectorAll('[role=alert],[role=dialog],dialog[open]'))"
+            ".map((n) => (n.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 200))"
+            ".filter(Boolean).slice(0, 5))()"
+        )
+        for frame in self._walkable(await self.frames(page)):
+            try:
+                lines = await self._evaluate(page, frame.frame_id, expression)
+            except Exception:  # noqa: BLE001 - a dialog probe must not fail an observation
+                continue
+            for line in lines or []:
+                if line not in found:
+                    found.append(str(line))
+            if len(found) >= 5:
+                break
+        return found[:5]
 
     async def observe(
         self,
@@ -611,21 +931,13 @@ class SoMGrounder:
     ) -> PageObservation:
         """The full page state, with badges removed and secrets masked first.
 
-        ``mask`` is an async callable that hides sensitive fields; the operator
-        passes the credential bridge's masking guard so a screenshot can never
-        contain a filled password.
+        ``mask`` is an async context manager that hides sensitive fields; the
+        operator passes the credential bridge's masking guard so a screenshot can
+        never contain a filled password, in any frame.
         """
         elements = await self.scan(page)
         dom_hash = await self.dom_hash(page)
-        alerts: List[str] = []
-        try:
-            alerts = list(await page.evaluate(
-                "(() => Array.from(document.querySelectorAll('[role=alert],[role=dialog],dialog[open]'))"
-                ".map((n) => (n.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 200))"
-                ".filter(Boolean).slice(0, 5))()"
-            ) or [])
-        except Exception:  # noqa: BLE001 - an observation must not fail on a dialog probe
-            alerts = []
+        alerts = await self.alerts(page)
         scroll_pct = 0
         viewport = ""
         try:
