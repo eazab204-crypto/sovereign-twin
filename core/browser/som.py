@@ -32,7 +32,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 #: has it returns the version without touching anything.
 SOM_JS_DEFS = r"""
 (() => {
-  const VERSION = 1;
+  const VERSION = 2;
   if (window.__sovereignSoM && window.__sovereignSoM.version === VERSION) return VERSION;
 
   const CANDIDATE_SELECTOR = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="menuitem"],[contenteditable="true"],[tabindex]:not([tabindex="-1"])';
@@ -40,6 +40,31 @@ SOM_JS_DEFS = r"""
   const MASK_CLASS = '__sovereign-som-mask';
   const FILLED_ATTR = 'data-som-filled';
   const SENSITIVE = /pass(word|wd)?|passphrase|otp|one[-_]?time|cvv|cvc|card[-_]?number|iban|secret|token|pin\b/i;
+
+  // The page digest keeps a bounded amount of text, and keeps both ends of it.
+  const HASH_TEXT_CAP = 250000;
+  const HASH_TEXT_HEAD = 100000;
+  const HASH_TEXT_MIDDLE = 50000;
+  const HASH_TEXT_TAIL = 100000;
+
+  // Two independent 32-bit digests, so a collision in one is still a difference
+  // in the other. Math.imul keeps the multiplies exact in 32-bit space; a plain
+  // `*` overflows the 53-bit float mantissa and loses low bits.
+  const fnv1a = (text) => {
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < text.length; i += 1) {
+      hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+    }
+    return hash >>> 0;
+  };
+
+  const djb2 = (text) => {
+    let hash = 5381;
+    for (let i = 0; i < text.length; i += 1) {
+      hash = (Math.imul(hash, 33) ^ text.charCodeAt(i)) >>> 0;
+    }
+    return hash >>> 0;
+  };
 
   const textOf = (el) => ((el && (el.innerText || el.textContent)) || '').replace(/\s+/g, ' ').trim();
 
@@ -124,8 +149,7 @@ SOM_JS_DEFS = r"""
     return el.hasAttribute && el.hasAttribute(FILLED_ATTR);
   };
 
-  const escapeIdent = (value) => {
-    if (window.CSS && window.CSS.escape) return window.CSS.escape(value);
+  const escapeIdent = (value) => {    if (window.CSS && window.CSS.escape) return window.CSS.escape(value);
     return String(value).replace(/[^a-zA-Z0-9_-]/g, (ch) => '\\' + ch);
   };
 
@@ -169,13 +193,31 @@ SOM_JS_DEFS = r"""
     // whether or not badges and masks are currently drawn on it.
     const clone = body.cloneNode(true);
     Array.from(clone.querySelectorAll('.' + BADGE_CLASS + ',.' + MASK_CLASS)).forEach((node) => node.remove());
-    const text = (clone.textContent || '').replace(/\s+/g, ' ').slice(0, 4000);
-    const inputs = clone.querySelectorAll('input,textarea,select').length;
-    const links = clone.querySelectorAll('a[href]').length;
-    const source = text + '|' + inputs + '|' + links + '|' + (document.title || '');
-    let hash = 5381;
-    for (let i = 0; i < source.length; i += 1) hash = ((hash * 33) ^ source.charCodeAt(i)) >>> 0;
-    return 'h' + hash.toString(16);
+    // Input values are properties, not text nodes, so a typed password is never
+    // part of this string. Only text the page itself rendered is hashed.
+    let text = (clone.textContent || '').replace(/\s+/g, ' ');
+    const fullLength = text.length;
+    // A cap that only keeps the first 4,000 characters cannot see a paginated
+    // list grow, a comment thread append, or a table page over: the page changed
+    // and the hash did not. The cap here is large enough for a real document, and
+    // when it is exceeded the head, the middle and the tail are all kept, so a
+    // change anywhere in a very long page still moves the digest.
+    if (fullLength > HASH_TEXT_CAP) {
+      const middleStart = Math.max(HASH_TEXT_HEAD, Math.floor((fullLength - HASH_TEXT_MIDDLE) / 2));
+      text = text.slice(0, HASH_TEXT_HEAD)
+        + '\u0001' + text.slice(middleStart, middleStart + HASH_TEXT_MIDDLE)
+        + '\u0001' + text.slice(fullLength - HASH_TEXT_TAIL);
+    }
+    const counts = [
+      clone.querySelectorAll('input,textarea,select').length,
+      clone.querySelectorAll('button,[role="button"]').length,
+      clone.querySelectorAll('a[href]').length,
+      clone.querySelectorAll('table').length,
+      clone.querySelectorAll('img').length,
+      clone.querySelectorAll('iframe').length
+    ].join(',');
+    const source = counts + '|' + (document.title || '') + '|' + fullLength + '|' + text;
+    return 'h' + djb2(source).toString(16) + '_' + fnv1a(source).toString(16) + '_' + fullLength;
   };
 
   const scan = () => {
@@ -264,7 +306,7 @@ SOM_JS_DEFS = r"""
         badge: { x: rect.left, y: rect.top, width: size, height: size }
       });
     }
-    return { marks: marks, count: marks.length, dom_hash: domHash() };
+    return { marks: marks, count: marks.length, dom_hash: domHash(), items: items };
   };
 
   const mask = () => {
@@ -530,8 +572,21 @@ class SoMGrounder:
         return [ElementDescriptor.from_payload(item) for item in (payload or [])]
 
     async def mark(self, page: Any) -> SoMMap:
+        """Draw the badges and return the map in one round trip.
+
+        The page hands back the elements it drew badges for. Scanning again
+        afterwards was a second read of a page that had just changed under the
+        first one: a control that appeared between the two reads got a badge and
+        no mark, or a mark and no badge. The list that was marked is the list that
+        comes back.
+        """
         result = await page.evaluate(SOM_MARK_JS) or {}
-        elements = await self.scan(page)
+        payload = result.get("items")
+        if isinstance(payload, list):
+            elements = [ElementDescriptor.from_payload(item) for item in payload]
+        else:
+            # A minimal page double answers mark() without the items list.
+            elements = await self.scan(page)
         return SoMMap(
             url=str(getattr(page, "url", "") or ""),
             dom_hash=str(result.get("dom_hash") or ""),

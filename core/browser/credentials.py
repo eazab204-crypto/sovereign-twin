@@ -155,12 +155,36 @@ class VaultRef:
 
 
 def parse_domains(note: str) -> List[str]:
-    """Domains declared in an entry's note, as ``domain=a.com,b.com``."""
-    for part in str(note or "").replace(";", ",").split(","):
-        piece = part.strip()
-        if piece.lower().startswith("domain="):
-            raw = piece.split("=", 1)[1]
-            return [item.strip().lower() for item in raw.split("|") if item.strip()]
+    """Domains declared in an entry's note, as ``domain=a.com,b.com``.
+
+    The note is free text a person typed, so the domain clause has to be found
+    rather than assumed to be the whole note. Semicolons and newlines separate
+    clauses; inside a clause, commas both continue a domain list and start the
+    next ``key=value``, so a comma run is read until something with an ``=``
+    appears. The old code split the whole note on commas first and then kept only
+    the first piece, which silently dropped every domain after the first in
+    ``domain=a.com,b.com`` - a credential bound to one of its two domains, and no
+    error to notice.
+    """
+    text = str(note or "")
+    for clause in re.split(r"[;\n]+", text):
+        pieces = [piece.strip() for piece in clause.split(",")]
+        for index, piece in enumerate(pieces):
+            if not piece.lower().startswith("domain="):
+                continue
+            values = [piece.split("=", 1)[1]]
+            for following in pieces[index + 1:]:
+                if not following or "=" in following:
+                    break
+                values.append(following)
+            found: List[str] = []
+            for value in values:
+                for item in re.split(r"[|,\s]+", value):
+                    domain = item.strip().lower().rstrip(".")
+                    if domain and domain not in found:
+                        found.append(domain)
+            if found:
+                return found
     return []
 
 

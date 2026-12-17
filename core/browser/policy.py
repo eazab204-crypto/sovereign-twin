@@ -35,7 +35,7 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Pattern, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Pattern, Sequence, Tuple
 
 from core.approval import ApprovalDenied, ApprovalGate
 
@@ -84,6 +84,31 @@ DESTRUCTIVE_PATTERNS: Tuple[Tuple[str, Pattern[str]], ...] = tuple(
         ("approve", r"\bapprove\b"),
         ("subscribe", r"\bsubscribe\b"),
         ("donate", r"\bdonate\b"),
+        # Commitments a person would want to be asked about, beyond money: a
+        # booking, a reply sent as them, a listing, an account closed.
+        ("book", r"\bbook\b"),
+        ("reserve", r"\breserve\b"),
+        ("reservation", r"\breservation\b"),
+        ("reply", r"\breply\b"),
+        ("respond", r"\brespond\b"),
+        ("sell", r"\bsell\b"),
+        ("bid", r"\bbid\b"),
+        ("cancel", r"\bcancel\b"),
+        ("refund", r"\brefund\b"),
+        ("unsubscribe", r"\bunsubscribe\b"),
+        ("deactivate", r"\bdeactivate\b"),
+        ("terminate", r"\bterminate\b"),
+        ("sign", r"\bsign\b"),
+        ("deploy", r"\bdeploy\b"),
+        ("merge", r"\bmerge\b"),
+        ("erase", r"\berase\b"),
+        ("wipe", r"\bwipe\b"),
+        ("reset", r"\breset\b"),
+        ("place_order", r"\bplace\s+order\b"),
+        ("place_bid", r"\bplace\s+bid\b"),
+        ("list_for_sale", r"\blist\s+for\s+sale\b"),
+        ("close_account", r"\bclose\s+account\b"),
+        ("send_message", r"\bsend\s+message\b"),
         ("checkout_ar", "الدفع|دفع"),
         ("purchase_ar", "شراء"),
         ("transfer_ar", "تحويل"),
@@ -93,6 +118,25 @@ DESTRUCTIVE_PATTERNS: Tuple[Tuple[str, Pattern[str]], ...] = tuple(
         ("delete_ar", "حذف"),
         ("confirm_ar", "تأكيد|تاكيد"),
         ("approve_ar", "موافقة|موافقه"),
+        # The same commitments in Arabic. These are short roots, so each one is
+        # fenced by an Arabic-letter boundary on both sides: the guard stops
+        # "حجز" from firing inside "حجوزاتي", and "بيع" from firing inside
+        # "طبيعي", "ربيع" or "مبيعات". A boundary is a lookaround, not a \b,
+        # because \b treats every Arabic letter as a word character and would
+        # match the middle of a word.
+        ("book_ar", r"(?<![\u0621-\u064A])(?:حجز|احجز|أحجز)(?![\u0621-\u064A])"),
+        ("cancel_ar", r"(?<![\u0621-\u064A])(?:إلغاء|الغاء|إلغي|الغي|ألغي)(?![\u0621-\u064A])"),
+        ("sell_ar", r"(?<![\u0621-\u064A])(?:بيع|أبيع|ابيع)(?![\u0621-\u064A])"),
+        ("list_for_sale_ar", r"(?:اعرض|أعرض)\s+للبيع"),
+        ("bid_ar", r"(?<![\u0621-\u064A])(?:مزايدة|مزايده)(?![\u0621-\u064A])"),
+        ("settle_ar", r"(?<![\u0621-\u064A])سداد(?![\u0621-\u064A])"),
+        ("refund_ar", r"(?<![\u0621-\u064A])استرداد(?![\u0621-\u064A])"),
+        ("subscribe_ar", r"(?<![\u0621-\u064A])اشتراك(?![\u0621-\u064A])"),
+        ("donate_ar", r"(?<![\u0621-\u064A])تبرع(?![\u0621-\u064A])"),
+        ("authorize_ar", r"(?<![\u0621-\u064A])اعتماد(?![\u0621-\u064A])"),
+        ("sign_ar", r"(?<![\u0621-\u064A])توقيع(?![\u0621-\u064A])"),
+        ("deactivate_ar", r"(?<![\u0621-\u064A])تعطيل(?![\u0621-\u064A])"),
+        ("reply_ar", r"(?<![\u0621-\u064A])(?:رد|الرد|إضافة\s+رد|اضافة\s+رد|أضف\s+رد|اضف\s+رد)(?![\u0621-\u064A])"),
     )
 )
 
@@ -102,7 +146,18 @@ class BrowserPolicyError(RuntimeError):
 
 
 class ApprovalRequiredError(BrowserPolicyError):
-    """A critical action arrived without a usable approval token."""
+    """A critical action arrived without a usable approval token.
+
+    ``challenge`` carries the public half of the challenge that was issued -
+    what the action is, where it points, the digest and the expiry. It never
+    carries the token or the nonce: the caller of an action is the model, and a
+    model that could read its own approval token could approve itself. The
+    privileged half goes to an out-of-band sink instead (``on_challenge``).
+    """
+
+    def __init__(self, message: str, *, challenge: Optional[Dict[str, Any]] = None) -> None:
+        super().__init__(message)
+        self.challenge: Optional[Dict[str, Any]] = challenge
 
 
 class ApprovalTamperError(BrowserPolicyError):
@@ -175,8 +230,13 @@ class ApprovalChallenge:
     def token(self) -> str:
         return f"sha256:{self.digest}:{self.nonce}"
 
-    def as_dict(self) -> Dict[str, Any]:
-        """Safe to show a person or a model: no secret, no arguments."""
+    def public_dict(self) -> Dict[str, Any]:
+        """The half that is safe to show a person or a model.
+
+        Everything a human needs to decide - what, where, on what target, the
+        digest and the deadline - and neither the token nor the nonce. This is
+        what an error message, an ``approve()`` result and a receipt carry.
+        """
         return {
             "action": self.action,
             "domain": self.domain,
@@ -185,9 +245,29 @@ class ApprovalChallenge:
             "target_label": self.target_label,
             "risk": self.risk,
             "digest": self.digest,
-            "token": self.token,
             "expires_at": self.expires_at,
         }
+
+    def approval_dict(self) -> Dict[str, Any]:
+        """The privileged half: for an out-of-band approval sink only.
+
+        Anything that reaches a model-facing string, a log line or a receipt
+        uses :meth:`public_dict`. This method exists so a human channel - a
+        console, a phone prompt, a test - can hold the token that satisfies the
+        challenge, and it is named so that using it is a visible decision.
+        """
+        payload = self.public_dict()
+        payload["token"] = self.token
+        payload["nonce"] = self.nonce
+        return payload
+
+    def as_dict(self, include_token: bool = False) -> Dict[str, Any]:
+        """Safe to show a person or a model: no secret, no arguments.
+
+        ``include_token=True`` is the explicit opt-in for a trusted sink and is
+        the same payload as :meth:`approval_dict`.
+        """
+        return self.approval_dict() if include_token else self.public_dict()
 
 
 def looks_destructive(*labels: str) -> Optional[str]:
@@ -287,12 +367,17 @@ class BrowserPolicy:
         gate: Optional[ApprovalGate] = None,
         tokens: Optional[ApprovalTokenStore] = None,
         clock: Any = None,
+        on_challenge: Optional[Callable[[ApprovalChallenge], None]] = None,
     ) -> None:
         self.allowed_domains = {str(domain).lower().strip(".") for domain in (allowed_domains or [])}
         self.auto_login_domains = {str(domain).lower().strip(".") for domain in (auto_login_domains or [])}
         self.gate = gate
         self.tokens = tokens or ApprovalTokenStore(clock=clock)
         self.clock = clock or time.time
+        # An out-of-band approval sink: a console prompt, a phone notification, a
+        # test. It receives the whole challenge, token included, so the model's
+        # side of the exchange can stay token-free.
+        self.on_challenge = on_challenge
 
     # ------------------------------------------------------------ domain
     def domain_allowed(self, domain: str) -> bool:
@@ -319,9 +404,14 @@ class BrowserPolicy:
             return CRITICAL
         if action == "type_text":
             # Typing is ordinary; typing and pressing Enter inside a form submits
-            # it, which is a commitment and needs approval.
+            # it, which is a commitment and needs approval. Typing a commitment
+            # and pressing Enter commits it wherever it lands, so that is critical
+            # too - "buy now" into a search box is a search, "buy now" plus Enter
+            # is a purchase.
             args = context.args or {}
             if args.get("press_enter") and args.get("in_form"):
+                return CRITICAL
+            if args.get("press_enter") and args.get("text_destructive"):
                 return CRITICAL
         if action in SAFE_ACTIONS:
             return SAFE
@@ -355,7 +445,12 @@ class BrowserPolicy:
             args=context.args,
             risk=self.classify(context),
         )
-        return self.tokens.issue(context)
+        challenge = self.tokens.issue(context)
+        if self.on_challenge is not None:
+            # The sink gets the full challenge; the caller that follows only ever
+            # sees public_dict(). One notification per issued challenge.
+            self.on_challenge(challenge)
+        return challenge
 
     def authorize(self, context: ActionContext, token: Optional[str]) -> Tuple[str, Optional[ApprovalChallenge]]:
         """Classify, check the domain, and verify a token when one is needed.
@@ -369,10 +464,12 @@ class BrowserPolicy:
             return risk, None
         if not token:
             challenge = self.challenge(context)
+            public = challenge.public_dict()
             raise ApprovalRequiredError(
                 "browser policy: this action needs approval. "
                 f"{context.describe()} is {risk}. "
-                f"Approve it with this challenge: {json.dumps(challenge.as_dict(), ensure_ascii=False)}"
+                f"Approve it with this challenge: {json.dumps(public, ensure_ascii=False)}",
+                challenge=public,
             )
         if self.gate is not None:
             # The Phase 4A gate still decides whether this process may act at
@@ -384,7 +481,11 @@ class BrowserPolicy:
         return risk, self.tokens.verify(token, context)
 
 
-def policy_from_settings(settings: Any, gate: Optional[ApprovalGate] = None) -> BrowserPolicy:
+def policy_from_settings(
+    settings: Any,
+    gate: Optional[ApprovalGate] = None,
+    on_challenge: Optional[Callable[[ApprovalChallenge], None]] = None,
+) -> BrowserPolicy:
     """Build a policy from Settings, so configuration lives in one place."""
     allowed = getattr(settings, "browser_allowed_domains", []) or []
     auto_login = getattr(settings, "browser_auto_login_domains", []) or []
@@ -394,4 +495,5 @@ def policy_from_settings(settings: Any, gate: Optional[ApprovalGate] = None) -> 
         auto_login_domains=auto_login,
         gate=gate,
         tokens=ApprovalTokenStore(ttl_seconds=ttl),
+        on_challenge=on_challenge,
     )

@@ -512,9 +512,14 @@ class TestCredentialBridge(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(secret, json.dumps(result["receipt"]))
 
     async def _fill(self, operator: BrowserOperator, key: str, selector: str) -> Dict[str, Any]:
-        """Approve the fill, then do it: fill_secret is critical by default."""
-        challenge = await operator.approve("fill_secret", vault_key=key, selector=selector)
-        return await operator.fill_secret(key, selector=selector, approval_token=challenge["token"])
+        """Approve the fill, then do it: fill_secret is critical by default.
+
+        The token comes from ``issue_approval_challenge``, the privileged
+        out-of-band path. ``approve()`` returns only the public half of the
+        challenge, which is what a planner is allowed to see.
+        """
+        challenge = await operator.issue_approval_challenge("fill_secret", vault_key=key, selector=selector)
+        return await operator.fill_secret(key, selector=selector, approval_token=challenge.token)
 
     async def test_a_raw_secret_is_not_a_vault_key(self):
         vault, _secret = self.vault_with_password()
@@ -526,10 +531,10 @@ class TestCredentialBridge(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
         vault, _secret = self.vault_with_password()
         page = self.page("https://evil-example.com/login")
         operator = self.operator(page, vault=vault)
-        challenge = await operator.approve("fill_secret", vault_key="vault://example.com/password", selector="#password")
+        challenge = await operator.issue_approval_challenge("fill_secret", vault_key="vault://example.com/password", selector="#password")
         with self.assertRaises(DomainMismatch):
             await operator.fill_secret(
-                "vault://example.com/password", selector="#password", approval_token=challenge["token"]
+                "vault://example.com/password", selector="#password", approval_token=challenge.token
             )
         self.assertEqual(page.filled, {})
 
@@ -689,51 +694,63 @@ class TestApprovalPolicy(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
             await operator.click(mark_id=4)
         message = str(caught.exception)
         self.assertIn("needs approval", message)
-        self.assertIn("sha256:", message)
+        # Migrated in Phase 4C-0. This assertion used to be
+        # ``assertIn("sha256:", message)``: it required the error text - which is
+        # read by the planner, a model - to carry the token that satisfies the
+        # approval, so a model could approve its own critical action. The text
+        # now carries the challenge without the token, and the token is only
+        # reachable through the privileged challenge object.
+        self.assertIn("#pay", message)
+        self.assertNotIn("sha256:", message)
+        challenge = caught.exception.challenge
+        self.assertIsNotNone(challenge)
+        self.assertIn("digest", challenge)
+        self.assertNotIn("token", challenge)
+        self.assertNotIn("nonce", challenge)
         self.assertEqual(page.clicks, [])
 
     async def test_a_valid_token_runs_the_action_once_and_replays_are_refused(self):
         page = self.page()
         operator = self.operator(page)
         await operator.observe(include_screenshot=False)
-        challenge = await operator.approve("click", mark_id=4)
-        self.assertTrue(challenge["token"].startswith("sha256:"))
-        result = await operator.click(mark_id=4, approval_token=challenge["token"])
+        challenge = await operator.issue_approval_challenge("click", mark_id=4)
+        self.assertTrue(challenge.token.startswith("sha256:"))
+        result = await operator.click(mark_id=4, approval_token=challenge.token)
         self.assertEqual(result["risk"], CRITICAL)
         self.assertEqual(page.clicks, ["#pay"])
         with self.assertRaises(ApprovalTamperError):
-            await operator.click(mark_id=4, approval_token=challenge["token"])
+            await operator.click(mark_id=4, approval_token=challenge.token)
 
     async def test_a_token_for_one_target_does_not_authorise_another(self):
         page = self.page()
         operator = self.operator(page)
         await operator.observe(include_screenshot=False)
-        challenge = await operator.approve("click", mark_id=4)
+        challenge = await operator.issue_approval_challenge("click", mark_id=4)
         # Another destructive control: the token names #pay, so #delete is refused.
         with self.assertRaises(ApprovalTamperError):
-            await operator.click(mark_id=6, approval_token=challenge["token"])
+            await operator.click(mark_id=6, approval_token=challenge.token)
         self.assertEqual(page.clicks, [])
 
     async def test_a_token_does_not_survive_a_url_change(self):
         page = self.page()
         operator = self.operator(page)
         await operator.observe(include_screenshot=False)
-        challenge = await operator.approve("click", selector="#pay")
+        challenge = await operator.issue_approval_challenge("click", selector="#pay")
         page.navigate_to("https://example.com/checkout")
         # A changed page refuses the stale mark numbers outright, which is
         # stronger than checking the token; a selector still resolves, and there
         # the digest is what catches the change.
         with self.assertRaises(ApprovalTamperError):
-            await operator.click(selector="#pay", approval_token=challenge["token"])
+            await operator.click(selector="#pay", approval_token=challenge.token)
 
     async def test_a_changed_page_refuses_stale_marks_before_the_policy_runs(self):
         page = self.page()
         operator = self.operator(page)
         await operator.observe(include_screenshot=False)
-        challenge = await operator.approve("click", mark_id=4)
+        challenge = await operator.issue_approval_challenge("click", mark_id=4)
         page.navigate_to("https://example.com/checkout")
         with self.assertRaises(StaleSoMMap):
-            await operator.click(mark_id=4, approval_token=challenge["token"])
+            await operator.click(mark_id=4, approval_token=challenge.token)
 
     async def test_a_token_expires(self):
         now = [1000.0]
@@ -741,10 +758,10 @@ class TestApprovalPolicy(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
         policy = BrowserPolicy(gate=AllowAllGate(), tokens=store, clock=lambda: now[0])
         operator = self.operator(policy=policy)
         await operator.observe(include_screenshot=False)
-        challenge = await operator.approve("click", mark_id=4)
+        challenge = await operator.issue_approval_challenge("click", mark_id=4)
         now[0] += 31
         with self.assertRaises(ApprovalRequiredError):
-            await operator.click(mark_id=4, approval_token=challenge["token"])
+            await operator.click(mark_id=4, approval_token=challenge.token)
 
     async def test_a_tampered_token_string_is_refused(self):
         operator = self.operator()
@@ -760,8 +777,8 @@ class TestApprovalPolicy(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
         await operator.observe(include_screenshot=False)
         with self.assertRaises(ApprovalRequiredError):
             await operator.upload_file(str(target), selector="#email")
-        challenge = await operator.approve("upload_file", file_path=str(target), selector="#email")
-        await operator.upload_file(str(target), selector="#email", approval_token=challenge["token"])
+        challenge = await operator.issue_approval_challenge("upload_file", file_path=str(target), selector="#email")
+        await operator.upload_file(str(target), selector="#email", approval_token=challenge.token)
         self.assertEqual(page.uploads[0][1], str(target))
 
     async def test_fill_secret_is_critical_unless_the_domain_is_marked(self):
@@ -1347,9 +1364,9 @@ class TestRealChromium(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
             bridge=bridge,
             redactor=self.redactor,
         )
-        challenge = await operator.approve("fill_secret", vault_key="vault://example.com/password", selector="#pw")
+        challenge = await operator.issue_approval_challenge("fill_secret", vault_key="vault://example.com/password", selector="#pw")
         result = await operator.fill_secret(
-            "vault://example.com/password", selector="#pw", approval_token=challenge["token"]
+            "vault://example.com/password", selector="#pw", approval_token=challenge.token
         )
         self.assertTrue(result["receipt"]["filled"])
         self.assertEqual(await self.page.evaluate("document.querySelector('#pw').value"), secret)

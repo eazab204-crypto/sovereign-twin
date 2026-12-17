@@ -153,11 +153,14 @@ async def run(checks: Tuple[str, ...]) -> Checker:
                 redactor=redactor,
             )
             await operator.observe(include_screenshot=False)
-            challenge = await operator.approve(
+            # This script is the out-of-band approver here, so it uses the
+            # privileged challenge: approve() returns only the public half, and
+            # a planner that could read the token could approve itself.
+            challenge = await operator.issue_approval_challenge(
                 "fill_secret", vault_key="vault://example.com/password", selector="#pw"
             )
             await operator.fill_secret(
-                "vault://example.com/password", selector="#pw", approval_token=challenge["token"]
+                "vault://example.com/password", selector="#pw", approval_token=challenge.token
             )
             typed = await page.evaluate("document.querySelector('#pw').value")
             observation = await operator.observe(include_screenshot=True)
