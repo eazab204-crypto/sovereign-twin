@@ -143,6 +143,33 @@ class TestShadowDomHashExecutes(unittest.TestCase):
         result = self.hash_document(html, {"kind": "badge"})
         self.assertEqual(result["before"], result["after"])
 
+    def test_a_deep_tree_with_shadow_badges_masks_and_a_secret(self):
+        # Everything the reviewer asked for in one page: twelve levels of light
+        # DOM, an open shadow root, a badge, a mask and a filled password field.
+        inner = "<span id='leaf'>DEEP</span>"
+        for level in range(12):
+            inner = f"<div class='level-{level}'>{inner}</div>"
+        html = (
+            "<!doctype html><html><body>"
+            + inner
+            + "<div id='host'></div>"
+            + "<input id='pw' type='password' value='hunter2-secret'>"
+            + "<div class='__sovereign-som-badge'>7</div>"
+            + "<div class='__sovereign-som-mask' style='position:fixed'></div>"
+            + "<script>document.getElementById('host').attachShadow({mode:'open'})"
+            + ".innerHTML = \"<span id='inner'>SHADOW</span>\";</script>"
+            + "</body></html>"
+        )
+        first = self.hash_document(html, {"kind": "text", "selector": "#leaf", "value": "DEEP-CHANGED"})
+        self.assertNotEqual(first["before"], first["after"], "text twelve levels down has to be hashed")
+        second = self.hash_document(
+            html, {"kind": "shadowText", "host": "#host", "selector": "#inner", "value": "SHADOW-CHANGED"}
+        )
+        self.assertNotEqual(second["before"], second["after"], "shadow text has to be hashed")
+        # The value of a filled password field is a property, not text, so it must
+        # not be in the digest; the overlays must be skipped, not hashed.
+        self.assertNotIn("hunter2", json.dumps(second))
+
 
 # ---------------------------------------------------------------------------
 # The hit test: nesting, arithmetic, fail-closed, and the value leak
@@ -211,21 +238,24 @@ class TestHitTestExecutes(unittest.TestCase):
         self.assertFalse(result["result"]["is_cross_origin_frame"])
 
     def test_two_nested_iframes_accumulate_their_offsets(self):
-        # Top frame at (10, 20), inner frame at (5, 7): the inner document is
-        # asked about (100-10-5, 100-20-7) = (85, 73), not (90, 80) or (100, 100).
+        # Outer iframe at (100, 50), inner iframe at (30, 40) inside it. The inner
+        # document must be asked about (200-100-30, 150-50-40) = (70, 60). The old
+        # code reused the top-level point, so it asked about (100, 100) instead.
         result = self.hit(
             {
                 "kind": "iframe",
-                "rect": {"left": 10, "top": 20},
+                "rect": {"left": 100, "top": 50},
                 "child": {
                     "kind": "iframe",
-                    "rect": {"left": 5, "top": 7},
+                    "rect": {"left": 30, "top": 40},
                     "leaf": {"tag": "button", "text": "Deep", "attrs": {"aria-label": "Deep"}},
                 },
-            }
+            },
+            x=200,
+            y=150,
         )
         self.assertEqual(result["result"]["label"], "Deep")
-        self.assertEqual(result["seen"], [[100, 100], [90, 80], [85, 73]])
+        self.assertEqual(result["seen"], [[200, 150], [100, 100], [70, 60]])
 
     def test_a_cross_origin_frame_is_reported_rather_than_read(self):
         result = self.hit({"kind": "iframe", "rect": {"left": 0, "top": 0}, "crossOrigin": True})
@@ -302,6 +332,44 @@ console.log(JSON.stringify({result: eval(snippet)}));
 """
 
 
+FOCUS_JSDOM_HARNESS = r"""
+const fs = require('fs');
+const path = require('path');
+let jsdom = null;
+for (const base of [process.env.JSDOM_HOME, process.cwd()].filter(Boolean)) {
+  try { jsdom = require(path.join(base, 'node_modules', 'jsdom')); break; } catch (err) { /* next */ }
+}
+if (!jsdom) { try { jsdom = require('jsdom'); } catch (err) { console.log('SKIP:jsdom is not installed'); process.exit(0); } }
+const { JSDOM } = jsdom;
+const snippet = fs.readFileSync(process.argv[2], 'utf8');
+const spec = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const dom = new JSDOM(spec.html, {runScripts: 'dangerously'});
+global.window = dom.window;
+global.document = dom.window.document;
+document.querySelector(spec.focus).focus();
+console.log(JSON.stringify({result: eval(snippet)}));
+"""
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class TestNodeReallyRuns(unittest.TestCase):
+    def test_node_and_jsdom_are_present_in_this_environment(self):
+        # A skipped JavaScript test is not a passing one. If Node exists but jsdom
+        # does not, the DOM-based tests below would skip silently, so this fails
+        # instead of hiding it.
+        self.assertIsNotNone(NODE, "node is not installed")
+        self.assertIsNotNone(JSDOM_HOME, "jsdom is not installed, so the DOM-based JavaScript tests cannot run")
+
+    def test_a_snippet_is_executed_and_returns_a_value(self):
+        result = run_node(
+            "const fs=require('fs'); const s=fs.readFileSync(process.argv[2],'utf8');"
+            "console.log(JSON.stringify({value: eval(s)}));",
+            "40 + 2",
+            {},
+        )
+        self.assertEqual(result["value"], 42)
+
+
 @unittest.skipUnless(NODE, "node is not installed")
 class TestFocusExecutes(unittest.TestCase):
     def focus(self, active: Dict[str, Any]) -> Dict[str, Any]:
@@ -311,6 +379,28 @@ class TestFocusExecutes(unittest.TestCase):
         result = self.focus({"tag": "input", "attrs": {"type": "password"}, "value": "hunter2-secret"})
         self.assertNotIn("hunter2", json.dumps(result["result"]))
         self.assertEqual(result["result"]["label"], "")
+
+    def test_a_focused_one_time_code_field_never_reveals_its_value(self):
+        result = self.focus(
+            {"tag": "input", "attrs": {"type": "text", "autocomplete": "one-time-code"}, "value": "482913"}
+        )
+        self.assertNotIn("482913", json.dumps(result["result"]))
+
+    def test_focus_in_a_real_dom_inside_a_form(self):
+        # jsdom can do this one for real: a contenteditable element inside a form,
+        # focused through the DOM rather than described by a stub.
+        html = (
+            "<!doctype html><html><body><form id='f'>"
+            "<div id='editor' contenteditable='true'>Reply</div></form></body></html>"
+        )
+        result = run_node(FOCUS_JSDOM_HARNESS, FOCUS_JS, {"html": html, "focus": "#editor"})
+        self.assertTrue(result["result"]["found"])
+        self.assertTrue(result["result"]["in_form"])
+
+    def test_a_password_value_in_a_real_dom_is_not_the_label(self):
+        html = "<!doctype html><html><body><form><input id='pw' type='password' value='hunter2-secret'></form></body></html>"
+        result = run_node(FOCUS_JSDOM_HARNESS, FOCUS_JS, {"html": html, "focus": "#pw"})
+        self.assertNotIn("hunter2", json.dumps(result["result"]))
 
     def test_a_focused_button_inside_a_shadow_root_is_found(self):
         result = self.focus(

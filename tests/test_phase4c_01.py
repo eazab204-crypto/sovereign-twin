@@ -2032,6 +2032,22 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         for label in ("حجوزاتي", "صفحة الردود", "مبيعات", "المبيعات", "طبيعي", "ربيع", "تردد", "ورد"):
             self.assertIsNone(looks_destructive(label), label)
 
+    def test_arabic_attached_prefixes_are_a_known_gap(self):
+        # Pinned deliberately. A prefixed label (للحجز, وإلغاء, بالتوقيع) is not
+        # matched: stripping لل/و/ب needs morphology, and a loose rule would start
+        # matching ordinary words. The standalone forms above are covered, and a
+        # prefixed destructive verb usually appears with a standalone noun beside
+        # it. This test exists so closing the gap in 4C-2 shows up as a failure
+        # here rather than as a silent change.
+        for label in ("للحجز", "وإلغاء", "بالتوقيع"):
+            self.assertIsNone(looks_destructive(label), label)
+
+    def test_sign_on_behalf_of_is_a_known_false_negative(self):
+        # "Sign on behalf of" is signing, and it is benign here because the sign
+        # pattern excludes "sign on" to keep every single-sign-on button calm.
+        # Documented tradeoff, pinned so it is a decision rather than a surprise.
+        self.assertIsNone(looks_destructive("Sign on behalf of Acme"))
+
     def test_single_sign_on_is_not_a_signature(self):
         for label in ("Sign-on", "Single sign on", "single sign-on", "Sign in with Google"):
             self.assertIsNone(looks_destructive(label), label)
@@ -2101,11 +2117,42 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         await operator.drag_and_drop(
             source_selector="#shadow-submit", target_selector="#shadow-field"
         )
+        await operator.press_key("Tab", mark_id=marks["#shadow-field"])
+        await operator.hover(mark_id=marks["#shadow-submit"])
+        await operator.select_option(mark_id=marks["#shadow-field"], value="x")
+        target_file = self.root / "note.txt"
+        target_file.write_text("hello")
+        # An upload is always critical, so it needs its own token.
+        upload = await operator.issue_approval_challenge(
+            "upload_file", file_path=str(target_file), mark_id=marks["#shadow-field"]
+        )
+        await operator.upload_file(
+            str(target_file), mark_id=marks["#shadow-field"], approval_token=upload.token
+        )
         seen = {selector: path for selector, path in page.shadow_paths}
-        self.assertEqual(seen["#shadow-submit"], ("my-login",))
-        self.assertEqual(seen["#shadow-field"], ("my-login",))
+        for selector in ("#shadow-submit", "#shadow-field"):
+            self.assertEqual(seen[selector], ("my-login",), selector)
         self.assertEqual(page.drags[-1]["source_shadow_path"], ("my-login",))
         self.assertEqual(page.drags[-1]["target_shadow_path"], ("my-login",))
+
+    async def test_a_shadow_secret_is_filled_inside_its_shadow_root(self):
+        page = self.page()
+        page.elements.append(
+            ShadowElement(7, "#shadow-pw", "Password", role="textbox", tag="input",
+                          sensitive=True, input_type="password", shadow_path=("my-login",), in_form=True)
+        )
+        secret = self.secret()
+        vault = CountingVault(value=secret)
+        operator = self.operator_with(page, vault=vault, auto_login=["example.com"])
+        observation = await operator.observe(include_screenshot=False)
+        mark = next(
+            element["mark_id"]
+            for element in observation["observation"]["elements"]
+            if element["css_selector"] == "#shadow-pw"
+        )
+        await operator.fill_secret("vault://example.com/password", mark_id=mark)
+        self.assertIn(("#shadow-pw", ("my-login",)), page.shadow_paths)
+        self.assertEqual(page.filled["#shadow-pw"], secret)
 
     def test_the_driver_chains_the_shadow_hosts_into_the_selector(self):
         class StubLocatorPage:
