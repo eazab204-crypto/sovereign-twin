@@ -41,6 +41,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from core.approval import AllowAllGate  # noqa: E402
 from core.browser.credentials import DomainMismatch, parse_domains  # noqa: E402
 from core.browser.driver import (  # noqa: E402
+    DownloadResult,
     DriverError,
     chromium_available,
     PlaywrightBrowserDriver,
@@ -2134,6 +2135,16 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         await operator.upload_file(
             str(target_file), mark_id=marks["#shadow-field"], approval_token=upload.token
         )
+        # A download is guarded rather than critical, so it needs no token; it is
+        # the ninth action that carries the shadow path, and the list in the
+        # report used to stop at eight.
+        page.download_result = DownloadResult(
+            path=str(target_file), suggested_filename="note.txt", byte_size=5, sha256="0" * 64
+        )
+        await operator.download(mark_id=marks["#shadow-submit"])
+        self.assertEqual(page.download_calls[-1], "#shadow-submit")
+        # download is the last action here, so the newest shadow-path entry is its.
+        self.assertEqual(page.shadow_paths[-1], ("#shadow-submit", ("my-login",)))
         seen = {selector: path for selector, path in page.shadow_paths}
         for selector in ("#shadow-submit", "#shadow-field"):
             self.assertEqual(seen[selector], ("my-login",), selector)
