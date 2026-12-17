@@ -166,9 +166,14 @@ class TestShadowDomHashExecutes(unittest.TestCase):
             html, {"kind": "shadowText", "host": "#host", "selector": "#inner", "value": "SHADOW-CHANGED"}
         )
         self.assertNotEqual(second["before"], second["after"], "shadow text has to be hashed")
-        # The value of a filled password field is a property, not text, so it must
-        # not be in the digest; the overlays must be skipped, not hashed.
-        self.assertNotIn("hunter2", json.dumps(second))
+        # The answer here is hashes only, so asserting the secret is absent from
+        # it proved nothing. What "the value is never hashed" means is that the
+        # same page with a different password value digests identically.
+        other = self.hash_document(html.replace("hunter2-secret", "another-secret"), {"kind": "none"})
+        self.assertEqual(
+            second["before"], other["before"], "a filled value must not change the digest"
+        )
+        self.assertEqual(first["before"], second["before"], "the digest is stable across runs")
 
 
 # ---------------------------------------------------------------------------
@@ -187,32 +192,39 @@ function element(leaf) {
     innerText: leaf.text || '',
     textContent: leaf.text || '',
     getAttribute: (name) => (leaf.attrs || {})[name] || '',
-    getBoundingClientRect: () => ({left: 0, top: 0, width: 100, height: 30}),
+    rect: leaf.rect || {left: 0, top: 0, width: 400, height: 300},
     closest: (selector) => (selector === 'form' && leaf.inForm ? {tagName: 'FORM'} : null),
     getRootNode: () => document,
     shadowRoot: null,
     contentDocument: null
   };
+  node.getBoundingClientRect = () => node.rect;
+  if (leaf.shadowThrows) {
+    node.shadowRoot = {elementFromPoint: () => { throw new Error('shadow detached'); }};
+  }
   if (leaf.shadowHit) {
     const inner = element(leaf.shadowHit);
-    node.shadowRoot = {elementFromPoint: (x, y) => (inside(x, y, {}) ? inner : null)};
+    node.shadowRoot = {elementFromPoint: (x, y) => (inside(x, y, node.rect) ? inner : null)};
   }
   return node;
 }
 function inside(x, y, rect) {
-  return x >= 0 && y >= 0 && x <= (rect.width || 400) && y <= (rect.height || 300);
+  const r = rect || {left: 0, top: 0, width: 400, height: 300};
+  return x >= r.left && y >= r.top && x <= r.left + r.width && y <= r.top + r.height;
 }
 function frame(level) {
-  const node = element({tag: 'iframe'});
   const rect = level.rect || {left: 0, top: 0};
-  node.getBoundingClientRect = () => ({left: rect.left, top: rect.top, width: 400, height: 300});
+  const node = element({tag: 'iframe', rect: {left: rect.left, top: rect.top, width: 400, height: 300}});
   if (level.crossOrigin) {
     Object.defineProperty(node, 'contentDocument', {get() { throw new Error('cross-origin'); }});
     return node;
   }
   const child = level.child ? build(level.child) : element(level.leaf || {});
   node.contentDocument = {
-    elementFromPoint: (x, y) => { seen.push([x, y]); return inside(x, y, {}) ? child : null; }
+    elementFromPoint: (x, y) => {
+      seen.push([x, y]);
+      return inside(x, y, {left: 0, top: 0, width: 400, height: 300}) ? child : null;
+    }
   };
   return node;
 }
@@ -222,7 +234,10 @@ function build(level) {
 }
 global.document = {
   body: element({}),
-  elementFromPoint: (x, y) => { seen.push([x, y]); return inside(x, y, {}) ? build(spec.top) : null; }
+  elementFromPoint: (x, y) => {
+    seen.push([x, y]);
+    return inside(x, y, {left: 0, top: 0, width: 400, height: 300}) ? build(spec.top) : null;
+  }
 };
 global.window = {__sovereignSoM: {selectorFor: () => '#resolved'}};
 const result = eval(snippet.replace('%s', spec.x).replace('%s', spec.y));
@@ -295,7 +310,7 @@ class TestHitTestExecutes(unittest.TestCase):
             {
                 "kind": "iframe",
                 "rect": {"left": 0, "top": 0},
-                "leaf": {"tag": "button", "attrs": {}, "value": "session-token"},
+                "leaf": {"tag": "button", "attrs": {"type": "submit"}, "value": "session-token"},
             }
         )
         self.assertNotIn("session-token", json.dumps(result["result"]))
@@ -309,6 +324,23 @@ class TestHitTestExecutes(unittest.TestCase):
             }
         )
         self.assertEqual(result["result"]["label"], "Shadow button")
+
+    def test_a_top_level_shadow_root_that_refuses_element_from_point_fails_closed(self):
+        # The same guard on the first shadow hop, before any iframe is entered.
+        result = self.hit({"tag": "div", "shadowThrows": True})
+        self.assertTrue(result["result"]["is_cross_origin_frame"])
+
+    def test_a_shadow_root_that_refuses_element_from_point_fails_closed(self):
+        # Outside a try/catch this exception left the snippet and became hit = {}
+        # in _hit_test, which is a fail-open answer.
+        result = self.hit(
+            {
+                "kind": "iframe",
+                "rect": {"left": 0, "top": 0},
+                "leaf": {"tag": "div", "shadowThrows": True},
+            }
+        )
+        self.assertTrue(result["result"]["is_cross_origin_frame"])
 
     def test_a_point_outside_the_frame_fails_closed(self):
         # The mock now answers only for a point inside the box, so a wrong offset
@@ -339,11 +371,14 @@ FOCUS_HARNESS = r"""
 const fs = require('fs');
 const spec = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
 const snippet = fs.readFileSync(process.argv[2], 'utf8');
-function element(leaf) {
-  // Faithful to real HTML: a div has no .form at all, and closest('form') only
-  // answers when the element is actually inside a form. An earlier mock made
-  // .form a truthy object on every element, which let a test pass without the
-  // closest('form') branch ever running.
+function inside(x, y, rect) {
+  const r = rect || {width: 400, height: 300};
+  return x >= 0 && y >= 0 && x <= r.width && y <= r.height;
+}
+function rawNode(leaf, doc) {
+  // Faithful to real HTML: a div has no .form at all, closest('form') answers
+  // only inside a form, and every node in one document shares that document's
+  // single body, so `el === el.ownerDocument.body` is a real comparison.
   const node = {
     tagName: leaf.tag || 'div',
     value: leaf.value === undefined ? '' : leaf.value,
@@ -351,36 +386,46 @@ function element(leaf) {
     isContentEditable: Boolean(leaf.editable),
     innerText: leaf.text || '',
     textContent: leaf.text || '',
-    ownerDocument: {body: {tagName: 'BODY'}},
+    ownerDocument: doc,
+    rect: leaf.rect || {width: 400, height: 300},
     getAttribute: (name) => (leaf.attrs || {})[name] || '',
     closest: (selector) => (selector === 'form' && leaf.inForm ? {tagName: 'FORM'} : null),
     getRootNode: () => ({host: null}),
     shadowRoot: null,
     contentDocument: null
   };
-  if (leaf.shadowActive) {
-    node.shadowRoot = {activeElement: build(leaf.shadowActive)};
-  }
+  node.getBoundingClientRect = () => node.rect;
+  return node;
+}
+function build(leaf, doc) {
+  if (!leaf) return null;
+  // Focusing the body means the document's own body node, not a copy of it.
+  if (leaf.tag === 'body') return doc.body;
+  const node = rawNode(leaf, doc);
+  if (leaf.shadowActive) node.shadowRoot = {activeElement: build(leaf.shadowActive, doc)};
   if (leaf.shadowHit) {
-    const inner = element(leaf.shadowHit);
+    const inner = build(leaf.shadowHit, doc);
     node.shadowRoot = {
       activeElement: null,
-      elementFromPoint: (x, y) => (inside(x, y, {}) ? inner : null)
+      elementFromPoint: (x, y) => (inside(x, y, node.rect) ? inner : null)
     };
   }
   if (leaf.tag === 'iframe') {
     if (leaf.crossOrigin) {
       Object.defineProperty(node, 'contentDocument', {get() { throw new Error('cross-origin'); }});
-    } else if (leaf.innerActive) {
-      node.contentDocument = {activeElement: build(leaf.innerActive)};
     } else {
-      node.contentDocument = {activeElement: null};
+      node.contentDocument = makeDocument(leaf.innerActive);
     }
   }
   return node;
 }
-function build(leaf) { return element(leaf); }
-global.document = {body: element({tag: 'body'}), activeElement: build(spec.active)};
+function makeDocument(activeLeaf) {
+  const doc = {};
+  doc.body = rawNode({tag: 'body'}, doc);
+  doc.activeElement = activeLeaf ? build(activeLeaf, doc) : doc.body;
+  return doc;
+}
+global.document = makeDocument(spec.active);
 global.window = {};
 console.log(JSON.stringify({result: eval(snippet)}));
 """
@@ -412,7 +457,29 @@ class TestNodeReallyRuns(unittest.TestCase):
         # does not, the DOM-based tests below would skip silently, so this fails
         # instead of hiding it.
         self.assertIsNotNone(NODE, "node is not installed")
-        self.assertIsNotNone(JSDOM_HOME, "jsdom is not installed, so the DOM-based JavaScript tests cannot run")
+        # A directory proves nothing: require node to load jsdom and build a DOM
+        # with it. Otherwise a JSDOM_HOME without node_modules/jsdom would let
+        # every DOM-based test print SKIP and exit 0, which reads as green.
+        probe = (
+            "const path=require('path');let jsdom=null;"
+            "for (const base of [process.env.JSDOM_HOME, process.cwd()].filter(Boolean)) {"
+            "try{jsdom=require(path.join(base,'node_modules','jsdom'));break;}catch(e){} }"
+            "if(!jsdom){try{jsdom=require('jsdom');}catch(e){}}"
+            "if(!jsdom){console.log('NOJSDOM');process.exit(3);}"
+            "const {JSDOM}=jsdom;const d=new JSDOM('<p id=x>ok</p>');"
+            "console.log(d.window.document.querySelector('#x').textContent);"
+        )
+        env = dict(os.environ)
+        if JSDOM_HOME:
+            env["JSDOM_HOME"] = JSDOM_HOME
+            env["NODE_PATH"] = os.pathsep.join(
+                filter(None, [str(Path(JSDOM_HOME) / "node_modules"), env.get("NODE_PATH", "")])
+            )
+        proc = subprocess.run([NODE, "-e", probe], capture_output=True, text=True, timeout=120, env=env)
+        self.assertEqual(
+            proc.returncode, 0, f"jsdom does not load: {(proc.stderr or proc.stdout)[-600:]}"
+        )
+        self.assertEqual(proc.stdout.strip(), "ok", "jsdom built no DOM")
 
     def test_a_snippet_is_executed_and_returns_a_value(self):
         result = run_node(
@@ -435,7 +502,7 @@ class TestFocusExecutes(unittest.TestCase):
         self.assertEqual(result["result"]["label"], "")
 
     def test_a_focused_button_value_is_not_a_label(self):
-        result = self.focus({"tag": "button", "attrs": {}, "value": "session-token"})
+        result = self.focus({"tag": "button", "attrs": {"type": "submit"}, "value": "session-token"})
         self.assertNotIn("session-token", json.dumps(result["result"]))
 
     def test_a_focused_one_time_code_field_never_reveals_its_value(self):
@@ -454,6 +521,20 @@ class TestFocusExecutes(unittest.TestCase):
         result = run_node(FOCUS_JSDOM_HARNESS, FOCUS_JS, {"html": html, "focus": "#editor"})
         self.assertTrue(result["result"]["found"])
         self.assertTrue(result["result"]["in_form"])
+
+    def test_a_contenteditable_div_content_is_not_the_label(self):
+        # A contenteditable element holds what the person typed, so its text is
+        # not a label either. It used to be read straight into the label.
+        result = self.focus({"tag": "div", "editable": True, "text": "hunter2-secret"})
+        self.assertNotIn("hunter2", json.dumps(result["result"]))
+        self.assertEqual(result["result"]["label"], "")
+
+    def test_a_select_option_text_is_not_the_label(self):
+        # textOf on a select is every option's text run together, which is not a
+        # name for the control.
+        result = self.focus({"tag": "select", "text": "hunter2-secret option two"})
+        self.assertNotIn("hunter2", json.dumps(result["result"]))
+        self.assertEqual(result["result"]["label"], "")
 
     def test_a_textarea_content_is_not_the_label(self):
         html = (

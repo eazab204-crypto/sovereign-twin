@@ -484,7 +484,7 @@ HIT_TEST_JS = r"""
     const tag = (el.tagName || '').toLowerCase();
     // A <button> renders its content, not its value attribute, so only a submit,
     // button or reset input has a value that is shown to a person.
-    const isButton = type === 'submit' || type === 'button' || type === 'reset';
+    const isButton = tag === 'input' && (type === 'submit' || type === 'button' || type === 'reset');
     // A field's value is not a label: a password, a token or a one-time code
     // would otherwise be read out into an approval error.
     const label = attr(el, 'aria-label') || attr(el, 'title') || textOf(el) || (isButton ? String(el.value || '') : '');
@@ -499,10 +499,21 @@ HIT_TEST_JS = r"""
       is_cross_origin_frame: Boolean(crossOrigin)
     };
   };
-  let hit = document.elementFromPoint(x, y);
+  let hit = null;
+  try {
+    hit = document.elementFromPoint(x, y);
+  } catch (err) {
+    return describe(null, true);
+  }
   let guard = 0;
   while (hit && hit.shadowRoot && guard < 8) {
-    const inner = hit.shadowRoot.elementFromPoint(x, y);
+    let inner = null;
+    try {
+      inner = hit.shadowRoot.elementFromPoint(x, y);
+    } catch (err) {
+      // A shadow root that refuses the question is not a place we can see into.
+      return describe(hit, true);
+    }
     if (!inner || inner === hit) break;
     hit = inner;
     guard += 1;
@@ -534,7 +545,14 @@ HIT_TEST_JS = r"""
     }
     let innerGuard = 0;
     while (inner && inner.shadowRoot && innerGuard < 8) {
-      const deeper = inner.shadowRoot.elementFromPoint(cx, cy);
+      let deeper = null;
+      try {
+        deeper = inner.shadowRoot.elementFromPoint(cx, cy);
+      } catch (err) {
+        // Outside a try, this exception reached _hit_test and became hit = {},
+        // which is the fail-open answer this whole walk exists to avoid.
+        return describe(hit, true);
+      }
       if (!deeper || deeper === inner) break;
       inner = deeper;
       innerGuard += 1;
@@ -558,7 +576,11 @@ FOCUS_JS = r"""
   // Text-entry controls carry a value, and a textarea's initial content IS its
   // value, so their text is never used as a label.
   const TEXT_ENTRY = /^(text|password|email|tel|url|search|number|date|datetime-local|month|time|week|color|file|hidden|range)$/;
-  const isTextEntry = (el, tag, type) => tag === 'textarea'
+  // A contenteditable element and a select hold what the person typed or chose,
+  // and a select's textOf is every option's text run together, so neither is a
+  // label either.
+  const isTextEntry = (el, tag, type) => tag === 'textarea' || tag === 'select'
+    || Boolean(el.isContentEditable)
     || (tag === 'input' && (type === '' || TEXT_ENTRY.test(type)));
   // A form can be outside the shadow root an element lives in, so the lookup
   // walks out to the host as well.
@@ -587,7 +609,7 @@ FOCUS_JS = r"""
       return {found: false, label: '', in_form: false, tag: tag, cross_origin: Boolean(crossOrigin)};
     }
     const type = attr(el, 'type').toLowerCase();
-    const isButton = type === 'submit' || type === 'button' || type === 'reset';
+    const isButton = tag === 'input' && (type === 'submit' || type === 'button' || type === 'reset');
     const label = attr(el, 'aria-label') || attr(el, 'title')
       || (isTextEntry(el, tag, type) ? '' : textOf(el))
       || (isButton ? String(el.value || '') : '');
@@ -2151,8 +2173,11 @@ class BrowserOperator:
             else:
                 payload["x"] = _visual_number(payload.get("x"), "x")
                 payload["y"] = _visual_number(payload.get("y"), "y")
-            threshold = float(min_confidence)
-            if not math.isfinite(threshold) or threshold < 0.0 or threshold > 1.0:
+            # The threshold is a number from outside, so it goes through the same
+            # check as every other one: a bool is not 1.0 or 0.0, and a word is a
+            # refusal rather than a ValueError out of float().
+            threshold = _visual_number(min_confidence, "min_confidence")
+            if threshold < 0.0 or threshold > 1.0:
                 raise VisualGroundingError(
                     f"min_confidence has to be a probability between 0 and 1, not {min_confidence!r}"
                 )
@@ -2164,12 +2189,12 @@ class BrowserOperator:
                 raise VisualGroundingError(
                     f"a confidence is a probability, so it cannot be {payload['confidence']:.2f}"
                 )
-            if payload["confidence"] < float(min_confidence):
+            if payload["confidence"] < threshold:
                 # A target that arrives from outside is re-checked: the threshold
                 # is the caller's, not the producer's.
                 raise VisualGroundingError(
                     f"the target confidence {payload['confidence']:.2f} is below the "
-                    f"{float(min_confidence):.2f} minimum"
+                    f"{threshold:.2f} minimum"
                 )
             return payload
         grounder = self.visual or VisualGrounder()

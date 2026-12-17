@@ -170,7 +170,10 @@ def parse_domains(note: str) -> List[str]:
     for clause in re.split(r"[;\n]+", text):
         pieces = [piece.strip() for piece in clause.split(",")]
         for index, piece in enumerate(pieces):
-            if not piece.lower().startswith("domain="):
+            # The spaces go before the "domain=" test as well, so "domain = a.com"
+            # is recognised instead of being skipped as an unknown piece.
+            normalised_piece = re.sub(r"\s*=\s*", "=", piece)
+            if not normalised_piece.lower().startswith("domain="):
                 continue
             # Every piece is read token by token, including the one that carried
             # "domain=": "domain=a.com env=prod" ends at env=prod just as
@@ -178,7 +181,7 @@ def parse_domains(note: str) -> List[str]:
             # "b.com|env=prod" piece is a domain and then a stop, not one token
             # containing an "=".
             values: List[str] = []
-            pieces_after = [piece.split("=", 1)[1]] + pieces[index + 1:]
+            pieces_after = [normalised_piece.split("=", 1)[1]] + pieces[index + 1:]
             stopped = False
             for candidate in pieces_after:
                 # "env = prod" is the same key=value as "env=prod": the spaces go

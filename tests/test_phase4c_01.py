@@ -43,6 +43,7 @@ from core.browser.credentials import DomainMismatch, parse_domains  # noqa: E402
 from core.browser.driver import (  # noqa: E402
     DownloadResult,
     DriverError,
+    PlaywrightBrowserDriver,
     chromium_available,
     PlaywrightBrowserDriver,
     PlaywrightPageDriver,
@@ -2333,6 +2334,53 @@ class TestThirdPassFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
 
     def test_parse_domains_ignores_spaces_around_the_equals(self):
         self.assertEqual(parse_domains("domain=a.com, env = prod"), ["a.com"])
+
+    def test_parse_domains_handles_spaces_before_the_first_equals(self):
+        # The normalisation used to run only on the pieces after the one that
+        # carried "domain=", so "domain = a.com" was skipped as an unknown piece
+        # and the entry ended up with no domains at all.
+        self.assertEqual(parse_domains("domain = a.com"), ["a.com"])
+        self.assertEqual(parse_domains("note; domain = a.com , b.com"), ["a.com", "b.com"])
+
+    async def test_a_non_numeric_min_confidence_is_a_visual_error(self):
+        # float() raised ValueError out of _visual_target for a word, and a bool
+        # passed as 1.0 or 0.0 because bool is an int. Both go through the same
+        # numeric check as every other number now.
+        page = self.page()
+        operator = self.operator_with(page)
+        await operator.observe(include_screenshot=False)
+        for threshold in (True, False, "high"):
+            with self.assertRaises(VisualGroundingError, msg=repr(threshold)):
+                await operator._visual_target(
+                    "x",
+                    target={"strategy": "coordinate_fallback", "x": 1, "y": 2, "confidence": 0.9},
+                    min_confidence=threshold,
+                )
+
+    async def test_the_new_tab_id_is_the_index_the_session_returns(self):
+        # PlaywrightBrowserSession.tabs("new") answers {"tabs": n, "active": i}
+        # where active is the index of the new tab, and this session names tabs by
+        # that index as a string. The close call has to pass that string, not a
+        # bool and not the tab count.
+        async def _noop(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        class StubContext:
+            def __init__(self) -> None:
+                self.pages: List[Any] = []
+
+            async def new_page(self) -> Any:
+                page = type("StubPage", (), {"url": "https://example.com/new", "bring_to_front": _noop})()
+                self.pages.append(page)
+                return page
+
+        session = PlaywrightBrowserDriver(None, None, StubContext(), BrowserConfig())
+        result = await session.tabs("new")
+        self.assertIsInstance(result["active"], int)
+        self.assertNotIsInstance(result["active"], bool)
+        self.assertEqual(result["active"], 0)
+        # The id it hands back is what the close call uses, and it resolves.
+        self.assertEqual(session._tab_index(str(result["active"]), default=9), 0)
         self.assertEqual(parse_domains("domain=a.com, b.com, env = prod"), ["a.com", "b.com"])
 
     async def test_the_refused_tab_is_closed_by_its_id(self):
@@ -2354,7 +2402,6 @@ class TestThirdPassFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         operator = self.operator_with(page)
         await operator.observe(include_screenshot=False)
         page.dom_hash = "h-changed"  # any change drops the map
-        await operator.click(mark_id=1, approval_token=None) if False else None
         operator._invalidate()
         with self.assertRaises(SoMError):
             await operator.drag_and_drop(source_selector="#help", target_selector="#email")
