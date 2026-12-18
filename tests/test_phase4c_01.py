@@ -163,6 +163,10 @@ class Phase4C0Mixin(Phase4BMixin):
         )
 
 
+class _Refused(RuntimeError):
+    """What the double raises where the guardrail would block a host."""
+
+
 class RecordingMemory:
     """A site-memory double that records what the operator asked it for."""
 
@@ -170,10 +174,31 @@ class RecordingMemory:
         self.template = template
         self.looked_up: List[str] = []
         self.recorded: List[Any] = []
+        self.looked_up_cookies: List[Any] = []
+        self.saved: List[Any] = []
+        self.cookies: List[Dict[str, Any]] = []
+        self.refuse = False
 
     def get_template(self, host: str) -> Optional[Dict[str, Any]]:
         self.looked_up.append(host)
         return self.template
+
+    # The session side of the same double.
+    cookies: List[Dict[str, Any]] = None  # type: ignore[assignment]
+    refuse = False
+
+    def __post_init__(self) -> None:  # pragma: no cover - dataclass-free double
+        pass
+
+    def load_cookies(self, host: str, *, guardrail: Any = None) -> List[Dict[str, Any]]:
+        self.looked_up_cookies.append((host, guardrail is not None))
+        if self.refuse:
+            raise _Refused("the guardrail blocked this host")
+        return list(self.cookies or [])
+
+    def save_cookies(self, host: str, cookies: List[Dict[str, Any]]) -> Dict[str, Any]:
+        self.saved.append((host, list(cookies)))
+        return {"host": host, "cookies": len(cookies)}
 
     def record_template_result(self, host: str, *, ok: bool) -> Dict[str, Any]:
         self.recorded.append((host, ok))
@@ -3513,6 +3538,60 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(_same_host_or_upgrade("https://a.com/1", "https://a.com/2"))
         # A URL that is not a web origin compares equal to nothing.
         self.assertFalse(_same_host_or_upgrade("http:///a", "http:///b"))
+
+    async def test_a_restored_session_puts_the_saved_cookies_in_the_session(self):
+        page = self.page_with()
+        self.scripted(page, {"records": [{"title": "A", "price": 1}], "visited": 1, "next_href": None})
+        session = FakeSession(page)
+        operator = self.operator_with(page, allowed_domains=["example.com"], session=session)
+        memory = RecordingMemory(None)
+        memory.cookies = [{"name": "sid", "value": "v", "domain": "example.com"}]
+        operator.memory = memory
+        restored = await operator.restore_session("example.com")
+        self.assertEqual(restored, 1)
+        self.assertEqual(session.state["cookies"], memory.cookies)
+        self.assertEqual(memory.looked_up_cookies, [("example.com", True)])
+
+    async def test_restoring_without_site_memory_is_refused(self):
+        from core.browser.operator import BrowserPolicyError
+
+        page = self.page_with()
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        operator.memory = None
+        with self.assertRaises(BrowserPolicyError):
+            await operator.restore_session("example.com")
+
+    async def test_a_restore_for_a_blocked_host_raises_instead_of_looking_empty(self):
+        # The real load_cookies calls guardrail.check(resolve=True), which raises
+        # UrlBlocked for a blocked host. What matters here is that the refusal
+        # reaches the caller rather than being read as an empty session.
+        page = self.page_with()
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        memory = RecordingMemory(None)
+        memory.refuse = True
+        operator.memory = memory
+        with self.assertRaises(_Refused):
+            await operator.restore_session("blocked.example")
+
+    async def test_saving_a_session_is_opt_in_and_exact_host_only(self):
+        from core.browser.operator import BrowserPolicyError
+
+        page = self.page_with()
+        session = FakeSession(page)
+        session.state = {"cookies": [
+            {"name": "sid", "value": "v", "domain": ".example.com"},
+            {"name": "other", "value": "w", "domain": "other.example"},
+        ], "origins": []}
+        operator = self.operator_with(page, allowed_domains=["example.com"], session=session)
+        memory = RecordingMemory(None)
+        operator.memory = memory
+        with self.assertRaises(BrowserPolicyError):
+            await operator.save_session("example.com")  # no opt-in
+        self.assertEqual(memory.saved, [])
+        saved = await operator.save_session("https://example.com/path", enabled=True)
+        self.assertEqual(saved, 1)
+        self.assertEqual(memory.saved[0][0], "example.com")
+        self.assertEqual([c["name"] for c in memory.saved[0][1]], ["sid"])
 
     async def test_a_stored_pagination_hint_is_used_when_the_caller_names_none(self):
         page = self.page_with()

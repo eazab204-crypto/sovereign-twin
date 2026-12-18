@@ -758,6 +758,18 @@ def _effective_port(parts: Any) -> Optional[int]:
     return 443 if parts.scheme.lower() == "https" else 80
 
 
+def _host_key(host: str) -> str:
+    """The exact host a site record is keyed by: lower case, no port, no dot."""
+    value = str(host or "").strip().lower().rstrip(".")
+    if "://" in value:
+        value = (urlsplit(value).hostname or "")
+    else:
+        value = value.split("/")[0].split(":")[0]
+    if not value:
+        raise BrowserPolicyError("browser: a session needs a host")
+    return value
+
+
 def _same_origin(left: str, right: str) -> bool:
     """Exact origin: scheme, host and effective port all equal.
 
@@ -868,6 +880,51 @@ class BrowserOperator:
             self._page = await self.session.page()
             await self._install_dialog_handler()
         return self._page
+
+    async def restore_session(self, host: str) -> int:
+        """Load the cookies saved for this exact host into the session.
+
+        Every failure here is a refusal, never a quiet empty session: no site
+        memory attached is a refusal, a host the guardrail blocks raises out of
+        ``load_cookies``, and a memory with no master key raises there too
+        because there is no plaintext fallback. Values that come back are
+        registered with the redactor inside ``load_cookies``.
+        """
+        if self.memory is None:
+            raise BrowserPolicyError(
+                "browser: no site memory is attached, so there is no session to restore")
+        key = _host_key(host)
+        cookies = self.memory.load_cookies(key, guardrail=self.guardrail)
+        if not cookies:
+            return 0
+        # The session replaces its context, so the request guard and the dialog
+        # handler are re-attached by the driver and by page() respectively.
+        await self.session.set_storage_state({"cookies": cookies, "origins": []})
+        self._page = None
+        return len(cookies)
+
+    async def save_session(self, host: str, *, enabled: bool = False) -> int:
+        """Save this exact host's cookies, and only when the caller opts in.
+
+        An unauthenticated or throwaway session must not write cookies to disk by
+        accident, so saving is opt-in per call. Only cookies whose domain is this
+        exact host are kept: a subdomain's cookie is not this host's, and no
+        suffix matching is done here or in the store.
+        """
+        if not enabled:
+            raise BrowserPolicyError(
+                "browser: saving cookies is opt-in; pass enabled=True to write them")
+        if self.memory is None:
+            raise BrowserPolicyError(
+                "browser: no site memory is attached, so there is nowhere to save the session")
+        key = _host_key(host)
+        state = await self.session.storage_state()
+        kept = [
+            cookie for cookie in (state.get("cookies") or [])
+            if str(cookie.get("domain") or "").lstrip(".").lower() == key
+        ]
+        saved = self.memory.save_cookies(key, kept)
+        return int(saved.get("cookies") or 0)
 
     async def _install_dialog_handler(self) -> None:
         """Register the dialog controller on the session, once, before any click.
