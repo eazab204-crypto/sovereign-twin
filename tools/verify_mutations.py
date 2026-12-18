@@ -1,0 +1,187 @@
+"""Mutation check: a guard the report calls guard-proving must fail when broken.
+
+Run it from anywhere:  python3 tools/verify_mutations.py
+
+It never touches the working tree. Every mutation is applied to a throwaway copy
+of the repository, that one test runs there, and the copy is deleted. A pattern
+that no longer matches its file is a failure, not a skip: a mutation that has
+silently stopped applying proves nothing, and this exits non-zero when that
+happens.
+
+Each entry names one guard, the exact text that implements it, the broken version,
+and the test that is supposed to notice. The check copies the repository to a
+scratch directory, applies the break there, runs that one test, and requires it to
+fail. A test that still passes is a test that does not prove its guard, and the
+report must not be written.
+"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import List, Tuple
+
+#: The repository this file lives in, so it runs from a clone anywhere.
+ROOT = Path(__file__).resolve().parent.parent
+
+MUTATIONS: List[Tuple[str, str, str, str, str]] = [
+    (
+        "the origin guard reads the live page instead of the initial URL",
+        "core/browser/operator.py",
+        "            if not _same_origin(initial_url, str(attempt_page.url)):",
+        "            if not _same_origin(str(page.url), str(attempt_page.url)):",
+        "tests.test_phase4c_01.TestExtraction.test_a_re_observe_that_lands_on_another_host_is_refused",
+    ),
+    (
+        "a pattern the linear engine refuses is compiled anyway",
+        "core/browser/extract.py",
+        "    except Exception:  # noqa: BLE001 - re2.error is not importable when re2 is absent",
+        "    except Exception:  # noqa: BLE001 - re2.error is not importable when re2 is absent\n        return re.compile(pattern)",
+        "tests.test_phase4c_01.TestReviewCoverage.test_the_engine_refuses_what_it_cannot_match_linearly",
+    ),
+    (
+        "the pattern byte cap is dropped",
+        "core/browser/extract.py",
+        '    if len(pattern.encode("utf-8")) > MAX_PATTERN_BYTES:\n        raise SchemaError(f"a pattern is capped at {MAX_PATTERN_BYTES} UTF-8 bytes")\n',
+        "",
+        "tests.test_phase4c_01.TestReviewCoverage.test_a_pattern_over_the_utf8_byte_cap_is_refused",
+    ),
+    (
+        "the subject byte cap is dropped",
+        "core/browser/extract.py",
+        '            elif len(value.encode("utf-8")) > MAX_PATTERN_SUBJECT_BYTES:',
+        "            elif False:",
+        "tests.test_phase4c_01.TestReviewCoverage.test_a_subject_over_the_utf8_byte_cap_is_refused",
+    ),
+    (
+        "a missing engine falls back to the backtracking one",
+        "core/browser/extract.py",
+        '    if _re2 is None:\n        raise SchemaError("the linear-time regex engine is not installed, so a pattern is refused")',
+        "    if _re2 is None:\n        return re.compile(pattern)",
+        "tests.test_phase4c_01.TestReviewCoverage.test_the_engine_refuses_every_pattern_when_it_is_missing",
+    ),
+    (
+        "the consent climb stops at the shadow boundary",
+        "core/browser/consent.py",
+        "      let parent = node.parentElement;\n      if (!parent) {",
+        "      let parent = node.parentElement;\n      if (false) {",
+        "tests.test_phase4c_02_js.TestConsentExecutes.test_a_banner_whose_surface_is_the_shadow_host_is_found",
+    ),
+    (
+        "the click resolves the label in the top document",
+        "core/browser/operator.py",
+        "        target = await self._resolve_target(page, mark_id, selector, frame_id, shadow_path=path)",
+        "        target = await self._resolve_target(page, mark_id, selector, frame_id)",
+        "tests.test_phase4c_01.TestRealChromium4C3Smoke.test_a_reject_button_in_a_shadow_root_is_pressed",
+    ),
+    (
+        "the download stops forwarding the allowlist",
+        "core/browser/operator.py",
+        "            allowed_extensions=allowlist,",
+        "            allowed_extensions=None,",
+        "tests.test_phase4c_01.TestExtraction.test_the_download_hands_the_allowlist_to_the_driver",
+    ),
+    (
+        "the stored-hint path skips the destructive label check",
+        "core/browser/operator.py",
+        '                    if looks_destructive(result.get("next_text") or ""):',
+        '                    if not hint_used and looks_destructive(result.get("next_text") or ""):',
+        "tests.test_phase4c_01.TestExtraction.test_a_destructive_control_reached_through_a_stored_hint_is_refused",
+    ),
+    (
+        "the session restore forgets the guardrail",
+        "core/browser/operator.py",
+        "        cookies = self.memory.load_cookies(key, guardrail=self.guardrail)",
+        "        cookies = self.memory.load_cookies(key)",
+        "tests.test_phase4c_01.TestExtraction.test_a_restored_session_puts_the_saved_cookies_in_the_session",
+    ),
+    (
+        "a stored pagination hint is never consulted",
+        "core/browser/operator.py",
+        '        if self.memory is not None and mode == "next" and not next_selector:',
+        "        if False:",
+        "tests.test_phase4c_01.TestExtraction.test_a_stored_pagination_hint_is_used_when_the_caller_names_none",
+    ),
+    (
+        "a Mach-O claim over unknown bytes is accepted",
+        "core/browser/transfers.py",
+        '    "application/x-mach-binary",\n',
+        "",
+        "tests.test_phase4c_01.TestDeclaredMimeMatrix.test_a_mach_binary_claim_over_unknown_bytes_is_refused",
+    ),
+    (
+        "the extension check forgets webp",
+        "core/browser/transfers.py",
+        'if extension in (".png", ".jpg", ".jpeg", ".gif", ".webp")',
+        'if extension in (".png", ".jpg", ".jpeg", ".gif")',
+        "tests.test_phase4c_01.TestDeclaredMimeMatrix.test_a_webp_named_file_with_wrong_bytes_is_refused",
+    ),
+    (
+        "pagination accepts an https to http downgrade",
+        "core/browser/operator.py",
+        '    return (from_scheme, from_port, to_scheme, to_port) == ("http", 80, "https", 443)',
+        "    return from_scheme in (\"http\", \"https\") and to_scheme in (\"http\", \"https\")",
+        "tests.test_phase4c_01.TestExtraction.test_a_pagination_downgrade_is_refused",
+    ),
+    (
+        "the driver stops passing the declared Content-Type",
+        "core/browser/driver.py",
+        "                declared_mime=declared.get(download_url) or None,",
+        "                declared_mime=None,",
+        "tests.test_phase4c_01.TestDownloadHardening.test_a_downloads_declared_type_reaches_the_check",
+    ),
+    (
+        "the deep DOM truncation is not reported",
+        "core/browser/extract.py",
+        "        if (depth + 1 > MAX_DOM_DEPTH) { truncated = true; continue; }",
+        "        if (depth + 1 > MAX_DOM_DEPTH) { continue; }",
+        "tests.test_phase4c_02_js.TestExtractExecutes.test_a_deep_dom_reports_truncation",
+    ),
+    (
+        "the consent negation loses the English forms",
+        "core/browser/consent.py",
+        "'|\\\\b(do not|don[\\\\u0027\\\\u2019]t|not)\\\\s+' + escape(word)",
+        "'|(never)\\\\s+' + escape(word)",
+        "tests.test_phase4c_02_js.TestConsentExecutes.test_an_english_negation_is_not_a_choice",
+    ),
+    (
+        "a store from another schema is opened anyway",
+        "core/browser/site_memory.py",
+        "        elif str(row[0]) != str(SCHEMA_VERSION):",
+        "        elif False:",
+        "tests.test_phase4c_01.TestSiteMemory.test_a_store_written_by_another_schema_is_refused",
+    ),
+]
+
+
+def run() -> int:
+    failures = 0
+    for name, path, old, new, test in MUTATIONS:
+        with tempfile.TemporaryDirectory() as scratch:
+            copy = Path(scratch) / "repo"
+            shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            target = copy / path
+            text = target.read_text(encoding="utf-8")
+            if old not in text:
+                # Loud on purpose: a substitution that no longer applies means the
+                # code moved and this mutation stopped proving anything.
+                print(f"MISMATCH {name}: the guard text was not found in {path}; "
+                      "the mutation is stale and this run fails")
+                failures += 1
+                continue
+            target.write_text(text.replace(old, new, 1), encoding="utf-8")
+            done = subprocess.run(
+                ["python3", "-m", "unittest", test, "-q"],
+                cwd=copy, capture_output=True, text=True,
+            )
+            if done.returncode == 0:
+                print(f"MISMATCH {name}: the test still passes with the guard broken")
+                failures += 1
+            else:
+                print(f"OK       {name}: the test fails when the guard is broken")
+    return failures
+
+
+if __name__ == "__main__":
+    raise SystemExit(1 if run() else 0)
