@@ -33,6 +33,18 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 from core.browser.credentials import CredentialBridge, DomainMismatch, EncryptedSessionStore, host_of
+from core.browser.extract import (
+    ExtractionError,
+    MAX_ITEMS,
+    MAX_PAGES,
+    MAX_SCROLLS,
+    MAX_TOTAL_BYTES,
+    SchemaError,
+    build_extract_js as build_record_js,
+    extract_spec,
+    record_key,
+    validate_records,
+)
 from core.browser.dialogs import (
     DialogController,
     DialogDecision,
@@ -653,6 +665,17 @@ FOCUS_JS = r"""
   return describe(el, false);
 })()
 """
+
+
+def _cap(value: Any, name: str, ceiling: int) -> int:
+    """A whole-number cap, refused rather than clamped when it is out of range."""
+    try:
+        number = int(_visual_number(value, name, integral=True))
+    except VisualGroundingError as exc:
+        raise BrowserPolicyError(f"browser: {exc}") from exc
+    if number < 1 or number > ceiling:
+        raise BrowserPolicyError(f"browser: {name} has to be between 1 and {ceiling}, not {number}")
+    return number
 
 
 def _visual_number(value: Any, name: str, *, integral: bool = False) -> float:
@@ -1603,6 +1626,196 @@ class BrowserOperator:
                 self._page = None
                 self._invalidate()
         return self._result("tabs", risk, challenge, {"tabs": result})
+
+    # ------------------------------------------------------------- extraction
+    async def extract_records(
+        self,
+        schema: Dict[str, Any],
+        *,
+        mark_id: Optional[int] = None,
+        selector: Optional[str] = None,
+        frame_id: Optional[str] = None,
+        max_items: int = 100,
+        next_selector: Optional[str] = None,
+        approval_token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Read the page into records, validated against the caller's schema.
+
+        The page is untrusted, so nothing here trusts it: the snippet reads text
+        and allowlisted attributes only, the records are validated against the
+        schema in Python, and the result is tagged as untrusted page content so a
+        caller cannot mistake an extracted sentence for an instruction.
+        """
+        try:
+            limit = int(_visual_number(max_items, "max_items", integral=True))
+        except VisualGroundingError as exc:
+            raise BrowserPolicyError(f"browser: {exc}") from exc
+        if limit < 1 or limit > MAX_ITEMS:
+            raise BrowserPolicyError(f"browser: max_items has to be between 1 and {MAX_ITEMS}, not {limit}")
+        spec = extract_spec(schema, max_items=limit, next_selector=next_selector)
+        page = await self.page()
+        target: Optional[ResolvedTarget] = None
+        if mark_id is not None or selector:
+            target = await self._resolve_target(page, mark_id, selector, frame_id)
+        context = self._context(
+            "extract",
+            url=str(page.url),
+            selector=target.selector if target is not None else "",
+            args={"fields": len(spec["fields"]), "max_items": limit},
+        )
+        risk, challenge = self.policy.authorize(context, approval_token)
+        payload = await self._frame_evaluate(
+            page,
+            target.frame_id if target is not None else None,
+            build_record_js(spec),
+        )
+        if not isinstance(payload, dict) or "records" not in payload:
+            raise ExtractionError("browser: the page returned no extraction result")
+        accepted, errors = validate_records(payload.get("records"), schema, max_items=limit)
+        if self.redactor is not None:
+            accepted = json.loads(self.redactor.redact(json.dumps(accepted, ensure_ascii=False)))
+        data = {
+            "records": accepted,
+            "count": len(accepted),
+            "errors": errors[:10],
+            "error_count": len(errors),
+            "truncated": bool(payload.get("truncated")),
+            "next_href": payload.get("next_href"),
+            "next_text": str(payload.get("next_text") or "")[:200],
+            "untrusted": True,
+        }
+        await self._record(page, "extract", target.selector if target is not None else "page")
+        return self._result("extract_records", risk, challenge, data)
+
+    async def extract_records_paginated(
+        self,
+        schema: Dict[str, Any],
+        *,
+        mode: str = "next",
+        max_pages: int = 5,
+        max_items: int = 100,
+        max_scrolls: int = 10,
+        max_total_bytes: int = 2_000_000,
+        next_selector: Optional[str] = None,
+        url_template: Optional[str] = None,
+        approval_token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Walk pages, stopping on a cap, a loop, or anything the policy refuses.
+
+        Every hop goes through the normal pipeline: the host is resolved and
+        checked, the landing URL is judged, and the navigation itself is
+        authorised. A "Next" whose label reads as a commitment is refused rather
+        than clicked, and a next hop to another host is refused rather than
+        followed.
+        """
+        pages = _cap(max_pages, "max_pages", MAX_PAGES)
+        items = _cap(max_items, "max_items", MAX_ITEMS)
+        scrolls = _cap(max_scrolls, "max_scrolls", MAX_SCROLLS)
+        budget = _cap(max_total_bytes, "max_total_bytes", MAX_TOTAL_BYTES)
+        if mode not in ("next", "url", "scroll"):
+            raise BrowserPolicyError(f"browser: {mode!r} is not a pagination mode")
+        if mode == "url" and not url_template:
+            raise BrowserPolicyError("browser: url pagination needs a url_template")
+
+        records: List[Dict[str, Any]] = []
+        seen: set = set()
+        visited: set = set()
+        stop_reason = "completed"
+        blocked: Optional[str] = None
+        bytes_used = 0
+        hops = 0
+        scrolls_done = 0
+
+        while True:
+            page = await self.page()
+            marker = (str(getattr(page, "dom_hash", "")), str(page.url))
+            if marker in visited:
+                stop_reason = "loop_detected"
+                break
+            visited.add(marker)
+            result = await self.extract_records(
+                schema,
+                max_items=items,
+                next_selector=next_selector,
+                approval_token=approval_token,
+            )
+            for record in result["records"]:
+                key = record_key(record)
+                if key in seen:
+                    continue
+                seen.add(key)
+                records.append(record)
+                bytes_used += len(json.dumps(record, ensure_ascii=False))
+                if len(records) >= items:
+                    stop_reason = "max_items"
+                    break
+            if stop_reason == "max_items":
+                break
+            if bytes_used > budget:
+                stop_reason = "max_bytes"
+                break
+            if hops + 1 >= pages:
+                stop_reason = "max_pages"
+                break
+            if mode == "scroll":
+                if scrolls_done >= scrolls:
+                    stop_reason = "max_scrolls"
+                    break
+                before = (str(getattr(page, "dom_hash", "")), len(records))
+                await self.scroll("down")
+                scrolls_done += 1
+                page = await self.page()
+                if (str(getattr(page, "dom_hash", "")), len(records)) == before:
+                    stop_reason = "no_next"
+                    break
+                hops += 1
+                continue
+            if mode == "url":
+                href = str(url_template).format(page=hops + 2)
+            else:
+                href = str(result.get("next_href") or "")
+                if not href:
+                    # A first page with no next link is nothing to paginate; a
+                    # last page with none is a walk that finished.
+                    stop_reason = "no_next" if hops == 0 else "completed"
+                    break
+                if looks_destructive(result.get("next_text") or ""):
+                    stop_reason = "policy_blocked"
+                    blocked = "the next control reads as a commitment"
+                    break
+            try:
+                target_url = await self.guardrail.acheck(href, resolve=True)
+            except UrlBlocked as exc:
+                stop_reason = "policy_blocked"
+                blocked = f"the next hop is blocked: {exc}"
+                break
+            except Exception as exc:  # noqa: BLE001 - a resolution failure is a refusal
+                stop_reason = "policy_blocked"
+                blocked = f"the next hop could not be resolved: {type(exc).__name__}"
+                break
+            if host_of(target_url) != host_of(str(page.url)):
+                stop_reason = "policy_blocked"
+                blocked = "the next hop is another host"
+                break
+            try:
+                self._check_final_url(target_url)
+            except Exception as exc:  # noqa: BLE001 - a refused landing URL stops the walk
+                stop_reason = "policy_blocked"
+                blocked = f"the next hop was refused: {exc}"
+                break
+            await self.navigate(target_url, approval_token=approval_token)
+            hops += 1
+
+        data = {
+            "records": records,
+            "count": len(records),
+            "pages": hops + 1,
+            "stop_reason": stop_reason,
+            "blocked_reason": blocked,
+            "bytes": bytes_used,
+            "untrusted": True,
+        }
+        return self._result("extract_records_paginated", SAFE, None, data)
 
     async def upload_file(
         self,

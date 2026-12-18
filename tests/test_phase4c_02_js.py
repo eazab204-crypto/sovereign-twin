@@ -28,6 +28,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from core.browser.operator import FOCUS_JS, HIT_TEST_JS  # noqa: E402
+from core.browser.extract import build_extract_js  # noqa: E402
 from core.browser.som import SOM_JS_DEFS  # noqa: E402
 
 NODE = shutil.which("node")
@@ -243,6 +244,127 @@ global.window = {__sovereignSoM: {selectorFor: () => '#resolved'}};
 const result = eval(snippet.replace('%s', spec.x).replace('%s', spec.y));
 console.log(JSON.stringify({result: result, seen: seen}));
 """
+
+
+EXTRACT_HARNESS = r"""
+const fs = require('fs');
+const path = require('path');
+let jsdom = null;
+for (const base of [process.env.JSDOM_HOME, process.cwd()].filter(Boolean)) {
+  try { jsdom = require(path.join(base, 'node_modules', 'jsdom')); break; } catch (err) { /* next */ }
+}
+if (!jsdom) { try { jsdom = require('jsdom'); } catch (err) { console.log('SKIP:jsdom is not installed'); process.exit(0); } }
+const { JSDOM } = jsdom;
+const spec = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const snippet = fs.readFileSync(process.argv[2], 'utf8');
+const dom = new JSDOM(spec.html, {runScripts: 'dangerously', url: 'https://example.com/list'});
+global.window = dom.window;
+global.document = dom.window.document;
+global.location = dom.window.location;
+global.URL = dom.window.URL;
+console.log(JSON.stringify({result: eval(snippet)}));
+"""
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class TestExtractExecutes(unittest.TestCase):
+    """The extraction snippet, executed against a real DOM in jsdom."""
+
+    SPEC = {
+        "record_selector": ".card",
+        "fields": [
+            {"name": "title", "selector": ".t"},
+            {"name": "link", "selector": "a.link", "attr": "href"},
+        ],
+        "next_selector": 'a[rel="next"]',
+        "max_items": 50,
+        "max_field_chars": 200,
+        "max_nodes": 5000,
+        "max_shadow_depth": 8,
+    }
+
+    def run_extract(self, html: str, spec: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        return run_node(EXTRACT_HARNESS, build_extract_js(spec or self.SPEC), {"html": html})["result"]
+
+    def test_a_record_inside_an_open_shadow_root_is_extracted(self):
+        html = (
+            "<!doctype html><html><body><div id='host'></div>"
+            "<script>document.getElementById('host').attachShadow({mode:'open'}).innerHTML = "
+            "'<div class=\"card\"><span class=\"t\">Shadow</span></div>';</script>"
+            "</body></html>"
+        )
+        result = self.run_extract(html)
+        self.assertEqual([r["title"] for r in result["records"]], ["Shadow"])
+
+    def test_badges_and_masks_are_not_extracted(self):
+        html = (
+            "<!doctype html><html><body><div class='card'><span class='t'>Title</span>"
+            "<span class='__sovereign-som-badge'>9</span>"
+            "<span class='__sovereign-som-mask'>MASK</span></div></body></html>"
+        )
+        result = self.run_extract(html)
+        self.assertEqual(result["records"][0]["title"], "Title")
+        self.assertNotIn("9", json.dumps(result["records"]))
+        self.assertNotIn("MASK", json.dumps(result["records"]))
+
+    def test_a_text_entry_value_is_never_extracted(self):
+        html = (
+            "<!doctype html><html><body><div class='card'>"
+            "<input id='pw' type='password' value='hunter2-secret'>"
+            "<textarea id='note'>hunter2-note</textarea>"
+            "<select id='pick'><option>hunter2-option</option></select>"
+            "<div id='edit' contenteditable='true'>hunter2-typed</div>"
+            "<span class='t'>Visible</span></div></body></html>"
+        )
+        spec = dict(self.SPEC)
+        spec["fields"] = [
+            {"name": "title", "selector": ".t"},
+            {"name": "pw", "selector": "#pw"},
+            {"name": "note", "selector": "#note"},
+            {"name": "pick", "selector": "#pick"},
+            {"name": "edit", "selector": "#edit"},
+        ]
+        result = self.run_extract(html, spec)
+        dumped = json.dumps(result["records"])
+        self.assertNotIn("hunter2", dumped)
+        # A textarea's initial content is its value, so it is not a label either.
+        self.assertEqual(result["records"][0]["title"], "Visible")
+
+    def test_a_javascript_href_is_dropped(self):
+        html = (
+            "<!doctype html><html><body><div class='card'><span class='t'>A</span>"
+            "<a class='link' href='javascript:alert(1)'>x</a></div>"
+            "<div class='card'><span class='t'>B</span>"
+            "<a class='link' href='/safe'>y</a></div></body></html>"
+        )
+        result = self.run_extract(html)
+        self.assertIsNone(result["records"][0]["link"])
+        self.assertEqual(result["records"][1]["link"], "/safe")
+
+    def test_the_node_cap_truncates_instead_of_hanging(self):
+        cards = "".join(f"<div class='card'><span class='t'>T{i}</span></div>" for i in range(200))
+        spec = dict(self.SPEC)
+        spec["max_nodes"] = 25
+        result = self.run_extract(f"<!doctype html><html><body>{cards}</body></html>", spec)
+        self.assertTrue(result["truncated"])
+        self.assertLess(len(result["records"]), 200)
+
+    def test_the_next_link_is_resolved_and_its_text_returned(self):
+        html = (
+            "<!doctype html><html><body><div class='card'><span class='t'>A</span></div>"
+            "<a rel='next' href='/page/2'>Next</a></body></html>"
+        )
+        result = self.run_extract(html)
+        self.assertEqual(result["next_href"], "https://example.com/page/2")
+        self.assertEqual(result["next_text"], "Next")
+
+    def test_a_javascript_next_link_is_not_followed(self):
+        html = (
+            "<!doctype html><html><body><div class='card'><span class='t'>A</span></div>"
+            "<a rel='next' href='javascript:steal()'>Next</a></body></html>"
+        )
+        result = self.run_extract(html)
+        self.assertIsNone(result["next_href"])
 
 
 @unittest.skipUnless(NODE, "node is not installed")

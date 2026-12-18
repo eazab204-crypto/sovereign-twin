@@ -1,0 +1,366 @@
+"""Structured extraction and schema validation for the browser operator.
+
+The page is untrusted: every string that comes back is page content, every
+attribute is page content, and a record that does not match the caller's schema
+is refused rather than coerced. The JavaScript does the walking, because only the
+page can see into an open shadow root; the validation happens here, in Python,
+where a refusal is cheap and a hostile record cannot pretend to be policy.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+#: Overlays the SoM scanner adds. They are not page content.
+BADGE_CLASS = "__sovereign-som-badge"
+MASK_CLASS = "__sovereign-som-mask"
+
+MAX_SHADOW_DEPTH = 8
+MAX_NODES = 20000
+MAX_FIELD_CHARS = 2000
+MAX_ITEMS = 200
+MAX_PATTERN_CHARS = 200
+MAX_PATTERN_SUBJECT = 1000
+MAX_SCHEMA_DEPTH = 12
+MAX_PAGES = 25
+MAX_SCROLLS = 50
+MAX_TOTAL_BYTES = 8 * 1024 * 1024
+MAX_SELECTOR_CHARS = 200
+
+#: Attributes a field may read, beyond text. A data-* name is allowed only when
+#: the caller names it, so a page cannot push an arbitrary attribute into a record.
+_ATTR_ALLOWED = re.compile(r"^(href|src|alt|title|aria-label|data-[a-z0-9-]{1,40})$")
+_BAD_SCHEME = re.compile(r"^(?:javascript|data|vbscript|file):", re.IGNORECASE)
+_NESTED_QUANTIFIER = re.compile(r"\([^)]*[+*][^)]*\)\s*[+*{]")
+
+
+class ExtractionError(RuntimeError):
+    """Extraction could not be done, or its answer could not be trusted."""
+
+
+class SchemaError(ExtractionError):
+    """The schema itself is unusable."""
+
+
+EXTRACT_JS = r"""
+(() => {
+  const spec = __SPEC__;
+  const MAX_NODES = spec.max_nodes || 20000;
+  const MAX_CHARS = spec.max_field_chars || 2000;
+  const MAX_ITEMS = spec.max_items || 200;
+  const MAX_DEPTH = spec.max_shadow_depth || 8;
+  const SKIP = ['__sovereign-som-badge', '__sovereign-som-mask'];
+  const BAD = /^(javascript|data|vbscript|file):/i;
+  let visited = 0;
+  let truncated = false;
+
+  const attr = (el, name) => {
+    try { return el && el.getAttribute ? (el.getAttribute(name) || '') : ''; }
+    catch (err) { return ''; }
+  };
+  const skip = (el) => {
+    const cls = attr(el, 'class');
+    if (!cls) return false;
+    const parts = String(cls).split(/\s+/);
+    return SKIP.some((name) => parts.indexOf(name) >= 0);
+  };
+  // A text-entry control holds what a person typed: a textarea's initial content
+  // is its value, a select's text is every option run together, and a
+  // contenteditable element is the field itself. None of that is a label.
+  const isTextEntry = (el) => {
+    const tag = (el && el.tagName ? el.tagName : '').toLowerCase();
+    let editable = false;
+    try { editable = Boolean(el && el.isContentEditable); } catch (err) { editable = false; }
+    // jsdom does not implement isContentEditable, so the attribute decides there.
+    if (!editable) {
+      const flag = String(attr(el, 'contenteditable') || '').toLowerCase();
+      editable = flag === '' ? false : flag !== 'false';
+    }
+    if (tag === 'textarea' || tag === 'select' || editable) return true;
+    if (tag === 'input') {
+      const type = String(attr(el, 'type') || '').toLowerCase();
+      return type !== 'submit' && type !== 'button' && type !== 'reset';
+    }
+    return false;
+  };
+  const text = (el) => {
+    if (isTextEntry(el)) return '';
+    let raw = '';
+    try { raw = (el && (el.innerText || el.textContent)) || ''; } catch (err) { raw = ''; }
+    const collapsed = String(raw).replace(/\s+/g, ' ').trim();
+    return collapsed.length > MAX_CHARS ? collapsed.slice(0, MAX_CHARS) : collapsed;
+  };
+  const queryAll = (root, selector) => {
+    try { return root && root.querySelectorAll ? Array.from(root.querySelectorAll(selector)) : []; }
+    catch (err) { return []; }
+  };
+  // Every hop is guarded: a detached shadow root or a frame that dies mid-walk
+  // must not turn into a partial record set that looks complete.
+  const collect = (root, selector, out, depth) => {
+    if (!root || depth > MAX_DEPTH || visited > MAX_NODES) return;
+    for (const el of queryAll(root, selector)) {
+      visited += 1;
+      if (visited > MAX_NODES) { truncated = true; return; }
+      if (!skip(el)) out.push(el);
+    }
+    let hosts = [];
+    try { hosts = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : []; }
+    catch (err) { hosts = []; }
+    for (const el of hosts) {
+      visited += 1;
+      if (visited > MAX_NODES) { truncated = true; return; }
+      let shadow = null;
+      try { shadow = el.shadowRoot; } catch (err) { shadow = null; }
+      if (shadow) collect(shadow, selector, out, depth + 1);
+    }
+  };
+  const fieldValue = (el, field) => {
+    if (!el) return null;
+    if (!field.attr) return text(el);
+    let raw = null;
+    try { raw = el.getAttribute ? el.getAttribute(field.attr) : null; }
+    catch (err) { return null; }
+    if (raw === null || raw === undefined) return null;
+    const value = String(raw).trim();
+    if ((field.attr === 'href' || field.attr === 'src') && BAD.test(value)) return null;
+    return value.length > MAX_CHARS ? value.slice(0, MAX_CHARS) : value;
+  };
+  const first = (root, selector) => {
+    const found = queryAll(root, selector);
+    for (const el of found) { if (!skip(el)) return el; }
+    return null;
+  };
+
+  const roots = [];
+  collect(document, spec.record_selector, roots, 0);
+  const records = [];
+  for (const root of roots) {
+    if (records.length >= MAX_ITEMS) { truncated = true; break; }
+    const record = {};
+    for (const field of spec.fields) {
+      let el = null;
+      if (field.selector) {
+        try { el = root.querySelector ? root.querySelector(field.selector) : null; }
+        catch (err) { el = null; }
+        // A field may sit inside the record's own shadow root.
+        if (!el) { const holder = []; collect(root, field.selector, holder, 0); el = holder[0] || null; }
+      } else {
+        el = root;
+      }
+      record[field.name] = fieldValue(el, field);
+    }
+    records.push(record);
+  }
+  let nextHref = null;
+  const nextEl = first(document, spec.next_selector || 'a[rel="next"],link[rel="next"]');
+  if (nextEl) {
+    const raw = fieldValue(nextEl, {attr: 'href'});
+    if (raw) {
+      try { nextHref = new URL(raw, document.baseURI || location.href).href; }
+      catch (err) { nextHref = null; }
+    }
+  }
+  const nextText = nextEl ? text(nextEl) : '';
+  return {records: records, truncated: truncated, visited: visited,
+          next_href: nextHref, next_text: nextText};
+})()
+"""
+
+
+def build_extract_js(spec: Dict[str, Any]) -> str:
+    """The snippet with this call's spec baked in, validated first."""
+    return EXTRACT_JS.replace("__SPEC__", json.dumps(spec, ensure_ascii=False))
+
+
+# ---------------------------------------------------------------------------
+# Schema validation
+# ---------------------------------------------------------------------------
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _check_pattern(pattern: str) -> "re.Pattern[str]":
+    if not isinstance(pattern, str) or not pattern:
+        raise SchemaError("a pattern has to be a non-empty string")
+    if len(pattern) > MAX_PATTERN_CHARS:
+        raise SchemaError(f"a pattern is capped at {MAX_PATTERN_CHARS} characters")
+    if _NESTED_QUANTIFIER.search(pattern):
+        # (a+)+ and its relatives are how a hostile pattern eats a CPU.
+        raise SchemaError("a pattern may not nest one quantifier inside another")
+    try:
+        return re.compile(pattern)
+    except re.error as exc:
+        raise SchemaError(f"a pattern does not compile: {exc}") from exc
+
+
+def _error(path: str, expected: str) -> Dict[str, str]:
+    # The value is never echoed: an extracted value is page content.
+    return {"path": path or "$", "expected": expected}
+
+
+def _validate_value(value: Any, schema: Dict[str, Any], path: str, depth: int,
+                    errors: List[Dict[str, str]]) -> None:
+    if depth > MAX_SCHEMA_DEPTH:
+        errors.append(_error(path, f"at most {MAX_SCHEMA_DEPTH} levels of schema"))
+        return
+    if not isinstance(schema, dict):
+        errors.append(_error(path, "a schema object"))
+        return
+    kind = schema.get("type")
+    if kind is not None:
+        kinds = kind if isinstance(kind, list) else [kind]
+        ok = False
+        for one in kinds:
+            if one == "object" and isinstance(value, dict):
+                ok = True
+            elif one == "array" and isinstance(value, list):
+                ok = True
+            elif one == "string" and isinstance(value, str):
+                ok = True
+            elif one == "integer" and _is_number(value) and float(value) == int(float(value)):
+                ok = True
+            elif one == "number" and _is_number(value) and math.isfinite(float(value)):
+                ok = True
+            elif one == "boolean" and isinstance(value, bool):
+                ok = True
+            elif one == "null" and value is None:
+                ok = True
+        if not ok:
+            errors.append(_error(path, f"type {kind}"))
+            return
+
+    if "enum" in schema:
+        allowed = schema["enum"]
+        if not isinstance(allowed, list) or value not in allowed:
+            errors.append(_error(path, "one of the enumerated values"))
+
+    if isinstance(value, str):
+        if "minLength" in schema and len(value) < int(schema["minLength"]):
+            errors.append(_error(path, f"at least {schema['minLength']} characters"))
+        if "maxLength" in schema and len(value) > int(schema["maxLength"]):
+            errors.append(_error(path, f"at most {schema['maxLength']} characters"))
+        if "pattern" in schema:
+            compiled = _check_pattern(str(schema["pattern"]))
+            if len(value) > MAX_PATTERN_SUBJECT:
+                errors.append(_error(path, f"a pattern subject of at most {MAX_PATTERN_SUBJECT} characters"))
+            elif compiled.search(value) is None:
+                errors.append(_error(path, "a value matching the pattern"))
+
+    if _is_number(value):
+        number = float(value)
+        if not math.isfinite(number):
+            errors.append(_error(path, "a finite number"))
+        if "minimum" in schema and number < float(schema["minimum"]):
+            errors.append(_error(path, f"a number at least {schema['minimum']}"))
+        if "maximum" in schema and number > float(schema["maximum"]):
+            errors.append(_error(path, f"a number at most {schema['maximum']}"))
+
+    if isinstance(value, list):
+        if "minItems" in schema and len(value) < int(schema["minItems"]):
+            errors.append(_error(path, f"at least {schema['minItems']} items"))
+        if "maxItems" in schema and len(value) > int(schema["maxItems"]):
+            errors.append(_error(path, f"at most {schema['maxItems']} items"))
+        item_schema = schema.get("items")
+        if isinstance(item_schema, dict):
+            for index, item in enumerate(value):
+                _validate_value(item, item_schema, f"{path}[{index}]", depth + 1, errors)
+
+    if isinstance(value, dict):
+        for name in schema.get("required") or []:
+            if name not in value:
+                errors.append(_error(f"{path}.{name}", "a required property"))
+        properties = schema.get("properties") or {}
+        for name, sub in properties.items():
+            if name in value:
+                _validate_value(value[name], sub, f"{path}.{name}", depth + 1, errors)
+        extra = schema.get("additionalProperties", True)
+        if extra is False:
+            for name in value:
+                if name not in properties:
+                    errors.append(_error(f"{path}.{name}", "no additional properties"))
+        elif isinstance(extra, dict):
+            for name in value:
+                if name not in properties:
+                    _validate_value(value[name], extra, f"{path}.{name}", depth + 1, errors)
+
+
+def validate_records(records: Any, schema: Dict[str, Any], *,
+                     max_items: int = MAX_ITEMS) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+    """The records that match the schema, and the errors for those that do not.
+
+    An invalid record is dropped, never repaired: coercing "3" into 3 would let a
+    page decide what the caller sees.
+    """
+    if not isinstance(schema, dict) or not isinstance(schema.get("properties"), dict):
+        raise SchemaError("the schema has to be an object with properties")
+    if not isinstance(records, list):
+        raise ExtractionError("the page returned no record list")
+    accepted: List[Dict[str, Any]] = []
+    errors: List[Dict[str, str]] = []
+    for index, record in enumerate(records[:max_items]):
+        problems: List[Dict[str, str]] = []
+        _validate_value(record, schema, "", 0, problems)
+        if problems:
+            for problem in problems:
+                errors.append({"record": str(index), **problem})
+        elif isinstance(record, dict):
+            accepted.append(record)
+    return accepted, errors
+
+
+def extract_spec(schema: Dict[str, Any], *, max_items: int = MAX_ITEMS,
+                 next_selector: Optional[str] = None) -> Dict[str, Any]:
+    """The in-page spec for one call, built from the caller's schema.
+
+    A field carries its selector as ``x-selector`` and, if it is not text, the
+    attribute it wants as ``x-attr``. Anything else is refused here rather than in
+    the page, so a schema cannot ask the snippet to read an arbitrary attribute.
+    """
+    if not isinstance(schema, dict):
+        raise SchemaError("the schema has to be an object")
+    properties = schema.get("properties")
+    if not isinstance(properties, dict) or not properties:
+        raise SchemaError("the schema has to declare at least one property")
+    fields: List[Dict[str, Any]] = []
+    for name, sub in properties.items():
+        if not isinstance(sub, dict):
+            raise SchemaError(f"{name}: a property has to be an object")
+        selector = str(sub.get("x-selector") or "")
+        if not selector:
+            raise SchemaError(f"{name}: a property needs an x-selector")
+        if len(selector) > MAX_SELECTOR_CHARS:
+            raise SchemaError(f"{name}: a selector is capped at {MAX_SELECTOR_CHARS} characters")
+        field: Dict[str, Any] = {"name": str(name), "selector": selector}
+        attr = sub.get("x-attr")
+        if attr:
+            if not _ATTR_ALLOWED.match(str(attr)):
+                raise SchemaError(f"{name}: {attr!r} is not an attribute a field may read")
+            field["attr"] = str(attr)
+        fields.append(field)
+    record_selector = str(schema.get("x-record-selector") or "")
+    if not record_selector:
+        raise SchemaError("the schema needs an x-record-selector")
+    if len(record_selector) > MAX_SELECTOR_CHARS:
+        raise SchemaError(f"a record selector is capped at {MAX_SELECTOR_CHARS} characters")
+    spec = {
+        "record_selector": record_selector,
+        "fields": fields,
+        "max_items": int(max_items),
+        "max_field_chars": MAX_FIELD_CHARS,
+        "max_nodes": MAX_NODES,
+        "max_shadow_depth": MAX_SHADOW_DEPTH,
+    }
+    if next_selector:
+        spec["next_selector"] = str(next_selector)[:MAX_SELECTOR_CHARS]
+    return spec
+
+
+def record_key(record: Dict[str, Any]) -> str:
+    """A stable key for deduplication across pages."""
+    import hashlib
+
+    normalized = json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
