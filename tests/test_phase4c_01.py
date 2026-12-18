@@ -706,9 +706,11 @@ class StubDownloadPage:
 class DeclaringDownloadPage(StubDownloadPage):
     """A page whose download response declares a Content-Type, as a real server does."""
 
-    def __init__(self, source: Path, name: str, content_type: str, url: str = "https://a.com/f") -> None:
+    def __init__(self, source: Path, name: str, content_type: str, url: str = "https://a.com/f",
+                 header_name: str = "content-type") -> None:
         super().__init__(source, name)
         self._content_type = content_type
+        self._header_name = header_name
         self._url = url
         self._listeners: Dict[str, Any] = {}
 
@@ -723,7 +725,7 @@ class DeclaringDownloadPage(StubDownloadPage):
 
         class Response:
             url = page._url
-            headers = {"content-type": page._content_type}
+            headers = {page._header_name: page._content_type}
 
         class Ctx(StubDownloadContext):
             async def __aenter__(self_inner) -> Any:
@@ -788,6 +790,28 @@ class TestDownloadHardening(unittest.TestCase):
         )
         with self.assertRaises(TransferRefused):
             asyncio.run(driver.download("#go", max_bytes=10**6, destination=str(self.root / "out")))
+
+    def test_a_mixed_case_content_type_header_is_read(self):
+        source = self.source(b"a,b\n1,2\n")
+        driver = PlaywrightPageDriver(
+            DeclaringDownloadPage(source, "rows.csv", "text/csv", header_name="Content-Type"),
+            action_timeout_ms=1000,
+        )
+        result = asyncio.run(
+            driver.download("#go", max_bytes=10**6, destination=str(self.root / "out"))
+        )
+        self.assertTrue(Path(result.path).exists())
+
+    def test_a_text_file_declared_plain_is_not_refused(self):
+        source = self.source(b"just words\n")
+        driver = PlaywrightPageDriver(
+            DeclaringDownloadPage(source, "notes.txt", "text/plain; charset=utf-8"),
+            action_timeout_ms=1000,
+        )
+        result = asyncio.run(
+            driver.download("#go", max_bytes=10**6, destination=str(self.root / "out"))
+        )
+        self.assertTrue(Path(result.path).exists())
 
     def test_a_matching_declared_type_is_not_refused(self):
         source = self.source(b"%PDF-1.4\nhello")
@@ -2414,6 +2438,62 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
 # ---------------------------------------------------------------------------
 # 8. Third pass: the frame/keyboard gap, the ring buffer, and the small holes
 # ---------------------------------------------------------------------------
+class TestDeclaredMimeMatrix(unittest.TestCase):
+    """The declared-type matrix: what a server may honestly say about the bytes."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def file(self, name: str, data: bytes) -> Path:
+        path = self.root / name
+        path.write_bytes(data)
+        return path
+
+    def check(self, name: str, data: bytes, declared: str) -> Any:
+        return check_download(self.file(name, data), max_bytes=10**6, name=name,
+                              declared_mime=declared)
+
+    def test_legitimate_declared_types_are_accepted(self):
+        cases = [
+            ("a.txt", b"hello there", "text/plain; charset=utf-8"),
+            ("a.csv", b"a,b\n1,2\n", "text/csv"),
+            ("a.json", b'{"a": 1}', "application/json"),
+            ("a.md", b"# heading", "text/markdown"),
+            ("a.webp", b"RIFF\x00\x00\x00\x00WEBPVP8 ", "image/webp"),
+            ("a.pdf", b"%PDF-1.4\nhello", "binary/octet-stream"),
+        ]
+        for name, data, declared in cases:
+            with self.subTest(name=name, declared=declared):
+                self.check(name, data, declared)
+
+    def test_office_types_with_zip_bytes_are_accepted(self):
+        import zipfile
+
+        for name, declared, entry in (
+            ("a.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "word/document.xml"),
+            ("a.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+             "xl/workbook.xml"),
+            ("a.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+             "ppt/presentation.xml"),
+        ):
+            path = self.root / name
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr(entry, b"<x/>")
+            with self.subTest(name=name):
+                check_download(path, max_bytes=10**6, name=name, declared_mime=declared)
+
+    def test_a_sniffable_type_over_unknown_bytes_is_refused(self):
+        for name, declared in (
+            ("report.bin", "application/pdf"),
+            ("pic.bin", "image/png"),
+            ("notes.bin", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        ):
+            with self.subTest(name=name):
+                with self.assertRaises(TransferRefused):
+                    self.check(name, b"not that kind of file", declared)
+
 class TestReviewCoverage(unittest.TestCase):
     """The 4C-2.7 tests for guards the 4C-2.6 report claimed without them."""
 
@@ -2589,6 +2669,20 @@ class TestReviewCoverage(unittest.TestCase):
         schema = {"x-record-selector": ".card", "properties": {"t": {"x-selector": ".t"}}}
         with self.assertRaises(SchemaError):
             extract_spec(schema, next_selector="a" * 300)
+
+    def test_the_nested_quantifier_suite(self):
+        from core.browser.extract import _has_nested_quantifier
+
+        refused = ["(a+)+", "(a|aa)+", "((a+))+", "((?:a+))+", "(((a+)))+",
+                   "((a*))+", "(a+){2,}"]
+        allowed = ["((a)b)+", "^(foo|bar)$", r"(\(a+\))+", "([a+])+",
+                   "^[a-z0-9_-]{1,20}$", "(a+){1}"]
+        for pattern in refused:
+            with self.subTest(pattern=pattern):
+                self.assertTrue(_has_nested_quantifier(pattern))
+        for pattern in allowed:
+            with self.subTest(pattern=pattern):
+                self.assertFalse(_has_nested_quantifier(pattern))
 
     def test_an_alternation_quantifier_is_refused_as_redos(self):
         from core.browser.extract import SchemaError, validate_records
@@ -3245,6 +3339,75 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         result = await operator.extract_records_paginated(self.SCHEMA, max_pages=5)
         self.assertIn('[data-sov-next="1"]', page.clicks)
         self.assertEqual([r["title"] for r in result["records"]], ["One", "Two"])
+
+    async def test_the_url_mode_walks_two_pages(self):
+        page = self.page_with()
+        self.scripted(
+            page,
+            {"records": [{"title": "A", "price": 1}], "visited": 1, "next_href": None},
+            {"records": [{"title": "B", "price": 2}], "visited": 1, "next_href": None},
+            {"records": [{"title": "B", "price": 2}], "visited": 1, "next_href": None},
+        )
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        result = await operator.extract_records_paginated(
+            self.SCHEMA, mode="url", url_template="https://example.com/list?p={page}", max_pages=2
+        )
+        self.assertEqual([r["title"] for r in result["records"]], ["A", "B"])
+        self.assertEqual(result["pages"], 2)
+
+    async def test_a_bad_url_template_is_refused(self):
+        cases = [
+            ("https://example.com/list", True),
+            ("https://example.com/l?p={page}&q={other}", True),
+            ("https://example.com/l?p={page}}", True),
+            ("https://example.com/l?p={page}{", True),
+            ("https://evil.com/l?p={page}", True),
+            ("https://example.com/l?p={page}", False),
+        ]
+        for template, blocked in cases:
+            with self.subTest(template=template):
+                page = self.page_with()
+                self.scripted(page, {"records": [{"title": "A", "price": 1}], "visited": 1,
+                                     "next_href": None})
+                operator = self.operator_with(page, allowed_domains=["example.com", "evil.com"])
+                await operator.observe(include_screenshot=False)
+                result = await operator.extract_records_paginated(
+                    self.SCHEMA, mode="url", url_template=template, max_pages=2
+                )
+                if blocked:
+                    self.assertEqual(result["stop_reason"], "policy_blocked", template)
+                else:
+                    self.assertNotEqual(result["stop_reason"], "policy_blocked", template)
+
+    async def test_a_re_observe_that_lands_on_another_host_is_refused(self):
+        from core.browser.som import SoMError
+
+        page = self.page_with()
+        state = {"first": True, "url": "https://example.com/list"}
+
+        class Moving:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def __call__(self) -> Any:
+                self.calls += 1
+                if self.calls > 2:
+                    page._url = "https://evil.com/list"
+                return page
+
+        async def evaluate(expression: str) -> Any:
+            if "record_selector" in expression and state["first"]:
+                state["first"] = False
+                raise SoMError("the page changed under the map")
+            return page._evaluate(expression, None)
+
+        page.evaluate = evaluate  # type: ignore[assignment]
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        operator.page = Moving()  # type: ignore[assignment]
+        await operator.observe(include_screenshot=False)
+        with self.assertRaises(BrowserPolicyError):
+            await operator.extract_records(self.SCHEMA)
 
     async def test_scroll_appending_records_is_not_a_loop(self):
         # Same URL, one more record each time: the old marker looked only at the

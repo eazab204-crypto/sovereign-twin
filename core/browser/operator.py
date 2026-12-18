@@ -1974,7 +1974,7 @@ class BrowserOperator:
                     blocked = "the url template must contain {page} and nothing else"
                     break
                 href = template.replace("{page}", str(hops + 2))
-                if host_of(href) != host:
+                if host_of(href) != host_of(str(page.url)):
                     stop_reason = "policy_blocked"
                     blocked = "the url template points at another host"
                     break

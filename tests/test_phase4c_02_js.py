@@ -267,6 +267,32 @@ console.log(JSON.stringify({result: eval(snippet)}));
 """
 
 
+EXTRACT_REPEAT_HARNESS = r"""
+const fs = require('fs');
+const path = require('path');
+let jsdom = null;
+for (const base of [process.env.JSDOM_HOME, process.cwd()].filter(Boolean)) {
+  try { jsdom = require(path.join(base, 'node_modules', 'jsdom')); break; } catch (err) { /* next */ }
+}
+if (!jsdom) { try { jsdom = require('jsdom'); } catch (err) { console.log('SKIP:jsdom is not installed'); process.exit(0); } }
+const { JSDOM } = jsdom;
+const spec = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const snippet = fs.readFileSync(process.argv[2], 'utf8');
+const dom = new JSDOM(spec.html, {runScripts: 'dangerously', url: 'https://example.com/list'});
+global.window = dom.window;
+global.document = dom.window.document;
+global.location = dom.window.location;
+global.URL = dom.window.URL;
+const first = eval(snippet);
+if (spec.mutate) { eval(spec.mutate); }
+const second = eval(snippet);
+const markers = Array.from(document.querySelectorAll('[data-sov-host]'))
+  .map((el) => el.getAttribute('data-sov-host'));
+const cut = document.querySelectorAll('[data-sov-cut]').length;
+console.log(JSON.stringify({result: {first, second, markers, cut}}));
+"""
+
+
 @unittest.skipUnless(NODE, "node is not installed")
 class TestExtractExecutes(unittest.TestCase):
     """The extraction snippet, executed against a real DOM in jsdom."""
@@ -286,6 +312,46 @@ class TestExtractExecutes(unittest.TestCase):
 
     def run_extract(self, html: str, spec: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         return run_node(EXTRACT_HARNESS, build_extract_js(spec or self.SPEC), {"html": html})["result"]
+
+    def test_a_deep_dom_reports_truncation(self):
+        # 135 levels is past the light-DOM budget, and the walk has to say so
+        # rather than return a short record that looks complete.
+        html = (
+            "<!doctype html><html><body><div class='card'><span class='t'>"
+            + "<div>" * 135 + "Deep" + "</div>" * 135
+            + "</span></div></body></html>"
+        )
+        result = self.run_extract(html)
+        self.assertTrue(result["truncated"])
+
+    def test_repeated_extraction_does_not_reuse_a_host_marker(self):
+        html = (
+            "<!doctype html><html><body>"
+            "<div class='card'><span class='t'>A</span></div>"
+            "<div id='a'></div><div id='b'></div>"
+            "<script>"
+            "const mk = (id, label) => { const root = document.getElementById(id)"
+            ".attachShadow({mode:'open'}); root.innerHTML = '<a rel=\"next\" href=\"/p2\">' "
+            "+ label + '</a>'; };"
+            "mk('a', 'One');"
+            "</script></body></html>"
+        )
+        # A keeps its marker, its link goes away, and B gets a link: the second
+        # call must not hand B the marker A is still carrying.
+        mutate = (
+            "document.getElementById('a').shadowRoot.innerHTML = '<span>gone</span>';"
+            "document.getElementById('b').attachShadow({mode:'open'}).innerHTML = "
+            "'<a rel=\"next\" href=\"/p3\">Two</a>';"
+        )
+        out = run_node(
+            EXTRACT_REPEAT_HARNESS,
+            build_extract_js(self.SPEC),
+            {"html": html, "mutate": mutate},
+        )["result"]
+        markers = out["markers"]
+        self.assertGreaterEqual(len(markers), 1)
+        self.assertEqual(len(markers), len(set(markers)), markers)
+        self.assertEqual(out["cut"], 0, "no data-sov-cut attribute may be left behind")
 
     def test_a_record_inside_an_open_shadow_root_is_extracted(self):
         html = (
@@ -568,6 +634,22 @@ class TestConsentExecutes(unittest.TestCase):
         )
         result = self.detect(html)
         self.assertFalse(result["found"], result["buttons"])
+
+    def test_both_apostrophes_negate_and_a_near_miss_does_not(self):
+        for label in ("don't accept", "don\u2019t accept"):
+            with self.subTest(label=label):
+                html = (
+                    "<!doctype html><html><body><div role='dialog'><p>cookies</p>"
+                    f"<button>{label}</button><button>Reject all</button></div></body></html>"
+                )
+                kinds = {b["label"]: b["kind"] for b in self.detect(html)["buttons"]}
+                self.assertNotEqual(kinds.get(label), "accept")
+        html = (
+            "<!doctype html><html><body><div role='dialog'><p>cookies</p>"
+            "<button>donxt accept</button><button>Reject all</button></div></body></html>"
+        )
+        kinds = {b["label"]: b["kind"] for b in self.detect(html)["buttons"]}
+        self.assertEqual(kinds.get("donxt accept"), "accept", "donxt is not a negation")
 
     def test_an_arabic_negation_and_a_settings_button_survive(self):
         # The negation pattern lost لا and had no left boundary, so "لا موافق" read
