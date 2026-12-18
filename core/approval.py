@@ -173,6 +173,33 @@ def canonical(payload: Dict[str, Any]) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+def validate_ttl(value: Any, *, name: str = "ttl_s") -> float:
+    """One check for every TTL that reaches this module.
+
+    ``nan`` compares false with everything, so a bare ``<= 0`` lets it through
+    and the approval then never expires; ``inf`` is the same hole in the other
+    direction; and ``True`` is an int as far as Python is concerned, so it would
+    be accepted as one second. All three are refused here, and both the
+    constructor and ``issue()`` use this one function.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} has to be a number of seconds, not {type(value).__name__}")
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(f"{name} has to be a finite positive number of seconds")
+    return seconds
+
+
+def token_reference(token: str) -> str:
+    """A short, non-reversible handle for a token, for the audit log.
+
+    The token carries the nonce, so the raw value is not written into the log:
+    a digest of it identifies the approval in a record without keeping the
+    secret that spends it.
+    """
+    return hashlib.sha256(str(token).encode("utf-8")).hexdigest()[:16]
+
+
 @dataclass(frozen=True)
 class ActionBinding:
     """What a durable approval is for: the operation, the target and the path.
@@ -196,7 +223,14 @@ class ActionBinding:
 
 @dataclass(frozen=True)
 class DurableApproval:
-    """One approval row, as the store holds it."""
+    """One approval row, as the store holds it.
+
+    The stored fields are redacted; ``digest`` is over the action as it was
+    given. ``binding`` is therefore the redacted binding, and
+    ``binding.digest()`` is not ``digest`` when a secret was in it - which is
+    the point: the store holds what can be shown and the digest holds what was
+    asked for.
+    """
 
     token: str
     binding: ActionBinding
@@ -233,6 +267,13 @@ class AuditLog:
     :meth:`verify_chain` says where. Every text field is passed through the
     redactor *before* it is hashed and written, so a secret cannot reach the
     disk and cannot reach the hash either.
+
+    Appends are serialised by a write transaction, not by the Python lock: the
+    lock only covers one object, and two processes or two gates on the same file
+    used to read the same ``seq`` and the second one died on the unique
+    constraint - inside ``consume()``, after the approval row was already
+    committed. ``BEGIN IMMEDIATE`` takes the write lock before the read, so the
+    sequence number cannot be raced.
     """
 
     name = "audit_log"
@@ -244,8 +285,10 @@ class AuditLog:
         self.redactor = redactor
         self.clock = clock
         self._lock = threading.Lock()
-        self._db = sqlite3.connect(str(self.path), timeout=5.0, check_same_thread=False)
+        self._db = sqlite3.connect(str(self.path), timeout=5.0, check_same_thread=False,
+                                   isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA busy_timeout=5000")
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS audit_log ("
@@ -254,7 +297,6 @@ class AuditLog:
             " subject TEXT NOT NULL, detail TEXT NOT NULL,"
             " workflow_id TEXT NOT NULL, step_index INTEGER)"
         )
-        self._db.commit()
 
     # ------------------------------------------------------------------ write
     def _clean(self, value: Any) -> str:
@@ -264,52 +306,78 @@ class AuditLog:
     def _hash(self, payload: Dict[str, Any]) -> str:
         return hashlib.sha256(canonical(payload).encode("utf-8")).hexdigest()
 
-    def append(self, event: str, *, decision: str, subject: str = "", detail: str = "",
-               workflow_id: str = "", step_index: Optional[int] = None) -> Dict[str, Any]:
-        """Append one entry and return it, with the hashes it was stored under."""
-        with self._lock:
-            last = self._db.execute(
-                "SELECT seq, entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1").fetchone()
-            seq = int(last[0]) + 1 if last is not None else 1
-            prev_hash = str(last[1]) if last is not None else GENESIS
-            entry = {
-                "seq": seq,
-                "prev_hash": prev_hash,
-                "ts": float(self.clock()),
-                "event": self._clean(event),
-                "decision": self._clean(decision),
-                "subject": self._clean(subject),
-                "detail": self._clean(detail),
-                "workflow_id": self._clean(workflow_id),
-                "step_index": None if step_index is None else int(step_index),
-            }
-            entry_hash = self._hash(entry)
-            self._db.execute(
-                "INSERT INTO audit_log (seq, prev_hash, entry_hash, ts, event, decision,"
-                " subject, detail, workflow_id, step_index) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (entry["seq"], entry["prev_hash"], entry_hash, entry["ts"], entry["event"],
-                 entry["decision"], entry["subject"], entry["detail"], entry["workflow_id"],
-                 entry["step_index"]),
-            )
-            self._db.commit()
+    def _append_locked(self, db: sqlite3.Connection, event: str, *, decision: str,
+                       subject: str = "", detail: str = "", workflow_id: str = "",
+                       step_index: Optional[int] = None) -> Dict[str, Any]:
+        """Write one row. The caller owns the transaction and the lock.
+
+        Shared with :class:`DurableApprovalGate` so that a decision and its
+        approval row commit together when they live in the same file.
+        """
+        last = db.execute(
+            "SELECT seq, entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1").fetchone()
+        seq = int(last[0]) + 1 if last is not None else 1
+        prev_hash = str(last[1]) if last is not None else GENESIS
+        entry = {
+            "seq": seq,
+            "prev_hash": prev_hash,
+            "ts": float(self.clock()),
+            "event": self._clean(event),
+            "decision": self._clean(decision),
+            "subject": self._clean(subject),
+            "detail": self._clean(detail),
+            "workflow_id": self._clean(workflow_id),
+            "step_index": None if step_index is None else int(step_index),
+        }
+        entry_hash = self._hash(entry)
+        db.execute(
+            "INSERT INTO audit_log (seq, prev_hash, entry_hash, ts, event, decision,"
+            " subject, detail, workflow_id, step_index) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (entry["seq"], entry["prev_hash"], entry_hash, entry["ts"], entry["event"],
+             entry["decision"], entry["subject"], entry["detail"], entry["workflow_id"],
+             entry["step_index"]),
+        )
         stored = dict(entry)
         stored["entry_hash"] = entry_hash
         return stored
 
+    def append(self, event: str, *, decision: str, subject: str = "", detail: str = "",
+               workflow_id: str = "", step_index: Optional[int] = None) -> Dict[str, Any]:
+        """Append one entry in its own write transaction."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                stored = self._append_locked(
+                    self._db, event, decision=decision, subject=subject, detail=detail,
+                    workflow_id=workflow_id, step_index=step_index)
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return stored
+
     # ------------------------------------------------------------------- read
     def entries(self, limit: Optional[int] = None) -> List[Dict[str, Any]]:
-        sql = ("SELECT seq, prev_hash, entry_hash, ts, event, decision, subject, detail,"
-               " workflow_id, step_index FROM audit_log ORDER BY seq")
-        rows = self._db.execute(sql).fetchall()
-        if limit is not None:
-            rows = rows[-int(limit):]
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT seq, prev_hash, entry_hash, ts, event, decision, subject, detail,"
+                " workflow_id, step_index FROM audit_log ORDER BY seq").fetchall()
         keys = ("seq", "prev_hash", "entry_hash", "ts", "event", "decision", "subject",
                 "detail", "workflow_id", "step_index")
-        return [dict(zip(keys, row)) for row in rows]
+        entries = [dict(zip(keys, row)) for row in rows]
+        if limit is not None:
+            wanted = int(limit)
+            if wanted <= 0:
+                # ``rows[-0:]`` is ``rows[0:]``: a limit of zero used to return
+                # the whole log.
+                return []
+            entries = entries[-wanted:]
+        return entries
 
     def head(self) -> str:
-        row = self._db.execute(
-            "SELECT entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1").fetchone()
+        with self._lock:
+            row = self._db.execute(
+                "SELECT entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1").fetchone()
         return str(row[0]) if row is not None else GENESIS
 
     def verify_chain(self) -> Tuple[bool, str]:
@@ -341,7 +409,8 @@ class DurableApprovalGate(ApprovalGate):
     say yes, and then spent once. Spending is a single ``UPDATE`` that only
     matches an approved, unexpired, unconsumed row for the *same* action digest,
     so two callers cannot spend one approval and a restart cannot resurrect one.
-    Every step is written to the audit log, refusals included.
+    Every step is written to the audit log, refusals included, and the approval
+    row and its audit entry commit together when they share a file.
     """
 
     name = "durable"
@@ -352,17 +421,17 @@ class DurableApprovalGate(ApprovalGate):
         super().__init__()
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        if (isinstance(ttl_s, bool) or not isinstance(ttl_s, (int, float))
-                or not math.isfinite(float(ttl_s)) or float(ttl_s) <= 0):
-            raise ValueError("ttl_s has to be a positive number of seconds")
-        self.ttl_s = float(ttl_s)
+        self.ttl_s = validate_ttl(ttl_s)
         self.clock = clock
         self.redactor = redactor
+        self._owns_audit = audit is None
         self.audit = audit if audit is not None else AuditLog(
             self.path, redactor=redactor, clock=clock)
         self._lock = threading.Lock()
-        self._db = sqlite3.connect(str(self.path), timeout=5.0, check_same_thread=False)
+        self._db = sqlite3.connect(str(self.path), timeout=5.0, check_same_thread=False,
+                                   isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA busy_timeout=5000")
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS approvals ("
@@ -372,73 +441,128 @@ class DurableApprovalGate(ApprovalGate):
             " approved_at REAL, consumed_at REAL,"
             " workflow_id TEXT NOT NULL DEFAULT '', step_index INTEGER)"
         )
-        self._db.commit()
+        self._same_file = (Path(self.audit.path).resolve() == self.path.resolve())
+
+    # ---------------------------------------------------------------- helpers
+    def _clean(self, value: Any) -> str:
+        text = "" if value is None else str(value)
+        redactor = self.redactor if self.redactor is not None else self.audit.redactor
+        return redactor.redact(text) if redactor is not None else text
+
+    def _record(self, event: str, *, decision: str, subject: str = "", detail: str = "",
+                workflow_id: str = "", step_index: Optional[int] = None) -> None:
+        """Record one decision, inside this gate's transaction when it can be.
+
+        The approval row and its audit entry are two writes. When both live in
+        the same file they are one transaction: a crash between them used to
+        leave a changed approval with no record of why.
+        """
+        if self._same_file:
+            self.audit._append_locked(
+                self._db, event, decision=decision, subject=subject, detail=detail,
+                workflow_id=workflow_id, step_index=step_index)
+        else:
+            self.audit.append(event, decision=decision, subject=subject, detail=detail,
+                              workflow_id=workflow_id, step_index=step_index)
 
     # ------------------------------------------------------------------ write
     def issue(self, binding: ActionBinding, *, ttl_s: Optional[float] = None,
               workflow_id: str = "", step_index: Optional[int] = None) -> DurableApproval:
-        """Create a pending approval for exactly this action."""
+        """Create a pending approval for exactly this action.
+
+        The digest is over the action as it was given; the columns hold the
+        redacted form. A secret in the target therefore reaches neither the
+        table nor the log, and the approval still cannot be spent on a different
+        action because the digest never changed.
+        """
         if not isinstance(binding, ActionBinding):
             raise TypeError("issue() takes an ActionBinding, so the digest is over the action")
-        lifetime = self.ttl_s if ttl_s is None else float(ttl_s)
-        if lifetime <= 0:
-            raise ValueError("ttl_s has to be a positive number of seconds")
+        lifetime = self.ttl_s if ttl_s is None else validate_ttl(ttl_s)
         now = float(self.clock())
         digest = binding.digest()
         nonce = secrets.token_hex(16)
         token = f"sha256:{digest}:{nonce}"
+        operation = self._clean(binding.operation)
+        target = self._clean(binding.target)
+        path = self._clean(binding.path)
+        flow = self._clean(workflow_id)
+        step = None if step_index is None else int(step_index)
         with self._lock:
-            self._db.execute(
-                "INSERT INTO approvals (token, digest, nonce, operation, target, path,"
-                " issued_at, expires_at, approved_at, consumed_at, workflow_id, step_index)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
-                (token, digest, nonce, binding.operation, binding.target, binding.path,
-                 now, now + lifetime, str(workflow_id),
-                 None if step_index is None else int(step_index)),
-            )
-            self._db.commit()
-        self.audit.append("issue", decision="pending", subject=binding.operation,
-                          detail=f"{binding.target} {binding.path}".strip(), workflow_id=workflow_id,
-                          step_index=step_index)
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                self._db.execute(
+                    "INSERT INTO approvals (token, digest, nonce, operation, target, path,"
+                    " issued_at, expires_at, approved_at, consumed_at, workflow_id, step_index)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
+                    (token, digest, nonce, operation, target, path, now, now + lifetime,
+                     flow, step),
+                )
+                self._record("issue", decision="pending", subject=operation,
+                             detail=f"{target} {path}".strip(), workflow_id=flow,
+                             step_index=step)
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
         return self.get(token)
 
     def grant(self, token: str) -> bool:
         """The human's yes. Only a pending, unexpired approval can be granted."""
         now = float(self.clock())
+        reference = token_reference(token)
         with self._lock:
-            row = self._db.execute(
-                "SELECT expires_at, approved_at, consumed_at FROM approvals WHERE token = ?",
-                (str(token),)).fetchone()
-            if row is None:
-                reason = "no approval with that token"
-            elif row[2] is not None:
-                reason = "that approval was already spent"
-            elif row[1] is not None:
-                reason = "that approval was already granted"
-            elif float(row[0]) <= now:
-                reason = "that approval has expired"
-            else:
-                self._db.execute(
-                    "UPDATE approvals SET approved_at = ? WHERE token = ? AND approved_at IS NULL"
-                    " AND consumed_at IS NULL", (now, str(token)))
-                self._db.commit()
-                reason = ""
-        if reason:
-            self.audit.append("grant", decision="deny", subject=str(token), detail=reason)
-            return False
-        self.audit.append("grant", decision="allow", subject=str(token), detail="granted")
-        return True
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._db.execute(
+                    "SELECT expires_at, approved_at, consumed_at, workflow_id, step_index"
+                    " FROM approvals WHERE token = ?", (str(token),)).fetchone()
+                if row is None:
+                    reason = "no approval with that token"
+                elif row[2] is not None:
+                    reason = "that approval was already spent"
+                elif row[1] is not None:
+                    reason = "that approval was already granted"
+                elif float(row[0]) <= now:
+                    reason = "that approval has expired"
+                else:
+                    # The rowcount is the answer, not the read above: another
+                    # process may have granted, denied or spent it in between.
+                    updated = self._db.execute(
+                        "UPDATE approvals SET approved_at = ? WHERE token = ?"
+                        " AND approved_at IS NULL AND consumed_at IS NULL AND expires_at > ?",
+                        (now, str(token), now)).rowcount
+                    reason = "" if updated == 1 else "the approval changed while it was being granted"
+                self._record("grant", decision="allow" if not reason else "deny",
+                             subject=reference, detail=reason or "granted",
+                             workflow_id=str(row[3]) if row else "",
+                             step_index=row[4] if row else None)
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return not reason
 
     def deny(self, token: str, reason: str = "") -> bool:
         """Refuse a pending approval by name. Recorded like every other decision."""
         now = float(self.clock())
+        reference = token_reference(token)
         with self._lock:
-            updated = self._db.execute(
-                "UPDATE approvals SET consumed_at = ? WHERE token = ? AND consumed_at IS NULL",
-                (now, str(token))).rowcount
-            self._db.commit()
-        self.audit.append("deny", decision="deny", subject=str(token),
-                          detail=reason or "denied by the approver")
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._db.execute(
+                    "SELECT workflow_id, step_index FROM approvals WHERE token = ?",
+                    (str(token),)).fetchone()
+                updated = self._db.execute(
+                    "UPDATE approvals SET consumed_at = ? WHERE token = ? AND consumed_at IS NULL",
+                    (now, str(token))).rowcount
+                self._record("deny", decision="deny", subject=reference,
+                             detail=reason or "denied by the approver",
+                             workflow_id=str(row[0]) if row else "",
+                             step_index=row[1] if row else None)
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
         return updated == 1
 
     def consume(self, binding: ActionBinding) -> bool:
@@ -448,28 +572,43 @@ class DurableApprovalGate(ApprovalGate):
         digest = binding.digest()
         now = float(self.clock())
         with self._lock:
-            row = self._db.execute(
-                "SELECT token, expires_at, approved_at FROM approvals WHERE digest = ?"
-                " AND consumed_at IS NULL ORDER BY issued_at DESC LIMIT 1", (digest,)).fetchone()
-            if row is None:
-                reason = "no live approval for this action"
-            elif row[2] is None:
-                reason = "the approval for this action was never granted"
-            elif float(row[1]) <= now:
-                reason = "the approval for this action has expired"
-            else:
-                updated = self._db.execute(
-                    "UPDATE approvals SET consumed_at = ? WHERE token = ? AND consumed_at IS NULL",
-                    (now, str(row[0]))).rowcount
-                self._db.commit()
-                reason = "" if updated == 1 else "the approval was already spent"
-        if reason:
-            self.audit.append("consume", decision="deny", subject=binding.operation,
-                              detail=f"{binding.target} {binding.path} {reason}".strip())
-            return False
-        self.audit.append("consume", decision="allow", subject=binding.operation,
-                          detail=f"{binding.target} {binding.path}".strip())
-        return True
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                # Only an approved, unexpired row is a candidate, so a newer
+                # pending approval cannot shadow a granted one for the same
+                # action - which is what a bare ORDER BY issued_at DESC did.
+                row = self._db.execute(
+                    "SELECT token, expires_at, approved_at, workflow_id, step_index FROM approvals"
+                    " WHERE digest = ? AND consumed_at IS NULL AND approved_at IS NOT NULL"
+                    " AND expires_at > ? ORDER BY issued_at DESC LIMIT 1",
+                    (digest, now)).fetchone()
+                if row is None:
+                    pending = self._db.execute(
+                        "SELECT 1 FROM approvals WHERE digest = ? AND consumed_at IS NULL LIMIT 1",
+                        (digest,)).fetchone()
+                    reason = ("the approval for this action was never granted" if pending
+                              else "no live approval for this action")
+                else:
+                    # The UPDATE repeats every condition the SELECT used: an
+                    # approval that expired between the two statements, or was
+                    # spent by another process, changes no rows and is refused.
+                    updated = self._db.execute(
+                        "UPDATE approvals SET consumed_at = ? WHERE token = ?"
+                        " AND consumed_at IS NULL AND approved_at IS NOT NULL"
+                        " AND expires_at > ? AND digest = ?",
+                        (now, str(row[0]), now, digest)).rowcount
+                    reason = "" if updated == 1 else "the approval was already spent"
+                self._record("consume", decision="allow" if not reason else "deny",
+                             subject=self._clean(binding.operation),
+                             detail=f"{self._clean(binding.target)} "
+                                    f"{self._clean(binding.path)} {reason}".strip(),
+                             workflow_id=str(row[3]) if row else "",
+                             step_index=row[4] if row else None)
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return not reason
 
     # --------------------------------------------------------------- the gate
     def approve(self, request: ApprovalRequest) -> bool:
@@ -505,5 +644,7 @@ class DurableApprovalGate(ApprovalGate):
         )
 
     def close(self) -> None:
+        """Close this gate's connection, and the audit log only if it made it."""
         self._db.close()
-        self.audit.close()
+        if self._owns_audit:
+            self.audit.close()

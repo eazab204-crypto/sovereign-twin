@@ -11,8 +11,8 @@ known so nothing is downloading in the background.
 Three things this deliberately does not do:
 
 * it does not follow redirects on its own. Each hop is judged by the caller and
-  its cookies are sent only to that hop's exact origin, so a 302 cannot carry one
-  site's cookies to another;
+  its cookies are asked for with that hop's own full URL, so a 302 cannot carry
+  one site's cookies to another;
 * it does not ask for compression. `Accept-Encoding: identity` is sent, and the
   cap is applied to the decoded bytes anyway, so a small gzip body cannot expand
   into a file over the limit;
@@ -83,7 +83,7 @@ async def fetch_bounded(
     destination: Path,
     name: Optional[str],
     method: str = "GET",
-    cookies_for: Optional[Callable[[str], Sequence[Dict[str, Any]]]] = None,
+    cookies_for: Optional[Callable[[str], Awaitable[Sequence[Dict[str, Any]]]]] = None,
     hop_check: Optional[Callable[[str], Awaitable[None]]] = None,
     client_factory: Optional[Callable[..., Any]] = None,
 ) -> Dict[str, Any]:
@@ -112,7 +112,11 @@ async def fetch_bounded(
             await hop_check(current)
         headers = {"Accept-Encoding": "identity", "Accept": "*/*"}
         if cookies_for is not None:
-            jar = _cookie_header(cookies_for(_origin(current)))
+            # Awaited, and asked for with the hop's own URL rather than a bare
+            # origin: the Playwright context's cookies() is a coroutine, and a
+            # sync call to it used to raise inside a broad except and send every
+            # download out with no cookies at all.
+            jar = _cookie_header(await cookies_for(current))
             if jar:
                 headers["Cookie"] = jar
         async with factory(follow_redirects=False, timeout=30.0) as client:

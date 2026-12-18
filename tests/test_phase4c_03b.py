@@ -7,6 +7,7 @@ of every decision that can be checked afterwards.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import sqlite3
 import tempfile
 import unittest
@@ -252,8 +253,13 @@ class TestRedactionBeforeTheWrite(GateFixture):
                               workflow_id=f"wf-{secret}")
         gate.grant(approval.token)
         gate.consume(ActionBinding("pay", secret, f"/invoices/{secret}"))
-        raw = (self.root / "redacted.db").read_bytes()
-        self.assertNotIn(secret.encode(), raw, "the secret reached the database file")
+        # Both files: in WAL mode the rows are in -wal until a checkpoint, so
+        # reading the main file alone proved nothing about what was on the disk.
+        for suffix in ("", "-wal"):
+            path = self.root / f"redacted.db{suffix}"
+            if path.exists():
+                self.assertNotIn(secret.encode(), path.read_bytes(),
+                                 f"the secret reached {path.name}")
         for entry in gate.audit.entries():
             for field in ("subject", "detail", "workflow_id"):
                 self.assertNotIn(secret, str(entry[field]))
@@ -262,6 +268,23 @@ class TestRedactionBeforeTheWrite(GateFixture):
         self.assertIn("[REDACTED]", joined, "the redactor never ran on what was stored")
         ok, why = gate.audit.verify_chain()
         self.assertTrue(ok, why)
+
+    def test_a_direct_append_is_redacted_too(self):
+        # The gate redacts what it hands to the log; the log has to redact what
+        # it is given directly, or the guard only holds for one caller.
+        secret = "sk-live-abcdefghijklmnopqrstuvwxyz"
+        log = AuditLog(self.root / "direct.db", redactor=SecretRedactor({"token": secret}))
+        self.addCleanup(log.close)
+        log.append("issue", decision="pending", subject=secret, detail=secret,
+                   workflow_id=secret)
+        entry = log.entries()[0]
+        self.assertNotIn(secret, str(entry))
+        self.assertIn("[REDACTED]", entry["subject"])
+        log.close()
+        for suffix in ("", "-wal"):
+            path = self.root / f"direct.db{suffix}"
+            if path.exists():
+                self.assertNotIn(secret.encode(), path.read_bytes())
 
     def test_the_hash_is_over_the_redacted_text(self):
         # If the hash were taken before redaction, the stored row would not hash
@@ -292,6 +315,157 @@ class TestTheSchemasCarryTheWorkflow(GateFixture):
     def test_an_unknown_token_is_refused_without_raising(self):
         self.assertFalse(self.gate.grant("sha256:nothing:at-all"))
         self.assertIsNone(self.gate.get("sha256:nothing:at-all"))
+
+
+class TestTheTtlCheck(unittest.TestCase):
+    """One helper, used by the constructor and by issue()."""
+
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.root = Path(self._dir.name)
+
+    def gate(self, **kwargs: object) -> DurableApprovalGate:
+        gate = DurableApprovalGate(self.root / "ttl.db", **kwargs)  # type: ignore[arg-type]
+        self.addCleanup(gate.close)
+        return gate
+
+    def test_nan_inf_and_bool_are_refused_by_the_constructor(self):
+        for bad in (float("nan"), float("inf"), True, 0, -1, "60"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    self.gate(ttl_s=bad)
+
+    def test_nan_inf_and_bool_are_refused_by_issue(self):
+        gate = self.gate()
+        for bad in (float("nan"), float("inf"), True, 0, -1):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    gate.issue(ActionBinding("pay", "acme", "/7"), ttl_s=bad)
+        # A good value still works, and the row is really there.
+        approval = gate.issue(ActionBinding("pay", "acme", "/7"), ttl_s=60)
+        self.assertGreater(approval.expires_at, approval.issued_at)
+
+
+class TestTheStoreHoldsNoSecret(GateFixture):
+    def test_the_action_is_redacted_in_the_store_and_the_digest_is_not(self):
+        secret = "sk-live-abcdefghijklmnopqrstuvwxyz"
+        redactor = SecretRedactor({"token": secret})
+        gate = self.open_gate("secret.db", redactor=redactor)
+        binding = ActionBinding("pay", secret, f"/invoices/{secret}")
+        approval = gate.issue(binding, workflow_id=f"wf-{secret}")
+        stored = gate.get(approval.token)
+        self.assertNotIn(secret, stored.binding.target)
+        self.assertNotIn(secret, stored.binding.path)
+        self.assertNotIn(secret, stored.workflow_id)
+        # The digest is over what was asked for, so the approval still binds.
+        self.assertEqual(approval.digest, binding.digest())
+        self.assertTrue(gate.grant(approval.token))
+        self.assertTrue(gate.consume(binding))
+
+    def test_the_secret_is_not_in_the_database_files(self):
+        # The old test read only the main file and passed: in WAL mode the rows
+        # were in -wal, so it proved nothing about what was on the disk.
+        secret = "sk-live-abcdefghijklmnopqrstuvwxyz"
+        redactor = SecretRedactor({"token": secret})
+        gate = self.open_gate("secret2.db", redactor=redactor)
+        binding = ActionBinding("pay", secret, f"/invoices/{secret}")
+        approval = gate.issue(binding, workflow_id=f"wf-{secret}")
+        gate.grant(approval.token)
+        gate.consume(binding)
+        gate.close()
+        for suffix in ("", "-wal", "-shm"):
+            path = self.root / f"secret2.db{suffix}"
+            if path.exists():
+                self.assertNotIn(secret.encode(), path.read_bytes(),
+                                 f"the secret is in {path.name}")
+
+
+class TestParallelUse(GateFixture):
+    def test_parallel_appends_from_two_logs_lose_nothing(self):
+        # Two objects on one file, four threads each: the old code read the same
+        # seq twice and the second insert died on the unique constraint.
+        first = AuditLog(self.root / "shared.db")
+        second = AuditLog(self.root / "shared.db")
+        self.addCleanup(first.close)
+        self.addCleanup(second.close)
+
+        def work(pair):
+            log, index = pair
+            log.append("issue", decision="pending", subject=f"s{index}")
+            return index
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(work, [(first if i % 2 else second, i) for i in range(120)]))
+        ok, why = first.verify_chain()
+        self.assertTrue(ok, why)
+        self.assertEqual(len(first.entries()), 120)
+
+    def test_two_gates_spend_one_approval_once_in_parallel(self):
+        binding = ActionBinding("pay", "acme", "/invoices/7")
+        self.granted(self.gate, binding)
+        other = self.open_gate()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda gate: gate.consume(binding), [self.gate, other]))
+        self.assertEqual(sorted(results), [False, True], results)
+
+
+class TestTheReadPaths(GateFixture):
+    def test_a_pending_approval_does_not_shadow_a_granted_one(self):
+        binding = ActionBinding("pay", "acme", "/invoices/7")
+        self.granted(self.gate, binding, workflow_id="wf-first")
+        # A newer pending approval for the same action used to be picked by
+        # ORDER BY issued_at DESC and refused as "never granted".
+        self.gate.issue(binding, workflow_id="wf-second")
+        self.assertTrue(self.gate.consume(binding))
+
+    def test_a_limit_of_zero_returns_nothing(self):
+        self.gate.issue(ActionBinding("pay", "acme", "/invoices/7"))
+        self.assertEqual(self.gate.audit.entries(limit=0), [])
+        self.assertEqual(len(self.gate.audit.entries(limit=1)), 1)
+
+    def test_closing_a_gate_does_not_close_a_shared_log(self):
+        shared = AuditLog(self.root / "shared2.db")
+        self.addCleanup(shared.close)
+        gate = self.open_gate("shared2.db", audit=shared)
+        gate.issue(ActionBinding("pay", "acme", "/invoices/7"))
+        gate.close()
+        shared.append("issue", decision="pending", subject="after the gate closed")
+        self.assertEqual(len(shared.entries()), 2)
+
+    def test_the_audit_carries_a_reference_and_not_the_token(self):
+        binding = ActionBinding("pay", "acme", "/invoices/7")
+        approval = self.granted(self.gate, binding)
+        self.gate.consume(binding)
+        for entry in self.gate.audit.entries():
+            self.assertNotIn(approval.token, str(entry["subject"]) + str(entry["detail"]))
+            self.assertNotIn(approval.nonce, str(entry["subject"]) + str(entry["detail"]))
+
+    def test_the_workflow_is_on_every_event(self):
+        binding = ActionBinding("pay", "acme", "/invoices/7")
+        approval = self.gate.issue(binding, workflow_id="wf-9", step_index=2)
+        self.gate.grant(approval.token)
+        self.gate.consume(binding)
+        events = [(entry["event"], entry["workflow_id"], entry["step_index"])
+                  for entry in self.gate.audit.entries()]
+        self.assertEqual(events, [("issue", "wf-9", 2), ("grant", "wf-9", 2),
+                                  ("consume", "wf-9", 2)])
+
+    def test_a_failed_audit_write_rolls_the_approval_back(self):
+        # The approval and its record are one transaction when they share a
+        # file: a decision that cannot be recorded does not happen.
+        binding = ActionBinding("pay", "acme", "/invoices/7")
+        self.granted(self.gate, binding)
+        original = self.gate.audit._append_locked
+
+        def broken(*args: object, **kwargs: object):
+            raise RuntimeError("the audit log is unavailable")
+
+        self.gate.audit._append_locked = broken  # type: ignore[assignment]
+        with self.assertRaises(RuntimeError):
+            self.gate.consume(binding)
+        self.gate.audit._append_locked = original  # type: ignore[assignment]
+        self.assertTrue(self.gate.consume(binding), "the approval was spent anyway")
 
 
 if __name__ == "__main__":

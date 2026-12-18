@@ -803,9 +803,19 @@ def _host_key(host: str) -> str:
     """The exact host a site record is keyed by: lower case, no port, no dot."""
     value = str(host or "").strip().lower().rstrip(".")
     if "://" in value:
-        value = (urlsplit(value).hostname or "")
+        # urlsplit keeps a trailing dot in the hostname ("Example.COM." is a
+        # legal absolute name), so the dot comes off after the split as well.
+        value = (urlsplit(value).hostname or "").rstrip(".")
     else:
-        value = value.split("/")[0].split(":")[0]
+        authority = value.split("/")[0]
+        if authority.startswith("["):
+            # An IPv6 literal has colons inside it: splitting on ":" returned
+            # "[" for "[::1]:8080". The brackets are the authority's, not the
+            # host's, so they come off and the literal inside them is the key.
+            closing = authority.find("]")
+            value = authority[1:closing] if closing != -1 else authority.lstrip("[")
+        else:
+            value = authority.split(":")[0]
     if not value:
         raise BrowserPolicyError("browser: a session needs a host")
     return value
@@ -970,7 +980,7 @@ class BrowserOperator:
         state = await self.session.storage_state()
         kept = [
             cookie for cookie in (state.get("cookies") or [])
-            if str(cookie.get("domain") or "").lstrip(".").lower() == key
+            if str(cookie.get("domain") or "").removeprefix(".").lower() == key
         ]
         saved = self.memory.save_cookies(key, kept)
         return int(saved.get("cookies") or 0)

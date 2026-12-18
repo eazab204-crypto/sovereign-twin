@@ -19,6 +19,7 @@ import hashlib
 import re
 import secrets
 import shutil
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,7 +30,7 @@ from urllib.parse import urlsplit
 
 from core.browser.dialogs import DialogPrompt
 from core.browser.stream_download import DownloadRefused, DownloadTooLarge, fetch_bounded
-from core.browser.transfers import check_download, sanitize_filename
+from core.browser.transfers import check_download, install, sanitize_filename
 
 
 class DriverError(RuntimeError):
@@ -277,8 +278,14 @@ class BrowserSession(Protocol):
 class PlaywrightPageDriver:
     """The real page, one method per Playwright call."""
 
-    def __init__(self, page: Any, *, action_timeout_ms: int = 15000) -> None:
+    def __init__(self, page: Any, *, action_timeout_ms: int = 15000,
+                 context: Any = None) -> None:
         self._page = page
+        #: The BrowserContext the page belongs to, for the cookie jar. It has to
+        #: be handed in: the page driver does not own the context, and a
+        #: ``getattr(self, "_context")`` that never existed made every download
+        #: go out with an empty jar while the broad except hid it.
+        self._context = context
         self.action_timeout_ms = int(action_timeout_ms)
         self._page.set_default_timeout(self.action_timeout_ms)
         self._frame_map: Dict[str, Any] = {}
@@ -647,7 +654,11 @@ class PlaywrightPageDriver:
         download_url = str(getattr(download, "url", "") or "")
         suggested = str(getattr(download, "suggested_filename", "") or "")
         # Fail closed on anything the browser actually told us, and refuse to
-        # guess when a request we cannot attribute was in flight. The one case
+        # guess when a request we cannot attribute was in flight. That branch has
+        # a known cost: a page that fires an XHR or a beacon of its own while the
+        # link is clicked will refuse the download rather than risk replaying a
+        # POST. It is a deliberate trade, recorded here so it is not discovered
+        # as a mystery. The one case
         # that has no record at all is the plain link download, which is
         # measured to emit no request event; that measurement is a test, so if
         # it stops being true the test fails rather than this line going quiet.
@@ -667,15 +678,25 @@ class PlaywrightPageDriver:
             await download.cancel()
         except Exception:  # noqa: BLE001 - an already-finished download cannot be cancelled
             pass
-        fetched = await fetch_bounded(
-            download_url,
-            max_bytes=int(max_bytes),
-            destination=Path(destination),
-            name=suggested,
-            method=method,
-            cookies_for=self._cookies_for,
-            hop_check=hop_check,
-        )
+        # The stream writes into a directory this call owns, and install() moves
+        # the checked file into the destination. That is the same guard the old
+        # path had and this one dropped when it stopped calling install(): a
+        # symlinked destination directory or a symlinked target is refused, the
+        # target has to stay inside the real directory, and the copy is atomic.
+        staging = Path(tempfile.mkdtemp(prefix="sov-download-"))
+        try:
+            fetched = await fetch_bounded(
+                download_url,
+                max_bytes=int(max_bytes),
+                destination=staging,
+                name=suggested,
+                method=method,
+                cookies_for=self._cookies_for,
+                hop_check=hop_check,
+            )
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
         source = Path(fetched["path"])
         size = int(fetched["byte_size"])
         name = sanitize_filename(suggested or source.name)
@@ -688,12 +709,15 @@ class PlaywrightPageDriver:
                 allowed_extensions=allowed_extensions,
             )
         except Exception:
-            source.unlink(missing_ok=True)
+            shutil.rmtree(staging, ignore_errors=True)
             raise
-        # The name on disk already carries the random prefix that keeps two
-        # downloads in the same second apart, and fetch_bounded sanitised it, so
-        # it is not renamed to the bare suggested name here.
-        target = source
+        try:
+            # The name keeps the random prefix that separates two downloads in
+            # the same second; install() sanitises it again and refuses a
+            # symlinked destination or a target that escapes it.
+            target = install(source, Path(destination), source.name)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
         digest = sha256_file(target)
         return DownloadResult(
             path=str(target),
@@ -703,17 +727,23 @@ class PlaywrightPageDriver:
             chain=tuple(tuple(hop) for hop in (fetched.get("chain") or ())),
         )
 
-    def _cookies_for(self, origin: str) -> List[Dict[str, Any]]:
-        """The cookies for exactly this origin, and no other.
+    async def _cookies_for(self, url: str) -> List[Dict[str, Any]]:
+        """The cookies the context holds for this hop's own URL, and no other.
 
         A redirect is followed by this code, one hop at a time, so the jar is
-        rebuilt per hop: a 302 from one site to another carries the first site's
-        cookies to the first site only.
+        asked for per hop: a 302 from one site to another carries the first
+        site's cookies to the first site only. The full URL is passed rather
+        than a bare origin so a cookie scoped to a path comes back too.
+
+        ``BrowserContext.cookies()`` is a coroutine on the async API. Calling it
+        without awaiting built a coroutine, ``list()`` raised TypeError, and a
+        broad except turned that into an empty jar - so a download behind a login
+        went out with no cookies and said nothing. A page driver with no context
+        (a double in a test) has no jar; anything else that fails raises.
         """
-        try:
-            return list(self._context.cookies([origin]) or [])
-        except Exception:  # noqa: BLE001 - a context without cookies sends none
+        if self._context is None:
             return []
+        return list(await self._context.cookies([url]) or [])
 
 
 class PlaywrightBrowserDriver:
@@ -830,7 +860,9 @@ class PlaywrightBrowserDriver:
         if not self._pages:
             self._pages.append(await self._context.new_page())
             self._attach_dialog_handler(self._pages[-1])
-        return PlaywrightPageDriver(self._pages[self._current], action_timeout_ms=self.config.action_timeout_ms)
+        return PlaywrightPageDriver(self._pages[self._current],
+                                    action_timeout_ms=self.config.action_timeout_ms,
+                                    context=self._context)
 
     # -------------------------------------------------------------- dialogs
     async def set_dialog_handler(self, handler: Optional[DialogHandler]) -> None:

@@ -906,6 +906,23 @@ class TestDownloadHardening(unittest.TestCase):
                 driver.download("#go", max_bytes=10**6, destination=str(self.root / "out"))
             )
 
+    def test_a_download_into_a_symlinked_directory_is_refused(self):
+        # install() is back in the download path: dropping it when the counted
+        # stream landed also dropped the symlink and containment checks, so a
+        # download would have been written through a symlinked directory.
+        real = self.root / "real-out"
+        real.mkdir()
+        link = self.root / "linked-out"
+        link.symlink_to(real)
+        url = download_server().publish(b"%PDF-1.4\nhello", "application/pdf")
+        driver = PlaywrightPageDriver(
+            StubDownloadPage(self.source(b"%PDF-1.4\nhello"), "report.pdf", url=url),
+            action_timeout_ms=1000,
+        )
+        with self.assertRaises(TransferRefused):
+            asyncio.run(driver.download("#go", max_bytes=10**6, destination=str(link)))
+        self.assertEqual(list(real.iterdir()), [], "nothing may land through a symlink")
+
     def test_a_mixed_case_content_type_after_a_redirect_is_read(self):
         # Two things at once: the chain is followed by the counted stream, and
         # the type that decides the check is the last hop's, spelled
@@ -2277,10 +2294,13 @@ class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         routes: Dict[str, Any] = {}
         cls.servers: List[Any] = []
         cls.ports: List[int] = []
+        cls.seen_cookies: Dict[str, str] = {}
 
         def serve() -> Any:
             class Handler(http.server.BaseHTTPRequestHandler):
                 def do_GET(self) -> None:  # noqa: N802 - http.server's spelling
+                    cls.seen_cookies[self.path.split("?")[0]] = str(
+                        self.headers.get("Cookie") or "")
                     status, headers, body = routes.get(
                         self.path.split("?")[0], (404, {}, "not found"))
                     payload = body.encode()
@@ -2514,6 +2534,29 @@ class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         # and no part file either.
         after = {p.name for p in Path(operator.download_dir).glob("*") if p.is_file()}
         self.assertEqual(sorted(after - before), [])
+
+    async def test_a_download_carries_the_session_cookies(self):
+        # The bug this closes: `_cookies_for` called the async `cookies()`
+        # without awaiting it, `list()` raised TypeError, and a broad except
+        # turned that into an empty jar - so a download behind a login went out
+        # with no cookies and nothing said so. No test had ever set a cookie and
+        # checked it arrived, which is why it survived.
+        operator = await self.open_operator()
+        context = operator.session._context
+        base = f"http://127.0.0.1:{self.ports[0]}"
+        await context.add_cookies([
+            {"name": "sid", "value": "session-value", "url": f"{base}/"},
+            {"name": "scoped", "value": "scoped-value", "url": f"{base}/final.pdf"},
+        ])
+        await operator.navigate(f"{base}/downloads")
+        observation = await operator.observe(include_screenshot=False)
+        marks = {e["css_selector"]: e["mark_id"] for e in observation["observation"]["elements"]}
+        self.__class__.seen_cookies.clear()
+        result = await operator.download(mark_id=marks["#get"])
+        self.assertTrue(result["file_name"].endswith(".pdf"), result)
+        sent = self.__class__.seen_cookies.get("/final.pdf", "")
+        self.assertIn("sid=session-value", sent, sent)
+        self.assertIn("scoped=scoped-value", sent, sent)
 
     async def test_a_post_download_is_refused_because_the_browser_named_its_method(self):
         # The fail-open this closes: the method map used to default to GET, so a
@@ -4264,6 +4307,14 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         await operator.download(mark_id=1)
         self.assertEqual(page.download_allowlists[-1], (".pdf",))
 
+    def test_a_host_key_reads_an_ipv6_authority(self):
+        from core.browser.operator import _host_key
+
+        self.assertEqual(_host_key("[::1]:8080"), "::1")
+        self.assertEqual(_host_key("https://[2001:db8::1]:8443/x"), "2001:db8::1")
+        self.assertEqual(_host_key("example.com:8080"), "example.com")
+        self.assertEqual(_host_key("https://Example.COM./path"), "example.com")
+
     def test_an_allowlist_cannot_widen_an_upload_past_the_denylist(self):
         from core.browser.operator import BrowserPolicyError
 
@@ -4344,6 +4395,7 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         session.state = {"cookies": [
             {"name": "sid", "value": "v", "domain": ".example.com"},
             {"name": "other", "value": "w", "domain": "other.example"},
+            {"name": "child", "value": "x", "domain": "sub.example.com"},
         ], "origins": []}
         operator = self.operator_with(page, allowed_domains=["example.com"], session=session)
         memory = RecordingMemory(None)
@@ -4354,6 +4406,8 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         saved = await operator.save_session("https://example.com/path", enabled=True)
         self.assertEqual(saved, 1)
         self.assertEqual(memory.saved[0][0], "example.com")
+        # .example.com is kept (a domain cookie the browser sends here too), and
+        # both other.example and sub.example.com are dropped.
         self.assertEqual([c["name"] for c in memory.saved[0][1]], ["sid"])
 
     def real_memory(self, master_key: Any = "k" * 32) -> Any:

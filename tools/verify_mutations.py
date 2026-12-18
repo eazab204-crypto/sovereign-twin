@@ -228,47 +228,28 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         "a spent approval can be spent again",
         "core/approval.py",
-        "        with self._lock:\n"
-        "            row = self._db.execute(\n"
-        '                "SELECT token, expires_at, approved_at FROM approvals WHERE digest = ?"\n'
-        '                " AND consumed_at IS NULL ORDER BY issued_at DESC LIMIT 1", (digest,)).fetchone()\n'
-        "            if row is None:\n"
-        '                reason = "no live approval for this action"\n'
-        "            elif row[2] is None:\n"
-        '                reason = "the approval for this action was never granted"\n'
-        "            elif float(row[1]) <= now:\n"
-        '                reason = "the approval for this action has expired"\n'
-        "            else:\n"
-        "                updated = self._db.execute(\n"
-        '                    "UPDATE approvals SET consumed_at = ? WHERE token = ? AND consumed_at IS NULL",\n'
-        "                    (now, str(row[0]))).rowcount\n"
-        "                self._db.commit()\n"
-        '                reason = "" if updated == 1 else "the approval was already spent"\n',
-        "        with self._lock:\n"
-        "            self._db.execute(\n"
-        '                "UPDATE approvals SET consumed_at = ? WHERE digest = ?", (now, digest))\n'
-        "            self._db.commit()\n"
-        '            reason = ""\n',
+        '                    "SELECT token, expires_at, approved_at, workflow_id, step_index FROM approvals"\n                    " WHERE digest = ? AND consumed_at IS NULL AND approved_at IS NOT NULL"\n                    " AND expires_at > ? ORDER BY issued_at DESC LIMIT 1",\n                    (digest, now)).fetchone()\n                if row is None:\n                    pending = self._db.execute(\n                        "SELECT 1 FROM approvals WHERE digest = ? AND consumed_at IS NULL LIMIT 1",\n                        (digest,)).fetchone()\n                    reason = ("the approval for this action was never granted" if pending\n                              else "no live approval for this action")\n                else:\n                    # The UPDATE repeats every condition the SELECT used: an\n                    # approval that expired between the two statements, or was\n                    # spent by another process, changes no rows and is refused.\n                    updated = self._db.execute(\n                        "UPDATE approvals SET consumed_at = ? WHERE token = ?"\n                        " AND consumed_at IS NULL AND approved_at IS NOT NULL"\n                        " AND expires_at > ? AND digest = ?",\n                        (now, str(row[0]), now, digest)).rowcount',
+        '                    "SELECT token, expires_at, approved_at, workflow_id, step_index FROM approvals"\n                    " WHERE digest = ?"\n                    " AND expires_at > ? ORDER BY issued_at DESC LIMIT 1",\n                    (digest, now)).fetchone()\n                if row is None:\n                    pending = self._db.execute(\n                        "SELECT 1 FROM approvals WHERE digest = ? LIMIT 1",\n                        (digest,)).fetchone()\n                    reason = ("the approval for this action was never granted" if pending\n                              else "no live approval for this action")\n                else:\n                    # The UPDATE repeats every condition the SELECT used: an\n                    # approval that expired between the two statements, or was\n                    # spent by another process, changes no rows and is refused.\n                    updated = self._db.execute(\n                        "UPDATE approvals SET consumed_at = ? WHERE token = ?"\n                        ""\n                        " AND expires_at > ? AND digest = ?",\n                        (now, str(row[0]), now, digest)).rowcount',
         "tests.test_phase4c_03b.TestAnApprovalIsSpentOnce.test_a_second_consume_is_refused",
     ),
     (
         "an expired approval is accepted",
         "core/approval.py",
-        "            elif float(row[1]) <= now:",
-        "            elif False:",
+        "        digest = binding.digest()\n        now = float(self.clock())",
+        "        digest = binding.digest()\n        now = 0.0",
         "tests.test_phase4c_03b.TestAnApprovalExpires.test_an_expired_approval_cannot_be_spent",
     ),
     (
         "the audit hash does not cover the entry before it",
         "core/approval.py",
-        "            entry_hash = self._hash(entry)",
-        '            entry_hash = self._hash({k: v for k, v in entry.items() if k != "prev_hash"})',
+        "        entry_hash = self._hash(entry)",
+        '        entry_hash = self._hash({k: v for k, v in entry.items() if k != "prev_hash"})',
         "tests.test_phase4c_03b.TestTheAuditLog.test_a_rehashed_entry_still_breaks_the_link",
     ),
     (
         "the audit text is stored before it is redacted",
         "core/approval.py",
-        "        return self.redactor.redact(text) if self.redactor is not None else text",
+        "        return redactor.redact(text) if redactor is not None else text",
         "        return text",
         "tests.test_phase4c_03b.TestRedactionBeforeTheWrite.test_a_secret_never_reaches_the_disk_or_the_hash",
     ),
@@ -278,6 +259,30 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '            if self._hash(payload) != str(row["entry_hash"]):',
         "            if False:",
         "tests.test_phase4c_03b.TestTheAuditLog.test_an_edited_entry_breaks_the_chain",
+    ),
+    (
+        "a directly appended entry is stored unredacted",
+        "core/approval.py",
+        "        return self.redactor.redact(text) if self.redactor is not None else text",
+        "        return text",
+        "tests.test_phase4c_03b.TestRedactionBeforeTheWrite.test_a_direct_append_is_redacted_too",
+    ),
+    (
+        "the audit append takes no write lock",
+        "core/approval.py",
+        '            self._db.execute("BEGIN IMMEDIATE")\n'
+        "            try:\n"
+        "                stored = self._append_locked(",
+        '            try:\n'
+        "                stored = self._append_locked(",
+        "tests.test_phase4c_03b.TestParallelUse.test_parallel_appends_from_two_logs_lose_nothing",
+    ),
+    (
+        "the approval and its audit entry commit separately",
+        "core/approval.py",
+        "        if self._same_file:",
+        "        if False:",
+        "tests.test_phase4c_03b.TestTheReadPaths.test_a_failed_audit_write_rolls_the_approval_back",
     ),
 ]
 
