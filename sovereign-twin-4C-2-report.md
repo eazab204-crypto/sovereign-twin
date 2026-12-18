@@ -2,7 +2,7 @@
 
 The table below lists every commit in the range, one row each, with the numbers that commit's own runner produced. This document's own commit comes after the range and is not in it: the table ends at the last commit it describes.
 
-Branch `feat/phase4-web-operator`, from `4a0e019` to `c455f8f`. The table has one row per commit, the starting point included: 28 commits after it, each one a sub-phase of the specification. Every code block below is extracted from the repository at the named commit, by qualified name through the syntax tree or by literal markers, so nothing here is retyped from memory.
+Branch `feat/phase4-web-operator`, from `4a0e019` to `a8e17f5`. The table has one row per commit, the starting point included: 30 commits after it, each one a sub-phase of the specification. Every code block below is extracted from the repository at the named commit, by qualified name through the syntax tree or by literal markers, so nothing here is retyped from memory.
 
 One renderer limitation, stated rather than hidden: Arabic inside a monospace code block is shaped for display, but the bidirectional algorithm can still reorder the ASCII punctuation around it, so a regex that mixes the two reads more reliably in the Markdown source than in this PDF. Where a pattern matters, the prose gives it as code points, which cannot be reordered.
 
@@ -39,16 +39,18 @@ One renderer limitation, stated rather than hidden: Arabic inside a monospace co
 | `fb10af5` | 4C-2.11 | the strict repeated-group rule and the origin helpers | 755 | 745 | 10 | 61 |
 | `1be8b40` | 4C-2.11 | the report's 4C-2.10 section | 755 | 745 | 10 | 61 |
 | `c455f8f` | 4C-2.12 | the origin guard, the escape whitelist, the property and mutation checks | 757 | 747 | 10 | 61 |
+| `aecfc09` | 4C-2.12 | the report's 4C-2.11 and 4C-2.12 sections | 757 | 747 | 10 | 61 |
+| `a8e17f5` | 4C-2.13 | the escape-atom and backreference bypasses | 757 | 747 | 10 | 61 |
 
 ## The two runners on the final tree
 
 ```
 python -m unittest discover -s tests -t . -q
-Ran 757 tests in 110.433s
+Ran 757 tests in 112.325s
 OK (skipped=10)
 
 python -m pytest -q
-747 passed, 10 skipped, 1 warning, 86 subtests passed in 110.82s (0:01:50)
+747 passed, 10 skipped, 1 warning, 89 subtests passed in 113.75s (0:01:53)
 ```
 
 The ten skips are the real-Chromium classes. **No live browser ran in this phase.** The JavaScript claims are proven by execution in Node: jsdom for the real-DOM cases, and a purpose-built stub for the geometry cases, faithful about `.form` on a div, `closest('form')`, `getBoundingClientRect()`, a shared `ownerDocument.body`, a throwing `shadowRoot.elementFromPoint` and a throwing cross-origin `contentDocument` getter.
@@ -70,10 +72,10 @@ The ten skips are the real-Chromium classes. **No live browser ran in this phase
         ("book_ar", r"(?<![\u0621-\u064A])(?:ال)?(?:حجز|احجز|أحجز)(?![\u0621-\u064A])"),
 ```
 
-**After** (`c455f8f`), the constants and the same line:
+**After** (`a8e17f5`), the constants and the same line:
 
 ```python
-# c455f8f:core/browser/policy.py  (the two prefix constants)
+# a8e17f5:core/browser/policy.py  (the two prefix constants)
 AR_ATTACHED = r"(?:[وبفك]?(?:ال)?|لل|ل)?"
 
 #: The two-letter root رد is the one exception. و + رد is ورد ("a rose") and ب +
@@ -83,7 +85,7 @@ AR_ARTICLE_ONLY = r"(?:ال)?"
 ```
 
 ```python
-# c455f8f:core/browser/policy.py  (the book_ar line after)
+# a8e17f5:core/browser/policy.py  (the book_ar line after)
         ("book_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"(?:حجز|احجز|أحجز)(?![\u0621-\u064A])"),
 ```
 
@@ -108,7 +110,7 @@ The snippet walks open shadow roots depth-capped at 8 with a try/catch on every 
 **The whole new module**, because a diff of a new file is unreadable:
 
 ```python
-# c455f8f:core/browser/extract.py  (the whole file, 871 lines)
+# a8e17f5:core/browser/extract.py  (the whole file, 809 lines)
 """Structured extraction and schema validation for the browser operator.
 
 The page is untrusted: every string that comes back is page content, every
@@ -162,70 +164,12 @@ _LITERAL_ESCAPES = frozenset({
 })
 
 
-_CONTROL_ESCAPES = {"t": "\t", "n": "\n", "r": "\r", "f": "\f", "v": "\v", "a": "\a", "0": "\0"}
-
-
-def _decode_escape(pattern: str, at: int) -> Tuple[Optional[str], int]:
-    """The character an escape names, and where it ends.
-
-    None means "not a character": a boundary assertion, a backreference, or an
-    escape this build does not read. Callers treat that as "cannot reason".
-    """
-    if at + 1 >= len(pattern):
-        return None, at + 1
-    kind = pattern[at + 1]
-    if kind == "x":
-        digits = pattern[at + 2:at + 4]
-        if len(digits) == 2 and all(c in "0123456789abcdefABCDEF" for c in digits):
-            return chr(int(digits, 16)), at + 4
-        return None, at + 2
-    if kind == "u":
-        digits = pattern[at + 2:at + 6]
-        if len(digits) == 4 and all(c in "0123456789abcdefABCDEF" for c in digits):
-            return chr(int(digits, 16)), at + 6
-        return None, at + 2
-    if kind == "U":
-        digits = pattern[at + 2:at + 10]
-        if len(digits) == 8 and all(c in "0123456789abcdefABCDEF" for c in digits):
-            return chr(int(digits, 16)), at + 10
-        return None, at + 2
-    if kind == "N":
-        close = pattern.find("}", at)
-        if close != -1:
-            import unicodedata
-
-            try:
-                return unicodedata.lookup(pattern[at + 3:close]), close + 1
-            except KeyError:
-                return None, close + 1
-        return None, at + 2
-    if kind in "01234567":
-        digits = pattern[at + 1:at + 4]
-        run = ""
-        for ch in digits:
-            if ch in "01234567" and len(run) < 3:
-                run += ch
-            else:
-                break
-        if run:
-            return chr(int(run, 8)), at + 1 + len(run)
-        return None, at + 2
-    if kind in "123456789":
-        # a backreference names no single character
-        return None, at + 2
-    if kind in _CONTROL_ESCAPES:
-        return _CONTROL_ESCAPES[kind], at + 2
-    if kind.isalnum():
-        # \w, \d, \s and friends are classes, not characters
-        return None, at + 2
-    return kind, at + 2
-
-
 def _class_matches(body: str, char: str) -> bool:
-    """Whether a character class body matches ``char``, escapes included.
+    """Whether a character class body matches ``char``.
 
-    Negation is handled by the caller; a body this build cannot read answers True,
-    because a wrong "no" here is a hang.
+    Only the standard class escapes are read here. A class whose body carries any
+    other escape never reaches this function: the caller refuses that group
+    outright rather than reasoning about a character it cannot see.
     """
     index = 0
     length = len(body)
@@ -234,27 +178,19 @@ def _class_matches(body: str, char: str) -> bool:
         char_at = body[index]
         if char_at == "\\" and index + 1 < length:
             kind = body[index + 1]
-            if kind in "wdsWDS":
-                if kind == "w" and (char.isalnum() or char == "_"):
-                    return True
-                if kind == "d" and char.isdigit():
-                    return True
-                if kind == "s" and (char in _SPACE_CHARS or char.isspace()):
-                    return True
-                if kind == "W" and not (char.isalnum() or char == "_"):
-                    return True
-                if kind == "D" and not char.isdigit():
-                    return True
-                if kind == "S" and not (char in _SPACE_CHARS or char.isspace()):
-                    return True
-                index += 2
-                continue
-            decoded, after = _decode_escape(body, index)
-            if decoded is None:
-                # unreadable: do not claim the class cannot match
+            if kind == "w" and (char.isalnum() or char == "_"):
                 return True
-            items.append(decoded)
-            index = after
+            if kind == "d" and char.isdigit():
+                return True
+            if kind == "s" and (char in _SPACE_CHARS or char.isspace()):
+                return True
+            if kind == "W" and not (char.isalnum() or char == "_"):
+                return True
+            if kind == "D" and not char.isdigit():
+                return True
+            if kind == "S" and not (char in _SPACE_CHARS or char.isspace()):
+                return True
+            index += 2
             continue
         items.append(char_at)
         index += 1
@@ -339,12 +275,11 @@ def _has_nested_quantifier(pattern: str) -> bool:
         # explicit literal that the atom cannot match.
         quantified = [item for item in items if item["quantified"]]
         trailing = items[-1] if items else None
-        # The exception is a closed whitelist, not a guess about escapes:
-        # exactly two items, one quantified atom and one explicit trailing
-        # literal, and the literal has to be a character written as itself or as
-        # one of the punctuation escapes below. A hex, unicode, octal, named,
-        # control or boundary escape is not a literal, and a backreference is not
-        # a character at all.
+        # The exception is a closed whitelist, not a guess about escapes: one
+        # quantified atom, every other item a plain literal or one of the
+        # punctuation escapes below, and the trailing literal one the atom cannot
+        # match. A hex, unicode, octal, named, control or boundary escape is not a
+        # literal, and a backreference is not a character at all.
         if not quantified:
             return True
         others = [item for item in items if item is not quantified[0]]
@@ -371,6 +306,11 @@ def _has_nested_quantifier(pattern: str) -> bool:
             if atom["kind"] == "class" and "\\" in atom["text"]:
                 # A class whose body carries an escape can hide the trailing
                 # character; do not reason about it.
+                return True
+            if atom["kind"] == "escape" and atom["text"] not in _LITERAL_ESCAPES \
+                    and atom["text"][1:2] not in "wdsWDS":
+                # \t, \n, \0 and \1 name a character indirectly or name no
+                # character at all; comparing their letter would be a guess.
                 return True
             return _atom_matches(atom["text"], text)
         return True
@@ -426,7 +366,7 @@ def _has_nested_quantifier(pattern: str) -> bool:
             frames.append({"items": [], "alt": False, "flag": False})
             # a flag group such as (?i) is not a matching group
             if (pattern.startswith("(?", index) and index + 2 < length
-                    and pattern[index + 2] in "aiLmsux" and pattern[index + 2] != "P"):
+                    and pattern[index + 2] in "aiLmsux"):
                 # (?i), (?m) and the like: a flag, not a group that matches.
                 if frames:
                     frames[-1]["flag"] = True
@@ -985,7 +925,7 @@ def record_key(record: Dict[str, Any]) -> str:
 **The operator surface** (new methods, so there is no before):
 
 ```python
-# c455f8f:core/browser/operator.py  (BrowserOperator.extract_records, lines 1833-1932)
+# a8e17f5:core/browser/operator.py  (BrowserOperator.extract_records, lines 1838-1937)
     async def extract_records(
         self,
         schema: Dict[str, Any],
@@ -1050,7 +990,7 @@ def record_key(record: Dict[str, Any]) -> str:
 ```
 
 ```python
-# c455f8f:core/browser/operator.py  (BrowserOperator.extract_records_paginated, lines 1934-2097)
+# a8e17f5:core/browser/operator.py  (BrowserOperator.extract_records_paginated, lines 1939-2102)
     async def extract_records_paginated(
         self,
         schema: Dict[str, Any],
@@ -1154,7 +1094,7 @@ def record_key(record: Dict[str, Any]) -> str:
                 href = template.replace("{page}", str(hops + 2))
                 if not _same_host_or_upgrade(str(page.url), href):
                     stop_reason = "policy_blocked"
-                    blocked = "the url template points at another host"
+                    blocked = "the next hop leaves the host or port, or is not an http to https upgrade"
                     break
             else:
                 href = str(result.get("next_href") or "")
@@ -1218,7 +1158,7 @@ Measured: with validation replaced by a pass-through the schema test fails; with
 **The whole new module:**
 
 ```python
-# c455f8f:core/browser/recovery.py  (the whole file, 273 lines)
+# a8e17f5:core/browser/recovery.py  (the whole file, 273 lines)
 """Bounded retry, recovery and readiness for the browser operator.
 
 The rule that shapes this module: a retry is only safe when repeating the work
@@ -1523,7 +1463,7 @@ async def wait_for_stable_dom(
 ```
 
 ```python
-# c455f8f:core/browser/operator.py  (after: repeatable=False)
+# a8e17f5:core/browser/operator.py  (after: repeatable=False)
         mark = self.dialogs.sequence()
         try:
             # repeatable=False: a navigation that timed out may still have
@@ -1572,7 +1512,7 @@ No new in-page JavaScript was introduced here: the readiness wait samples the ex
 **The whole new module, site memory:**
 
 ```python
-# c455f8f:core/browser/site_memory.py  (the whole file, 286 lines)
+# a8e17f5:core/browser/site_memory.py  (the whole file, 286 lines)
 """Per-site memory: encrypted cookies, and data-only interaction hints.
 
 Two rules shape this module. Cookies are secrets, so they are encrypted with the
@@ -1864,7 +1804,7 @@ class SiteMemory:
 **The whole new module, consent:**
 
 ```python
-# c455f8f:core/browser/consent.py  (the whole file, 208 lines)
+# a8e17f5:core/browser/consent.py  (the whole file, 208 lines)
 """Cookie-consent detection and the privacy-first default (4C-2.3 groundwork).
 
 The default is refuse: a banner is answered with the narrowest choice it offers,
@@ -2078,7 +2018,7 @@ def choose(buttons: List[Dict[str, Any]], *, allow_accept_all: bool = False) -> 
 **The operator hook:**
 
 ```python
-# c455f8f:core/browser/operator.py  (BrowserOperator.handle_cookie_banner, lines 1704-1755)
+# a8e17f5:core/browser/operator.py  (BrowserOperator.handle_cookie_banner, lines 1709-1760)
     async def handle_cookie_banner(
         self, *, allow_accept_all: bool = False, approval_token: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -2177,7 +2117,7 @@ def choose(buttons: List[Dict[str, Any]], *, allow_accept_all: bool = False) -> 
 **The whole new module:**
 
 ```python
-# c455f8f:core/browser/transfers.py  (the whole file, 345 lines)
+# a8e17f5:core/browser/transfers.py  (the whole file, 345 lines)
 """Guards for the two directions a file can travel.
 
 A download is a file the far side chose the name and the bytes of; an upload is a
@@ -2539,10 +2479,10 @@ def check_upload(
         source.unlink(missing_ok=True)
 ```
 
-**Download after** (`c455f8f`):
+**Download after** (`a8e17f5`):
 
 ```python
-# c455f8f:core/browser/driver.py  (after: sniff, inspect, install)
+# a8e17f5:core/browser/driver.py  (after: sniff, inspect, install)
         name = sanitize_filename(str(download.suggested_filename or ""))
         # The bytes decide what the file is, before it is installed anywhere. A
         # refusal still has to remove Playwright's own temporary file.
@@ -2588,7 +2528,7 @@ def check_upload(
 ```
 
 ```python
-# c455f8f:core/browser/operator.py  (BrowserOperator._upload_target, lines 1078-1111)
+# a8e17f5:core/browser/operator.py  (BrowserOperator._upload_target, lines 1083-1116)
     def _upload_target(self, file_path: Any) -> Path:
         """The file an upload will actually read: contained first, measured after.
 
@@ -2662,7 +2602,7 @@ README.md                     |  12 +-
  12 files changed, 2671 insertions(+), 38 deletions(-)
 ```
 
-## Final verification (`4a0e019`..`c455f8f`)
+## Final verification (`4a0e019`..`a8e17f5`)
 
 Both runners are at the head of this document, and the cumulative diff is:
 
@@ -2670,17 +2610,17 @@ Both runners are at the head of this document, and the cumulative diff is:
 README.md                     |   19 +-
  core/browser/consent.py       |  208 +++
  core/browser/driver.py        |   62 +-
- core/browser/extract.py       |  871 +++++++++++++
- core/browser/operator.py      |  513 +++++++-
+ core/browser/extract.py       |  809 ++++++++++++
+ core/browser/operator.py      |  518 +++++++-
  core/browser/policy.py        |   34 +-
  core/browser/recovery.py      |  273 ++++
- core/browser/site_memory.py   |  286 +++++
+ core/browser/site_memory.py   |  286 ++++
  core/browser/transfers.py     |  345 +++++
- sovereign-twin-4C-2-report.md | 2796 +++++++++++++++++++++++++++++++++++++++++
+ sovereign-twin-4C-2-report.md | 2905 +++++++++++++++++++++++++++++++++++++++++
  tests/test_phase4b.py         |    3 +-
- tests/test_phase4c_01.py      | 1450 ++++++++++++++++++++-
+ tests/test_phase4c_01.py      | 1450 +++++++++++++++++++-
  tests/test_phase4c_02_js.py   |  484 +++++++
- 13 files changed, 7299 insertions(+), 45 deletions(-)
+ 13 files changed, 7351 insertions(+), 45 deletions(-)
 ```
 
 ## 4C-2.6 - the fix pass after the third review
@@ -2893,6 +2833,16 @@ Measured on `58a1826`: all ten families `([\w]+)+`, `([a\w]+b)+`, `([^x]+a)+`, `
 Measured on `fb10af5`: `(a+\x61)+`, `(a+\u0061)+`, `(a+\141)+`, `(a+\N{LATIN SMALL LETTER A})+`, `(a+\B)+`, `(0+\B)+`, `([\x61]+a)+`, `([\u0061]+a)+`, `([a-\x7a]+b)+`, `([A-\]]+])+`, `(\t+<TAB>)+` and `([\t]+<TAB>)+` all passed; the re-observe test only covered the fresh-page shape, which is how the in-place regression hid.
 
 The property test times generated `(<atom>+<suffix>)+$` patterns against a failing subject and requires the rule to refuse everything that crosses 50 ms. It found two shapes the case list does not name, `(\w+\B)+` and `([ab]+\B)+`, and the rule refuses both. The mutation check breaks eleven guards in a scratch copy of the repository and requires the named test to fail for each; it runs inside the verifier, so a document cannot be written while a guard is unproven. It covers eleven of the guard-proving rows, not all of them, and the rest are proven by their own measurement recorded above rather than by mutation.
+
+## 4C-2.13 - the eighth review
+
+| Commit | What it closed |
+| --- | --- |
+| `a8e17f5` | an escape atom that is neither punctuation nor a standard class is refused outright, which closes `\t`, `\n`, `\r`, `\f`, `\v`, `\a`, `\0` and the backreferences `\1` to `\9` in one place; the property test covers those atoms and a subject that can backtrack; the dead class-escape decoding is deleted, because the refusal comes from the class short-circuit, not from decoding; `_effective_port` is read inside the try in both helpers, so a malformed port answers False instead of raising |
+
+Measured on `aecfc09`: `(\t+<TAB>)+`, `(\n+<NL>)+`, `(\0+<NUL>)+`, `(a)(\1+a)+` and `(\w)(\1+a)+` all passed, five subtests of `test_the_escape_families_are_refused`. The case that was meant to catch this was written without an `r` prefix, so both escapes became real characters and the case was never exercised; that is fixed. Measured on `fb10af5`, `test_the_rule_agrees_with_measured_backtracking` fails, so it is guard-proving and no longer labelled a contract pin. Its threshold is 20 ms in the code and now in this document too.
+
+A note on copying text out of this PDF: the monospace face carries no ToUnicode mapping for a few glyphs, so a copied `|` can arrive as `l` and a copied `1` as `l`, while the rendered page shows the right character. The Markdown is the reference for copying.
 
 ## Deferred to 4C-3, with their exact scope
 
