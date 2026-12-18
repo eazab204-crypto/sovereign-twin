@@ -159,6 +159,57 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         "        elif False:",
         "tests.test_phase4c_01.TestSiteMemory.test_a_store_written_by_another_schema_is_refused",
     ),
+    (
+        "the download's method is assumed to be GET",
+        "core/browser/driver.py",
+        '        recorded = str(methods.get(download_url) or "").strip().upper()\n'
+        "        if recorded:\n"
+        "            method = recorded\n"
+        "        elif methods:\n"
+        "            raise DownloadRefused(\n"
+        '                "the browser made a request during this click that it did not "\n'
+        '                "attribute to the download, so the download\'s method is unknown; "\n'
+        '                "it is refused rather than fetched again as a GET")\n'
+        "        else:\n"
+        '            method = "GET"\n',
+        '        method = "GET"\n',
+        "tests.test_phase4c_01.TestRealChromium4C3Smoke.test_a_post_download_is_refused_because_the_browser_named_its_method",
+    ),
+    (
+        "the hop check compares every hop with the page, not with the hop before it",
+        "core/browser/operator.py",
+        "            reference = judged[-1] if judged else str(page.url)",
+        "            reference = str(page.url)",
+        "tests.test_phase4c_01.TestDownloadHopChain.test_a_downgrade_between_two_hops_is_refused",
+    ),
+    (
+        "an empty allowlist widens the configured one back to the denylist",
+        "core/browser/operator.py",
+        "    elif isinstance(source, (list, tuple, set, frozenset)) and not source:",
+        "    elif False:",
+        "tests.test_phase4c_01.TestReviewCoverage.test_the_allowlist_is_normalised_and_a_bare_string_is_refused",
+    ),
+    (
+        "an IPv6 origin loses its brackets",
+        "core/browser/stream_download.py",
+        '    if ":" in host and not host.startswith("["):',
+        "    if False:",
+        "tests.test_phase4c_01.TestBoundedDownload.test_an_ipv6_origin_keeps_its_brackets",
+    ),
+    (
+        "a success lifts a quarantine",
+        "core/browser/site_memory.py",
+        "            quarantined = 1 if (int(row[1]) or failures >= DEMOTE_AFTER) else 0",
+        "            quarantined = 1 if failures >= DEMOTE_AFTER else 0",
+        "tests.test_phase4c_01.TestExtraction.test_three_failures_through_the_real_store_quarantine_the_hint",
+    ),
+    (
+        "the redirect chain is not kept on the result",
+        "core/browser/driver.py",
+        '            chain=tuple(tuple(hop) for hop in (fetched.get("chain") or ())),',
+        "            chain=(),",
+        "tests.test_phase4c_01.TestDownloadHardening.test_the_redirect_chain_is_on_the_result",
+    ),
 ]
 
 

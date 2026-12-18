@@ -28,8 +28,8 @@ from typing import (
 from urllib.parse import urlsplit
 
 from core.browser.dialogs import DialogPrompt
-from core.browser.stream_download import DownloadTooLarge, fetch_bounded
-from core.browser.transfers import check_download, install, sanitize_filename
+from core.browser.stream_download import DownloadRefused, DownloadTooLarge, fetch_bounded
+from core.browser.transfers import check_download, sanitize_filename
 
 
 class DriverError(RuntimeError):
@@ -49,6 +49,10 @@ class DownloadResult:
     suggested_filename: str
     byte_size: int
     sha256: str
+    #: Every hop the counted stream took, as ``(url, status, content-type)``.
+    #: The chain is the record of what was actually fetched: without it a
+    #: two-hop download that changed host or type leaves no trace behind.
+    chain: Tuple[Tuple[str, int, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -606,38 +610,14 @@ class PlaywrightPageDriver:
         background - land the whole file in a temporary directory and hand over a
         finished path - is exactly what made the old limit post-hoc.
         """
-        # The response headers are the only place the server's own Content-Type
-        # appears: the Download object does not carry it. The listener is attached
-        # for the duration of the click and removed afterwards.
-        declared: Dict[str, str] = {}
-
-        def remember(response: Any) -> None:
-            try:
-                headers = getattr(response, "headers", None) or {}
-                content_type = ""
-                if isinstance(headers, dict):
-                    for key, value in headers.items():
-                        if str(key).lower() == "content-type":
-                            content_type = str(value)
-                            break
-                url = str(getattr(response, "url", "") or "")
-                if url and content_type:
-                    declared[url] = content_type
-                # A redirected download's own URL is the first hop, and its
-                # Content-Type is whatever that 302 said - usually text/html. The
-                # type that describes the file is on the last hop, so the first
-                # URL is given the last hop's type and the lookup by
-                # download.url stops missing.
-                chain: List[str] = []
-                request = getattr(response, "request", None)
-                while request is not None and len(chain) < 10:
-                    chain.append(str(getattr(request, "url", "") or ""))
-                    request = getattr(request, "redirected_from", None)
-                if len(chain) > 1 and content_type and chain[-1]:
-                    declared[chain[-1]] = content_type
-            except Exception:  # noqa: BLE001 - a listener must never break the download
-                return
-
+        # The method the browser used is the one thing the Download object does
+        # not carry, and re-fetching a POST as a GET is exactly the failure this
+        # map exists to stop. What it can and cannot see was measured, not
+        # assumed: a plain link download emits no request event at all in this
+        # Chromium, while a download a form POST produced emits one for its own
+        # URL (both halves are tests in TestRealChromium4C3Smoke). The map is
+        # therefore empty for the ordinary case and carries the method for the
+        # case that matters.
         methods: Dict[str, str] = {}
 
         def remember_request(request: Any) -> None:
@@ -648,28 +628,17 @@ class PlaywrightPageDriver:
             except Exception:  # noqa: BLE001 - a listener must never break the download
                 return
 
-        listening = False
         request_listening = False
-        try:
-            self._page.on("response", remember)
-            listening = True
-        except Exception:  # noqa: BLE001 - a page without events still downloads
-            listening = False
         try:
             self._page.on("request", remember_request)
             request_listening = True
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - a page without events still downloads
             request_listening = False
         try:
             async with self._page.expect_download() as pending:
                 await self._locator(selector, frame_id, shadow_path).click()
             download = await pending.value
         finally:
-            if listening:
-                try:
-                    self._page.remove_listener("response", remember)
-                except Exception:  # noqa: BLE001
-                    pass
             if request_listening:
                 try:
                     self._page.remove_listener("request", remember_request)
@@ -677,7 +646,21 @@ class PlaywrightPageDriver:
                     pass
         download_url = str(getattr(download, "url", "") or "")
         suggested = str(getattr(download, "suggested_filename", "") or "")
-        method = methods.get(download_url, "GET") or "GET"
+        # Fail closed on anything the browser actually told us, and refuse to
+        # guess when a request we cannot attribute was in flight. The one case
+        # that has no record at all is the plain link download, which is
+        # measured to emit no request event; that measurement is a test, so if
+        # it stops being true the test fails rather than this line going quiet.
+        recorded = str(methods.get(download_url) or "").strip().upper()
+        if recorded:
+            method = recorded
+        elif methods:
+            raise DownloadRefused(
+                "the browser made a request during this click that it did not "
+                "attribute to the download, so the download's method is unknown; "
+                "it is refused rather than fetched again as a GET")
+        else:
+            method = "GET"
         # Cancel the browser's own transfer before it has written the file: the
         # counted read below is the only path that is allowed to produce bytes.
         try:
@@ -717,6 +700,7 @@ class PlaywrightPageDriver:
             suggested_filename=name,
             byte_size=size,
             sha256=digest,
+            chain=tuple(tuple(hop) for hop in (fetched.get("chain") or ())),
         )
 
     def _cookies_for(self, origin: str) -> List[Dict[str, Any]]:

@@ -263,12 +263,18 @@ class SiteMemory:
         key = self._key(host)
         with self._lock:
             row = self._db.execute(
-                "SELECT failures FROM templates WHERE host = ?", (key,)
+                "SELECT failures, quarantined FROM templates WHERE host = ?", (key,)
             ).fetchone()
             if row is None:
                 return {"host": key, "recorded": False}
             failures = 0 if ok else int(row[0]) + 1
-            quarantined = 1 if failures >= DEMOTE_AFTER else 0
+            # A quarantine survives a success. ``put_template``'s own docstring
+            # says only ``reset_quarantine=True`` lifts one, but recording a
+            # success used to reset the counter and clear the flag, so any caller
+            # that still held the hint could revive a selector that had already
+            # failed three times. The demotion is now sticky until it is asked
+            # for by name.
+            quarantined = 1 if (int(row[1]) or failures >= DEMOTE_AFTER) else 0
             self._db.execute(
                 "UPDATE templates SET successes = successes + ?, failures = ?, quarantined = ?,"
                 " updated_at = ? WHERE host = ?",

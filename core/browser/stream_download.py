@@ -19,6 +19,13 @@ Three things this deliberately does not do:
 * it does not replay a request. A download a POST produced, or one the browser
   made from a `blob:` or `data:` URL, is refused by name: re-sending a POST could
   submit a form twice, and a blob exists only inside the page.
+
+One window this does not close, stated rather than left to be discovered: the
+caller's hop check resolves the hop's host, and httpx resolves it again when it
+connects. A name that answers one address for the check and another for the
+connection can therefore point the fetch somewhere the check refused. Closing
+that needs a resolver shared by both - the network layer's job, not this
+function's - so it is recorded here as a known gap rather than claimed closed.
 """
 from __future__ import annotations
 
@@ -45,8 +52,18 @@ class DownloadRefused(RuntimeError):
 
 
 def _origin(url: str) -> str:
+    """The exact origin a hop's cookies may be sent to.
+
+    An IPv6 literal has to keep its brackets: ``httpx.URL.host`` drops them, and
+    ``http://::1:8080`` is not an origin any cookie jar will match, so the jar
+    would come back empty for a v6 host and the download would be fetched with
+    no cookies at all.
+    """
     parts = httpx.URL(url)
-    return f"{parts.scheme}://{parts.host}:{parts.port or (443 if parts.scheme == 'https' else 80)}"
+    host = str(parts.host or "")
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"{parts.scheme}://{host}:{parts.port or (443 if parts.scheme == 'https' else 80)}"
 
 
 def _cookie_header(cookies: Sequence[Dict[str, Any]]) -> str:

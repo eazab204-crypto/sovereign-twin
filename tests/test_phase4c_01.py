@@ -184,12 +184,6 @@ class RecordingMemory:
         return self.template
 
     # The session side of the same double.
-    cookies: List[Dict[str, Any]] = None  # type: ignore[assignment]
-    refuse = False
-
-    def __post_init__(self) -> None:  # pragma: no cover - dataclass-free double
-        pass
-
     def load_cookies(self, host: str, *, guardrail: Any = None) -> List[Dict[str, Any]]:
         self.looked_up_cookies.append((host, guardrail is not None))
         if self.refuse:
@@ -728,10 +722,19 @@ class _DownloadServer:
                     self.send_response(404)
                     self.end_headers()
                     return
-                data, content_type = entry
+                if entry[0] == _REDIRECT:
+                    self.send_response(302)
+                    self.send_header("Location", entry[1])
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                data, content_type, header_name = entry
                 self.send_response(200)
                 if content_type:
-                    self.send_header("Content-Type", content_type)
+                    # The header name is written as given: a server is free to
+                    # spell it cOnTeNt-TyPe, and a client that matches the name
+                    # case-sensitively loses the type.
+                    self.send_header(header_name, content_type)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -744,13 +747,22 @@ class _DownloadServer:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.count = 0
 
-    def publish(self, data: bytes, content_type: str = "") -> str:
+    def publish(self, data: bytes, content_type: str = "",
+                header_name: str = "Content-Type") -> str:
         self.count += 1
         path = f"/d{self.count}"
-        self.routes[path] = (data, content_type)
+        self.routes[path] = (data, content_type, header_name)
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    def redirect(self, target: str) -> str:
+        """A hop that answers 302 and nothing else, so a chain can be built."""
+        self.count += 1
+        path = f"/r{self.count}"
+        self.routes[path] = (_REDIRECT, target, "")
         return f"http://127.0.0.1:{self.port}{path}"
 
 
+_REDIRECT = "302"
 _DOWNLOAD_SERVER: List[Any] = []
 
 
@@ -807,38 +819,21 @@ class StubDownloadPage:
 
 
 class DeclaringDownloadPage(StubDownloadPage):
-    """A page whose download response declares a Content-Type, as a real server does."""
+    """A page whose download declares a Content-Type, as a real server does.
+
+    The type is served by the loopback server and read by the counted stream, so
+    this class only has to point the download at the right URL. The response
+    listener it used to model is gone from the driver, and a double that keeps
+    firing an event nobody listens for would go on passing after the real path
+    stopped working.
+    """
 
     def __init__(self, source: Path, name: str, content_type: str, url: str = "https://a.com/f",
-                 header_name: str = "content-type") -> None:
-        # The declared type is served by the loopback server now: the stream reads
-        # it from the response, so the listener this class used to model is gone.
-        super().__init__(source, name, url=download_server().publish(source.read_bytes(), content_type))
-        self._content_type = content_type
-        self._header_name = header_name
-        self._listeners: Dict[str, Any] = {}
-
-    def on(self, event: str, handler: Any) -> None:
-        self._listeners[event] = handler
-
-    def remove_listener(self, event: str, handler: Any) -> None:
-        self._listeners.pop(event, None)
-
-    def expect_download(self) -> Any:
-        page = self
-
-        class Response:
-            url = page._url
-            headers = {page._header_name: page._content_type}
-
-        class Ctx(StubDownloadContext):
-            async def __aenter__(self_inner) -> Any:
-                handler = page._listeners.get("response")
-                if handler is not None:
-                    handler(Response())
-                return await super(Ctx, self_inner).__aenter__()
-
-        return Ctx(StubDownload(page._source, page._name, page._url))
+                 header_name: str = "Content-Type") -> None:
+        super().__init__(
+            source, name,
+            url=download_server().publish(
+                source.read_bytes(), content_type, header_name=header_name))
 
 
 class TestDownloadHardening(unittest.TestCase):
@@ -910,6 +905,38 @@ class TestDownloadHardening(unittest.TestCase):
             asyncio.run(
                 driver.download("#go", max_bytes=10**6, destination=str(self.root / "out"))
             )
+
+    def test_a_mixed_case_content_type_after_a_redirect_is_read(self):
+        # Two things at once: the chain is followed by the counted stream, and
+        # the type that decides the check is the last hop's, spelled
+        # cOnTeNt-TyPe. CSV bytes declared image/png can only be refused if the
+        # header was read from the hop that actually carried the file.
+        server = download_server()
+        final = server.publish(b"a,b\n1,2\n", "image/png", header_name="cOnTeNt-TyPe")
+        first = server.redirect(final)
+        driver = PlaywrightPageDriver(
+            StubDownloadPage(self.source(b"a,b\n1,2\n"), "rows.csv", url=first),
+            action_timeout_ms=1000,
+        )
+        with self.assertRaises(TransferRefused):
+            asyncio.run(driver.download("#go", max_bytes=10**6, destination=str(self.root / "out")))
+
+    def test_the_redirect_chain_is_on_the_result(self):
+        # #4a claimed the chain is what the check reads. Nothing asserted that the
+        # chain itself was kept, so a download behind a redirect could have
+        # recorded nothing and still passed every test.
+        server = download_server()
+        final = server.publish(b"%PDF-1.4\nhello", "application/pdf")
+        first = server.redirect(final)
+        driver = PlaywrightPageDriver(
+            StubDownloadPage(self.source(b"%PDF-1.4\nhello"), "report.pdf", url=first),
+            action_timeout_ms=1000,
+        )
+        result = asyncio.run(
+            driver.download("#go", max_bytes=10**6, destination=str(self.root / "out")))
+        self.assertEqual([hop[1] for hop in result.chain], [302, 200])
+        self.assertEqual(result.chain[0][0], first)
+        self.assertEqual(result.chain[-1][2], "application/pdf")
 
     def test_a_text_file_declared_plain_is_not_refused(self):
         source = self.source(b"just words\n")
@@ -2142,6 +2169,11 @@ class TestRealChromium4C1(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
     async def open_operator(self) -> Any:
         from core.browser.driver import PlaywrightBrowserDriver
 
+        # A temporary directory of this test's own: writing downloads into
+        # ./downloads/ puts them in the repository for the next commit to pick
+        # up, which is how twenty of them got committed once already.
+        download_dir = tempfile.mkdtemp(prefix="4c3-smoke-")
+        self.addCleanup(shutil.rmtree, download_dir, True)
         config = BrowserConfig(allow_local_test_urls=True, viewport=(1000, 800))
         session = await PlaywrightBrowserDriver.launch(config)
         self.addAsyncCleanup(session.close)
@@ -2150,6 +2182,7 @@ class TestRealChromium4C1(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
             config=config,
             policy=BrowserPolicy(gate=AllowAllGate()),
             guardrail=UrlGuardrail(allow_local_test_urls=True),
+            download_dir=download_dir,
         )
 
     async def test_frames_shadow_dialogs_keyboard_and_pointer(self):
@@ -2269,6 +2302,21 @@ class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
                     self.end_headers()
                     self.wfile.write(payload)
 
+                def do_POST(self) -> None:  # noqa: N802 - http.server's spelling
+                    # A form POST that answers with an attachment: the browser
+                    # turns it into a download, and the only way to fetch the
+                    # file again is to re-send the POST - which is what the
+                    # driver refuses to do.
+                    length = int(self.headers.get("Content-Length") or 0)
+                    self.rfile.read(length)
+                    payload = b"%PDF-1.4\n" + b"0" * 200
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/pdf")
+                    self.send_header("Content-Disposition", 'attachment; filename="posted.pdf"')
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+
                 def log_message(self, *args: Any) -> None:
                     return None
 
@@ -2340,6 +2388,8 @@ class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
             "/downloads": (200, {}, """<!doctype html><html><body>
                 <a id="get" href="/dl" download>report</a>
                 <a id="getbad" href="/dl-bad" download>report</a>
+                <form id="postform" method="post" action="/posted">
+                  <button id="postgo" type="submit">show</button></form>
                 </body></html>"""),
         })
 
@@ -2437,15 +2487,16 @@ class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         # The driver raises rather than returning unless the file was installed,
         # so the receipt's digest is the evidence that a real PDF came through.
         self.assertEqual(len(result["sha256"]), 64, result)
+        # And the chain is on the receipt. Measured here rather than assumed: the
+        # browser resolves the two 302s before it starts the download, so the URL
+        # it hands over is the last hop and the counted stream sees exactly one.
+        # The multi-hop case is the stream's own redirect following, which
+        # TestDownloadHardening covers against a URL that 302s itself.
+        self.assertEqual([hop["status"] for hop in result["redirect_chain"]], [200])
+        self.assertEqual(result["redirect_chain"][-1]["content_type"], "application/pdf")
+        self.assertEqual(result["redirect_chain"][-1]["url"], f"http://127.0.0.1:{self.ports[0]}/final.pdf")
 
     async def test_a_redirect_chain_whose_last_hop_claims_an_executable_is_refused(self):
-        # Known gap, measured here rather than assumed: neither the page nor the
-        # context emits a response event for a download in this Chromium, so
-        # declared_mime reaches check_download as None and the executable-type
-        # refusal cannot fire for a real download. It fires when the bytes are
-        # handed in by hand. Closing it means fetching the download through a
-        # request this code controls, which is the same change #1 needs; this
-        # test turns into an unexpected success when that lands.
         operator = await self.open_operator()
         await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/downloads")
         observation = await operator.observe(include_screenshot=False)
@@ -2463,6 +2514,49 @@ class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         # and no part file either.
         after = {p.name for p in Path(operator.download_dir).glob("*") if p.is_file()}
         self.assertEqual(sorted(after - before), [])
+
+    async def test_a_post_download_is_refused_because_the_browser_named_its_method(self):
+        # The fail-open this closes: the method map used to default to GET, so a
+        # download a form POST produced would be fetched again as a GET - a
+        # second submission of the same form. The browser does report the
+        # method for this download, and the driver refuses it by name.
+        from core.browser.stream_download import DownloadRefused
+
+        operator = await self.open_operator()
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/downloads")
+        observation = await operator.observe(include_screenshot=False)
+        marks = {e["css_selector"]: e["mark_id"] for e in observation["observation"]["elements"]}
+        before = set(Path(operator.download_dir).glob("*"))
+        with self.assertRaises(DownloadRefused) as caught:
+            await operator.download(mark_id=marks["#postgo"])
+        self.assertIn("POST", str(caught.exception))
+        self.assertEqual(set(Path(operator.download_dir).glob("*")) - before, set())
+
+    async def test_a_link_download_reports_no_request_event_and_a_post_reports_one(self):
+        # The measurement the driver's method rule rests on, taken here so it
+        # cannot quietly stop being true: a plain link download emits no request
+        # event at all in this Chromium, and a POST download emits one that
+        # names its own method. That is why "no record" is evidence of a link
+        # download rather than a coin toss, and why a record is always obeyed.
+        operator = await self.open_operator()
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/downloads")
+        raw = (await operator.page())._page
+        seen: List[Any] = []
+        raw.on("request", lambda request: seen.append((request.method, request.url)))
+
+        async with raw.expect_download() as pending:
+            await raw.click("#get")
+        link_download = await pending.value
+        link_events = [e for e in seen if e[1].rstrip("/") == link_download.url.rstrip("/")]
+        seen.clear()
+
+        async with raw.expect_download() as pending:
+            await raw.click("#postgo")
+        post_download = await pending.value
+        post_events = [e for e in seen if e[1].rstrip("/") == post_download.url.rstrip("/")]
+
+        self.assertEqual(link_events, [], "a link download emitted a request event")
+        self.assertEqual([e[0] for e in post_events], ["POST"], post_events)
 
     async def test_beforeunload_keeps_navigate_fail_closed_and_arms_once(self):
         operator = await self.open_operator()
@@ -2557,17 +2651,25 @@ class TestBoundedDownload(unittest.IsolatedAsyncioTestCase):
     def url(self, path: str) -> str:
         return f"http://127.0.0.1:{self.port}{path}"
 
+    async def scratch(self) -> Path:
+        """A directory of this test's own, removed when the test ends.
+
+        ``/tmp`` is not a scratch space on Windows, and a fixed name under it is
+        shared state between runs: two suites at once would delete each other's
+        leftovers and the assertions about what is left would be about the wrong
+        directory.
+        """
+        if getattr(self, "_root", None) is None:
+            self._root = Path(tempfile.mkdtemp(prefix="4c3-download-"))
+            self.addCleanup(shutil.rmtree, str(self._root), True)
+        return self._root
+
     async def fetch(self, path: str, **kwargs: Any) -> Any:
         from core.browser.stream_download import fetch_bounded
 
-        self.root = Path(self.id().replace(".", "_"))
-        destination = Path("/tmp") / self.root
-        if destination.exists():
-            for leftover in destination.iterdir():
-                leftover.unlink()
         return await fetch_bounded(
             self.url(path), max_bytes=kwargs.pop("max_bytes", 4096),
-            destination=destination, name=kwargs.pop("name", "report.pdf"), **kwargs)
+            destination=await self.scratch(), name=kwargs.pop("name", "report.pdf"), **kwargs)
 
     async def test_a_small_file_is_fetched_and_counted(self):
         fetched = await self.fetch("/small")
@@ -2587,16 +2689,32 @@ class TestBoundedDownload(unittest.IsolatedAsyncioTestCase):
         fetched = await self.fetch("/forged", max_bytes=4096)
         self.assertLessEqual(fetched["byte_size"], 10)
         self.assertLessEqual(Path(fetched["path"]).stat().st_size, 4096)
-        leftovers = [p.name for p in (Path("/tmp") / self.root).iterdir()]
+        leftovers = [p.name for p in (await self.scratch()).iterdir()]
         self.assertEqual([n for n in leftovers if n.startswith(".part-")], [])
 
     async def test_a_chunked_response_is_cut_off_mid_stream(self):
+        # Named for what it is: this server sends HTTP/1.0 with no Content-Length
+        # and closes the connection, so the body is close-delimited rather than
+        # real ``Transfer-Encoding: chunked``. What it proves is the case that
+        # matters - a body with no declared length is counted as it arrives and
+        # cut off at the cap - and not that httpx decodes chunk framing, which is
+        # httpx's own tested behaviour.
         from core.browser.stream_download import DownloadTooLarge
 
         with self.assertRaises(DownloadTooLarge):
             await self.fetch("/chunked", max_bytes=4096)
-        leftovers = list((Path("/tmp") / self.root).iterdir()) if (Path("/tmp") / self.root).exists() else []
+        leftovers = list((await self.scratch()).iterdir())
         self.assertEqual([p.name for p in leftovers], [])
+
+    def test_an_ipv6_origin_keeps_its_brackets(self):
+        # httpx.URL.host drops the brackets, so the origin built from it was
+        # "http://::1:8080" - not an origin any cookie jar matches, which meant a
+        # download from an IPv6 host was fetched with no cookies at all.
+        from core.browser.stream_download import _origin
+
+        self.assertEqual(_origin("http://[::1]:8080/x"), "http://[::1]:8080")
+        self.assertEqual(_origin("https://[2001:db8::1]/x"), "https://[2001:db8::1]:443")
+        self.assertEqual(_origin("http://example.com/x"), "http://example.com:80")
 
     async def test_a_post_download_is_refused_by_name(self):
         from core.browser.stream_download import DownloadRefused
@@ -2612,7 +2730,7 @@ class TestBoundedDownload(unittest.IsolatedAsyncioTestCase):
                           ("data:text/csv,a,b", "data:")):
             with self.subTest(url=url):
                 with self.assertRaises(DownloadRefused) as caught:
-                    await fetch_bounded(url, max_bytes=4096, destination=Path("/tmp"), name="x")
+                    await fetch_bounded(url, max_bytes=4096, destination=await self.scratch(), name="x")
                 self.assertIn(word, str(caught.exception))
 
     async def test_a_hop_that_the_caller_refuses_is_not_fetched(self):
@@ -2626,9 +2744,65 @@ class TestBoundedDownload(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("the hop left the host")
 
         with self.assertRaises(RuntimeError):
-            await fetch_bounded(self.url("/redirect"), max_bytes=4096, destination=Path("/tmp"),
+            await fetch_bounded(self.url("/redirect"), max_bytes=4096,
+                                destination=await self.scratch(),
                                 name="x", hop_check=hop_check)
         self.assertEqual(seen, [self.url("/redirect"), self.url("/elsewhere")])
+
+
+class TestDownloadHopChain(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
+    """Each download hop is judged against the hop before it, not only the page.
+
+    The old check compared every hop with ``page.url``. A page on http that
+    redirects http -> https -> http passes: the last hop is an upgrade from the
+    page's http, and the downgrade from the https hop in between is never seen.
+    """
+
+    class HopPage(FakePage):
+        def __init__(self, url: str, hops: List[str]) -> None:
+            super().__init__(url=url)
+            self.hops = list(hops)
+            self.judged: List[str] = []
+
+        async def download(self, selector: str, **kwargs: Any) -> Any:
+            from core.browser.stream_download import DownloadRefused
+
+            hop_check = kwargs.get("hop_check")
+            for hop in self.hops:
+                self.judged.append(hop)
+                if hop_check is not None:
+                    await hop_check(hop)
+            raise DownloadRefused("the hops were judged; nothing was fetched")
+
+    async def judge(self, hops: List[str]) -> Any:
+        from types import SimpleNamespace
+
+        page = self.HopPage("http://example.com/list", hops)
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+
+        async def resolved(*args: Any, **kwargs: Any) -> Any:
+            return SimpleNamespace(selector=".go", label="go", frame_id=None, shadow_path=())
+
+        operator._resolve_target = resolved  # type: ignore[assignment]
+        return await operator.download(mark_id=1)
+
+    async def test_a_downgrade_between_two_hops_is_refused(self):
+        from core.browser.operator import BrowserPolicyError
+
+        with self.assertRaises(BrowserPolicyError) as caught:
+            await self.judge([
+                "http://example.com/a",
+                "https://example.com/b",
+                "http://example.com/c",
+            ])
+        self.assertIn("leaves the host", str(caught.exception))
+
+    async def test_an_upgrade_from_the_page_is_still_allowed(self):
+        from core.browser.stream_download import DownloadRefused
+
+        with self.assertRaises(DownloadRefused):
+            await self.judge(["https://example.com/a", "https://example.com/b"])
 
 
 # ---------------------------------------------------------------------------
@@ -4045,9 +4219,15 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         from core.browser.operator import BrowserPolicyError, _extension_allowlist
 
         self.assertEqual(_extension_allowlist([".PDF", "txt"]), (".pdf", ".txt"))
-        # Empty and None both mean "no allowlist", which is the narrower default.
+        # With nothing configured, empty and None both mean "no allowlist", which
+        # is the narrower default.
         self.assertIsNone(_extension_allowlist(None))
         self.assertIsNone(_extension_allowlist([]))
+        # With something configured, an empty list is not a widening: it used to
+        # fall through to None and hand the caller the default denylist instead of
+        # the allowlist its own configuration named.
+        self.assertEqual(_extension_allowlist([], (".pdf",)), (".pdf",))
+        self.assertEqual(_extension_allowlist((), (".pdf",)), (".pdf",))
         # A bare string would iterate into ".", "p", "d", "f" and allow every
         # one-letter extension, so it is refused rather than split.
         for bad in (".pdf", b".pdf", {"pdf": True}, 7, [""], [b".pdf"], [1]):
@@ -4175,6 +4355,68 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved, 1)
         self.assertEqual(memory.saved[0][0], "example.com")
         self.assertEqual([c["name"] for c in memory.saved[0][1]], ["sid"])
+
+    def real_memory(self, master_key: Any = "k" * 32) -> Any:
+        from core.browser.site_memory import SiteMemory
+
+        root = Path(tempfile.mkdtemp(prefix="4c3-store-"))
+        memory = SiteMemory(root / "site.db", master_key)
+        self.addCleanup(memory.close)
+        self.addCleanup(shutil.rmtree, str(root), True)
+        return memory
+
+    async def test_a_real_store_with_no_master_key_refuses_to_restore(self):
+        # Every #2 test used the double, so nothing in 4C-3 proved the refusal
+        # through the store the operator actually runs against. This is that test:
+        # no master key, no plaintext fallback, and the refusal reaches the caller.
+        from core.browser.site_memory import SiteMemoryError
+
+        page = self.page_with()
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        operator.memory = self.real_memory(master_key=None)
+        with self.assertRaises(SiteMemoryError):
+            await operator.restore_session("example.com")
+
+    async def test_three_failures_through_the_real_store_quarantine_the_hint(self):
+        # Same walk as the destructive-hint test above, but the store is the real
+        # one: three recorded failures have to demote the hint in the database, and
+        # a later success must not bring it back.
+        page = self.page_with()
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        memory = self.real_memory()
+        memory.put_template("example.com", {"pagination_selector": ".buy"})
+        operator.memory = memory
+        for attempt in range(3):
+            # A different DOM hash each time: three identical walks on an unchanged
+            # page are the stuck-loop detector's business, not this test's.
+            page.dom_hash = f"h-{attempt}"
+            self.scripted(page, {"records": [{"title": "A", "price": 1}], "visited": 1,
+                                 "next_href": None, "next_selector": ".buy",
+                                 "next_text": "Buy now"})
+            result = await operator.extract_records_paginated(self.SCHEMA, mode="next", max_pages=2)
+            self.assertEqual(result["stop_reason"], "policy_blocked", f"attempt {attempt + 1}")
+        self.assertIsNone(memory.get_template("example.com"),
+                          "three failures did not quarantine the hint in the real store")
+        memory.record_template_result("example.com", ok=True)
+        self.assertIsNone(memory.get_template("example.com"),
+                          "a success cleared a quarantine it is not allowed to clear")
+
+    async def test_an_upload_with_the_real_store_attached_still_holds_the_allowlist(self):
+        from core.browser.operator import BrowserPolicyError
+
+        page = self.page_with()
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        operator.memory = self.real_memory()
+        root = Path(operator.download_dir)
+        root.mkdir(parents=True, exist_ok=True)
+        png = root / "shot.png"
+        png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+        pdf = root / "ok.pdf"
+        pdf.write_bytes(b"%PDF-1.4\n" + b"\x00" * 32)
+        with self.assertRaises(BrowserPolicyError):
+            operator._upload_target(str(png), [".pdf"])
+        self.assertEqual(operator._upload_target(str(pdf), [".pdf"]), pdf)
 
     async def test_a_stored_pagination_hint_is_used_when_the_caller_names_none(self):
         page = self.page_with()

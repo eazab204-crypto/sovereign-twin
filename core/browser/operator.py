@@ -769,11 +769,22 @@ def _extension_allowlist(value: Any, fallback: Any = ()) -> Optional[Tuple[str, 
     A bare string is refused rather than iterated: ``".pdf"`` would become
     ``".", "p", "d", "f"`` and quietly allow every one-letter extension. Items are
     lower-cased and given a leading dot, so ``"PDF"`` and ``".pdf"`` are the same
-    type. Empty means "no allowlist": the caller gets the default denylist plus
-    the magic check, which is the narrower behaviour.
+    type. An empty list is not a request to widen: passing ``[]`` to a caller
+    that has a configured ``allowed_extensions`` leaves that configuration in
+    place, because "I did not name any" and "I name none at all" are different
+    answers and only the second one is expressible by ``None``. With nothing
+    configured, empty still means "no allowlist": the default denylist plus the
+    magic check, which is the narrower behaviour.
     """
-    source = value if value not in (None, ()) else fallback
-    if source in (None, ()):
+    source = value
+    if source is None:
+        source = fallback
+    elif isinstance(source, (list, tuple, set, frozenset)) and not source:
+        # ``[]`` used to fall through to ``None`` below and widen a configured
+        # allowlist back to the denylist. It now means "leave the configuration
+        # alone".
+        source = fallback
+    if source is None or (isinstance(source, (list, tuple, set, frozenset)) and not source):
         return None
     if isinstance(source, (str, bytes)) or not isinstance(source, (list, tuple, set, frozenset)):
         raise BrowserPolicyError(
@@ -936,9 +947,17 @@ class BrowserOperator:
         """Save this exact host's cookies, and only when the caller opts in.
 
         An unauthenticated or throwaway session must not write cookies to disk by
-        accident, so saving is opt-in per call. Only cookies whose domain is this
-        exact host are kept: a subdomain's cookie is not this host's, and no
-        suffix matching is done here or in the store.
+        accident, so saving is opt-in per call. A cookie is kept when its domain
+        attribute, with one leading dot removed, is this host: ``example.com``
+        and ``.example.com`` are both kept for host ``example.com``, and
+        ``sub.example.com`` is not. The leading dot is stripped because it marks
+        a domain cookie, not a different host - the browser sends a
+        ``.example.com`` cookie to ``example.com`` as well, so dropping it here
+        would lose the session this call exists to save. The consequence is
+        stated rather than implied: a domain cookie that also reaches this
+        host's subdomains is stored, and no suffix matching is done here or in
+        the store, so ``sub.example.com``'s own cookie is never saved under
+        ``example.com``.
         """
         if not enabled:
             raise BrowserPolicyError(
@@ -2213,8 +2232,17 @@ class BrowserOperator:
         if hint_used and hint_host:
             # Three failures quarantine the hint inside SiteMemory; a policy block
             # is a failure too, so a selector that keeps landing on a refused page
-            # is retired instead of retried forever. Only record_template_result
-            # may clear a quarantine, and it never does.
+            # is retired instead of retried forever. Recording a result cannot lift
+            # a quarantine - not a failure, and not a success either - and the only
+            # thing that does is put_template(reset_quarantine=True), which this
+            # path never calls.
+            # ``no_next`` counts as settled, and that has a consequence worth
+            # naming: a stored selector that no longer matches anything on the
+            # site stops the walk at hop 0 with ``no_next``, which is recorded as
+            # a success, so that selector is never quarantined for being broken.
+            # The alternative - calling it a failure - would quarantine a hint
+            # the first time a site legitimately has a single page, which is a
+            # worse trade: the hint is only ever a guess the caller may override.
             settled = stop_reason in ("completed", "max_items", "max_bytes", "max_pages", "no_next")
             try:
                 self.memory.record_template_result(hint_host, ok=settled)
@@ -2296,20 +2324,30 @@ class BrowserOperator:
             destination = str(Path(getattr(self.delivery, "staging_dir", destination)) / "downloads")
         allowlist = _extension_allowlist(allowed_extensions, self.config.allowed_extensions)
 
+        #: Every hop already judged, so the next one is compared with the hop it
+        #: actually followed rather than only with the page's own URL. Comparing
+        #: with page.url alone lets http -> https -> http through: the second
+        #: hop is an upgrade from the page's http, so the downgrade from the
+        #: https hop in between is never seen.
+        judged: List[str] = []
+
         async def hop_check(url: str) -> None:
             """Judge one hop of the download before it is fetched.
 
             The stream fetches the file itself, so every redirect is judged here:
             the guardrail resolves the host, the origin/upgrade rule refuses a
             different host or a downgrade, and the landing-URL check runs on the
-            resolved address.
+            resolved address. The reference is the previous hop once there is
+            one, and the page's URL before that.
             """
             resolved = await self.guardrail.acheck(url, resolve=True)
-            if not _same_host_or_upgrade(str(page.url), resolved):
+            reference = judged[-1] if judged else str(page.url)
+            if not _same_host_or_upgrade(reference, resolved):
                 raise BrowserPolicyError(
                     "browser: the download hop leaves the host or port, or is not an "
                     "http to https upgrade")
             self._check_final_url(resolved)
+            judged.append(str(resolved))
 
         download: DownloadResult = await page.download(
             target.selector,
@@ -2329,6 +2367,13 @@ class BrowserOperator:
                 "file_name": download.suggested_filename,
                 "byte_size": download.byte_size,
                 "sha256": download.sha256,
+                # The hops the counted stream took, in order. A two-hop download
+                # that changed host or type now leaves the record behind that
+                # #4a's claim about the chain needs.
+                "redirect_chain": [
+                    {"url": str(hop[0]), "status": int(hop[1]), "content_type": str(hop[2])}
+                    for hop in (download.chain or ())
+                ],
             },
         )
         if self.delivery is not None:
