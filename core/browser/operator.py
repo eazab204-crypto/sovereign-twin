@@ -1803,10 +1803,20 @@ class BrowserOperator:
             args={"fields": len(spec["fields"]), "max_items": limit},
         )
         risk, challenge = self.policy.authorize(context, approval_token)
+        initial_host = host_of(str(page.url))
+
         async def read_once() -> Any:
             # Both are looked up per attempt: a re-observe replaces the page, and a
             # closure over the old handle would read a page that is already gone.
             attempt_page = await self.page()
+            if host_of(str(attempt_page.url)) != initial_host:
+                # The policy authorized a read on one host; a page that moved to
+                # another is not covered by it, and the breaker's host key would
+                # be wrong too.
+                raise BrowserPolicyError(
+                    "browser: the page moved to another host during the read; observe again "
+                    "before reading it"
+                )
             attempt_target = None
             if mark_id is not None or selector is not None:
                 attempt_target = await self._resolve_target(
@@ -1918,9 +1928,6 @@ class BrowserOperator:
             candidate = result.get("risk", SAFE)
             if RISK_ORDER.get(candidate, 0) > RISK_ORDER.get(read_risk, 0):
                 read_risk = candidate
-            # The loop marker is the URL plus the first record of this batch: a
-            # driver that exposes no dom_hash would otherwise make every page of
-            # one URL look like the same page.
             # The whole batch, not its first record: a scroll or a "load more"
             # appends to the same URL, so the marker is every record key in order.
             marker = (url, tuple(record_key(record) for record in batch))
@@ -1959,13 +1966,18 @@ class BrowserOperator:
                 break
             if mode == "url":
                 # Only {page} is substituted. A template that leaves it out, or
-                # names another field, is refused rather than half-built.
+                # carries any other brace, is refused rather than half-built.
                 template = str(url_template)
-                if "{page}" not in template or re.search(r"\{[^}]*\}", template.replace("{page}", "")):
+                remainder = template.replace("{page}", "")
+                if "{page}" not in template or "{" in remainder or "}" in remainder:
                     stop_reason = "policy_blocked"
                     blocked = "the url template must contain {page} and nothing else"
                     break
                 href = template.replace("{page}", str(hops + 2))
+                if host_of(href) != host:
+                    stop_reason = "policy_blocked"
+                    blocked = "the url template points at another host"
+                    break
             else:
                 href = str(result.get("next_href") or "")
                 if not href and result.get("next_selector"):

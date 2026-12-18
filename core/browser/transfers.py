@@ -30,11 +30,6 @@ MAGIC = (
     (b"PK\x03\x04", "application/zip"),
 )
 
-#: Extensions a download or upload may carry when the caller allows them.
-SAFE_DOWNLOAD_EXTENSIONS = frozenset({
-    ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".csv", ".txt", ".json",
-    ".md", ".zip", ".docx", ".xlsx", ".pptx",
-})
 #: Extensions that are never a download and never an upload.
 DANGEROUS_EXTENSIONS = frozenset({
     ".exe", ".dll", ".so", ".bat", ".cmd", ".com", ".scr", ".msi", ".ps1", ".sh",
@@ -120,11 +115,59 @@ def _extension(name: str) -> str:
     return ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
 
 
+#: The types sniff() can name from the bytes themselves. A server claiming one of
+#: these while the magic bytes say nothing is a contradiction, not a gap.
+SNIFFABLE_TYPES = frozenset({
+    "application/pdf",
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "application/zip",
+    "text/html",
+    "image/svg+xml",
+})
+
+#: The three Office Open XML types. All three are zip containers, so zip magic is
+#: their correct and only shape.
+OPENXML_TYPES = frozenset({
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+})
+
+#: A server saying one of these is saying nothing: they mean "bytes I will not
+#: name", not a type.
+SILENT_TYPES = frozenset({"", "application/octet-stream", "binary/octet-stream"})
+
+
+def _declared_conflict(declared: str, kind: str) -> Optional[str]:
+    """The refusal message for a server type that contradicts the bytes, or None.
+
+    ``sniff()`` answers ``application/octet-stream`` when it cannot name the
+    bytes, which covers text, csv, json, markdown and webp. In that case only a
+    claim of a type sniff *can* name is a contradiction; a plain text file
+    declared ``text/plain`` is honest, not suspicious.
+    """
+    if declared in SILENT_TYPES:
+        return None
+    if declared in OPENXML_TYPES:
+        if kind == "application/zip":
+            return None
+        return f"the server declared {declared} and the bytes are {kind}"
+    if kind == "application/octet-stream":
+        if declared in SNIFFABLE_TYPES:
+            return f"the server declared {declared} and the bytes are not recognisable as one"
+        return None
+    if declared != kind:
+        return f"the server declared {declared} and the bytes are {kind}"
+    return None
+
+
 def check_download(
     path: Path,
     *,
     max_bytes: int,
-    declared_mime: str = "",
+    declared_mime: Optional[str] = None,
     allowed_extensions: Optional[Iterable[str]] = None,
     name: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -146,9 +189,9 @@ def check_download(
         # denylist plus the magic check, because a browser cannot know every
         # harmless extension a site will serve.
         allowed = {
-        (str(item).lower() if str(item).startswith(".") else "." + str(item).lower())
-        for item in allowed_extensions
-    }
+            (str(item).lower() if str(item).startswith(".") else "." + str(item).lower())
+            for item in allowed_extensions
+        }
         if allowed and extension not in allowed:
             raise TransferRefused(f"{extension or 'no extension'} is not an allowed download type")
     with path.open("rb") as handle:
@@ -166,18 +209,9 @@ def check_download(
         raise TransferRefused("the bytes are an SVG, which is executable content")
     if declared_mime:
         declared = str(declared_mime).split(";")[0].strip().lower()
-        # Only a contradiction between two concrete answers is a refusal. A server
-        # that says application/octet-stream is saying nothing, and the four
-        # OpenXML types are zips by design, so both are taken as no evidence.
-        openxml = declared in (
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        )
-        silent = declared in ("", "application/octet-stream", "binary/octet-stream")
-        if declared and not silent and not (openxml and kind == "application/zip") \
-                and declared != kind and not (declared.startswith("text/") and kind == "text/plain"):
-            raise TransferRefused(f"the server declared {declared} and the bytes are {kind}")
+        conflict = _declared_conflict(declared, kind)
+        if conflict:
+            raise TransferRefused(conflict)
     if extension == ".pdf" and kind != "application/pdf":
         raise TransferRefused("a .pdf whose bytes are not a PDF")
     if extension in (".png", ".jpg", ".jpeg", ".gif") and not kind.startswith("image/"):

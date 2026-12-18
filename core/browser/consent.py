@@ -60,7 +60,7 @@ CONSENT_JS = r"""
     // Negation in either language: "غير موافق" is not "موافق", and
     // "do not accept" is not "accept".
     const negated = new RegExp(
-      '(^|[^\\p{L}])(غير|ليس|لا)\\s+' + escape(word) + '|\\b(do not|don.t|not)\\s+' + escape(word), 'iu');
+      '(^|[^\\p{L}])(غير|ليس|لا)\\s+' + escape(word) + '|\\b(do not|don[\\u0027\\u2019]t|not)\\s+' + escape(word), 'iu');
     return !negated.test(value);
   });
 

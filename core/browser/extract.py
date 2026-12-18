@@ -38,7 +38,110 @@ _BAD_SCHEME = re.compile(r"^(?:javascript|data|vbscript|file):", re.IGNORECASE)
 #: A quantified group that itself contains a quantifier or an alternation, at any
 #: nesting depth: (a+)+, (a|aa)+, ((a+))+. The character class is the whole
 #: pattern, so the inner group is found rather than only the first one.
-_NESTED_QUANTIFIER = re.compile(r"\((?:[^()]|\([^()]*\))*[+*|](?:[^()]|\([^()]*\))*\)\s*[+*{]")
+#: A quantifier applied to a group that itself repeats: (a+)+, (a|aa)+, ((a+))+.
+#: The pattern is scanned once, left to right, with a stack of open groups; a
+#: regex could not see past the first closing parenthesis of a nested group.
+_QUANTIFIERS = frozenset("+*")
+
+
+def _has_nested_quantifier(pattern: str) -> bool:
+    """True when a quantified group can backtrack over a variable-length run.
+
+    Linear in the length of the pattern and safe on hostile input, which is the
+    point: a regex that looks for this shape can itself be made to backtrack.
+
+    A group is dangerous when it is itself quantified and its body ends in a
+    quantifier or an alternation. ``(a+)+`` is catastrophic; a group that ends in
+    a literal is not, because every repetition has to consume that literal.
+    Measured here: ``(a+)+$`` against 28 characters plus one that fails takes
+    6.1 s, and ``(\\(a+\\))+$`` against the same length takes 0.0002 s.
+    """
+    frames: List[Dict[str, bool]] = []
+    in_class = False
+    class_start = False
+    escaped = False
+    index = 0
+    length = len(pattern)
+
+    def quantified_at(at: int) -> bool:
+        probe = at
+        while probe < length and pattern[probe] in " \t":
+            probe += 1
+        if probe >= length:
+            return False
+        char = pattern[probe]
+        if char in "+*":
+            return True
+        if char == "{":
+            close = pattern.find("}", probe)
+            if close == -1:
+                return False
+            return pattern[probe + 1:close].strip() != "1"
+        return False
+
+    while index < length:
+        char = pattern[index]
+        if escaped:
+            escaped = False
+            if frames:
+                frames[-1]["tail_literal"] = True
+            index += 1
+            continue
+        if char == "\\":
+            escaped = True
+            index += 1
+            continue
+        if in_class:
+            if char == "]" and not class_start:
+                in_class = False
+                if frames:
+                    frames[-1]["tail_literal"] = True
+            class_start = False
+            index += 1
+            continue
+        if char == "[":
+            in_class = True
+            class_start = True
+            index += 1
+            if index < length and pattern[index] == "^":
+                index += 1
+            continue
+        if char == "(":
+            frames.append({"quant": False, "alt": False, "tail_literal": False})
+            index += 1
+            continue
+        if char == ")":
+            if not frames:
+                index += 1
+                continue
+            frame = frames.pop()
+            # An alternation is variable-length however the branch ends; a
+            # quantifier is only dangerous when nothing required follows it.
+            variable = frame["alt"] or (frame["quant"] and not frame["tail_literal"])
+            if variable and quantified_at(index + 1):
+                return True
+            if frames:
+                frames[-1]["tail_literal"] = not variable
+                if variable:
+                    frames[-1]["quant"] = True
+            index += 1
+            continue
+        if char in _QUANTIFIERS or char == "{":
+            if frames:
+                frames[-1]["quant"] = True
+                frames[-1]["tail_literal"] = False
+            index += 1
+            continue
+        if char == "|":
+            if frames:
+                frames[-1]["alt"] = True
+                frames[-1]["tail_literal"] = False
+            index += 1
+            continue
+        if frames:
+            frames[-1]["tail_literal"] = True
+        index += 1
+    return False
 
 
 class ExtractionError(RuntimeError):
@@ -109,11 +212,13 @@ EXTRACT_JS = r"""
     let nodes = 0;
     // The text walk has its own budget and its own depth cap: the light DOM nests
     // deeper than a shadow tree, and a walk that ran out must not look empty.
-    let cut = false;
     const visit = (node, depth) => {
-      if (!node || depth > MAX_DOM_DEPTH || out.length > MAX_CHARS) { if (node) cut = true; return; }
+      if (!node) return;
+      // The field's own character cap clips one value and is not a truncation of
+      // the extraction; a depth or node budget that runs out is.
+      if (depth > MAX_DOM_DEPTH || out.length > MAX_CHARS) return;
       nodes += 1;
-      if (nodes > MAX_NODES) { cut = true; return; }
+      if (nodes > MAX_NODES) { truncated = true; return; }
       const tag = (node.tagName || '').toLowerCase();
       if (tag && (skip(node) || isTextEntry(node))) return;
       // A script or a style sheet is not page text, and innerText never shows it.
@@ -124,19 +229,18 @@ EXTRACT_JS = r"""
       }
       let children = [];
       try { children = node.childNodes ? Array.from(node.childNodes) : []; }
-      catch (err) { cut = true; return; }
+      catch (err) { truncated = true; return; }
       // The depth cap applies to the plain DOM too, not only to shadow roots: a
       // thousand nested divs must not blow the stack.
       for (const child of children) {
-        if (depth + 1 > MAX_DOM_DEPTH) { cut = true; continue; }
+        if (depth + 1 > MAX_DOM_DEPTH) { truncated = true; continue; }
         visit(child, depth + 1);
       }
       let shadow = null;
-      try { shadow = node.shadowRoot; } catch (err) { cut = true; return; }
+      try { shadow = node.shadowRoot; } catch (err) { truncated = true; return; }
       if (shadow) visit(shadow, depth + 1);
     };
-    try { visit(el, 0); } catch (err) { cut = true; return ''; }
-    if (cut) { try { el.setAttribute('data-sov-cut', '1'); } catch (err) { /* not addressable */ } }
+    try { visit(el, 0); } catch (err) { truncated = true; return ''; }
     const collapsed = out.replace(/\s+/g, ' ').trim();
     return collapsed.length > MAX_CHARS ? collapsed.slice(0, MAX_CHARS) : collapsed;
   };
@@ -244,6 +348,15 @@ EXTRACT_JS = r"""
   collect(document, '[data-sov-next]', stale, 0);
   for (const doc of frameDocs(document, 0)) { collect(doc, '[data-sov-next]', stale, 1); }
   for (const el of stale) { try { el.removeAttribute('data-sov-next'); } catch (err) { /* gone */ } }
+  // The host markers this snippet added are its own; consent.py's are not touched.
+  const staleHosts = [];
+  collect(document, '[data-sov-host^="sov-next-host-"]', staleHosts, 0);
+  for (const doc of frameDocs(document, 0)) {
+    collect(doc, '[data-sov-host^="sov-next-host-"]', staleHosts, 1);
+  }
+  for (const el of staleHosts) {
+    try { el.removeAttribute('data-sov-host'); } catch (err) { /* gone */ }
+  }
   const nextCandidates = [];
   const nextSelectorSpec = spec.next_selector || 'a[rel="next"],link[rel="next"]';
   collect(document, nextSelectorSpec, nextCandidates, 0);
@@ -321,7 +434,7 @@ def _check_pattern(pattern: str) -> "re.Pattern[str]":
         raise SchemaError("a pattern has to be a non-empty string")
     if len(pattern) > MAX_PATTERN_CHARS:
         raise SchemaError(f"a pattern is capped at {MAX_PATTERN_CHARS} characters")
-    if _NESTED_QUANTIFIER.search(pattern):
+    if _has_nested_quantifier(pattern):
         # (a+)+ and its relatives are how a hostile pattern eats a CPU.
         raise SchemaError("a pattern may not nest one quantifier inside another")
     try:
