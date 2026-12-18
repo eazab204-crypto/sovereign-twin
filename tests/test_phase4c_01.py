@@ -44,6 +44,13 @@ from core.browser.credentials import DomainMismatch, parse_domains  # noqa: E402
 from core.browser.consent import choose  # noqa: E402
 from core.browser.extract import SchemaError  # noqa: E402
 from core.browser.site_memory import SiteMemory, SiteMemoryError  # noqa: E402
+from core.browser.transfers import (  # noqa: E402
+    TransferRefused,
+    check_download,
+    inspect_zip,
+    install,
+    sanitize_filename,
+)
 from core.browser.recovery import (  # noqa: E402
     CircuitBreaker,
     RecoveryError,
@@ -727,6 +734,65 @@ class TestDownloadHardening(unittest.TestCase):
         self.assertEqual(Path(first.path).read_bytes(), b"one")
         self.assertEqual(Path(second.path).read_bytes(), b"two")
         self.assertTrue(Path(first.path).name.endswith("-report.csv"))
+
+    def test_a_mz_file_named_pdf_is_refused(self):
+        with self.assertRaises(TransferRefused):
+            asyncio.run(self.download(b"MZ\x90\x00" + b"0" * 200, "report.pdf"))
+
+    def test_a_shell_script_named_csv_is_refused(self):
+        with self.assertRaises(TransferRefused):
+            asyncio.run(self.download(b"#!/bin/sh\necho hi\n", "data.csv"))
+
+    def test_an_svg_with_script_named_png_is_refused(self):
+        with self.assertRaises(TransferRefused):
+            asyncio.run(self.download(b"<svg><script>alert(1)</script></svg>", "logo.png"))
+
+    def test_an_oversized_download_leaves_nothing_behind(self):
+        driver = PlaywrightPageDriver(
+            StubDownloadPage(self.source(b"x" * 5000), "big.csv"), action_timeout_ms=1000
+        )
+        with self.assertRaises(Exception):
+            asyncio.run(driver.download("#go", max_bytes=100, destination=str(self.root / "out")))
+        out = self.root / "out"
+        leftovers = list(out.glob("*")) if out.exists() else []
+        self.assertEqual(leftovers, [], "a refused download must not leave a partial file")
+
+    def test_a_zip_bomb_is_refused(self):
+        import zipfile
+
+        path = self.root / "bomb.zip"
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("big.txt", b"0" * 2_000_000)
+        with self.assertRaises(TransferRefused):
+            inspect_zip(path)
+
+    def test_a_zip_slip_entry_is_refused(self):
+        import zipfile
+
+        path = self.root / "slip.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("../../evil.txt", "x")
+        with self.assertRaises(TransferRefused):
+            inspect_zip(path)
+
+    def test_a_hostile_file_name_is_made_safe(self):
+        self.assertEqual(sanitize_filename("../../etc/passwd"), "passwd")
+        self.assertEqual(sanitize_filename("CON.txt"), "_CON.txt")
+        self.assertEqual(sanitize_filename("\u202eexe.pdf"), "exe.pdf")
+        self.assertEqual(sanitize_filename("a\x00b.pdf"), "ab.pdf")
+        self.assertEqual(sanitize_filename("trail. "), "trail")
+        self.assertEqual(sanitize_filename(".hidden"), "hidden")
+        self.assertEqual(sanitize_filename(""), "download.bin")
+
+    def test_a_symlinked_destination_is_refused(self):
+        real = self.root / "real"
+        real.mkdir()
+        link = self.root / "linked"
+        link.symlink_to(real)
+        source = self.root / "payload.txt"
+        source.write_text("x")
+        with self.assertRaises(TransferRefused):
+            install(source, link, "payload.txt")
 
     def test_a_dangerous_suggested_name_is_made_safe(self):
         self.assertEqual(safe_download_name(""), "download.bin")
@@ -2284,6 +2350,41 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
 # ---------------------------------------------------------------------------
 # 8. Third pass: the frame/keyboard gap, the ring buffer, and the small holes
 # ---------------------------------------------------------------------------
+class TestUploadGuards(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
+    """4C-2.4: what the operator will and will not hand to a page."""
+
+    async def test_a_secret_file_inside_the_workspace_is_refused(self):
+        page = FakePage(url="https://example.com/")
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        for name, payload in (
+            (".env", "SECRET=1"),
+            ("id_rsa", "PRIVATE KEY"),
+            ("site.db", "x"),
+            ("cert.pem", "x"),
+        ):
+            path = self.root / name
+            path.write_text(payload)
+            with self.assertRaises(BrowserPolicyError, msg=name):
+                operator._upload_target(str(path))
+
+    async def test_a_symlinked_source_is_refused(self):
+        page = FakePage(url="https://example.com/")
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        real = self.root / "real.txt"
+        real.write_text("x")
+        link = self.root / "link.txt"
+        link.symlink_to(real)
+        with self.assertRaises(BrowserPolicyError):
+            operator._upload_target(str(link))
+
+    async def test_an_ordinary_file_is_still_allowed(self):
+        page = FakePage(url="https://example.com/")
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        path = self.root / "notes.txt"
+        path.write_text("hello")
+        self.assertEqual(operator._upload_target(str(path)), path)
+
+
 class TestRecovery(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
     """4C-2.2: bounded retry, the error taxonomy, the breaker and readiness."""
 

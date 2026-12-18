@@ -34,6 +34,7 @@ from urllib.parse import urlsplit
 
 from core.browser.credentials import CredentialBridge, DomainMismatch, EncryptedSessionStore, host_of
 from core.browser.consent import build_consent_js, choose  # noqa: E402
+from core.browser.transfers import TransferRefused, check_upload  # noqa: E402
 from core.browser.recovery import (
     CircuitBreaker,
     RecoveryConfig,
@@ -1025,6 +1026,14 @@ class BrowserOperator:
             path = Path(self.delivery.resolve_within(path))
         if not path.is_file():
             raise BrowserPolicyError(f"browser: {raw or '(no path)'} is not a file")
+        # The delivery engine owns the root allowlist (resolve_within above). What
+        # it cannot know is what the file is: a symlink, a device, an executable,
+        # or one of the user's own secret files that happens to sit inside the
+        # workspace. Those are refused here, before the digest is even taken.
+        try:
+            check_upload(path, allowed_roots=[path.parent], max_bytes=self.config.max_download_bytes)
+        except TransferRefused as exc:
+            raise BrowserPolicyError(f"browser: {exc}") from exc
         return path
 
     def _context(
