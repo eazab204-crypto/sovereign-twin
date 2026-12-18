@@ -2710,8 +2710,8 @@ class TestReviewCoverage(unittest.TestCase):
         atoms = ["a", r"\w", r"\d", "[ab]", "[^x]", "."]
         suffixes = ["", "a", "b", r"\d", r"\w", ".", "[ab]", r"\(", ")", r"\b", r"\B",
                     r"\x61", r"\141"]
-        subject = "a" * 26 + "!"
-        budget = 0.05  # seconds; a linear scan of 28 characters is microseconds
+        subject = "a" * 20 + "!"
+        budget = 0.02  # seconds; a linear scan of 21 characters is microseconds
         misses = []
         explosive = []
         for atom in atoms:
