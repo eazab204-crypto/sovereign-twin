@@ -3539,6 +3539,23 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         # A URL that is not a web origin compares equal to nothing.
         self.assertFalse(_same_host_or_upgrade("http:///a", "http:///b"))
 
+    async def test_a_destructive_control_reached_through_a_stored_hint_is_refused(self):
+        # The hint changes which control the walk reaches; it does not change what
+        # that control is allowed to say. A "Buy now" button found this way is
+        # refused exactly as it would be if the caller had named the selector.
+        page = self.page_with()
+        self.scripted(page, {"records": [{"title": "A", "price": 1}], "visited": 1,
+                             "next_href": None, "next_selector": ".buy", "next_text": "Buy now"})
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        memory = RecordingMemory({"pagination_selector": ".buy"})
+        operator.memory = memory
+        result = await operator.extract_records_paginated(self.SCHEMA, mode="next", max_pages=2)
+        self.assertEqual(result["stop_reason"], "policy_blocked")
+        self.assertIn("commitment", str(result.get("blocked_reason")))
+        # And the hint that led to a refusal is recorded as a failure, not a success.
+        self.assertEqual(memory.recorded, [("example.com", False)])
+
     async def test_a_restored_session_puts_the_saved_cookies_in_the_session(self):
         page = self.page_with()
         self.scripted(page, {"records": [{"title": "A", "price": 1}], "visited": 1, "next_href": None})
