@@ -20,3 +20,6 @@ workspace/render_check/*
 !workspace/outputs/.gitkeep
 skills/*.pyc
 .DS_Store
+
+# Test-generated downloads: the browser tests write here, and they are not source.
+downloads/
