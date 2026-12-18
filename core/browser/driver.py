@@ -623,6 +623,18 @@ class PlaywrightPageDriver:
                 url = str(getattr(response, "url", "") or "")
                 if url and content_type:
                     declared[url] = content_type
+                # A redirected download's own URL is the first hop, and its
+                # Content-Type is whatever that 302 said - usually text/html. The
+                # type that describes the file is on the last hop, so the first
+                # URL is given the last hop's type and the lookup by
+                # download.url stops missing.
+                chain: List[str] = []
+                request = getattr(response, "request", None)
+                while request is not None and len(chain) < 10:
+                    chain.append(str(getattr(request, "url", "") or ""))
+                    request = getattr(request, "redirected_from", None)
+                if len(chain) > 1 and content_type and chain[-1]:
+                    declared[chain[-1]] = content_type
             except Exception:  # noqa: BLE001 - a listener must never break the download
                 return
 

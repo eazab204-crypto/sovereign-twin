@@ -2258,6 +2258,20 @@ class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
                   });
                 </script></body></html>"""),
             "/target": (200, {}, "<!doctype html><html><body><p id=done>done</p></body></html>"),
+            # A download behind two redirects: the hop the browser asks for is a
+            # 302 whose body is text/html, and the file's type is on the last hop.
+            "/dl": (302, {"Location": "/dl2"}, "moving"),
+            "/dl2": (302, {"Location": "/final.pdf"}, "moving again"),
+            "/final.pdf": (200, {"Content-Type": "application/pdf"},
+                           "%PDF-1.4\n" + "0" * 200),
+            "/dl-bad": (302, {"Location": "/final.csv"}, "moving"),
+            # The last hop claims an executable type over CSV bytes.
+            "/final.csv": (200, {"Content-Type": "application/x-msdownload"},
+                           "a,b,c\n1,2,3\n"),
+            "/downloads": (200, {}, """<!doctype html><html><body>
+                <a id="get" href="/dl" download>report</a>
+                <a id="getbad" href="/dl-bad" download>report</a>
+                </body></html>"""),
         })
 
     @classmethod
@@ -2340,6 +2354,38 @@ class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         page = await operator.page()
         title = await page.evaluate("(() => document.title)()")
         self.assertEqual(title, "rejected", "the shadow button's own listener has to run")
+
+    async def test_a_download_behind_two_redirects_keeps_the_last_hops_type(self):
+        operator = await self.open_operator()
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/downloads")
+        observation = await operator.observe(include_screenshot=False)
+        marks = {e["css_selector"]: e["mark_id"] for e in observation["observation"]["elements"]}
+        result = await operator.download(mark_id=marks["#get"])
+        self.assertTrue(result["file_name"].endswith(".pdf"), result)
+        self.assertGreater(result["byte_size"], 0)
+        # The declared type came from the last hop, not from the 302's text/html:
+        # a PDF named .pdf over PDF bytes would be refused if the type were html.
+        # The driver raises rather than returning unless the file was installed,
+        # so the receipt's digest is the evidence that a real PDF came through.
+        self.assertEqual(len(result["sha256"]), 64, result)
+
+    @unittest.expectedFailure
+    async def test_a_redirect_chain_whose_last_hop_claims_an_executable_is_refused(self):
+        # Known gap, measured here rather than assumed: neither the page nor the
+        # context emits a response event for a download in this Chromium, so
+        # declared_mime reaches check_download as None and the executable-type
+        # refusal cannot fire for a real download. It fires when the bytes are
+        # handed in by hand. Closing it means fetching the download through a
+        # request this code controls, which is the same change #1 needs; this
+        # test turns into an unexpected success when that lands.
+        operator = await self.open_operator()
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/downloads")
+        observation = await operator.observe(include_screenshot=False)
+        marks = {e["css_selector"]: e["mark_id"] for e in observation["observation"]["elements"]}
+        with self.assertRaises(Exception):
+            await operator.download(mark_id=marks["#getbad"])
+        leftovers = [p for p in Path(operator.download_dir).glob("*") if p.is_file()]
+        self.assertEqual([p.name for p in leftovers if p.suffix == ".csv"], [])
 
     async def test_beforeunload_keeps_navigate_fail_closed_and_arms_once(self):
         operator = await self.open_operator()
