@@ -34,279 +34,41 @@ MAX_SELECTOR_CHARS = 200
 #: the caller names it, so a page cannot push an arbitrary attribute into a record.
 _ATTR_ALLOWED = re.compile(r"^(?:href|src|alt|title|aria-label|data-[a-z0-9-]{1,40})\Z")
 _BAD_SCHEME = re.compile(r"^(?:javascript|data|vbscript|file):", re.IGNORECASE)
-#: A quantifier inside a group that is itself quantified: (a+)+, (a|aa)+, (.*)*.
-#: A quantified group that itself contains a quantifier or an alternation, at any
-#: nesting depth: (a+)+, (a|aa)+, ((a+))+. The character class is the whole
-#: A quantifier applied to a group that itself repeats: (a+)+, (a|aa)+, ((a+))+.
-#: The pattern is scanned once, left to right, with a stack of open groups; a
-#: regex could not see past the first closing parenthesis of a nested group.
-_SPACE_CHARS = frozenset(" \t\n\r\f\v")
+#: The schema pattern engine is RE2, which matches in linear time: a hostile
+#: pattern cannot make the validator backtrack, so the validator does not try to
+#: decide which patterns are safe. That decision was a hand-rolled scanner
+#: through six review rounds, and it kept losing: every rule it learned left a
+#: shape it had not, and an adjacent run like ``.*.*.*.*x`` bypassed it entirely.
+#:
+#: RE2 is a hard dependency for patterns and there is no fallback. If the module
+#: is missing, every schema pattern is refused. Falling back to ``re`` would keep
+#: the tests green while handing the CPU back to a backtracking engine, which is
+#: the one outcome worse than refusing the pattern.
+#:
+#: RE2's classes are ASCII: ``\d`` is ``[0-9]``, ``\w`` is ``[0-9A-Za-z_]`` and
+#: ``\s`` is ``[\t\n\f\r ]``, whatever the subject's script. A schema that needs
+#: Arabic letters writes ``\p{Arabic}``, Arabic-Indic digits ``\p{Nd}``, or an
+#: explicit class; ``\w`` will not do it. That is a change from the previous
+#: engine, which used Python's Unicode classes, and it is the price of linear time.
+try:  # pragma: no cover - exercised by the module importing at all
+    import re2 as _re2
+except ImportError:  # pragma: no cover - pinned in requirements.txt
+    _re2 = None
 
-#: Escapes that name a character directly. Everything else names one indirectly
-#: (\x61, \u0061, \141, \N{...}), names no character at all (\b, \B, \A, \Z),
-#: or is a backreference (\1), and none of those can make a group safe.
-_LITERAL_ESCAPES = frozenset({
-    "\\(", "\\)", "\\[", "\\]", "\\{", "\\}", "\\.", "\\-", "\\/",
-    "\\|", "\\?", "\\*", "\\+", "\\^", "\\$", "\\\\",
-})
+#: A pattern and its subject are capped in characters and in UTF-8 bytes. The
+#: character cap is checked first, so a huge string is never encoded.
+MAX_PATTERN_BYTES = 512
+MAX_PATTERN_SUBJECT_BYTES = 3000
+#: The engine's own memory budget, in bytes, for one compiled pattern.
+PATTERN_MAX_MEM = 8 * 1024 * 1024
 
-
-def _class_matches(body: str, char: str) -> bool:
-    """Whether a character class body matches ``char``.
-
-    Only the standard class escapes are read here. A class whose body carries any
-    other escape never reaches this function: the caller refuses that group
-    outright rather than reasoning about a character it cannot see.
-    """
-    index = 0
-    length = len(body)
-    items: List[str] = []
-    while index < length:
-        char_at = body[index]
-        if char_at == "\\" and index + 1 < length:
-            kind = body[index + 1]
-            if kind == "w" and (char.isalnum() or char == "_"):
-                return True
-            if kind == "d" and char.isdigit():
-                return True
-            if kind == "s" and (char in _SPACE_CHARS or char.isspace()):
-                return True
-            if kind == "W" and not (char.isalnum() or char == "_"):
-                return True
-            if kind == "D" and not char.isdigit():
-                return True
-            if kind == "S" and not (char in _SPACE_CHARS or char.isspace()):
-                return True
-            index += 2
-            continue
-        items.append(char_at)
-        index += 1
-    position = 0
-    while position < len(items):
-        if position + 2 < len(items) and items[position + 1] == "-":
-            if items[position] <= char <= items[position + 2]:
-                return True
-            position += 3
-            continue
-        if items[position] == char:
-            return True
-        position += 1
-    return False
-
-
-def _atom_matches(atom: str, char: str) -> bool:
-    """Whether a single atom can match ``char``."""
-    if not atom:
-        return True
-    if atom == ".":
-        return True
-    if atom.startswith("\\"):
-        return _class_matches(atom, char) if atom[1:2] in "wdsWDS" else atom[1:] == char
-    if atom.startswith("["):
-        body = atom[1:-1]
-        if body.startswith("^"):
-            return not _class_matches(body[1:], char)
-        return _class_matches(body, char)
-    return atom == char
-
-
-def _has_nested_quantifier(pattern: str) -> bool:
-    """True when a repeated group can backtrack over a variable-length run.
-
-    The rule is strict on purpose. A group that is repeated is refused when its
-    body contains a variable quantifier, an alternation or a flag, unless the
-    body is one quantified atom, every other item a plain literal or one of the
-    punctuation escapes, with a trailing literal the atom cannot match: ``(\\(a+\\))+`` is safe because ``)`` is not an ``a``, while
-    ``(a+a)+``, ``([\\w]+)+``, ``([^x]+a)+`` and ``(a+|b)+`` are not. Every
-    attempt to be cleverer than this has opened a new family, so the answer here
-    is the narrow rule rather than a better guess.
-
-    Linear in the length of the pattern, and safe on hostile input: a regex that
-    looked for this shape could itself be made to backtrack.
-    """
-    frames: List[Dict[str, Any]] = []
-    in_class = False
-    class_start = False
-    class_text: List[str] = []
-    escaped = False
-    index = 0
-    length = len(pattern)
-    flags_seen = [False]
-
-    def repeated_at(at: int) -> bool:
-        probe = at
-        while probe < length and pattern[probe] in " \t":
-            probe += 1
-        if probe >= length:
-            return False
-        char = pattern[probe]
-        if char in "+*?":
-            return True
-        if char == "{":
-            close = pattern.find("}", probe)
-            if close == -1:
-                return False
-            return pattern[probe + 1:close].strip() != "1"
-        return False
-
-    def close(frame: Dict[str, Any]) -> bool:
-        items = frame["items"]
-        variable = frame["alt"] or frame["flag"] or any(item["quantified"] for item in items)
-        if not variable:
-            return False
-        if flags_seen[0]:
-            # (?i) makes case comparisons unreliable, and a group under a flag is
-            # not a place to be clever.
-            return True
-        # The one exception: exactly one quantified atom, every other item a
-        # plain literal or one of the punctuation escapes below, with a trailing
-        # literal the atom cannot match.
-        quantified = [item for item in items if item["quantified"]]
-        trailing = items[-1] if items else None
-        # The exception is a closed whitelist, not a guess about escapes: exactly
-        # one quantified atom, every other item a plain literal or one of the
-        # punctuation escapes below, and the trailing literal one the atom cannot
-        # match. A group may therefore be wrapped in delimiters - (\(a+\))+ has
-        # three items and is the safe example - but it may not carry anything else. A hex, unicode, octal, named, control or boundary escape is not a
-        # literal, and a backreference is not a character at all.
-        if not quantified:
-            return True
-        others = [item for item in items if item is not quantified[0]]
-        plain = all(
-            item["kind"] == "literal"
-            or (item["kind"] == "escape" and item["text"] in _LITERAL_ESCAPES)
-            for item in others
-        )
-        if (len(quantified) == 1 and not frame["alt"] and not frame["flag"]
-                and trailing is items[-1] and not trailing["quantified"] and plain):
-            trailing_kind = trailing["kind"]
-            text = trailing["text"]
-            if trailing_kind == "escape":
-                if text not in _LITERAL_ESCAPES:
-                    return True
-                text = text[1:]
-            elif trailing_kind != "literal":
-                return True
-            if len(text) != 1:
-                return True
-            atom = quantified[0]
-            if atom["kind"] == "group":
-                return True
-            if atom["kind"] == "class" and "\\" in atom["text"]:
-                # A class whose body carries an escape can hide the trailing
-                # character; do not reason about it.
-                return True
-            if atom["kind"] == "escape" and atom["text"] not in _LITERAL_ESCAPES \
-                    and atom["text"][1:2] not in "wdsWDS":
-                # \t, \n, \0 and \1 name a character indirectly or name no
-                # character at all; comparing their letter would be a guess.
-                return True
-            return _atom_matches(atom["text"], text)
-        return True
-
-    while index < length:
-        char = pattern[index]
-        if in_class:
-            if escaped:
-                class_text.append("\\" + char)
-                escaped = False
-                index += 1
-                continue
-            if char == "\\":
-                escaped = True
-                class_start = False
-                index += 1
-                continue
-            if char == "]" and not class_start:
-                in_class = False
-                class_text.append("]")
-                if frames:
-                    frames[-1]["items"].append(
-                        {"kind": "class", "text": "".join(class_text), "quantified": False}
-                    )
-                index += 1
-                continue
-            class_text.append(char)
-            class_start = False
-            index += 1
-            continue
-        if escaped:
-            escaped = False
-            if frames:
-                frames[-1]["items"].append(
-                    {"kind": "escape", "text": "\\" + char, "quantified": False}
-                )
-            index += 1
-            continue
-        if char == "\\":
-            escaped = True
-            index += 1
-            continue
-        if char == "[":
-            in_class = True
-            class_start = True
-            class_text = ["["]
-            index += 1
-            if index < length and pattern[index] == "^":
-                class_text.append("^")
-                index += 1
-            continue
-        if char == "(":
-            frames.append({"items": [], "alt": False, "flag": False})
-            # a flag group such as (?i) is not a matching group
-            if (pattern.startswith("(?", index) and index + 2 < length
-                    and pattern[index + 2] in "aiLmsux"):
-                # (?i), (?m) and the like: a flag, not a group that matches.
-                if frames:
-                    frames[-1]["flag"] = True
-                flags_seen[0] = True
-            index += 1
-            continue
-        if char == ")":
-            if not frames:
-                index += 1
-                continue
-            frame = frames.pop()
-            dangerous = close(frame)
-            if dangerous and repeated_at(index + 1):
-                return True
-            if frames:
-                frames[-1]["items"].append(
-                    {"kind": "group", "text": "", "quantified": dangerous}
-                )
-                if dangerous:
-                    frames[-1]["alt"] = True
-            index += 1
-            continue
-        if char == "{":
-            close_at = pattern.find("}", index)
-            if close_at == -1:
-                if frames:
-                    frames[-1]["items"].append({"kind": "literal", "text": char, "quantified": False})
-                index += 1
-                continue
-            body = pattern[index + 1:close_at].strip()
-            if frames and frames[-1]["items"] and body != "1":
-                frames[-1]["items"][-1]["quantified"] = True
-            elif frames and frames[-1]["items"]:
-                frames[-1]["items"][-1]["quantified"] = False
-            index = close_at + 1
-            continue
-        if char in "+*?":
-            if frames and frames[-1]["items"]:
-                frames[-1]["items"][-1]["quantified"] = True
-            index += 1
-            continue
-        if char == "|":
-            if frames:
-                frames[-1]["alt"] = True
-            index += 1
-            continue
-        if frames:
-            kind = "dot" if char == "." else "literal"
-            frames[-1]["items"].append({"kind": kind, "text": char, "quantified": False})
-        index += 1
-    return False
+_RE2_OPTIONS = None
+if _re2 is not None:
+    _RE2_OPTIONS = _re2.Options()
+    _RE2_OPTIONS.max_mem = PATTERN_MAX_MEM
+    _RE2_OPTIONS.log_errors = False
+    # A capture is never read: the validator only asks whether a subject matches.
+    _RE2_OPTIONS.never_capture = True
 
 
 class ExtractionError(RuntimeError):
@@ -612,18 +374,30 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _check_pattern(pattern: str) -> "re.Pattern[str]":
+def _check_pattern(pattern: str) -> Any:
+    """Compile a schema pattern in linear time, or refuse it.
+
+    The character caps come first so a huge string is never encoded, then the
+    UTF-8 byte caps, then the engine. Nothing here falls back: a pattern the
+    linear engine will not take is refused, and so is every pattern when the
+    engine is missing.
+    """
     if not isinstance(pattern, str) or not pattern:
         raise SchemaError("a pattern has to be a non-empty string")
     if len(pattern) > MAX_PATTERN_CHARS:
         raise SchemaError(f"a pattern is capped at {MAX_PATTERN_CHARS} characters")
-    if _has_nested_quantifier(pattern):
-        # (a+)+ and its relatives are how a hostile pattern eats a CPU.
-        raise SchemaError("a pattern may not nest one quantifier inside another")
+    if len(pattern.encode("utf-8")) > MAX_PATTERN_BYTES:
+        raise SchemaError(f"a pattern is capped at {MAX_PATTERN_BYTES} UTF-8 bytes")
+    if _re2 is None:
+        raise SchemaError("the linear-time regex engine is not installed, so a pattern is refused")
     try:
-        return re.compile(pattern)
-    except re.error as exc:
-        raise SchemaError(f"a pattern does not compile: {exc}") from exc
+        return _re2.compile(pattern, options=_RE2_OPTIONS)
+    except Exception:  # noqa: BLE001 - re2.error is not importable when re2 is absent
+        # The engine's message is not repeated: it quotes the pattern back.
+        raise SchemaError(
+            "a pattern is not supported by the linear-time engine: backreferences, "
+            "lookarounds, possessive quantifiers and repetitions over 1000 are refused"
+        ) from None
 
 
 def _error(path: str, expected: str) -> Dict[str, str]:
@@ -684,6 +458,9 @@ def _validate_value(value: Any, schema: Dict[str, Any], path: str, depth: int,
             compiled = _check_pattern(str(schema["pattern"]))
             if len(value) > MAX_PATTERN_SUBJECT:
                 errors.append(_error(path, f"a pattern subject of at most {MAX_PATTERN_SUBJECT} characters"))
+            elif len(value.encode("utf-8")) > MAX_PATTERN_SUBJECT_BYTES:
+                errors.append(_error(
+                    path, f"a pattern subject of at most {MAX_PATTERN_SUBJECT_BYTES} UTF-8 bytes"))
             elif compiled.search(value) is None:
                 errors.append(_error(path, "a value matching the pattern"))
 

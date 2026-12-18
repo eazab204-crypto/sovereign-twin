@@ -2694,151 +2694,126 @@ class TestReviewCoverage(unittest.TestCase):
         with self.assertRaises(SchemaError):
             extract_spec(schema, next_selector="a" * 300)
 
-    def test_the_rule_agrees_with_measured_backtracking(self):
-        """The property: what actually blows up must be refused.
+    def test_the_engine_is_linear_on_every_family(self):
+        """Every shape the old scanner worried about is now matched in linear time.
 
-        The case list covers the shapes we thought of. This generates patterns of
-        the form ``(<atom>+<suffix>)+$`` and times each one against a subject built
-        from that atom's own alphabet - tabs for a tab atom, NULs for a NUL atom,
-        digits for ``\\d`` - so the measurement is of the pattern the atom
-        describes, not of a pattern that fails on its first character. A pattern
-        that runs in linear time may pass; one that crosses the threshold must be
-        refused.
-
-        The subject length is chosen from how many characters one repetition
-        consumes, because that is what sets the number of decompositions. With no
-        suffix a repetition can consume a single character, so twenty characters
-        already give a million ways to split the subject and the measurement is
-        slow. With a one-character suffix a repetition consumes at least two, so
-        twenty characters give only 4,181 complete splits and the same pattern
-        finishes in milliseconds; those need thirty characters, where the tab and
-        NUL forms were measured at around a tenth of a second.
+        The old rule tried to decide which patterns were safe, and six review
+        rounds found shapes it had missed. The engine no longer decides: RE2
+        matches in linear time, so the question is whether the measurement holds,
+        not whether a heuristic recognised the shape.
         """
-        import re
         import time as _time
 
-        from core.browser.extract import _has_nested_quantifier
+        from core.browser.extract import _check_pattern
 
-        one_char_repetition_length = 20
-        two_char_repetition_length = 30
+        budget = 0.02  # seconds; a linear scan of a thousand characters is microseconds
+        subject = "a" * 1000 + "!"  # the last character cannot match
         families = [
-            ("a", "a"),
-            (r"\w", "a"),
-            (r"\d", "1"),
-            ("[ab]", "a"),
-            ("[^x]", "a"),
-            (".", "a"),
-            (r"\t", "\t"),
-            (r"\n", "\n"),
-            (r"\r", "\r"),
-            (r"\f", "\f"),
-            (r"\v", "\v"),
-            (r"\a", "\a"),
-            (r"\0", "\x00"),
+            r"(a+)+$", r"(a|aa)+$", r"((a+))+$", r"(a+a)+$", r"([\w]+)+$", r"([^x]+a)+$",
+            r"(a+.)+$", r"(a+[ab])+$", r"(a+(a))+$", r"(?i)(a+A)+$", r"(\w+é)+$",
+            r"(a+\x61)+$", r"(a+\141)+$", r"([\x61]+a)+$", r"([a-\x7a]+b)+$",
+            r"(\t+\t)+$", r"(\0+\x00)+$",
+            r".*.*.*.*x", r"a+a+a+a+x", r"(\w+)(\w+)(\w+)(\w+)x", r"(a{1,5})+$", r"(a+?)+$",
         ]
-        # The control-character suffixes are the real characters, not escapes: a
-        # trailing escape such as \t is refused by the escape whitelist before the
-        # escape-atom guard is reached, so only a literal trailing tab exercises the
-        # guard this test exists to cover. The report writes them as <TAB>, <NL>,
-        # <CR>, <FF>, <VT>, <BEL> and <NUL>.
-        suffixes = ["", "a", "b", r"\d", r"\w", ".", "[ab]", r"\(", ")", r"\x61", r"\141",
-                    "\t", "\n", "\r", "\f", "\v", "\a", "\x00", r"\b", r"\B"]
-        budget = 0.02  # seconds; a linear scan of thirty characters is microseconds
-        misses = []
-        explosive = []
+        slow = []
+        for pattern in families:
+            with self.subTest(pattern=pattern):
+                compiled = _check_pattern(pattern)
+                started = _time.perf_counter()
+                compiled.search(subject)
+                elapsed = _time.perf_counter() - started
+                if elapsed >= budget:
+                    slow.append((pattern, round(elapsed, 3)))
+        self.assertEqual(slow, [], f"patterns that measured slow: {slow}")
 
-        def measure(pattern: str, subject: str) -> None:
-            try:
-                compiled = re.compile(pattern)
-            except re.error:
-                return
-            started = _time.perf_counter()
-            compiled.search(subject)
-            elapsed = _time.perf_counter() - started
-            if elapsed < budget:
-                return
-            explosive.append((pattern, round(elapsed, 3)))
-            if not _has_nested_quantifier(pattern):
-                misses.append(pattern)
-
-        for atom, unit in families:
-            for suffix in suffixes:
-                # A boundary assertion consumes nothing, so it leaves the repetition
-                # at one character; every other suffix makes it two or more.
-                one_char = suffix in ("", r"\b", r"\B")
-                length = one_char_repetition_length if one_char else two_char_repetition_length
-                measure(f"({atom}+{suffix})+$", unit * length + "!")
-        # A backreference is the same shape with a capture in front. Measured as a
-        # separate template because the atom generator cannot write one.
-        for suffix in ("a", "b"):
-            measure(f"(a)(\\1+{suffix})+$", "a" * two_char_repetition_length + "!")
-        self.assertEqual(misses, [], f"patterns that measured slow and were allowed: {misses}")
-        # The property has to be able to find something the case list does not.
-        self.assertTrue(explosive, "no pattern crossed the threshold, so the property proved nothing")
-        # And it has to reach the escape atoms, or it proves nothing about them.
-        # This assertion alone is weak: it also passes for (\t+)+, which the rule
-        # refuses for its quantified trailing item before the escape-atom guard is
-        # reached. The two-character case is what mutation 12 proves.
-        self.assertTrue(
-            any("\\t" in pattern for pattern, _ in explosive),
-            f"no tab pattern crossed the threshold: {explosive}",
-        )
-
-    def test_the_escape_families_are_refused(self):
-        # Every one of these writes the trailing character indirectly, or writes
-        # no character at all, and the strict exception must not read them as a
-        # plain literal.
-        from core.browser.extract import _has_nested_quantifier
+    def test_the_engine_refuses_what_it_cannot_match_linearly(self):
+        from core.browser.extract import SchemaError, _check_pattern
 
         refused = [
-            r"(a+\x61)+", r"(a+\u0061)+", r"(a+\141)+", r"(a+\N{LATIN SMALL LETTER A})+",
-            r"(a+\B)+", r"(0+\B)+",
-            r"([\x61]+a)+", r"([\u0061]+a)+", r"([a-\x7a]+b)+", r"([A-\]]+])+",
-            r"(\t+" + "\t" + ")+", r"(\n+" + "\n" + ")+", r"(\0+" + "\x00" + ")+",
-            r"(a)(\1+a)+", r"(\w)(\1+a)+",
-            r"([\t]+" + "\t" + ")+",
+            r"(a)\1",              # a backreference
+            r"(a)(\1+a)+",          # a backreference inside a repeated group
+            r"(?=a)b",              # a lookahead
+            r"(?!a)b",              # a negative lookahead
+            r"(?<=a)b",             # a lookbehind
+            r"(a+){1001}",          # a repetition over the engine's limit
+            r"(a+\u0061)+",         # a \u escape the engine does not take
+            r"(a+\N{LATIN SMALL LETTER A})+",
+            r"^(?:href|src)\Z",     # \Z is not the engine's end-of-text anchor
         ]
         for pattern in refused:
             with self.subTest(pattern=pattern):
-                self.assertTrue(_has_nested_quantifier(pattern))
-        # A named group is a group, not a flag: it does not poison the pattern.
-        self.assertFalse(_has_nested_quantifier("(?P<year>a)+"))
+                with self.assertRaises(SchemaError):
+                    _check_pattern(pattern)
+        # What it does take is a named group, an explicit class and a Unicode class.
+        for pattern in (r"(?P<year>a)+", r"([a-z0-9_-]{1,20})", r"\p{Arabic}+", r"(?i)(a+A)+"):
+            with self.subTest(pattern=pattern):
+                self.assertIsNotNone(_check_pattern(pattern))
 
-    def test_the_strict_rule_refuses_the_ten_families(self):
-        from core.browser.extract import _has_nested_quantifier
+    def test_the_ten_families_compile_and_match_quickly(self):
+        # These ten were refused by the old heuristic. They are not dangerous to a
+        # linear engine, so the honest test is that they compile and match fast,
+        # not that they are refused.
+        import time as _time
 
-        refused = [r"([\w]+)+", r"([a\w]+b)+", r"([^x]+a)+", "(a+|b)+", "(a+b?a)+",
+        from core.browser.extract import _check_pattern
+
+        allowed = [r"([\w]+)+", r"([a\w]+b)+", r"([^x]+a)+", "(a+|b)+", "(a+b?a)+",
                    "(a+.)+", "(a+[ab])+", "(a+(a))+", "(?i)(a+A)+", r"(\w+é)+"]
-        for pattern in refused:
-            with self.subTest(pattern=pattern):
-                self.assertTrue(_has_nested_quantifier(pattern))
-        # The single exception the strict rule keeps: one quantified atom and one
-        # trailing literal that atom cannot match.
-        self.assertFalse(_has_nested_quantifier(r"(\(a+\))+"))
-
-    def test_the_nested_quantifier_suite(self):
-        from core.browser.extract import _has_nested_quantifier
-
-        refused = ["(a+)+", "(a|aa)+", "((a+))+", "((?:a+))+", "(((a+)))+",
-                   "((a*))+", "(a+){2,}",
-                   "(a{1,5})+", "(a{2,})+", "((a){2,})+",
-                   "(a+?)+", "((a+)?)+", "(a+a?)+",
-                   "(a+a)+", r"(\w+a)+"]
-        allowed = ["((a)b)+", "^(foo|bar)$", r"(\(a+\))+", "([a+])+",
-                   "^[a-z0-9_-]{1,20}$", "(a+){1}"]
-        for pattern in refused:
-            with self.subTest(pattern=pattern):
-                self.assertTrue(_has_nested_quantifier(pattern))
+        subject = "a" * 1000 + "!"
         for pattern in allowed:
             with self.subTest(pattern=pattern):
-                self.assertFalse(_has_nested_quantifier(pattern))
+                compiled = _check_pattern(pattern)
+                started = _time.perf_counter()
+                compiled.search(subject)
+                self.assertLess(_time.perf_counter() - started, 0.02)
 
-    def test_an_alternation_quantifier_is_refused_as_redos(self):
-        from core.browser.extract import SchemaError, validate_records
+    def test_the_engine_refuses_every_pattern_when_it_is_missing(self):
+        # The zero-fallback invariant: with the engine gone, no pattern runs on
+        # Python's backtracking engine. A fallback here would keep the suite green
+        # while handing the CPU back to the engine this phase removed.
+        from core.browser import extract
 
-        schema = {"type": "object", "properties": {"t": {"type": "string", "pattern": "(a|aa)+"}}}
+        saved = extract._re2
+        extract._re2 = None
+        try:
+            with self.assertRaises(extract.SchemaError):
+                extract._check_pattern("a+")
+        finally:
+            extract._re2 = saved
+        self.assertIsNotNone(extract._check_pattern("a+"))
+
+    def test_the_engine_classes_are_ascii(self):
+        # RE2's \w is [0-9A-Za-z_], so an Arabic word does not match it. A schema
+        # that needs Arabic says so with \p{Arabic}; this test states the contract
+        # rather than leaving it to be discovered.
+        from core.browser.extract import _check_pattern
+
+        self.assertIsNone(_check_pattern(r"^\w+$").search("مرحبا"))
+        self.assertIsNotNone(_check_pattern(r"^\w+$").search("hello_9"))
+        self.assertIsNotNone(_check_pattern(r"^\p{Arabic}+$").search("مرحبا"))
+        self.assertIsNone(_check_pattern(r"^\d+$").search("٤٢"))  # Arabic-Indic digits
+        self.assertIsNotNone(_check_pattern(r"^\p{Nd}+$").search("٤٢"))
+
+    def test_a_pattern_over_the_utf8_byte_cap_is_refused(self):
+        from core.browser.extract import SchemaError, _check_pattern
+
+        # 129 four-byte characters are 129 characters and 516 UTF-8 bytes: inside
+        # the character cap, outside the byte cap.
+        pattern = "\U0001F600" * 129
+        self.assertLessEqual(len(pattern), 200)
+        self.assertGreater(len(pattern.encode("utf-8")), 512)
         with self.assertRaises(SchemaError):
-            validate_records([{"t": "aaaa"}], schema)
+            _check_pattern(pattern)
+
+    def test_a_subject_over_the_utf8_byte_cap_is_refused(self):
+        from core.browser.extract import validate_records
+
+        schema = {"type": "object", "properties": {"t": {"type": "string", "pattern": "a+"}}}
+        subject = "\U0001F600" * 751  # 751 characters, 3004 UTF-8 bytes
+        self.assertLessEqual(len(subject), 1000)
+        accepted, errors = validate_records([{"t": subject}], schema)
+        self.assertEqual(accepted, [])
+        self.assertEqual(errors[0]["expected"], "a pattern subject of at most 3000 UTF-8 bytes")
 
     def test_a_ttl_that_is_not_a_number_is_refused(self):
         for bad in (True, float("nan"), float("inf"), -5, "soon"):
