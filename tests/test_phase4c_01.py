@@ -47,6 +47,8 @@ from core.browser.extract import SchemaError  # noqa: E402
 from core.browser.site_memory import SiteMemory, SiteMemoryError  # noqa: E402
 from core.browser.transfers import (  # noqa: E402
     TransferRefused,
+    check_download,
+    check_upload,
     inspect_zip,
     install,
     sanitize_filename,
@@ -2359,6 +2361,184 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
 # ---------------------------------------------------------------------------
 # 8. Third pass: the frame/keyboard gap, the ring buffer, and the small holes
 # ---------------------------------------------------------------------------
+class TestReviewCoverage(unittest.TestCase):
+    """The 4C-2.7 tests for guards the 4C-2.6 report claimed without them."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def extract_case(self) -> Any:
+        """A configured extraction case, so its fixtures can be reused here."""
+        case = TestExtraction("test_extract_validates_records_and_drops_the_invalid_one")
+        case.setUp()
+        self.addCleanup(case.tearDown)
+        return case
+
+    def file(self, name: str, data: bytes) -> Path:
+        path = self.root / name
+        path.write_bytes(data)
+        return path
+
+    def test_a_declared_mime_that_contradicts_the_bytes_is_refused(self):
+        path = self.file("report.pdf", b"%PDF-1.4\nhello")
+        self.assertEqual(check_download(path, max_bytes=10**6, name="report.pdf")["mime"],
+                         "application/pdf")
+        with self.assertRaises(TransferRefused):
+            check_download(path, max_bytes=10**6, name="report.pdf", declared_mime="image/png")
+
+    def test_a_zip_bomb_named_docx_is_inspected_by_its_bytes(self):
+        import zipfile
+
+        path = self.root / "notes.docx"
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("word/document.xml", b"0" * 2_000_000)
+        with self.assertRaises(TransferRefused):
+            check_download(path, max_bytes=10 * 1024 * 1024, name="notes.docx")
+
+    def test_an_upload_is_sniffed_not_just_named(self):
+        path = self.file("notes.txt", b"MZ\x90\x00" + b"0" * 100)
+        with self.assertRaises(TransferRefused):
+            check_upload(path, allowed_roots=[self.root], max_bytes=10**6)
+
+    def test_an_uppercase_env_and_a_public_key_are_both_refused(self):
+        for name in (".ENV.local", "id_rsa.pub", "vault.db", "keys.sqlite"):
+            path = self.file(name, b"secret")
+            with self.assertRaises(TransferRefused, msg=name):
+                check_upload(path, allowed_roots=[self.root], max_bytes=10**6)
+
+    def test_a_broken_symlink_target_is_refused(self):
+        target = self.root / "out"
+        target.mkdir()
+        (target / "payload.txt").symlink_to(self.root / "does-not-exist")
+        source = self.file("payload.txt", b"x")
+        with self.assertRaises(TransferRefused):
+            install(source, target, "payload.txt")
+
+    def test_a_predictable_part_file_cannot_redirect_the_write(self):
+        # The old temp name was target + ".part"; a symlink left there was
+        # followed by open("wb"). mkstemp cannot be redirected that way.
+        target = self.root / "out"
+        target.mkdir()
+        outside = self.root / "outside.txt"
+        outside.write_text("original")
+        (target / "payload.txt.part").symlink_to(outside)
+        source = self.file("payload.txt", b"new")
+        install(source, target, "payload.txt")
+        self.assertEqual(outside.read_text(), "original", "the symlink was not followed")
+        self.assertEqual((target / "payload.txt").read_bytes(), b"new")
+
+    def test_a_refused_download_removes_the_browsers_temp_file(self):
+        source = self.file("incoming.bin", b"MZ\x90\x00" + b"0" * 100)
+        driver = PlaywrightPageDriver(
+            StubDownloadPage(source, "report.pdf"), action_timeout_ms=1000
+        )
+        with self.assertRaises(TransferRefused):
+            asyncio.run(driver.download("#go", max_bytes=10**6, destination=str(self.root / "out")))
+        self.assertFalse(source.exists(), "a refused download must not leave the temp file behind")
+
+    def test_a_single_lam_prefix_is_matched(self):
+        self.assertEqual(looks_destructive("لحجز"), "book_ar")
+        self.assertEqual(looks_destructive("لتوقيع"), "sign_ar")
+        self.assertEqual(looks_destructive("لإلغاء"), "cancel_ar")
+
+    def test_an_svg_without_a_script_tag_is_still_refused(self):
+        path = self.file("logo.png", b'<svg onload="alert(1)"></svg>')
+        with self.assertRaises(TransferRefused):
+            check_download(path, max_bytes=10**6, name="logo.png")
+
+    def test_the_byte_budget_counts_bytes_not_characters(self):
+        # The budget counted characters, so Arabic text cost about half what it
+        # should and the walk kept roughly twice the bytes it promised.
+        from core.browser.extract import record_key
+
+        record = {"title": "مرحبا بالعالم " * 4}
+        size = len(json.dumps(record, ensure_ascii=False).encode("utf-8"))
+        self.assertGreater(size, len(json.dumps(record, ensure_ascii=False)))
+
+        case = self.extract_case()
+        page = case.page_with()
+        case.scripted(page, {"records": [record, dict(record, title="x" * 200)],
+                             "visited": 2, "next_href": None})
+        operator = case.operator_with(page, allowed_domains=["example.com"])
+
+        async def run() -> Any:
+            await operator.observe(include_screenshot=False)
+            return await operator.extract_records_paginated(
+                {"x-record-selector": ".card", "type": "object",
+                 "properties": {"title": {"type": "string", "x-selector": ".t"}}},
+                max_total_bytes=size + 10,
+            )
+
+        result = asyncio.run(run())
+        self.assertEqual(result["stop_reason"], "max_bytes")
+        self.assertEqual(result["bytes"], size, "the first record fits, the second does not")
+
+
+    def test_the_next_fields_are_redacted(self):
+        case = self.extract_case()
+        page = case.page_with()
+        case.scripted(page, {"records": [{"title": "A", "price": 1}], "visited": 1,
+                             "next_href": "https://example.com/p2?token=SECRET-TOKEN-VALUE",
+                             "next_text": "next SECRET-TOKEN-VALUE"})
+        operator = case.operator_with(page, allowed_domains=["example.com"])
+        operator.redactor.add("SECRET-TOKEN-VALUE", name="example.com.token")
+
+        async def run() -> Any:
+            await operator.observe(include_screenshot=False)
+            return await operator.extract_records(case.SCHEMA)
+
+        result = asyncio.run(run())
+        self.assertNotIn("SECRET-TOKEN-VALUE", json.dumps(result))
+
+    def test_the_walk_keeps_the_risk_of_the_read_it_did(self):
+        case = self.extract_case()
+        page = case.page_with()
+        case.scripted(page, {"records": [{"title": "A", "price": 1}], "visited": 1, "next_href": None})
+        operator = case.operator_with(page, allowed_domains=["example.com"])
+        original = operator.extract_records
+
+        async def guarded(*args: Any, **kwargs: Any) -> Any:
+            result = await original(*args, **kwargs)
+            result["risk"] = GUARDED
+            return result
+
+        operator.extract_records = guarded  # type: ignore[assignment]
+
+        async def run() -> Any:
+            await operator.observe(include_screenshot=False)
+            return await operator.extract_records_paginated(case.SCHEMA, max_pages=2)
+
+        result = asyncio.run(run())
+        self.assertEqual(result["risk"], GUARDED, "the walk reports the risk it actually ran at")
+
+    def test_a_next_selector_that_is_too_long_is_refused(self):
+        from core.browser.extract import SchemaError, extract_spec
+
+        schema = {"x-record-selector": ".card", "properties": {"t": {"x-selector": ".t"}}}
+        with self.assertRaises(SchemaError):
+            extract_spec(schema, next_selector="a" * 300)
+
+    def test_an_alternation_quantifier_is_refused_as_redos(self):
+        from core.browser.extract import SchemaError, validate_records
+
+        schema = {"type": "object", "properties": {"t": {"type": "string", "pattern": "(a|aa)+"}}}
+        with self.assertRaises(SchemaError):
+            validate_records([{"t": "aaaa"}], schema)
+
+    def test_a_ttl_that_is_not_a_number_is_refused(self):
+        for bad in (True, float("nan"), -5, "soon"):
+            with self.assertRaises(SiteMemoryError, msg=repr(bad)):
+                SiteMemory(self.root / f"t{len(str(bad))}.db", "k" * 32, ttl_s=bad)
+
+    def test_the_breaker_refuses_numbers_it_cannot_use(self):
+        from core.browser.recovery import CircuitBreaker, RecoveryError
+
+        for kwargs in ({"failures": True}, {"failures": 0}, {"cooldown_s": -1},
+                       {"cooldown_s": float("nan")}):
+            with self.assertRaises(RecoveryError, msg=repr(kwargs)):
+                CircuitBreaker(**kwargs)
+
 class TestUploadGuards(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
     """4C-2.4: what the operator will and will not hand to a page."""
 
