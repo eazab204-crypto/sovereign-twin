@@ -2,7 +2,7 @@
 
 The table below lists every commit in the range, one row each, with the numbers that commit's own runner produced. This document's own commit comes after the range and is not in it: the table ends at the last commit it describes.
 
-Branch `feat/phase4-web-operator`, from `4a0e019` to `3fed95f`. The table has one row per commit, the starting point included: 33 commits after it, each one a sub-phase of the specification. Every code block below is extracted from the repository at the named commit, by qualified name through the syntax tree or by literal markers, so nothing here is retyped from memory.
+Branch `feat/phase4-web-operator`, from `4a0e019` to `0c7d3cc`. The table has one row per commit, the starting point included: 36 commits after it, each one a sub-phase of the specification. Every code block below is extracted from the repository at the named commit, by qualified name through the syntax tree or by literal markers, so nothing here is retyped from memory.
 
 One renderer limitation, stated rather than hidden: Arabic inside a monospace code block is shaped for display, but the bidirectional algorithm can still reorder the ASCII punctuation around it, so a regex that mixes the two reads more reliably in the Markdown source than in this PDF. Where a pattern matters, the prose gives it as code points, which cannot be reordered.
 
@@ -44,17 +44,22 @@ One renderer limitation, stated rather than hidden: Arabic inside a monospace co
 | `54d3c6b` | 4C-2.13 | the report, the label and the threshold | 757 | 747 | 10 | 61 |
 | `8d3ff01` | 4C-2.13 | the row and the prose | 757 | 747 | 10 | 61 |
 | `3fed95f` | 4C-2.14 | the property subject, the missing escapes and the mutation | 759 | 749 | 10 | 61 |
+| `40a1a4c` | 4C-2.14 | the report | 759 | 749 | 10 | 61 |
+| `139e81b` | 4C-2.14 | the guard count and the row's wording | 759 | 749 | 10 | 61 |
+| `0c7d3cc` | 4C-2.14 | the comments, the control suffixes and the split count | 759 | 749 | 10 | 61 |
 
 ## The two runners on the final tree
 
 ```
 python -m unittest discover -s tests -t . -q
-Ran 759 tests in 75.392s
+Ran 759 tests in 79.228s
 OK (skipped=10)
 
 python -m pytest -q
-749 passed, 10 skipped, 1 warning, 92 subtests passed in 76.66s (0:01:16)
+749 passed, 10 skipped, 1 warning, 92 subtests passed in 78.98s (0:01:18)
 ```
+
+Both runs above were recorded on this tree at 21:41:20: this box runs one process at a time, so the two runners in one command do not fit inside the time a single command is allowed, and the verifier re-reads the same record rather than starting them again. The numbers are a real run of this tree, not an estimate.
 
 The ten skips are the real-Chromium classes. **No live browser ran in this phase.** The JavaScript claims are proven by execution in Node: jsdom for the real-DOM cases, and a purpose-built stub for the geometry cases, faithful about `.form` on a div, `closest('form')`, `getBoundingClientRect()`, a shared `ownerDocument.body`, a throwing `shadowRoot.elementFromPoint` and a throwing cross-origin `contentDocument` getter.
 
@@ -75,10 +80,10 @@ The ten skips are the real-Chromium classes. **No live browser ran in this phase
         ("book_ar", r"(?<![\u0621-\u064A])(?:ال)?(?:حجز|احجز|أحجز)(?![\u0621-\u064A])"),
 ```
 
-**After** (`3fed95f`), the constants and the same line:
+**After** (`0c7d3cc`), the constants and the same line:
 
 ```python
-# 3fed95f:core/browser/policy.py  (the two prefix constants)
+# 0c7d3cc:core/browser/policy.py  (the two prefix constants)
 AR_ATTACHED = r"(?:[وبفك]?(?:ال)?|لل|ل)?"
 
 #: The two-letter root رد is the one exception. و + رد is ورد ("a rose") and ب +
@@ -88,7 +93,7 @@ AR_ARTICLE_ONLY = r"(?:ال)?"
 ```
 
 ```python
-# 3fed95f:core/browser/policy.py  (the book_ar line after)
+# 0c7d3cc:core/browser/policy.py  (the book_ar line after)
         ("book_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"(?:حجز|احجز|أحجز)(?![\u0621-\u064A])"),
 ```
 
@@ -113,7 +118,7 @@ The snippet walks open shadow roots depth-capped at 8 with a try/catch on every 
 **The whole new module**, because a diff of a new file is unreadable:
 
 ```python
-# 3fed95f:core/browser/extract.py  (the whole file, 810 lines)
+# 0c7d3cc:core/browser/extract.py  (the whole file, 811 lines)
 """Structured extraction and schema validation for the browser operator.
 
 The page is untrusted: every string that comes back is page content, every
@@ -231,8 +236,8 @@ def _has_nested_quantifier(pattern: str) -> bool:
 
     The rule is strict on purpose. A group that is repeated is refused when its
     body contains a variable quantifier, an alternation or a flag, unless the
-    body is one quantified atom plus plain literals or punctuation delimiters,
-    with a trailing literal the atom cannot itself match: ``(\\(a+\\))+`` is safe because ``)`` is not an ``a``, while
+    body is one quantified atom, every other item a plain literal or one of the
+    punctuation escapes, with a trailing literal the atom cannot match: ``(\\(a+\\))+`` is safe because ``)`` is not an ``a``, while
     ``(a+a)+``, ``([\\w]+)+``, ``([^x]+a)+`` and ``(a+|b)+`` are not. Every
     attempt to be cleverer than this has opened a new family, so the answer here
     is the narrow rule rather than a better guess.
@@ -274,8 +279,9 @@ def _has_nested_quantifier(pattern: str) -> bool:
             # (?i) makes case comparisons unreliable, and a group under a flag is
             # not a place to be clever.
             return True
-        # The one exception: exactly one quantified atom, followed by exactly one
-        # explicit literal that the atom cannot match.
+        # The one exception: exactly one quantified atom, every other item a
+        # plain literal or one of the punctuation escapes below, with a trailing
+        # literal the atom cannot match.
         quantified = [item for item in items if item["quantified"]]
         trailing = items[-1] if items else None
         # The exception is a closed whitelist, not a guess about escapes: exactly
@@ -929,7 +935,7 @@ def record_key(record: Dict[str, Any]) -> str:
 **The operator surface** (new methods, so there is no before):
 
 ```python
-# 3fed95f:core/browser/operator.py  (BrowserOperator.extract_records, lines 1838-1937)
+# 0c7d3cc:core/browser/operator.py  (BrowserOperator.extract_records, lines 1838-1937)
     async def extract_records(
         self,
         schema: Dict[str, Any],
@@ -994,7 +1000,7 @@ def record_key(record: Dict[str, Any]) -> str:
 ```
 
 ```python
-# 3fed95f:core/browser/operator.py  (BrowserOperator.extract_records_paginated, lines 1939-2102)
+# 0c7d3cc:core/browser/operator.py  (BrowserOperator.extract_records_paginated, lines 1939-2102)
     async def extract_records_paginated(
         self,
         schema: Dict[str, Any],
@@ -1164,7 +1170,7 @@ Measured: with validation replaced by a pass-through the schema test fails; with
 **The whole new module:**
 
 ```python
-# 3fed95f:core/browser/recovery.py  (the whole file, 273 lines)
+# 0c7d3cc:core/browser/recovery.py  (the whole file, 273 lines)
 """Bounded retry, recovery and readiness for the browser operator.
 
 The rule that shapes this module: a retry is only safe when repeating the work
@@ -1469,7 +1475,7 @@ async def wait_for_stable_dom(
 ```
 
 ```python
-# 3fed95f:core/browser/operator.py  (after: repeatable=False)
+# 0c7d3cc:core/browser/operator.py  (after: repeatable=False)
         mark = self.dialogs.sequence()
         try:
             # repeatable=False: a navigation that timed out may still have
@@ -1518,7 +1524,7 @@ No new in-page JavaScript was introduced here: the readiness wait samples the ex
 **The whole new module, site memory:**
 
 ```python
-# 3fed95f:core/browser/site_memory.py  (the whole file, 286 lines)
+# 0c7d3cc:core/browser/site_memory.py  (the whole file, 286 lines)
 """Per-site memory: encrypted cookies, and data-only interaction hints.
 
 Two rules shape this module. Cookies are secrets, so they are encrypted with the
@@ -1810,7 +1816,7 @@ class SiteMemory:
 **The whole new module, consent:**
 
 ```python
-# 3fed95f:core/browser/consent.py  (the whole file, 208 lines)
+# 0c7d3cc:core/browser/consent.py  (the whole file, 208 lines)
 """Cookie-consent detection and the privacy-first default (4C-2.3 groundwork).
 
 The default is refuse: a banner is answered with the narrowest choice it offers,
@@ -2024,7 +2030,7 @@ def choose(buttons: List[Dict[str, Any]], *, allow_accept_all: bool = False) -> 
 **The operator hook:**
 
 ```python
-# 3fed95f:core/browser/operator.py  (BrowserOperator.handle_cookie_banner, lines 1709-1760)
+# 0c7d3cc:core/browser/operator.py  (BrowserOperator.handle_cookie_banner, lines 1709-1760)
     async def handle_cookie_banner(
         self, *, allow_accept_all: bool = False, approval_token: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -2123,7 +2129,7 @@ def choose(buttons: List[Dict[str, Any]], *, allow_accept_all: bool = False) -> 
 **The whole new module:**
 
 ```python
-# 3fed95f:core/browser/transfers.py  (the whole file, 345 lines)
+# 0c7d3cc:core/browser/transfers.py  (the whole file, 345 lines)
 """Guards for the two directions a file can travel.
 
 A download is a file the far side chose the name and the bytes of; an upload is a
@@ -2485,10 +2491,10 @@ def check_upload(
         source.unlink(missing_ok=True)
 ```
 
-**Download after** (`3fed95f`):
+**Download after** (`0c7d3cc`):
 
 ```python
-# 3fed95f:core/browser/driver.py  (after: sniff, inspect, install)
+# 0c7d3cc:core/browser/driver.py  (after: sniff, inspect, install)
         name = sanitize_filename(str(download.suggested_filename or ""))
         # The bytes decide what the file is, before it is installed anywhere. A
         # refusal still has to remove Playwright's own temporary file.
@@ -2534,7 +2540,7 @@ def check_upload(
 ```
 
 ```python
-# 3fed95f:core/browser/operator.py  (BrowserOperator._upload_target, lines 1083-1116)
+# 0c7d3cc:core/browser/operator.py  (BrowserOperator._upload_target, lines 1083-1116)
     def _upload_target(self, file_path: Any) -> Path:
         """The file an upload will actually read: contained first, measured after.
 
@@ -2608,7 +2614,7 @@ README.md                     |  12 +-
  12 files changed, 2671 insertions(+), 38 deletions(-)
 ```
 
-## Final verification (`4a0e019`..`3fed95f`)
+## Final verification (`4a0e019`..`0c7d3cc`)
 
 Both runners are at the head of this document, and the cumulative diff is:
 
@@ -2616,17 +2622,17 @@ Both runners are at the head of this document, and the cumulative diff is:
 README.md                     |   19 +-
  core/browser/consent.py       |  208 +++
  core/browser/driver.py        |   62 +-
- core/browser/extract.py       |  810 ++++++++++++
+ core/browser/extract.py       |  811 ++++++++++++
  core/browser/operator.py      |  518 +++++++-
  core/browser/policy.py        |   34 +-
  core/browser/recovery.py      |  273 ++++
- core/browser/site_memory.py   |  286 +++++
+ core/browser/site_memory.py   |  286 ++++
  core/browser/transfers.py     |  345 +++++
- sovereign-twin-4C-2-report.md | 2855 +++++++++++++++++++++++++++++++++++++++++
+ sovereign-twin-4C-2-report.md | 2881 +++++++++++++++++++++++++++++++++++++++++
  tests/test_phase4b.py         |    3 +-
- tests/test_phase4c_01.py      | 1512 +++++++++++++++++++++-
+ tests/test_phase4c_01.py      | 1523 +++++++++++++++++++++-
  tests/test_phase4c_02_js.py   |  484 +++++++
- 13 files changed, 7364 insertions(+), 45 deletions(-)
+ 13 files changed, 7402 insertions(+), 45 deletions(-)
 ```
 
 ## 4C-2.6 - the fix pass after the third review
@@ -2756,7 +2762,7 @@ This phase took the suite from 634 tests to 759: 125 more, of which 30 are in `t
 | `test_the_next_fields_are_redacted` | guard-proving | next_href and next_text went out unredacted |
 | `test_the_walk_keeps_the_risk_of_the_read_it_did` | guard-proving | the walk returned a hardcoded SAFE instead of the read's risk |
 | `test_a_next_selector_that_is_too_long_is_refused` | guard-proving | a long next selector was truncated, naming a different element |
-| `test_the_rule_agrees_with_measured_backtracking` | guard-proving | fails on fb10af5: the old rule allowed ([ab]+\B)+; it also fails when the escape-atom guard is dropped, which the version written at 8d3ff01 could not see |
+| `test_the_rule_agrees_with_measured_backtracking` | guard-proving | fails on fb10af5: the old rule allowed ([ab]+\B)+ (0.042 s here) and the escape atoms; it also fails when the escape-atom guard is dropped, which the version written at 8d3ff01 could not see |
 | `test_the_escape_families_are_refused` | guard-proving | hex, unicode, octal, named, boundary and control escapes were read as plain literals, and named groups were read as flags |
 | `test_the_strict_rule_refuses_the_ten_families` | guard-proving | the tail heuristic allowed ([\w]+)+, ([a\w]+b)+, ([^x]+a)+, (a+\|b)+, (a+b?a)+, (a+.)+, (a+[ab])+, (a+(a))+, (?i)(a+A)+ and (\w+é)+ |
 | `test_the_nested_quantifier_suite` | guard-proving | the old regex missed ((a+))+ , ((?:a+))+ and (((a+)))+ ; the function is new |
@@ -2856,19 +2862,23 @@ A note on copying text out of this PDF: the monospace face carries no ToUnicode 
 
 | Commit | What it closed |
 | --- | --- |
-| `3fed95f` | the property test's subject comes from each pattern's own alphabet, so a tab, NUL or digit pattern can actually backtrack; the subject length follows how many characters one repetition consumes; `\r`, `\f`, `\v`, `\a` and a NUL suffix are covered and `\d` gets a digit subject; a backreference template is measured; the escape-atom guard is proven by mutation, not by the named case list; two pins for a malformed port and for a downgrade in a `url_template`; the two `explicit literal` comments and the `In that case` sentence now match the code |
+| `3fed95f` | the property test's subject comes from each pattern's own alphabet, so a tab, NUL or digit pattern can actually backtrack; the subject length follows how many characters one repetition consumes; `\r`, `\f`, `\v`, `\a` and a NUL suffix are covered and `\d` gets a digit subject; a backreference template is measured; the escape-atom guard is proven by mutation, not by the named case list; two pins for a malformed port and for a downgrade in a `url_template`; the `In that case` sentence in `_declared_conflict` now follows the sentence it refers to. The second comment above `close()` was already correct; the first one is fixed in the cleanup commit |
 
 The finding was real and the report was wrong about it. At `8d3ff01` the property test still timed every generated pattern against `"a" * 20 + "!"`, so a pattern built on `\t`, `\0` or `\d` failed on its first character, never backtracked, and measured microseconds. Measured here: with the escape-atom guard replaced by `if False:`, the old test passes in 0.296 s, which is the worst outcome - a guard counted as covered by a test that cannot see it. The claim in the 4C-2.13 section that the property test covered "a subject that can backtrack" was true only for the families built on `a`.
 
-What the property test measures now, and how the subject is chosen: one repetition of `(<atom>+<suffix>)+` consumes one character when the suffix is empty and at least two otherwise, so the empty-suffix forms are timed on twenty characters and the rest on thirty. That is the addendum's arithmetic, and it is why the twenty-character subject could not trip: `(\t+\t)+$` needs two tabs per repetition, so twenty characters give about a thousand splits, not a million. Measured on this machine, one run each: `(\t+\t)+$` 0.091 s, `(\n+\n)+$` 0.088 s, `(\0+<NUL>)+$` 0.088 s and `(a)(\1+a)+$` 0.130 s at thirty characters; `(\t+)+$` 0.045 s and `(a+)+$` 0.044 s at twenty. Every one is more than twice the 20 ms budget, and the one-character forms would need a subject three times longer to hide under it.
+What the property test measures now, and how the subject is chosen: one repetition of `(<atom>+<suffix>)+` consumes one character when the suffix is empty and at least two otherwise, so the empty-suffix forms are timed on twenty characters and the rest on thirty. That is the addendum's arithmetic, and it is why the twenty-character subject could not trip: `(\t+<TAB>)+$` needs two tabs per repetition, so twenty characters give 4,181 complete splits, not a million. Patterns are written here with the suffix as the real character - `\t` is an escape, `<TAB>` is a tab - because that is what the test builds, and it has to: a trailing escape such as `\t` is refused by the escape whitelist before the escape-atom guard is reached, so only a literal trailing tab exercises the guard. Measured on this machine, one run each, at thirty characters: `(\t+<TAB>)+$` 0.093 s, `(\n+<NL>)+$` 0.096 s, `(\r+<CR>)+$` 0.094 s, `(\f+<FF>)+$` 0.090 s, `(\v+<VT>)+$` 0.095 s, `(\a+<BEL>)+$` 0.102 s, `(\0+<NUL>)+$` 0.105 s and `(a)(\1+a)+$` 0.138 s; at twenty characters `(\t+)+$` 0.047 s, `(a+)+$` 0.048 s, `([ab]+\B)+$` 0.042 s and `(\w+\B)+$` 0.047 s. Every one is more than twice the 20 ms budget.
 
-The mutation is the proof the review asked for. `verify_mutations.py` gained a twelfth entry that replaces the escape-atom guard with `if False:` in a scratch copy and runs `test_the_rule_agrees_with_measured_backtracking` alone - not `test_the_escape_families_are_refused`, which is the named case list. With the guard dropped, the property test fails and names exactly four patterns as "measured slow and were allowed": `(\t+\t)+$`, `(\n+\n)+$`, `(\0+<NUL>)+$` and `(a)(\1+a)+$`. So the escape atoms are covered by the property, and the case list is no longer the only thing between a broken guard and a green suite. The mutation check runs inside the verifier, so this document could not be written if the property test had not caught it.
+The mutation is the proof the review asked for. `verify_mutations.py` gained a twelfth entry that replaces the escape-atom guard with `if False:` in a scratch copy and runs `test_the_rule_agrees_with_measured_backtracking` alone - not `test_the_escape_families_are_refused`, which is the named case list. With the guard dropped, the property test fails and names exactly eight patterns as "measured slow and were allowed": `(\t+<TAB>)+$`, `(\n+<NL>)+$`, `(\r+<CR>)+$`, `(\f+<FF>)+$`, `(\v+<VT>)+$`, `(\a+<BEL>)+$`, `(\0+<NUL>)+$` and `(a)(\1+a)+$`. So the escape atoms are covered by the property, and the case list is no longer the only thing between a broken guard and a green suite. The mutation check runs inside the verifier, so this document could not be written if the property test had not caught it.
 
 Two pins, and why they are pins rather than guards. The review asked for a test of a malformed or out-of-range port on `_same_origin` and `_same_host_or_upgrade`, and for a downgrade carried through `extract_records_paginated` rather than through the helper directly. Both were added, and both pass against `8d3ff01`'s `operator.py` unchanged, because `_effective_port` is read inside the try since `a8e17f5` and the walk already consults the origin check on a `url_template`. They are labelled contract pins because that is what they are: no guard was broken when they were written, and calling them guard-proving would be the same mistake this section is about.
 
 Three text defects from the review, closed. The `close()` comment and the `_has_nested_quantifier` docstring said "exactly one explicit literal" where the code allows one quantified atom plus plain literals and punctuation escapes; both now say that, and the docstring names `(\(a+\))+` as the safe example it is. The `_declared_conflict` docstring in `transfers.py` had the `In that case` sentence before the WebP sentence it refers to; the order is fixed. And `([\t]+<TAB>)+` is back in `test_the_escape_families_are_refused` alongside the five cases that replaced it.
 
 At `3fed95f`, the suite stood at 759 tests: 749 passed, 10 skipped for the missing Chromium, and 61 JavaScript tests. The mutation check runs twelve guards.
+
+A cleanup commit, `0c7d3cc`, changes no behaviour. The first comment above `close()` now says what the second comment and the docstring say - one quantified atom, every other item a plain literal or a punctuation escape, with a trailing literal the atom cannot match - and the docstring no longer says "explicit literal". The property test's suffixes are the real control characters, because a trailing escape is refused by the escape whitelist before the escape-atom guard is reached; that also restored `\b` and `\B`, so the `([ab]+\B)+` claim in the row above is measured again at 0.042 s, and CR, FF, VT and BEL joined the set, which brings the mutation's catch to eight patterns. The comment on the tab assertion now says that the assertion also passes for `(\t+)+`, which is refused before the guard, so mutation 12 is what proves the two-character case. And the split count is the real 4,181.
+
+At `0c7d3cc`, the suite stood at 759 tests: 749 passed, 10 skipped, 61 JavaScript.
 
 ## Deferred to 4C-3, with their exact scope
 
