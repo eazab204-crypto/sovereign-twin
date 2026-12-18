@@ -2,7 +2,7 @@
 
 The table below lists every commit in the range, one row each, with the numbers that commit's own runner produced. This document's own commit comes after the range and is not in it: the table ends at the last commit it describes.
 
-Branch `feat/phase4-web-operator`, from `4a0e019` to `68932f3`. The table has one row per commit, the starting point included. Twenty commits after it, each one a sub-phase of the specification. Every code block below is extracted from the repository at the named commit, by qualified name through the syntax tree or by literal markers, so nothing here is retyped from memory.
+Branch `feat/phase4-web-operator`, from `4a0e019` to `68932f3`. The table has one row per commit, the starting point included: 23 commits after it, each one a sub-phase of the specification. Every code block below is extracted from the repository at the named commit, by qualified name through the syntax tree or by literal markers, so nothing here is retyped from memory.
 
 One renderer limitation, stated rather than hidden: Arabic inside a monospace code block is shaped for display, but the bidirectional algorithm can still reorder the ASCII punctuation around it, so a regex that mixes the two reads more reliably in the Markdown source than in this PDF. Where a pattern matters, the prose gives it as code points, which cannot be reordered.
 
@@ -39,11 +39,11 @@ One renderer limitation, stated rather than hidden: Arabic inside a monospace co
 
 ```
 python -m unittest discover -s tests -t . -q
-Ran 751 tests in 113.959s
+Ran 751 tests in 111.259s
 OK (skipped=10)
 
 python -m pytest -q
-741 passed, 10 skipped, 1 warning, 64 subtests passed in 114.96s (0:01:54)
+741 passed, 10 skipped, 1 warning, 64 subtests passed in 112.38s (0:01:52)
 ```
 
 The ten skips are the real-Chromium classes. **No live browser ran in this phase.** The JavaScript claims are proven by execution in Node: jsdom for the real-DOM cases, and a purpose-built stub for the geometry cases, faithful about `.form` on a div, `closest('form')`, `getBoundingClientRect()`, a shared `ownerDocument.body`, a throwing `shadowRoot.elementFromPoint` and a throwing cross-origin `contentDocument` getter.
@@ -2532,7 +2532,7 @@ README.md                     |   19 +-
 
 ## 4C-2.6 - the fix pass after the third review
 
-The review found real defects in the shipped 4C-2 code and three contradictions in this document. Three commits close them. At `a0a11d5`, the suite stood at 708 tests, `test_phase4c_01.py` 221 and the Node file 52.
+The review found real defects in the shipped 4C-2 code and three contradictions in this document. Three commits close them. At `a0a11d5`, the suite stood at 708 tests and the Node file at 52.
 
 | Commit | What it closes |
 | --- | --- |
@@ -2544,7 +2544,7 @@ The first commit's fixes each have a test that fails on `34d9a0e` and passes on 
 
 ## 4C-2.7 - the fourth review
 
-Three commits close the five critical findings, the medium and small notes, and the coverage gap. At `62fd725`, the suite stood at 730 tests, `test_phase4c_01.py` 240 and the Node file 55.
+Three commits close the five critical findings, the medium and small notes, and the coverage gap. At `62fd725`, the suite stood at 730 tests and the Node file at 55.
 
 | Commit | What it closes |
 | --- | --- |
@@ -2556,7 +2556,7 @@ The coverage sentence is now this, and only this: fifteen guards have a test tha
 
 ## Every test in this phase, in one table
 
-This phase took the suite from 634 tests to 749: 85 more in `test_phase4c_01.py` (168 to 253) and 30 more in `test_phase4c_02_js.py` (31 to 61), with the real-browser skips unchanged at ten. The table lists the 123 tests that cover this phase's work, 108 of them guard-proving and 15 of them contract pins; the counts are computed from the rows themselves, not typed. One more Arabic test, `test_the_arabic_negatives_still_do_not_fire`, existed before this phase and was extended rather than added.
+This phase took the suite from 634 tests to 751: 117 more, of which 30 are in `test_phase4c_02_js.py` (31 to 61), with the real-browser skips unchanged at ten. The table lists the 123 tests that cover this phase's work, 108 of them guard-proving and 15 of them contract pins; the counts are computed from the rows themselves, not typed. One more Arabic test, `test_the_arabic_negatives_still_do_not_fire`, existed before this phase and was extended rather than added.
 
 | Test | Kind | What it shows |
 | --- | --- | --- |
