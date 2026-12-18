@@ -33,6 +33,14 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 from core.browser.credentials import CredentialBridge, DomainMismatch, EncryptedSessionStore, host_of
+from core.browser.recovery import (
+    CircuitBreaker,
+    RecoveryConfig,
+    RecoveryError,
+    build_config,
+    run as run_with_recovery,
+    wait_for_stable_dom,
+)
 from core.browser.extract import (
     ExtractionError,
     MAX_ITEMS,
@@ -748,6 +756,7 @@ class BrowserOperator:
         delivery: Optional[Any] = None,
         clock: Callable[[], float] = None,
         visual_grounder: Optional[VisualGrounder] = None,
+        recovery: Optional[RecoveryConfig] = None,
     ) -> None:
         self.session = session
         self.config = config or BrowserConfig()
@@ -766,6 +775,13 @@ class BrowserOperator:
         # JavaScript hostage.
         self.dialogs = DialogController(redactor=redactor, clock=self.clock)
         self.visual = visual_grounder
+        # Bounded retry is only ever applied to work that can be repeated; the
+        # breaker is per host, so one dead host cannot stall the rest.
+        self.recovery = recovery or build_config()
+        self.breaker = CircuitBreaker(
+            failures=self.recovery.circuit_failures,
+            cooldown_s=self.recovery.circuit_cooldown_s,
+        )
         self._map: Optional[SoMMap] = None
         self._page: Optional[PageDriver] = None
         self._guard_installed = False
@@ -1331,7 +1347,15 @@ class BrowserOperator:
         risk, challenge = self.policy.authorize(context, approval_token)
         mark = self.dialogs.sequence()
         try:
-            await page.goto(target)
+            # repeatable=False: a navigation that timed out may still have
+            # happened, and asking again could submit the same form twice.
+            await run_with_recovery(
+                lambda: page.goto(target),
+                config=self.recovery,
+                host=host_of(target),
+                breaker=self.breaker,
+                repeatable=False,
+            )
         except Exception as exc:  # noqa: BLE001 - a held beforeunload lands here
             # With no dialog listener Playwright accepts beforeunload itself. Once
             # one is registered it stops doing that and hands the dialog over, and
@@ -1566,6 +1590,19 @@ class BrowserOperator:
         await page.wait_for(selector=selector, text=text, state=state, timeout_ms=int(timeout_ms))
         return self._result("wait_for", risk, challenge, {"state": state})
 
+    async def wait_ready(self) -> Dict[str, Any]:
+        """Wait until the page's DOM hash stops moving.
+
+        A ticker or a clock never settles, so the wait is bounded: the answer
+        says whether it stabilised and which hash it saw last.
+        """
+        async def sample() -> str:
+            observation = await self.observe(include_screenshot=False)
+            return str((observation.get("observation") or {}).get("dom_hash") or "")
+
+        result = await wait_for_stable_dom(sample, config=self.recovery)
+        return self._result("wait_ready", SAFE, None, result)
+
     async def extract(self, mode: str = "markdown", selector: Optional[str] = None) -> Dict[str, Any]:
         page = await self.page()
         mode = str(mode or "markdown").lower()
@@ -1664,10 +1701,15 @@ class BrowserOperator:
             args={"fields": len(spec["fields"]), "max_items": limit},
         )
         risk, challenge = self.policy.authorize(context, approval_token)
-        payload = await self._frame_evaluate(
-            page,
-            target.frame_id if target is not None else None,
-            build_record_js(spec),
+        payload, recovery = await run_with_recovery(
+            lambda: self._frame_evaluate(
+                page,
+                target.frame_id if target is not None else None,
+                build_record_js(spec),
+            ),
+            config=self.recovery,
+            host=host_of(str(page.url)),
+            breaker=self.breaker,
         )
         if not isinstance(payload, dict) or "records" not in payload:
             raise ExtractionError("browser: the page returned no extraction result")
@@ -1683,6 +1725,7 @@ class BrowserOperator:
             "next_href": payload.get("next_href"),
             "next_text": str(payload.get("next_text") or "")[:200],
             "untrusted": True,
+            "recovery": recovery,
         }
         await self._record(page, "extract", target.selector if target is not None else "page")
         return self._result("extract_records", risk, challenge, data)
@@ -2414,12 +2457,17 @@ class BrowserOperator:
         page = await self.page()
         observation = await self._visual_observation(page)
         som_map = self._map or SoMMap(observation.url, observation.dom_hash, observation.elements)
-        resolved: ResolvedVisualTarget = await grounder.locate(
-            query,
-            observation,
-            som_map,
-            min_confidence=min_confidence,
-            fallback_viewport=self.config.viewport,
+        resolved, _recovery = await run_with_recovery(
+            lambda: grounder.locate(
+                query,
+                observation,
+                som_map,
+                min_confidence=min_confidence,
+                fallback_viewport=self.config.viewport,
+            ),
+            config=self.recovery,
+            host=host_of(str(observation.url)),
+            breaker=self.breaker,
         )
         payload = resolved.as_dict()
         if self.redactor is not None:

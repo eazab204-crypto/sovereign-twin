@@ -41,6 +41,11 @@ if str(PROJECT_ROOT) not in sys.path:
 from core.approval import AllowAllGate  # noqa: E402
 from core.browser.credentials import DomainMismatch, parse_domains  # noqa: E402
 from core.browser.extract import SchemaError  # noqa: E402
+from core.browser.recovery import (  # noqa: E402
+    CircuitBreaker,
+    RecoveryError,
+    build_config,
+)
 from core.browser.driver import (  # noqa: E402
     DownloadResult,
     DriverError,
@@ -2276,6 +2281,148 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
 # ---------------------------------------------------------------------------
 # 8. Third pass: the frame/keyboard gap, the ring buffer, and the small holes
 # ---------------------------------------------------------------------------
+class TestRecovery(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
+    """4C-2.2: bounded retry, the error taxonomy, the breaker and readiness."""
+
+    SCHEMA = {
+        "x-record-selector": ".card",
+        "type": "object",
+        "properties": {"title": {"type": "string", "x-selector": ".t"}},
+    }
+
+    def page_that(self, outcomes: Any) -> Any:
+        """A page whose extraction raises or answers, in order, from a list."""
+        queue = list(outcomes)
+        page = FakePage(url="https://example.com/list")
+        page.dom_hash = "h-start"
+
+        async def evaluate(expression: str) -> Any:
+            page.evaluations.append(expression)
+            if "record_selector" in expression:
+                outcome = queue.pop(0) if len(queue) > 1 else queue[0]
+                if isinstance(outcome, BaseException):
+                    raise outcome
+                return outcome
+            return page._evaluate(expression, None)
+
+        page.evaluate = evaluate  # type: ignore[assignment]
+        return page
+
+    def fast(self, **kwargs: Any) -> Any:
+        base = dict(base_backoff_s=0.001, max_backoff_s=0.002, deadline_s=5.0,
+                    stability_polls=4, stability_timeout_s=0.2, poll_interval_s=0.001)
+        base.update(kwargs)
+        return build_config(**base)
+
+    def operator_on(self, page: Any, **kwargs: Any) -> Any:
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        operator.recovery = self.fast(**kwargs)
+        operator.breaker = CircuitBreaker(
+            failures=operator.recovery.circuit_failures,
+            cooldown_s=operator.recovery.circuit_cooldown_s,
+        )
+        return operator
+
+    async def test_a_transient_read_is_retried_and_succeeds(self):
+        page = self.page_that([
+            TimeoutError("net::ERR_TIMED_OUT"),
+            TimeoutError("net::ERR_TIMED_OUT"),
+            {"records": [{"title": "One", "price": 1}], "visited": 1, "next_href": None},
+        ])
+        operator = self.operator_on(page, max_attempts=3)
+        await operator.observe(include_screenshot=False)
+        result = await operator.extract_records(self.SCHEMA)
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["recovery"]["attempts"], 3)
+        self.assertEqual(result["recovery"]["error_kind"], "timeout")
+
+    async def test_a_policy_refusal_is_not_retried(self):
+        page = self.page_that([BrowserPolicyError("refused")])
+        operator = self.operator_on(page, max_attempts=5)
+        await operator.observe(include_screenshot=False)
+        before = len(page.evaluations)
+        with self.assertRaises(BrowserPolicyError):
+            await operator.extract_records(self.SCHEMA)
+        self.assertEqual(len(page.evaluations), before + 1, "a refusal is asked once")
+
+    async def test_a_dispatched_navigation_is_not_repeated(self):
+        page = FakePage(url="https://example.com/start")
+        calls = {"goto": 0}
+
+        async def goto(url: str) -> None:
+            calls["goto"] += 1
+            raise TimeoutError("net::ERR_TIMED_OUT")
+
+        page.goto = goto  # type: ignore[assignment]
+        operator = self.operator_on(page, max_attempts=5)
+        await operator.observe(include_screenshot=False)
+        with self.assertRaises(TimeoutError):
+            await operator.navigate("https://example.com/next")
+        self.assertEqual(calls["goto"], 1, "a dispatched navigation is never repeated")
+
+    async def test_the_circuit_opens_and_fails_fast(self):
+        page = self.page_that([TimeoutError("net::ERR_TIMED_OUT")])
+        operator = self.operator_on(page, max_attempts=2, circuit_failures=4)
+        await operator.observe(include_screenshot=False)
+        for _ in range(2):
+            with self.assertRaises(TimeoutError):
+                await operator.extract_records(self.SCHEMA)
+        before = len(page.evaluations)
+        with self.assertRaises(RecoveryError):
+            await operator.extract_records(self.SCHEMA)
+        self.assertEqual(len(page.evaluations), before, "an open circuit does not touch the page")
+
+    def test_the_circuit_half_opens_after_the_cooldown(self):
+        now = {"t": 0.0}
+        breaker = CircuitBreaker(failures=2, cooldown_s=10.0, clock=lambda: now["t"])
+        breaker.record_failure("a.test")
+        self.assertEqual(breaker.state("a.test"), "closed")
+        breaker.record_failure("a.test")
+        self.assertEqual(breaker.state("a.test"), "open")
+        now["t"] = 11.0
+        self.assertEqual(breaker.state("a.test"), "half_open")
+        self.assertTrue(breaker.allow("a.test"))
+        breaker.record_success("a.test")
+        self.assertEqual(breaker.state("a.test"), "closed")
+
+    def test_a_recovery_config_refuses_what_is_not_a_number(self):
+        for bad in (True, float("nan"), float("inf"), -1, "x", 0):
+            with self.assertRaises(RecoveryError, msg=repr(bad)):
+                build_config(max_attempts=bad)
+        with self.assertRaises(RecoveryError):
+            build_config(base_backoff_s=-0.5)
+        with self.assertRaises(RecoveryError):
+            build_config(max_backoff_s=0.1, base_backoff_s=1.0)
+
+    async def test_wait_ready_reports_a_stable_page(self):
+        page = FakePage(url="https://example.com/list")
+        page.dom_hash = "h-fixed"
+        operator = self.operator_on(page)
+        await operator.observe(include_screenshot=False)
+        result = await operator.wait_ready()
+        self.assertTrue(result["stable"])
+        self.assertTrue(result["hash"], "a stable page still reports the hash it settled on")
+        again = await operator.wait_ready()
+        self.assertEqual(again["hash"], result["hash"])
+
+    async def test_wait_ready_gives_up_on_a_page_that_never_settles(self):
+        page = FakePage(url="https://example.com/list")
+        counter = {"n": 0}
+        original = page._evaluate
+
+        def moving(expression: str, frame: Any = None) -> Any:
+            if "scan()" in expression:
+                counter["n"] += 1
+                page.dom_hash = f"h-{counter['n']}"
+            return original(expression, frame)
+
+        page._evaluate = moving  # type: ignore[assignment]
+        operator = self.operator_on(page, stability_polls=3, stability_timeout_s=0.0)
+        result = await operator.wait_ready()
+        self.assertFalse(result["stable"])
+        self.assertIn(result["stop_reason"], ("timeout", "max_polls"))
+
+
 class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
     """4C-2.1: structured extraction, schema validation and safe pagination."""
 
