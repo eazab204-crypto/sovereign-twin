@@ -2694,11 +2694,68 @@ class TestReviewCoverage(unittest.TestCase):
         with self.assertRaises(SchemaError):
             extract_spec(schema, next_selector="a" * 300)
 
+    def test_the_rule_agrees_with_measured_backtracking(self):
+        """The property: what actually blows up must be refused.
+
+        The case list covers the shapes we thought of. This generates patterns of
+        the form ``(<atom>+<suffix>)+$``, times each one against a subject that
+        fails at the end, and requires the rule to refuse whatever crosses the
+        threshold. A pattern that runs in linear time may pass.
+        """
+        import re
+        import time as _time
+
+        from core.browser.extract import _has_nested_quantifier
+
+        atoms = ["a", r"\w", r"\d", "[ab]", "[^x]", "."]
+        suffixes = ["", "a", "b", r"\d", r"\w", ".", "[ab]", r"\(", ")", r"\b", r"\B",
+                    r"\x61", r"\141"]
+        subject = "a" * 26 + "!"
+        budget = 0.05  # seconds; a linear scan of 28 characters is microseconds
+        misses = []
+        explosive = []
+        for atom in atoms:
+            for suffix in suffixes:
+                pattern = f"({atom}+{suffix})+$"
+                try:
+                    compiled = re.compile(pattern)
+                except re.error:
+                    continue
+                started = _time.perf_counter()
+                compiled.search(subject)
+                elapsed = _time.perf_counter() - started
+                if elapsed < budget:
+                    continue
+                explosive.append((pattern, round(elapsed, 3)))
+                if not _has_nested_quantifier(pattern):
+                    misses.append(pattern)
+        self.assertEqual(misses, [], f"patterns that measured slow and were allowed: {misses}")
+        # The property has to be able to find something the case list does not.
+        self.assertTrue(explosive, "no pattern crossed the threshold, so the property proved nothing")
+
+    def test_the_escape_families_are_refused(self):
+        # Every one of these writes the trailing character indirectly, or writes
+        # no character at all, and the strict exception must not read them as a
+        # plain literal.
+        from core.browser.extract import _has_nested_quantifier
+
+        refused = [
+            r"(a+\x61)+", r"(a+\u0061)+", r"(a+\141)+", r"(a+\N{LATIN SMALL LETTER A})+",
+            r"(a+\B)+", r"(0+\B)+",
+            r"([\x61]+a)+", r"([\u0061]+a)+", r"([a-\x7a]+b)+", r"([A-\]]+])+",
+            "(\t+\t)+", r"([\t]+\t)+",
+        ]
+        for pattern in refused:
+            with self.subTest(pattern=pattern):
+                self.assertTrue(_has_nested_quantifier(pattern))
+        # A named group is a group, not a flag: it does not poison the pattern.
+        self.assertFalse(_has_nested_quantifier("(?P<year>a)+"))
+
     def test_the_strict_rule_refuses_the_ten_families(self):
         from core.browser.extract import _has_nested_quantifier
 
         refused = [r"([\w]+)+", r"([a\w]+b)+", r"([^x]+a)+", "(a+|b)+", "(a+b?a)+",
-                   "(a+.)+", "(a+[ab])+", "(a+(a))+", "(?i)(a+A)+", "(\w+\u00e9)+"]
+                   "(a+.)+", "(a+[ab])+", "(a+(a))+", "(?i)(a+A)+", r"(\w+é)+"]
         for pattern in refused:
             with self.subTest(pattern=pattern):
                 self.assertTrue(_has_nested_quantifier(pattern))
@@ -3386,6 +3443,11 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         self.assertFalse(_same_host_or_upgrade("https://a.com/1", "http://a.com/2"))
         self.assertFalse(_same_host_or_upgrade("https://a.com/1", "https://a.com:8443/2"))
         self.assertFalse(_same_host_or_upgrade("https://a.com/1", "https://b.com/2"))
+        # A same-port scheme change is not the upgrade this allows.
+        self.assertFalse(_same_host_or_upgrade("http://a.com:8080/1", "https://a.com:8080/2"))
+        self.assertTrue(_same_host_or_upgrade("https://a.com/1", "https://a.com/2"))
+        # A URL that is not a web origin compares equal to nothing.
+        self.assertFalse(_same_host_or_upgrade("http:///a", "http:///b"))
 
     async def test_the_url_mode_walks_two_pages(self):
         page = self.page_with()
@@ -3429,16 +3491,36 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
                     self.assertNotEqual(result["stop_reason"], "policy_blocked", template)
 
     async def test_a_re_observe_that_lands_on_another_host_is_refused(self):
+        """Both shapes: the same page object moving, and a new page object."""
         from core.browser.som import SoMError
 
+        # Shape one: the page object itself navigates during the re-observe.
+        inplace = self.page_with()
+        state = {"moved": False}
+
+        async def inplace_evaluate(expression: str) -> Any:
+            if "record_selector" in expression:
+                state["moved"] = True
+                inplace._url = "https://evil.com/list"
+                raise SoMError("the page changed under the map")
+            return inplace._evaluate(expression, None)
+
+        inplace.evaluate = inplace_evaluate  # type: ignore[assignment]
+        operator = self.operator_with(inplace, allowed_domains=["example.com", "evil.com"])
+        await operator.observe(include_screenshot=False)
+        with self.assertRaises(BrowserPolicyError):
+            await operator.extract_records(self.SCHEMA)
+        self.assertTrue(state["moved"], "the SoMError path must have run before the refusal")
+
+        # Shape two: the session hands back a different page object on the new host.
         first = self.page_with()
         second = self.page_with()
         second._url = "https://evil.com/list"
-        state = {"moved": False}
+        state2 = {"moved": False}
 
         async def first_evaluate(expression: str) -> Any:
             if "record_selector" in expression:
-                state["moved"] = True
+                state2["moved"] = True
                 raise SoMError("the page changed under the map")
             return first._evaluate(expression, None)
 
@@ -3446,14 +3528,14 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
 
         class Flip:
             async def __call__(self) -> Any:
-                return second if state["moved"] else first
+                return second if state2["moved"] else first
 
         operator = self.operator_with(first, allowed_domains=["example.com", "evil.com"])
         operator.page = Flip()  # type: ignore[assignment]
         await operator.observe(include_screenshot=False)
         with self.assertRaises(BrowserPolicyError):
             await operator.extract_records(self.SCHEMA)
-        self.assertTrue(state["moved"], "the SoMError path must have run before the refusal")
+        self.assertTrue(state2["moved"])
 
     async def test_scroll_appending_records_is_not_a_loop(self):
         # Same URL, one more record each time: the old marker looked only at the

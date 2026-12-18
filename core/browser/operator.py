@@ -746,33 +746,44 @@ class ResolvedTarget:
         }
 
 
-def _effective_port(parts: Any) -> int:
-    """The port a URL actually connects to, whether or not it was written."""
+def _effective_port(parts: Any) -> Optional[int]:
+    """The port a URL connects to, or None when the URL is not a web origin."""
+    if parts.scheme.lower() not in ("http", "https"):
+        return None
+    if not (parts.hostname or "").strip():
+        return None
     if parts.port is not None:
         return int(parts.port)
-    return 443 if parts.scheme == "https" else 80
+    return 443 if parts.scheme.lower() == "https" else 80
 
 
 def _same_origin(left: str, right: str) -> bool:
     """Exact origin: scheme, host and effective port all equal.
 
     Used inside a single read, where a page that was opened and checked on one
-    origin has no legitimate reason to move to another one mid-read.
+    origin has no legitimate reason to move to another one mid-read. A URL that
+    is not a web origin at all answers False, so ``file:`` and ``javascript:``
+    never compare equal to anything.
     """
     try:
         a = urlsplit(left)
         b = urlsplit(right)
     except ValueError:
         return False
-    return (a.scheme.lower(), (a.hostname or "").lower(), _effective_port(a)) == \
-        (b.scheme.lower(), (b.hostname or "").lower(), _effective_port(b))
+    from_port = _effective_port(a)
+    to_port = _effective_port(b)
+    if from_port is None or to_port is None:
+        return False
+    return (a.scheme.lower(), (a.hostname or "").lower(), from_port) == \
+        (b.scheme.lower(), (b.hostname or "").lower(), to_port)
 
 
 def _same_host_or_upgrade(left: str, right: str) -> bool:
-    """Host and port equal, with one exception: http:80 may become https:443.
+    """Same host and port, or the one upgrade a site may legitimately make.
 
-    Pagination is allowed to follow a site's own upgrade to TLS and nothing else:
-    a downgrade, or a change of port, is refused.
+    Pagination may follow ``http`` on port 80 to ``https`` on port 443 and
+    nothing else: a downgrade, a change of port, or a move to another host is
+    refused, because each of them changes which server the read is talking to.
     """
     try:
         a = urlsplit(left)
@@ -781,15 +792,17 @@ def _same_host_or_upgrade(left: str, right: str) -> bool:
         return False
     if (a.hostname or "").lower() != (b.hostname or "").lower():
         return False
+    if not (a.hostname or "").strip():
+        return False
     from_port = _effective_port(a)
     to_port = _effective_port(b)
+    if from_port is None or to_port is None:
+        return False
     from_scheme = a.scheme.lower()
     to_scheme = b.scheme.lower()
-    if from_port != to_port:
-        return (from_scheme, from_port, to_scheme, to_port) == ("http", 80, "https", 443)
-    if from_scheme == to_scheme:
+    if (from_scheme, from_port) == (to_scheme, to_port):
         return True
-    return (from_scheme, to_scheme) == ("http", "https")
+    return (from_scheme, from_port, to_scheme, to_port) == ("http", 80, "https", 443)
 
 class BrowserOperator:
     """Every browser action, guarded, recorded and reported the same way."""
@@ -1854,7 +1867,7 @@ class BrowserOperator:
             # Both are looked up per attempt: a re-observe replaces the page, and a
             # closure over the old handle would read a page that is already gone.
             attempt_page = await self.page()
-            if not _same_origin(str(page.url), str(attempt_page.url)):
+            if not _same_origin(initial_url, str(attempt_page.url)):
                 # The policy authorized a read on one host; a page that moved to
                 # another is not covered by it, and the breaker's host key would
                 # be wrong too.
