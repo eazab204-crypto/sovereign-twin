@@ -604,9 +604,42 @@ class PlaywrightPageDriver:
         and an oversized file is discarded. The limit bounds what this process
         keeps, not what the far side sends.
         """
-        async with self._page.expect_download() as pending:
-            await self._locator(selector, frame_id, shadow_path).click()
-        download = await pending.value
+        # The response headers are the only place the server's own Content-Type
+        # appears: the Download object does not carry it. The listener is attached
+        # for the duration of the click and removed afterwards.
+        declared: Dict[str, str] = {}
+
+        def remember(response: Any) -> None:
+            try:
+                headers = getattr(response, "headers", None) or {}
+                content_type = ""
+                if isinstance(headers, dict):
+                    for key, value in headers.items():
+                        if str(key).lower() == "content-type":
+                            content_type = str(value)
+                            break
+                url = str(getattr(response, "url", "") or "")
+                if url and content_type:
+                    declared[url] = content_type
+            except Exception:  # noqa: BLE001 - a listener must never break the download
+                return
+
+        listening = False
+        try:
+            self._page.on("response", remember)
+            listening = True
+        except Exception:  # noqa: BLE001 - a page without events still downloads
+            listening = False
+        try:
+            async with self._page.expect_download() as pending:
+                await self._locator(selector, frame_id, shadow_path).click()
+            download = await pending.value
+        finally:
+            if listening:
+                try:
+                    self._page.remove_listener("response", remember)
+                except Exception:  # noqa: BLE001
+                    pass
         source = Path(await download.path())
         size = source.stat().st_size
         if size > int(max_bytes):
@@ -617,8 +650,14 @@ class PlaywrightPageDriver:
         name = sanitize_filename(str(download.suggested_filename or ""))
         # The bytes decide what the file is, before it is installed anywhere. A
         # refusal still has to remove Playwright's own temporary file.
+        download_url = str(getattr(download, "url", "") or "")
         try:
-            verdict = check_download(source, max_bytes=int(max_bytes), name=name)
+            verdict = check_download(
+                source,
+                max_bytes=int(max_bytes),
+                name=name,
+                declared_mime=declared.get(download_url) or None,
+            )
         except Exception:
             source.unlink(missing_ok=True)
             raise

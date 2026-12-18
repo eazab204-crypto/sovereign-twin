@@ -663,9 +663,10 @@ class StubLocator:
 
 
 class StubDownload:
-    def __init__(self, path: Path, name: str) -> None:
+    def __init__(self, path: Path, name: str, url: str = "") -> None:
         self._path = path
         self.suggested_filename = name
+        self.url = url
 
     async def path(self) -> str:
         return str(self._path)
@@ -700,6 +701,38 @@ class StubDownloadPage:
 
     def expect_download(self) -> StubDownloadContext:
         return StubDownloadContext(StubDownload(self._source, self._name))
+
+
+class DeclaringDownloadPage(StubDownloadPage):
+    """A page whose download response declares a Content-Type, as a real server does."""
+
+    def __init__(self, source: Path, name: str, content_type: str, url: str = "https://a.com/f") -> None:
+        super().__init__(source, name)
+        self._content_type = content_type
+        self._url = url
+        self._listeners: Dict[str, Any] = {}
+
+    def on(self, event: str, handler: Any) -> None:
+        self._listeners[event] = handler
+
+    def remove_listener(self, event: str, handler: Any) -> None:
+        self._listeners.pop(event, None)
+
+    def expect_download(self) -> Any:
+        page = self
+
+        class Response:
+            url = page._url
+            headers = {"content-type": page._content_type}
+
+        class Ctx(StubDownloadContext):
+            async def __aenter__(self_inner) -> Any:
+                handler = page._listeners.get("response")
+                if handler is not None:
+                    handler(Response())
+                return await super(Ctx, self_inner).__aenter__()
+
+        return Ctx(StubDownload(page._source, page._name, page._url))
 
 
 class TestDownloadHardening(unittest.TestCase):
@@ -745,6 +778,26 @@ class TestDownloadHardening(unittest.TestCase):
     def test_a_shell_script_named_csv_is_refused(self):
         with self.assertRaises(TransferRefused):
             asyncio.run(self.download(b"#!/bin/sh\necho hi\n", "data.csv"))
+
+    def test_a_downloads_declared_type_reaches_the_check(self):
+        # The driver never passed what the server said, so a PNG declared over PDF
+        # bytes was kept: the bytes alone were the only evidence.
+        source = self.source(b"%PDF-1.4\nhello")
+        driver = PlaywrightPageDriver(
+            DeclaringDownloadPage(source, "report.pdf", "image/png"), action_timeout_ms=1000
+        )
+        with self.assertRaises(TransferRefused):
+            asyncio.run(driver.download("#go", max_bytes=10**6, destination=str(self.root / "out")))
+
+    def test_a_matching_declared_type_is_not_refused(self):
+        source = self.source(b"%PDF-1.4\nhello")
+        driver = PlaywrightPageDriver(
+            DeclaringDownloadPage(source, "report.pdf", "application/pdf"), action_timeout_ms=1000
+        )
+        result = asyncio.run(
+            driver.download("#go", max_bytes=10**6, destination=str(self.root / "out"))
+        )
+        self.assertTrue(Path(result.path).exists())
 
     def test_a_long_comment_before_the_tag_is_still_seen(self):
         # The sniff only looked at the first 512 bytes, so a comment longer than
@@ -2464,8 +2517,6 @@ class TestReviewCoverage(unittest.TestCase):
     def test_the_byte_budget_counts_bytes_not_characters(self):
         # The budget counted characters, so Arabic text cost about half what it
         # should and the walk kept roughly twice the bytes it promised.
-        from core.browser.extract import record_key
-
         record = {"title": "مرحبا بالعالم " * 4}
         size = len(json.dumps(record, ensure_ascii=False).encode("utf-8"))
         self.assertGreater(size, len(json.dumps(record, ensure_ascii=False)))
@@ -2508,13 +2559,19 @@ class TestReviewCoverage(unittest.TestCase):
     def test_the_walk_keeps_the_risk_of_the_read_it_did(self):
         case = self.extract_case()
         page = case.page_with()
-        case.scripted(page, {"records": [{"title": "A", "price": 1}], "visited": 1, "next_href": None})
+        case.scripted(
+            page,
+            {"records": [{"title": "A", "price": 1}], "visited": 1, "next_href": "/page/2"},
+            {"records": [{"title": "B", "price": 2}], "visited": 1, "next_href": None},
+        )
         operator = case.operator_with(page, allowed_domains=["example.com"])
         original = operator.extract_records
 
+        risks = [GUARDED, SAFE]
+
         async def guarded(*args: Any, **kwargs: Any) -> Any:
             result = await original(*args, **kwargs)
-            result["risk"] = GUARDED
+            result["risk"] = risks.pop(0) if risks else SAFE
             return result
 
         operator.extract_records = guarded  # type: ignore[assignment]
@@ -2541,7 +2598,7 @@ class TestReviewCoverage(unittest.TestCase):
             validate_records([{"t": "aaaa"}], schema)
 
     def test_a_ttl_that_is_not_a_number_is_refused(self):
-        for bad in (True, float("nan"), -5, "soon"):
+        for bad in (True, float("nan"), float("inf"), -5, "soon"):
             with self.assertRaises(SiteMemoryError, msg=repr(bad)):
                 SiteMemory(self.root / f"t{len(str(bad))}.db", "k" * 32, ttl_s=bad)
 
@@ -2866,7 +2923,9 @@ class TestSiteMemory(unittest.TestCase):
 
         redactor = SecretRedactor()
         root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
         memory = SiteMemory(root / "site.db", "k" * 32, redactor=redactor)
+        self.addCleanup(memory.close)
         memory.save_cookies("a.com", [{"name": "sid", "value": "SECRET-VALUE", "domain": "a.com"}])
         redactor = SecretRedactor()
         memory.redactor = redactor
