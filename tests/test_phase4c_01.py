@@ -792,15 +792,18 @@ class TestDownloadHardening(unittest.TestCase):
             asyncio.run(driver.download("#go", max_bytes=10**6, destination=str(self.root / "out")))
 
     def test_a_mixed_case_content_type_header_is_read(self):
+        # The header name is mixed case and the type contradicts the bytes, so the
+        # only way to pass is to have read it: a driver that ignored the header
+        # would install the file.
         source = self.source(b"a,b\n1,2\n")
         driver = PlaywrightPageDriver(
-            DeclaringDownloadPage(source, "rows.csv", "text/csv", header_name="Content-Type"),
+            DeclaringDownloadPage(source, "rows.csv", "image/png", header_name="Content-Type"),
             action_timeout_ms=1000,
         )
-        result = asyncio.run(
-            driver.download("#go", max_bytes=10**6, destination=str(self.root / "out"))
-        )
-        self.assertTrue(Path(result.path).exists())
+        with self.assertRaises(TransferRefused):
+            asyncio.run(
+                driver.download("#go", max_bytes=10**6, destination=str(self.root / "out"))
+            )
 
     def test_a_text_file_declared_plain_is_not_refused(self):
         source = self.source(b"just words\n")
@@ -2484,6 +2487,18 @@ class TestDeclaredMimeMatrix(unittest.TestCase):
             with self.subTest(name=name):
                 check_download(path, max_bytes=10**6, name=name, declared_mime=declared)
 
+    def test_a_server_that_names_an_executable_type_is_refused(self):
+        for declared in ("application/x-msdownload", "application/x-executable",
+                         "text/x-shellscript"):
+            with self.subTest(declared=declared):
+                with self.assertRaises(TransferRefused):
+                    self.check("thing.bin", b"just words", declared)
+
+    def test_a_fake_webp_is_refused(self):
+        # A RIFF container that is not WebP, declared as one.
+        with self.assertRaises(TransferRefused):
+            self.check("pic.webp", b"RIFF\x00\x00\x00\x00WAVEfmt ", "image/webp")
+
     def test_a_sniffable_type_over_unknown_bytes_is_refused(self):
         for name, declared in (
             ("report.bin", "application/pdf"),
@@ -2674,7 +2689,10 @@ class TestReviewCoverage(unittest.TestCase):
         from core.browser.extract import _has_nested_quantifier
 
         refused = ["(a+)+", "(a|aa)+", "((a+))+", "((?:a+))+", "(((a+)))+",
-                   "((a*))+", "(a+){2,}"]
+                   "((a*))+", "(a+){2,}",
+                   "(a{1,5})+", "(a{2,})+", "((a){2,})+",
+                   "(a+?)+", "((a+)?)+", "(a+a?)+",
+                   "(a+a)+", r"(\w+a)+"]
         allowed = ["((a)b)+", "^(foo|bar)$", r"(\(a+\))+", "([a+])+",
                    "^[a-z0-9_-]{1,20}$", "(a+){1}"]
         for pattern in refused:
@@ -3355,6 +3373,7 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual([r["title"] for r in result["records"]], ["A", "B"])
         self.assertEqual(result["pages"], 2)
+        self.assertIn("https://example.com/list?p=2", page.gotos)
 
     async def test_a_bad_url_template_is_refused(self):
         cases = [
@@ -3384,30 +3403,23 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         from core.browser.som import SoMError
 
         page = self.page_with()
-        state = {"first": True, "url": "https://example.com/list"}
-
-        class Moving:
-            def __init__(self) -> None:
-                self.calls = 0
-
-            async def __call__(self) -> Any:
-                self.calls += 1
-                if self.calls > 2:
-                    page._url = "https://evil.com/list"
-                return page
+        state = {"stale": True}
 
         async def evaluate(expression: str) -> Any:
-            if "record_selector" in expression and state["first"]:
-                state["first"] = False
+            if "record_selector" in expression and state["stale"]:
+                state["stale"] = False
+                # The page moves during the re-observe that follows the SoMError,
+                # which is exactly the window the guard exists for.
+                page._url = "https://evil.com/list"
                 raise SoMError("the page changed under the map")
             return page._evaluate(expression, None)
 
         page.evaluate = evaluate  # type: ignore[assignment]
-        operator = self.operator_with(page, allowed_domains=["example.com"])
-        operator.page = Moving()  # type: ignore[assignment]
+        operator = self.operator_with(page, allowed_domains=["example.com", "evil.com"])
         await operator.observe(include_screenshot=False)
         with self.assertRaises(BrowserPolicyError):
             await operator.extract_records(self.SCHEMA)
+        self.assertFalse(state["stale"], "the SoMError path must have run")
 
     async def test_scroll_appending_records_is_not_a_loop(self):
         # Same URL, one more record each time: the old marker looked only at the

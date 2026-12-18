@@ -37,11 +37,49 @@ _BAD_SCHEME = re.compile(r"^(?:javascript|data|vbscript|file):", re.IGNORECASE)
 #: A quantifier inside a group that is itself quantified: (a+)+, (a|aa)+, (.*)*.
 #: A quantified group that itself contains a quantifier or an alternation, at any
 #: nesting depth: (a+)+, (a|aa)+, ((a+))+. The character class is the whole
-#: pattern, so the inner group is found rather than only the first one.
 #: A quantifier applied to a group that itself repeats: (a+)+, (a|aa)+, ((a+))+.
 #: The pattern is scanned once, left to right, with a stack of open groups; a
 #: regex could not see past the first closing parenthesis of a nested group.
 _QUANTIFIERS = frozenset("+*")
+
+
+_WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+_SPACE_CHARS = frozenset(" \t\n\r\f\v")
+
+
+def _atom_overlaps(atom: str, char: str) -> bool:
+    """Whether a quantifier over ``atom`` can also consume ``char``.
+
+    Conservative on purpose: a group or a dot answers yes, because guessing wrong
+    in that direction refuses a harmless pattern, and guessing the other way
+    leaves a hang in place.
+    """
+    if not atom or atom == "." or atom == "group":
+        return True
+    if atom.startswith("\\"):
+        kind = atom[1]
+        if kind == "w":
+            return char in _WORD_CHARS
+        if kind == "d":
+            return char.isdigit()
+        if kind == "s":
+            return char in _SPACE_CHARS
+        if kind == "W":
+            return char not in _WORD_CHARS
+        if kind == "D":
+            return not char.isdigit()
+        if kind == "S":
+            return char not in _SPACE_CHARS
+        return atom[1:] == char
+    if atom.startswith("["):
+        body = atom[1:-1].lstrip("^")
+        if char in body:
+            return True
+        for position in range(len(body) - 2):
+            if body[position + 1] == "-" and body[position] <= char <= body[position + 2]:
+                return True
+        return False
+    return atom == char
 
 
 def _has_nested_quantifier(pattern: str) -> bool:
@@ -51,17 +89,24 @@ def _has_nested_quantifier(pattern: str) -> bool:
     point: a regex that looks for this shape can itself be made to backtrack.
 
     A group is dangerous when it is itself quantified and its body ends in a
-    quantifier or an alternation. ``(a+)+`` is catastrophic; a group that ends in
-    a literal is not, because every repetition has to consume that literal.
-    Measured here: ``(a+)+$`` against 28 characters plus one that fails takes
-    6.1 s, and ``(\\(a+\\))+$`` against the same length takes 0.0002 s.
+    variable-length run that the following literal cannot rule out. Three things
+    make a body variable: a quantifier (``+``, ``*``, ``?``, or a brace with a
+    range), an alternation, and a quantified group. What follows only makes it
+    safe when the following literal cannot be consumed by the quantified atom:
+    ``(\\(a+\\))+`` is safe because ``)`` is not an ``a``, while ``(a+a)+`` and
+    ``(\\w+a)+`` are not, because the trailing ``a`` can come from the quantifier
+    itself. Measured here: ``(a+)+$`` and ``(a+a)+$`` against 28 characters plus
+    one that fails take seconds, and ``(\\(a+\\))+$`` at the same length takes
+    0.0002 s.
     """
-    frames: List[Dict[str, bool]] = []
+    frames: List[Dict[str, Any]] = []
     in_class = False
     class_start = False
+    class_text: List[str] = []
     escaped = False
     index = 0
     length = len(pattern)
+    previous_atom = ""
 
     def quantified_at(at: int) -> bool:
         probe = at
@@ -70,7 +115,7 @@ def _has_nested_quantifier(pattern: str) -> bool:
         if probe >= length:
             return False
         char = pattern[probe]
-        if char in "+*":
+        if char in "+*?":
             return True
         if char == "{":
             close = pattern.find("}", probe)
@@ -83,8 +128,10 @@ def _has_nested_quantifier(pattern: str) -> bool:
         char = pattern[index]
         if escaped:
             escaped = False
+            atom = "\\" + char
+            previous_atom = atom
             if frames:
-                frames[-1]["tail_literal"] = True
+                frames[-1]["tail"] += atom
             index += 1
             continue
         if char == "\\":
@@ -92,22 +139,28 @@ def _has_nested_quantifier(pattern: str) -> bool:
             index += 1
             continue
         if in_class:
+            class_text.append(char)
             if char == "]" and not class_start:
                 in_class = False
+                atom = "".join(class_text)
+                previous_atom = atom
                 if frames:
-                    frames[-1]["tail_literal"] = True
+                    frames[-1]["tail"] += atom
             class_start = False
             index += 1
             continue
         if char == "[":
             in_class = True
             class_start = True
+            class_text = ["["]
             index += 1
             if index < length and pattern[index] == "^":
+                class_text.append("^")
                 index += 1
             continue
         if char == "(":
-            frames.append({"quant": False, "alt": False, "tail_literal": False})
+            frames.append({"var": False, "atom": "", "tail": ""})
+            previous_atom = ""
             index += 1
             continue
         if char == ")":
@@ -115,31 +168,60 @@ def _has_nested_quantifier(pattern: str) -> bool:
                 index += 1
                 continue
             frame = frames.pop()
-            # An alternation is variable-length however the branch ends; a
-            # quantifier is only dangerous when nothing required follows it.
-            variable = frame["alt"] or (frame["quant"] and not frame["tail_literal"])
+            tail = frame["tail"]
+            variable = bool(frame["var"])
+            if variable and tail:
+                if tail.startswith("\\") and len(tail) > 1:
+                    kind = tail[1]
+                    # A class escape such as \w or \s can match almost anything,
+                    # so it never makes the group safe.
+                    variable = True if kind in "wdsWDS" else _atom_overlaps(frame["atom"], kind)
+                else:
+                    variable = _atom_overlaps(frame["atom"], tail[0])
             if variable and quantified_at(index + 1):
                 return True
             if frames:
-                frames[-1]["tail_literal"] = not variable
+                frames[-1]["tail"] += "group"
                 if variable:
-                    frames[-1]["quant"] = True
+                    frames[-1]["var"] = True
+                    frames[-1]["atom"] = "group"
+                    frames[-1]["tail"] = ""
+            previous_atom = "group"
             index += 1
             continue
-        if char in _QUANTIFIERS or char == "{":
+        if char == "{":
+            close = pattern.find("}", index)
+            if close == -1:
+                if frames:
+                    frames[-1]["tail"] += char
+                index += 1
+                continue
+            body = pattern[index + 1:close].strip()
+            if frames and body != "1":
+                frames[-1]["var"] = True
+                frames[-1]["atom"] = previous_atom or "."
+                frames[-1]["tail"] = ""
+            elif frames:
+                frames[-1]["tail"] += "x"
+            index = close + 1
+            continue
+        if char in "+*?":
             if frames:
-                frames[-1]["quant"] = True
-                frames[-1]["tail_literal"] = False
+                frames[-1]["var"] = True
+                frames[-1]["atom"] = previous_atom or "."
+                frames[-1]["tail"] = ""
             index += 1
             continue
         if char == "|":
             if frames:
-                frames[-1]["alt"] = True
-                frames[-1]["tail_literal"] = False
+                frames[-1]["var"] = True
+                frames[-1]["atom"] = previous_atom or "."
+                frames[-1]["tail"] = ""
             index += 1
             continue
+        previous_atom = char
         if frames:
-            frames[-1]["tail_literal"] = True
+            frames[-1]["tail"] += char
         index += 1
     return False
 
@@ -238,7 +320,9 @@ EXTRACT_JS = r"""
       }
       let shadow = null;
       try { shadow = node.shadowRoot; } catch (err) { truncated = true; return; }
-      if (shadow) visit(shadow, depth + 1);
+      if (shadow) {
+        if (depth + 1 > MAX_DOM_DEPTH) { truncated = true; } else { visit(shadow, depth + 1); }
+      }
     };
     try { visit(el, 0); } catch (err) { truncated = true; return ''; }
     const collapsed = out.replace(/\s+/g, ' ').trim();
@@ -343,20 +427,34 @@ EXTRACT_JS = r"""
   let nextHostSeq = 0;
   // The next control can be inside an open shadow root, so the search is the
   // deep walk rather than a document-level querySelector.
-  // A marker from an earlier call can belong to a page that is gone.
-  const stale = [];
-  collect(document, '[data-sov-next]', stale, 0);
-  for (const doc of frameDocs(document, 0)) { collect(doc, '[data-sov-next]', stale, 1); }
-  for (const el of stale) { try { el.removeAttribute('data-sov-next'); } catch (err) { /* gone */ } }
-  // The host markers this snippet added are its own; consent.py's are not touched.
-  const staleHosts = [];
-  collect(document, '[data-sov-host^="sov-next-host-"]', staleHosts, 0);
-  for (const doc of frameDocs(document, 0)) {
-    collect(doc, '[data-sov-host^="sov-next-host-"]', staleHosts, 1);
-  }
-  for (const el of staleHosts) {
-    try { el.removeAttribute('data-sov-host'); } catch (err) { /* gone */ }
-  }
+  // A marker from an earlier call can belong to a page that is gone. One pass
+  // clears both kinds, and it does not spend the record budget: a page that is
+  // near the node cap must not lose its record walk to housekeeping.
+  const clearMarkers = (root, depth) => {
+    if (!root || depth > MAX_DOM_DEPTH) return;
+    let marked = [];
+    try {
+      marked = Array.from(root.querySelectorAll('[data-sov-next],[data-sov-host^="sov-next-host-"]'));
+    } catch (err) { marked = []; }
+    for (const el of marked) {
+      try { el.removeAttribute('data-sov-next'); } catch (err) { /* gone */ }
+      let host = '';
+      try { host = el.getAttribute('data-sov-host') || ''; } catch (err) { host = ''; }
+      if (host.indexOf('sov-next-host-') === 0) {
+        try { el.removeAttribute('data-sov-host'); } catch (err) { /* gone */ }
+      }
+    }
+    let hosts = [];
+    try { hosts = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : []; }
+    catch (err) { hosts = []; }
+    for (const el of hosts) {
+      let shadow = null;
+      try { shadow = el.shadowRoot; } catch (err) { shadow = null; }
+      if (shadow) clearMarkers(shadow, depth + 1);
+    }
+  };
+  clearMarkers(document, 0);
+  for (const doc of frameDocs(document, 0)) { clearMarkers(doc, 1); }
   const nextCandidates = [];
   const nextSelectorSpec = spec.next_selector || 'a[rel="next"],link[rel="next"]';
   collect(document, nextSelectorSpec, nextCandidates, 0);

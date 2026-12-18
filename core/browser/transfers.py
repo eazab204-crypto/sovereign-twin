@@ -28,6 +28,7 @@ MAGIC = (
     (b"\xff\xd8\xff", "image/jpeg"),
     (b"GIF8", "image/gif"),
     (b"PK\x03\x04", "application/zip"),
+    (b"RIFF", "application/riff"),
 )
 
 #: Extensions that are never a download and never an upload.
@@ -71,6 +72,11 @@ def sniff(head: bytes) -> str:
     """What the bytes say the file is, which is not what its name says."""
     for magic, kind in MAGIC:
         if head.startswith(magic):
+            # RIFF is a container: WebP is the one a browser may keep.
+            if kind == "application/riff":
+                if len(head) >= 12 and head[8:12] == b"WEBP":
+                    return "image/webp"
+                return "application/riff"
             return kind
     # The whole sample, not its first 512 bytes: a comment longer than that in
     # front of <svg> or <html> hid the tag from the check.
@@ -125,6 +131,13 @@ SNIFFABLE_TYPES = frozenset({
     "application/zip",
     "text/html",
     "image/svg+xml",
+    "image/webp",
+    # A server that names an executable type is telling the truth about something
+    # this build refuses outright, so a claim of one over unknown bytes is a
+    # contradiction rather than a gap.
+    "application/x-msdownload",
+    "application/x-executable",
+    "text/x-shellscript",
 })
 
 #: The three Office Open XML types. All three are zip containers, so zip magic is

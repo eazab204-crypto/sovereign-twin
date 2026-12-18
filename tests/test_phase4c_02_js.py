@@ -288,8 +288,13 @@ if (spec.mutate) { eval(spec.mutate); }
 const second = eval(snippet);
 const markers = Array.from(document.querySelectorAll('[data-sov-host]'))
   .map((el) => el.getAttribute('data-sov-host'));
+const hostMarker = (id) => {
+  const host = document.getElementById(id);
+  return host ? (host.getAttribute('data-sov-host') || '') : '';
+};
 const cut = document.querySelectorAll('[data-sov-cut]').length;
-console.log(JSON.stringify({result: {first, second, markers, cut}}));
+console.log(JSON.stringify({result: {first, second, markers, cut,
+  a: hostMarker('a'), b: hostMarker('b')}}));
 """
 
 
@@ -349,8 +354,13 @@ class TestExtractExecutes(unittest.TestCase):
             {"html": html, "mutate": mutate},
         )["result"]
         markers = out["markers"]
-        self.assertGreaterEqual(len(markers), 1)
         self.assertEqual(len(markers), len(set(markers)), markers)
+        self.assertEqual(len(markers), 1, markers)
+        # A lost its marker with its link; B carries the only one, and the path
+        # the snippet returned points into B.
+        self.assertEqual(out["a"], "", "A kept a stale marker")
+        self.assertEqual(out["b"], markers[0])
+        self.assertEqual(out["second"]["next_shadow_path"], [f'[data-sov-host="{markers[0]}"]'])
         self.assertEqual(out["cut"], 0, "no data-sov-cut attribute may be left behind")
 
     def test_a_record_inside_an_open_shadow_root_is_extracted(self):
@@ -643,7 +653,7 @@ class TestConsentExecutes(unittest.TestCase):
                     f"<button>{label}</button><button>Reject all</button></div></body></html>"
                 )
                 kinds = {b["label"]: b["kind"] for b in self.detect(html)["buttons"]}
-                self.assertNotEqual(kinds.get(label), "accept")
+                self.assertNotIn(label, kinds, "a negated button is not a candidate at all")
         html = (
             "<!doctype html><html><body><div role='dialog'><p>cookies</p>"
             "<button>donxt accept</button><button>Reject all</button></div></body></html>"
