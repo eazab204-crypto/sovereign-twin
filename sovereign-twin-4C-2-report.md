@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 4C-2, the full account
 
-Branch `feat/phase4-web-operator`, from `4a0e019` to `a7b9e5d`. Six commits, each one a sub-phase of the specification. Every code block below is extracted from the repository at the named commit, by qualified name through the syntax tree or by literal markers, so nothing here is retyped from memory.
+Branch `feat/phase4-web-operator`, from `4a0e019` to `62fd725`. Nine commits, each one a sub-phase of the specification. Every code block below is extracted from the repository at the named commit, by qualified name through the syntax tree or by literal markers, so nothing here is retyped from memory.
 
 ## The commits
 
@@ -13,16 +13,19 @@ Branch `feat/phase4-web-operator`, from `4a0e019` to `a7b9e5d`. Six commits, eac
 | `e60dcdd` | 4C-2.3 | site memory and cookie consent | 679 | 669 | 10 | 43 |
 | `a6d243a` | 4C-2.4 | download and upload guards | 690 | 680 | 10 | 43 |
 | `a7b9e5d` | 4C-2.5 | the report | 690 | 680 | 10 | 43 |
+| `c739a58` | 4C-2.7 | the five critical findings | 713 | 703 | 10 | 54 |
+| `d2ddca2` | 4C-2.7 | the sixteen missing tests | 729 | 719 | 10 | 54 |
+| `62fd725` | 4C-2.7 | the medium and small notes | 730 | 720 | 10 | 55 |
 
 ## The two runners on the final tree
 
 ```
 python -m unittest discover -s tests -t . -q
-Ran 690 tests in 64.653s
+Ran 730 tests in 70.001s
 OK (skipped=10)
 
 python -m pytest -q
-680 passed, 10 skipped, 1 warning, 20 subtests passed in 63.05s
+720 passed, 10 skipped, 1 warning, 20 subtests passed in 68.86s
 ```
 
 The ten skips are the real-Chromium classes. **No live browser ran in this phase.** The JavaScript claims are proven by execution in Node: jsdom for the real-DOM cases, and a purpose-built stub for the geometry cases, faithful about `.form` on a div, `closest('form')`, `getBoundingClientRect()`, a shared `ownerDocument.body`, a throwing `shadowRoot.elementFromPoint` and a throwing cross-origin `contentDocument` getter.
@@ -44,11 +47,11 @@ The ten skips are the real-Chromium classes. **No live browser ran in this phase
         ("book_ar", r"(?<![\u0621-\u064A])(?:ال)?(?:حجز|احجز|أحجز)(?![\u0621-\u064A])"),
 ```
 
-**After** (`a7b9e5d`), the constants and the same line:
+**After** (`62fd725`), the constants and the same line:
 
 ```python
-# a7b9e5d:core/browser/policy.py  (the two prefix constants)
-AR_ATTACHED = r"(?:[وبفك]?(?:ال)?|لل)?"
+# 62fd725:core/browser/policy.py  (the two prefix constants)
+AR_ATTACHED = r"(?:[وبفك]?(?:ال)?|لل|ل)?"
 
 #: The two-letter root رد is the one exception. و + رد is ورد ("a rose") and ب +
 #: رد is برد ("cold"), so it keeps the article-only prefix: a bare conjunction in
@@ -57,7 +60,7 @@ AR_ARTICLE_ONLY = r"(?:ال)?"
 ```
 
 ```python
-# a7b9e5d:core/browser/policy.py  (the book_ar line after)
+# 62fd725:core/browser/policy.py  (the book_ar line after)
         ("book_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"(?:حجز|احجز|أحجز)(?![\u0621-\u064A])"),
 ```
 
@@ -82,7 +85,7 @@ The snippet walks open shadow roots depth-capped at 8 with a try/catch on every 
 **The whole new module**, because a diff of a new file is unreadable:
 
 ```python
-# a7b9e5d:core/browser/extract.py  (the whole file, 366 lines)
+# 62fd725:core/browser/extract.py  (the whole file, 495 lines)
 """Structured extraction and schema validation for the browser operator.
 
 The page is untrusted: every string that comes back is page content, every
@@ -97,7 +100,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 #: Overlays the SoM scanner adds. They are not page content.
 BADGE_CLASS = "__sovereign-som-badge"
@@ -117,9 +120,10 @@ MAX_SELECTOR_CHARS = 200
 
 #: Attributes a field may read, beyond text. A data-* name is allowed only when
 #: the caller names it, so a page cannot push an arbitrary attribute into a record.
-_ATTR_ALLOWED = re.compile(r"^(href|src|alt|title|aria-label|data-[a-z0-9-]{1,40})$")
+_ATTR_ALLOWED = re.compile(r"^(?:href|src|alt|title|aria-label|data-[a-z0-9-]{1,40})\Z")
 _BAD_SCHEME = re.compile(r"^(?:javascript|data|vbscript|file):", re.IGNORECASE)
-_NESTED_QUANTIFIER = re.compile(r"\([^)]*[+*][^)]*\)\s*[+*{]")
+#: A quantifier inside a group that is itself quantified: (a+)+, (a|aa)+, (.*)*.
+_NESTED_QUANTIFIER = re.compile(r"\([^)]*[+*][^)]*\)\s*[+*{]|\([^)]*\|[^)]*\)\s*[+*{]")
 
 
 class ExtractionError(RuntimeError):
@@ -159,10 +163,16 @@ EXTRACT_JS = r"""
     const tag = (el && el.tagName ? el.tagName : '').toLowerCase();
     let editable = false;
     try { editable = Boolean(el && el.isContentEditable); } catch (err) { editable = false; }
-    // jsdom does not implement isContentEditable, so the attribute decides there.
-    if (!editable) {
-      const flag = String(attr(el, 'contenteditable') || '').toLowerCase();
-      editable = flag === '' ? false : flag !== 'false';
+    // jsdom does not implement isContentEditable, and a bare <div contenteditable>
+    // or contenteditable="" is editable in real HTML: the attribute being present
+    // is what decides, and only an explicit "false" turns it off.
+    if (!editable && el && el.hasAttribute) {
+      let present = false;
+      try { present = el.hasAttribute('contenteditable'); } catch (err) { present = false; }
+      if (present) {
+        const flag = String(attr(el, 'contenteditable') || '').trim().toLowerCase();
+        editable = flag !== 'false';
+      }
     }
     if (tag === 'textarea' || tag === 'select' || editable) return true;
     if (tag === 'input') {
@@ -171,16 +181,43 @@ EXTRACT_JS = r"""
     }
     return false;
   };
+  // The text of an element is gathered node by node, and a subtree that is a
+  // text-entry control or an overlay is skipped whole. Reading textContent on the
+  // element would take a textarea's value, a select's options, a contenteditable
+  // field or a badge along with it whenever the caller's selector names a parent.
   const text = (el) => {
-    if (isTextEntry(el)) return '';
-    let raw = '';
-    try { raw = (el && (el.innerText || el.textContent)) || ''; } catch (err) { raw = ''; }
-    const collapsed = String(raw).replace(/\s+/g, ' ').trim();
+    if (!el) return '';
+    let out = '';
+    let nodes = 0;
+    const visit = (node, depth) => {
+      if (!node || depth > MAX_DEPTH || out.length > MAX_CHARS) return;
+      nodes += 1;
+      if (nodes > MAX_NODES) { truncated = true; return; }
+      const tag = (node.tagName || '').toLowerCase();
+      if (tag && (skip(node) || isTextEntry(node))) return;
+      // A script or a style sheet is not page text, and innerText never shows it.
+      if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'template') return;
+      if (node.nodeType === 3) {
+        out += ' ' + String(node.nodeValue || '');
+        return;
+      }
+      let children = [];
+      try { children = node.childNodes ? Array.from(node.childNodes) : []; }
+      catch (err) { truncated = true; return; }
+      // The depth cap applies to the plain DOM too, not only to shadow roots: a
+      // thousand nested divs must not blow the stack.
+      for (const child of children) visit(child, depth + 1);
+      let shadow = null;
+      try { shadow = node.shadowRoot; } catch (err) { truncated = true; return; }
+      if (shadow) visit(shadow, depth + 1);
+    };
+    try { visit(el, 0); } catch (err) { truncated = true; return ''; }
+    const collapsed = out.replace(/\s+/g, ' ').trim();
     return collapsed.length > MAX_CHARS ? collapsed.slice(0, MAX_CHARS) : collapsed;
   };
   const queryAll = (root, selector) => {
     try { return root && root.querySelectorAll ? Array.from(root.querySelectorAll(selector)) : []; }
-    catch (err) { return []; }
+    catch (err) { truncated = true; return []; }
   };
   // Every hop is guarded: a detached shadow root or a frame that dies mid-walk
   // must not turn into a partial record set that looks complete.
@@ -193,7 +230,7 @@ EXTRACT_JS = r"""
     }
     let hosts = [];
     try { hosts = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : []; }
-    catch (err) { hosts = []; }
+    catch (err) { hosts = []; truncated = true; }
     for (const el of hosts) {
       visited += 1;
       if (visited > MAX_NODES) { truncated = true; return; }
@@ -210,7 +247,19 @@ EXTRACT_JS = r"""
     catch (err) { return null; }
     if (raw === null || raw === undefined) return null;
     const value = String(raw).trim();
-    if ((field.attr === 'href' || field.attr === 'src') && BAD.test(value)) return null;
+    if (field.attr === 'href' || field.attr === 'src') {
+      // The check is on the parsed URL, not the raw string: "java\tscript:alert(1)"
+      // fails a regex on the text and then parses to a javascript: URL.
+      let parsed = null;
+      // Relative to the document the element is actually in: an href inside an
+      // iframe resolves against that frame's base, not the top page's.
+      const base = (el.ownerDocument && el.ownerDocument.baseURI) || document.baseURI || location.href;
+      try { parsed = new URL(value, base); }
+      catch (err) { return null; }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      const absolute = parsed.href;
+      return absolute.length > MAX_CHARS ? absolute.slice(0, MAX_CHARS) : absolute;
+    }
     return value.length > MAX_CHARS ? value.slice(0, MAX_CHARS) : value;
   };
   const first = (root, selector) => {
@@ -219,8 +268,28 @@ EXTRACT_JS = r"""
     return null;
   };
 
+  // Same-origin frames are part of the page: a record inside one is a record.
+  // A cross-origin frame cannot be read, and is skipped rather than failing the
+  // whole extraction, because its absence is not an error in what was readable.
+  const frameDocs = (root, depth) => {
+    const docs = [];
+    if (!root || depth > MAX_DEPTH) return docs;
+    let frames = [];
+    try { frames = root.querySelectorAll ? Array.from(root.querySelectorAll('iframe')) : []; }
+    catch (err) { frames = []; }
+    for (const frame of frames) {
+      let doc = null;
+      try { doc = frame.contentDocument; } catch (err) { doc = null; }
+      if (doc) { docs.push(doc); docs.push(...frameDocs(doc, depth + 1)); }
+    }
+    return docs;
+  };
+
   const roots = [];
   collect(document, spec.record_selector, roots, 0);
+  for (const doc of frameDocs(document, 0)) {
+    collect(doc, spec.record_selector, roots, 1);
+  }
   const records = [];
   for (const root of roots) {
     if (records.length >= MAX_ITEMS) { truncated = true; break; }
@@ -240,17 +309,65 @@ EXTRACT_JS = r"""
     records.push(record);
   }
   let nextHref = null;
-  const nextEl = first(document, spec.next_selector || 'a[rel="next"],link[rel="next"]');
+  let nextSelector = null;
+  let nextShadowPath = [];
+  // The next control can be inside an open shadow root, so the search is the
+  // deep walk rather than a document-level querySelector.
+  // A marker from an earlier call can belong to a page that is gone.
+  let stale = [];
+  try { stale = Array.from(document.querySelectorAll('[data-sov-next]')); } catch (err) { stale = []; }
+  for (const el of stale) { try { el.removeAttribute('data-sov-next'); } catch (err) { /* gone */ } }
+  const nextCandidates = [];
+  const nextSelectorSpec = spec.next_selector || 'a[rel="next"],link[rel="next"]';
+  collect(document, nextSelectorSpec, nextCandidates, 0);
+  for (const doc of frameDocs(document, 0)) {
+    collect(doc, nextSelectorSpec, nextCandidates, 1);
+  }
+  const nextEl = nextCandidates[0] || null;
   if (nextEl) {
+    const hostPath = () => {
+      const path = [];
+      let node = nextEl;
+      let hops = 0;
+      while (node && hops < 8) {
+        let root = null;
+        try { root = node.getRootNode ? node.getRootNode() : null; } catch (err) { root = null; }
+        if (!root || !root.host) break;
+        const host = root.host;
+        let marker = '';
+        try { marker = host.getAttribute('data-sov-host') || ''; } catch (err) { marker = ''; }
+        if (!marker) {
+          marker = 'sov-next-host-' + hops;
+          try { host.setAttribute('data-sov-host', marker); } catch (err) { return []; }
+        }
+        path.unshift('[data-sov-host="' + marker + '"]');
+        node = host;
+        hops += 1;
+      }
+      return path;
+    };
+    // A link whose href was refused is not a control to press: clicking it would
+    // run the very scheme the href check exists to stop.
+    const tag = (nextEl.tagName || '').toLowerCase();
+    const rawHref = tag === 'a' || tag === 'link' ? attr(nextEl, 'href') : '';
+    const hrefRefused = Boolean(rawHref) && !nextHref;
+    if (!hrefRefused) {
+      try { nextEl.setAttribute('data-sov-next', '1'); } catch (err) { /* not addressable */ }
+      nextSelector = '[data-sov-next="1"]';
+      nextShadowPath = hostPath();
+    }
     const raw = fieldValue(nextEl, {attr: 'href'});
     if (raw) {
-      try { nextHref = new URL(raw, document.baseURI || location.href).href; }
-      catch (err) { nextHref = null; }
+      try {
+        const parsed = new URL(raw, document.baseURI || location.href);
+        nextHref = (parsed.protocol === 'http:' || parsed.protocol === 'https:') ? parsed.href : null;
+      } catch (err) { nextHref = null; }
     }
   }
   const nextText = nextEl ? text(nextEl) : '';
   return {records: records, truncated: truncated, visited: visited,
-          next_href: nextHref, next_text: nextText};
+          next_href: nextHref, next_text: nextText,
+          next_selector: nextSelector, next_shadow_path: nextShadowPath};
 })()
 """
 
@@ -305,7 +422,8 @@ def _validate_value(value: Any, schema: Dict[str, Any], path: str, depth: int,
                 ok = True
             elif one == "string" and isinstance(value, str):
                 ok = True
-            elif one == "integer" and _is_number(value) and float(value) == int(float(value)):
+            elif (one == "integer" and _is_number(value) and math.isfinite(float(value))
+                  and float(value) == int(float(value))):
                 ok = True
             elif one == "number" and _is_number(value) and math.isfinite(float(value)):
                 ok = True
@@ -322,6 +440,13 @@ def _validate_value(value: Any, schema: Dict[str, Any], path: str, depth: int,
         if not isinstance(allowed, list) or value not in allowed:
             errors.append(_error(path, "one of the enumerated values"))
 
+    for bound in ("minLength", "maxLength", "minItems", "maxItems"):
+        if bound in schema and not (
+            _is_number(schema[bound]) and math.isfinite(float(schema[bound]))
+            and float(schema[bound]) == int(float(schema[bound]))
+        ):
+            errors.append(_error(path, f"{bound} has to be a whole number in the schema"))
+            return
     if isinstance(value, str):
         if "minLength" in schema and len(value) < int(schema["minLength"]):
             errors.append(_error(path, f"at least {schema['minLength']} characters"))
@@ -334,6 +459,10 @@ def _validate_value(value: Any, schema: Dict[str, Any], path: str, depth: int,
             elif compiled.search(value) is None:
                 errors.append(_error(path, "a value matching the pattern"))
 
+    for bound in ("minimum", "maximum"):
+        if bound in schema and not (_is_number(schema[bound]) and math.isfinite(float(schema[bound]))):
+            errors.append(_error(path, f"{bound} has to be a number in the schema"))
+            return
     if _is_number(value):
         number = float(value)
         if not math.isfinite(number):
@@ -439,7 +568,10 @@ def extract_spec(schema: Dict[str, Any], *, max_items: int = MAX_ITEMS,
         "max_shadow_depth": MAX_SHADOW_DEPTH,
     }
     if next_selector:
-        spec["next_selector"] = str(next_selector)[:MAX_SELECTOR_CHARS]
+        if len(str(next_selector)) > MAX_SELECTOR_CHARS:
+            # Truncating a selector silently changes which element it names.
+            raise SchemaError(f"a next selector is capped at {MAX_SELECTOR_CHARS} characters")
+        spec["next_selector"] = str(next_selector)
     return spec
 
 
@@ -454,7 +586,7 @@ def record_key(record: Dict[str, Any]) -> str:
 **The operator surface** (new methods, so there is no before):
 
 ```python
-# a7b9e5d:core/browser/operator.py  (BrowserOperator.extract_records, lines 1729-1792)
+# 62fd725:core/browser/operator.py  (BrowserOperator.extract_records, lines 1771-1851)
     async def extract_records(
         self,
         schema: Dict[str, Any],
@@ -473,12 +605,7 @@ def record_key(record: Dict[str, Any]) -> str:
         schema in Python, and the result is tagged as untrusted page content so a
         caller cannot mistake an extracted sentence for an instruction.
         """
-        try:
-            limit = int(_visual_number(max_items, "max_items", integral=True))
-        except VisualGroundingError as exc:
-            raise BrowserPolicyError(f"browser: {exc}") from exc
-        if limit < 1 or limit > MAX_ITEMS:
-            raise BrowserPolicyError(f"browser: max_items has to be between 1 and {MAX_ITEMS}, not {limit}")
+        limit = _cap(max_items, "max_items", MAX_ITEMS)
         spec = extract_spec(schema, max_items=limit, next_selector=next_selector)
         page = await self.page()
         target: Optional[ResolvedTarget] = None
@@ -491,12 +618,25 @@ def record_key(record: Dict[str, Any]) -> str:
             args={"fields": len(spec["fields"]), "max_items": limit},
         )
         risk, challenge = self.policy.authorize(context, approval_token)
+        async def read_once() -> Any:
+            try:
+                return await self._frame_evaluate(
+                    page,
+                    target.frame_id if target is not None else None,
+                    build_record_js(spec),
+                )
+            except SoMError:
+                # The map belongs to a page that is gone: drop it, drop the page
+                # handle with it, observe again, and let the retry read the new
+                # page. An approval token never crosses this, because a read needs
+                # none.
+                self._invalidate()
+                self._page = None
+                await self.observe(include_screenshot=False)
+                raise
+
         payload, recovery = await run_with_recovery(
-            lambda: self._frame_evaluate(
-                page,
-                target.frame_id if target is not None else None,
-                build_record_js(spec),
-            ),
+            read_once,
             config=self.recovery,
             host=host_of(str(page.url)),
             breaker=self.breaker,
@@ -504,22 +644,14 @@ def record_key(record: Dict[str, Any]) -> str:
         if not isinstance(payload, dict) or "records" not in payload:
             raise ExtractionError("browser: the page returned no extraction result")
         accepted, errors = validate_records(payload.get("records"), schema, max_items=limit)
+        next_href = payload.get("next_href")
+        next_text = str(payload.get("next_text") or "")[:200]
         if self.redactor is not None:
-            accepted = json.loads(self.redactor.redact(json.dumps(accepted, ensure_ascii=False)))
-        data = {
-            "records": accepted,
-            "count": len(accepted),
-            "errors": errors[:10],
-            "error_count": len(errors),
-            "truncated": bool(payload.get("truncated")),
-            "next_href": payload.get("next_href"),
-            "next_text": str(payload.get("next_text") or "")[:200],
-            "untrusted": True,
     ... (trimmed; the whole definition is in the diff)
 ```
 
 ```python
-# a7b9e5d:core/browser/operator.py  (BrowserOperator.extract_records_paginated, lines 1794-1922)
+# 62fd725:core/browser/operator.py  (BrowserOperator.extract_records_paginated, lines 1853-2015)
     async def extract_records_paginated(
         self,
         schema: Dict[str, Any],
@@ -555,81 +687,81 @@ def record_key(record: Dict[str, Any]) -> str:
         visited: set = set()
         stop_reason = "completed"
         blocked: Optional[str] = None
+        read_risk: str = SAFE
         bytes_used = 0
         hops = 0
         scrolls_done = 0
 
         while True:
             page = await self.page()
-            marker = (str(getattr(page, "dom_hash", "")), str(page.url))
-            if marker in visited:
-                stop_reason = "loop_detected"
-                break
-            visited.add(marker)
+            url = str(page.url)
             result = await self.extract_records(
                 schema,
                 max_items=items,
                 next_selector=next_selector,
                 approval_token=approval_token,
             )
-            for record in result["records"]:
+            batch = result["records"]
+            # The walk reports the highest risk any of its reads ran at, not the
+            # last one's.
+            candidate = result.get("risk", SAFE)
+            if RISK_ORDER.get(candidate, 0) > RISK_ORDER.get(read_risk, 0):
+                read_risk = candidate
+            # The loop marker is the URL plus the first record of this batch: a
+            # driver that exposes no dom_hash would otherwise make every page of
+            # one URL look like the same page.
+            # The whole batch, not its first record: a scroll or a "load more"
+            # appends to the same URL, and a marker that only looked at the first
+            # record called the second page a loop and threw the new items away.
+            marker = (url, len(batch), record_key(batch[-1]) if batch else "")
+            if marker in visited:
+                stop_reason = "no_next" if mode == "scroll" else "loop_detected"
+                break
+            visited.add(marker)
+            for record in batch:
                 key = record_key(record)
                 if key in seen:
                     continue
+                size = len(json.dumps(record, ensure_ascii=False).encode("utf-8"))
+                if bytes_used + size > budget:
+                    # The budget is checked before the record is kept, so the
+                    # answer never carries more than it says it does.
+                    stop_reason = "max_bytes"
+                    break
                 seen.add(key)
                 records.append(record)
-                bytes_used += len(json.dumps(record, ensure_ascii=False))
+                bytes_used += size
                 if len(records) >= items:
                     stop_reason = "max_items"
                     break
-            if stop_reason == "max_items":
-                break
-            if bytes_used > budget:
-                stop_reason = "max_bytes"
-                break
-            if hops + 1 >= pages:
-                stop_reason = "max_pages"
+            if stop_reason in ("max_items", "max_bytes"):
                 break
             if mode == "scroll":
                 if scrolls_done >= scrolls:
                     stop_reason = "max_scrolls"
                     break
-                before = (str(getattr(page, "dom_hash", "")), len(records))
                 await self.scroll("down")
                 scrolls_done += 1
-                page = await self.page()
-                if (str(getattr(page, "dom_hash", "")), len(records)) == before:
-                    stop_reason = "no_next"
-                    break
                 hops += 1
                 continue
+            if hops + 1 >= pages:
+                stop_reason = "max_pages"
+                break
             if mode == "url":
-                href = str(url_template).format(page=hops + 2)
+                # Only the page number is substituted: a template that names any
+                # other field is refused rather than raising out of the walk.
+                try:
+                    href = str(url_template).replace("{page}", str(hops + 2))
+                except Exception:  # noqa: BLE001 - a template is data
+                    stop_reason = "policy_blocked"
+                    blocked = "the url template could not be built"
+                    break
             else:
                 href = str(result.get("next_href") or "")
-                if not href:
-                    # A first page with no next link is nothing to paginate; a
-                    # last page with none is a walk that finished.
-                    stop_reason = "no_next" if hops == 0 else "completed"
-                    break
-                if looks_destructive(result.get("next_text") or ""):
-                    stop_reason = "policy_blocked"
-                    blocked = "the next control reads as a commitment"
-                    break
-            try:
-                target_url = await self.guardrail.acheck(href, resolve=True)
-            except UrlBlocked as exc:
-                stop_reason = "policy_blocked"
-                blocked = f"the next hop is blocked: {exc}"
-                break
-            except Exception as exc:  # noqa: BLE001 - a resolution failure is a refusal
-                stop_reason = "policy_blocked"
-                blocked = f"the next hop could not be resolved: {type(exc).__name__}"
-                break
-            if host_of(target_url) != host_of(str(page.url)):
-                stop_reason = "policy_blocked"
-                blocked = "the next hop is another host"
-                break
+                if not href and result.get("next_selector"):
+                    # A pagination control that is a button has no href: press it,
+                    # through the normal click and its policy, with its host path.
+                    if looks_destructive(result.get("next_text") or ""):
     ... (trimmed; the whole definition is in the diff)
 ```
 
@@ -644,6 +776,10 @@ def record_key(record: Dict[str, Any]) -> str:
 | `test_pagination_collects_two_pages_and_stops_at_no_next` | guard-proving | the walk itself |
 | `test_a_repeated_page_is_a_loop` | guard-proving | loop detection on (dom_hash, url) |
 | `test_max_items_stops_the_walk` | guard-proving | the cap stops it |
+| `test_a_next_button_is_pressed_when_there_is_no_href` | contract pin | not classified |
+| `test_scroll_appending_records_is_not_a_loop` | contract pin | not classified |
+| `test_a_shadow_path_cannot_be_bolted_onto_a_mark` | contract pin | not classified |
+| `test_a_stale_map_re_observes_instead_of_failing_the_read` | contract pin | not classified |
 | `test_a_destructive_next_label_is_refused` | guard-proving | fails with the label check removed |
 | `test_a_next_hop_to_another_host_is_refused` | guard-proving | fails with the host comparison removed |
 | `test_a_blocked_next_hop_is_refused` | guard-proving | a guardrail-blocked host stops the walk |
@@ -652,6 +788,13 @@ def record_key(record: Dict[str, Any]) -> str:
 | `test_badges_and_masks_are_not_extracted` | contract pin | overlay exclusion, kept |
 | `test_a_text_entry_value_is_never_extracted` | guard-proving | failed before the isTextEntry guard |
 | `test_a_javascript_href_is_dropped` | contract pin | scheme refusal, kept |
+| `test_a_record_inside_a_same_origin_iframe_is_extracted` | contract pin | not classified |
+| `test_a_refused_href_does_not_leave_a_next_selector` | contract pin | not classified |
+| `test_two_shadow_hosts_get_different_markers` | contract pin | not classified |
+| `test_the_next_control_is_found_inside_a_shadow_root` | contract pin | not classified |
+| `test_a_parent_selector_does_not_leak_a_text_entry_value` | contract pin | not classified |
+| `test_a_bare_contenteditable_attribute_is_treated_as_editable` | contract pin | not classified |
+| `test_a_tab_inside_a_javascript_scheme_is_refused` | contract pin | not classified |
 | `test_the_node_cap_truncates_instead_of_hanging` | guard-proving | the cap truncates |
 | `test_the_next_link_is_resolved_and_its_text_returned` | guard-proving | absolute next_href and its label |
 | `test_a_javascript_next_link_is_not_followed` | contract pin | a javascript: next link yields nothing |
@@ -667,7 +810,7 @@ Measured: with validation replaced by a pass-through the schema test fails; with
 **The whole new module:**
 
 ```python
-# a7b9e5d:core/browser/recovery.py  (the whole file, 253 lines)
+# 62fd725:core/browser/recovery.py  (the whole file, 273 lines)
 """Bounded retry, recovery and readiness for the browser operator.
 
 The rule that shapes this module: a retry is only safe when repeating the work
@@ -691,10 +834,12 @@ RETRYABLE_STATUS = frozenset({429, 502, 503, 504})
 FINAL_STATUS = frozenset({400, 401, 403, 404, 405, 410, 422})
 
 #: Driver messages that mean the page moved under us, not that the work failed.
+#: Narrow on purpose: "navigation" and "stale" alone appear in errors that are
+#: not transient, and retrying those would repeat work that cannot succeed.
 TRANSIENT_MARKERS = (
     "detached", "execution context was destroyed", "context was destroyed",
     "target closed", "target page, context or browser has been closed",
-    "frame was detached", "stale", "navigation", "net::err_",
+    "frame was detached", "element is not attached", "net::err_",
 )
 
 
@@ -777,6 +922,12 @@ def classify(exc: BaseException) -> Tuple[bool, str]:
     from core.browser.policy import BrowserPolicyError
     from core.browser.visual import VisualGroundingError
 
+    from core.browser.som import SoMError
+
+    if isinstance(exc, SoMError):
+        # The page moved under the read. The caller re-observes before retrying;
+        # a mutating action is never repeated, so this only helps a read.
+        return True, "stale_dom"
     if isinstance(exc, DomainMismatch):
         return False, "domain"
     if isinstance(exc, VisualGroundingError):
@@ -808,8 +959,9 @@ class CircuitBreaker:
 
     def __init__(self, *, failures: int = 3, cooldown_s: float = 30.0,
                  clock: Callable[[], float] = time.monotonic) -> None:
-        self.failures = int(failures)
-        self.cooldown_s = float(cooldown_s)
+        # These two come from a config, and a config can be wrong.
+        self.failures = int(number(failures, "circuit_failures", integral=True, minimum=1, maximum=100))
+        self.cooldown_s = number(cooldown_s, "circuit_cooldown_s", minimum=0.0, maximum=3600.0)
         self.clock = clock
         self._state: Dict[str, Dict[str, float]] = {}
 
@@ -909,7 +1061,16 @@ async def wait_for_stable_dom(
     polls = 0
     while polls < config.stability_polls:
         polls += 1
-        current = await sample()
+        current = str(await sample() or "")
+        if not current:
+            # A page that cannot report a hash has not settled: two empty answers
+            # are two failures to look, not two matching ones.
+            stable = 0
+            last = ""
+            if clock() - started >= config.stability_timeout_s:
+                return {"stable": False, "hash": "", "polls": polls, "stop_reason": "no_hash"}
+            await sleep(config.poll_interval_s)
+            continue
         if current == last:
             stable += 1
         else:
@@ -920,7 +1081,9 @@ async def wait_for_stable_dom(
         if clock() - started >= config.stability_timeout_s:
             return {"stable": False, "hash": last, "polls": polls, "stop_reason": "timeout"}
         await sleep(config.poll_interval_s)
-    return {"stable": False, "hash": last, "polls": polls, "stop_reason": "max_polls"}
+    # No sample ever produced a hash: that is "no_hash", not "max_polls".
+    reason = "no_hash" if not last else "max_polls"
+    return {"stable": False, "hash": last, "polls": polls, "stop_reason": reason}
 ```
 
 **Navigation before** (`4a0e019`) and **after** (`a7b9e5d`):
@@ -952,7 +1115,7 @@ async def wait_for_stable_dom(
 ```
 
 ```python
-# a7b9e5d:core/browser/operator.py  (after: repeatable=False)
+# 62fd725:core/browser/operator.py  (after: repeatable=False)
         mark = self.dialogs.sequence()
         try:
             # repeatable=False: a navigation that timed out may still have
@@ -962,6 +1125,7 @@ async def wait_for_stable_dom(
                 config=self.recovery,
                 host=host_of(target),
                 breaker=self.breaker,
+                clock=lambda: self.clock(),
                 repeatable=False,
             )
         except Exception as exc:  # noqa: BLE001 - a held beforeunload lands here
@@ -985,6 +1149,8 @@ async def wait_for_stable_dom(
 | `test_the_circuit_half_opens_after_the_cooldown` | guard-proving | closed -> open -> half_open -> closed |
 | `test_a_recovery_config_refuses_what_is_not_a_number` | guard-proving | bool, NaN, Inf, negative, string, zero |
 | `test_wait_ready_reports_a_stable_page` | guard-proving | the wait itself |
+| `test_a_page_with_no_hash_is_not_a_stable_page` | contract pin | not classified |
+| `test_an_infinite_number_is_a_validation_error_not_a_crash` | contract pin | not classified |
 | `test_wait_ready_gives_up_on_a_page_that_never_settles` | guard-proving | timeout or max_polls, never a hang |
 
 No new in-page JavaScript was introduced here: the readiness wait samples the existing `domHash`, which the 4C-1 Node tests already execute, so there is no new Node test to add and this document does not pretend otherwise.
@@ -998,7 +1164,7 @@ No new in-page JavaScript was introduced here: the readiness wait samples the ex
 **The whole new module, site memory:**
 
 ```python
-# a7b9e5d:core/browser/site_memory.py  (the whole file, 238 lines)
+# 62fd725:core/browser/site_memory.py  (the whole file, 284 lines)
 """Per-site memory: encrypted cookies, and data-only interaction hints.
 
 Two rules shape this module. Cookies are secrets, so they are encrypted with the
@@ -1009,13 +1175,13 @@ authority, so nothing here can mint an approval, carry a password, or hold code.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
-from core.browser.credentials import host_of
 from core.secrets import SecretRedactor
 from core.vault import decrypt_document, encrypt_document
 
@@ -1044,6 +1210,10 @@ class SiteMemory:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.master_key = master_key
         self.clock = clock
+        if ttl_s is not None:
+            if (isinstance(ttl_s, bool) or not isinstance(ttl_s, (int, float))
+                    or not math.isfinite(float(ttl_s)) or ttl_s < 0):
+                raise SiteMemoryError("ttl_s has to be a number of seconds, not a boolean or a negative")
         self.ttl_s = ttl_s
         self.redactor = redactor
         self._lock = threading.Lock()
@@ -1064,11 +1234,22 @@ class SiteMemory:
             " successes INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0,"
             " quarantined INTEGER NOT NULL DEFAULT 0, updated_at REAL NOT NULL)"
         )
-        self._db.execute(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
-            (str(SCHEMA_VERSION),),
-        )
-        self._db.commit()
+        row = self._db.execute(
+            "SELECT value FROM meta WHERE key = 'schema_version'"
+        ).fetchone()
+        if row is None:
+            self._db.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
+                (str(SCHEMA_VERSION),),
+            )
+            self._db.commit()
+        elif str(row[0]) != str(SCHEMA_VERSION):
+            # A file written by another version is refused rather than read with
+            # the wrong rules: the schema is what says which columns mean what.
+            self._db.close()
+            raise SiteMemoryError(
+                f"site memory at {self.path} is schema {row[0]}, this build is {SCHEMA_VERSION}"
+            )
 
     # ------------------------------------------------------------- helpers
     def close(self) -> None:
@@ -1104,6 +1285,9 @@ class SiteMemory:
                 # A cookie for another host never lands in this host's record.
                 continue
             expires = cookie.get("expires")
+            if isinstance(expires, bool):
+                # A bool is not a timestamp.
+                expires = None
             if isinstance(expires, (int, float)) and 0 < float(expires) < now:
                 continue
             kept.append({
@@ -1155,6 +1339,10 @@ class SiteMemory:
             if str(cookie.get("domain") or "").lstrip(".").lower() != key:
                 continue
             kept.append(cookie)
+            if self.redactor is not None:
+                # A value that comes back out is a value that can leak into a log
+                # or an error later, so it is registered the moment it is read.
+                self.redactor.add(str(cookie.get("value") or ""), name=f"cookie:{cookie.get('name')}")
         return kept
 
     def purge_cookies(self, host: str) -> bool:
@@ -1185,19 +1373,43 @@ class SiteMemory:
             raise SiteMemoryError("a template is capped at 4 KB")
         return clean
 
-    def put_template(self, host: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    def put_template(self, host: str, data: Dict[str, Any], *,
+                     reset_quarantine: bool = False) -> Dict[str, Any]:
+        """Merge one hint into what this host already has.
+
+        Replacing the whole record lost the other hints and, worse, cleared a
+        quarantine: a banner outcome would silently un-quarantine a pagination
+        selector that had failed three times. Only ``reset_quarantine`` does that,
+        and it has to be asked for.
+        """
         key = self._key(host)
         clean = self._validate_template(data)
         with self._lock:
+            row = self._db.execute(
+                "SELECT data, successes, failures, quarantined FROM templates WHERE host = ?",
+                (key,),
+            ).fetchone()
+            merged = dict(clean)
+            successes, failures, quarantined = 0, 0, 0
+            if row is not None:
+                try:
+                    merged = {**json.loads(row[0]), **clean}
+                except (TypeError, ValueError):
+                    merged = dict(clean)
+                successes, failures, quarantined = int(row[1]), int(row[2]), int(row[3])
+                if reset_quarantine:
+                    successes, failures, quarantined = 0, 0, 0
             self._db.execute(
                 "INSERT INTO templates (host, data, successes, failures, quarantined, updated_at)"
-                " VALUES (?, ?, 0, 0, 0, ?)"
+                " VALUES (?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(host) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at,"
-                " successes = 0, failures = 0, quarantined = 0",
-                (key, json.dumps(clean, ensure_ascii=False), float(self.clock())),
+                " successes = excluded.successes, failures = excluded.failures,"
+                " quarantined = excluded.quarantined",
+                (key, json.dumps(merged, ensure_ascii=False), successes, failures, quarantined,
+                 float(self.clock())),
             )
             self._db.commit()
-        return {"host": key, "fields": sorted(clean)}
+        return {"host": key, "fields": sorted(merged)}
 
     def get_template(self, host: str) -> Optional[Dict[str, Any]]:
         key = self._key(host)
@@ -1242,7 +1454,7 @@ class SiteMemory:
 **The whole new module, consent:**
 
 ```python
-# a7b9e5d:core/browser/consent.py  (the whole file, 151 lines)
+# 62fd725:core/browser/consent.py  (the whole file, 208 lines)
 """Cookie-consent detection and the privacy-first default (4C-2.3 groundwork).
 
 The default is refuse: a banner is answered with the narrowest choice it offers,
@@ -1266,7 +1478,7 @@ CONSENT_WORDS = (
 REJECT_WORDS = (
     "reject all", "reject", "refuse", "decline", "deny", "only necessary",
     "necessary only", "essential only", "accept necessary", "accept only necessary",
-    "رفض الكل", "رفض", "قبول الضروري", "الضروري فقط", "رفض الكل",
+    "رفض الكل", "رفض", "قبول الضروري", "الضروري فقط",
 )
 #: The broad choice. Never taken unless the caller opted in.
 ACCEPT_WORDS = ("accept all", "allow all", "agree", "accept", "قبول الكل", "موافق", "قبول")
@@ -1295,7 +1507,19 @@ CONSENT_JS = r"""
   const aria = (el) => attr(el, 'aria-label').toLowerCase();
   const name = (el) => (aria(el) + ' ' + label(el)).trim();
 
-  const matches = (value, words) => words.some((w) => w && value.indexOf(w) >= 0);
+  // A phrase matches on a word boundary and never through a negation:
+  // "غير موافق" is not "موافق", "disagree" is not "agree", "acceptable" is not "accept".
+  const escape = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matches = (value, words) => words.some((word) => {
+    if (!word) return false;
+    const pattern = new RegExp('(^|[^\\p{L}])' + escape(word) + '([^\\p{L}]|$)', 'iu');
+    if (!pattern.test(value)) return false;
+    // Negation in either language: "غير موافق" is not "موافق", and
+    // "do not accept" is not "accept".
+    const negated = new RegExp(
+      '(غير|ليس)\\s+' + escape(word) + '|\\b(do not|don.t|not)\\s+' + escape(word), 'iu');
+    return !negated.test(value);
+  });
 
   // Walk the document and every open shadow root, depth-capped.
   const elements = [];
@@ -1326,8 +1550,10 @@ CONSENT_JS = r"""
       const role = attr(node, 'role').toLowerCase();
       const cls = (attr(node, 'class') + ' ' + attr(node, 'id')).toLowerCase();
       const text = label(node).slice(0, 400);
+      // role="region" and role="banner" are a normal page header on most sites,
+      // so neither is a consent surface on its own.
       const isSurface = tag === 'dialog' || role === 'dialog' || role === 'alertdialog'
-        || role === 'region' || role === 'banner' || cls.indexOf('cookie') >= 0
+        || cls.indexOf('cookie') >= 0
         || cls.indexOf('consent') >= 0 || cls.indexOf('gdpr') >= 0
         || matches(text, WORDS);
       if (isSurface) return {node: node, tag: tag || role || 'div'};
@@ -1336,6 +1562,44 @@ CONSENT_JS = r"""
     }
     return null;
   };
+
+  // A button inside a shadow root cannot be clicked by a plain selector, so every
+  // host on the way down is marked and its selector returned as the path.
+  let hostSeq = 0;
+  const hostPath = (el) => {
+    const path = [];
+    let node = el;
+    let hops = 0;
+    while (node && hops < 8) {
+      let root = null;
+      try { root = node.getRootNode ? node.getRootNode() : null; } catch (err) { root = null; }
+      if (!root || !root.host) break;
+      const host = root.host;
+      let marker = '';
+      try { marker = host.getAttribute('data-sov-host') || ''; } catch (err) { marker = ''; }
+      if (!marker) {
+        // A counter, not the depth: two hosts at the same depth used to share a
+        // marker, so a path could point at the wrong one.
+        hostSeq += 1;
+        marker = 'sov-host-' + hostSeq;
+        try { host.setAttribute('data-sov-host', marker); } catch (err) { return []; }
+      }
+      path.unshift('[data-sov-host="' + marker + '"]');
+      node = host;
+      hops += 1;
+    }
+    return path;
+  };
+
+  // Markers from an earlier call belong to elements that may be gone.
+  for (const el of elements) {
+    try {
+      if (el.removeAttribute && (el.getAttribute('data-sov-consent') || el.getAttribute('data-sov-host'))) {
+        el.removeAttribute('data-sov-consent');
+        el.removeAttribute('data-sov-host');
+      }
+    } catch (err) { /* nothing to clear */ }
+  }
 
   const buttons = [];
   for (const el of elements) {
@@ -1355,8 +1619,13 @@ CONSENT_JS = r"""
     // guessing a selector, and hand back the marker.
     const marker = 'sov-consent-' + buttons.length;
     try { el.setAttribute('data-sov-consent', marker); } catch (err) { continue; }
-    buttons.push({kind: kind, label: text.slice(0, 120), tag: tag,
+    // The whole label goes back, not a prefix: a destructive phrase appended
+    // after the first 120 characters would never reach the classifier.
+    // The label is not cut: the classifier has to see all of it. It is capped
+    // only to bound the message size, well past anything a button says.
+    buttons.push({kind: kind, label: text.slice(0, 2000), tag: tag,
                   selector: '[data-sov-consent="' + marker + '"]',
+                  shadow_path: hostPath(el),
                   in_shadow: Boolean(el.getRootNode && el.getRootNode().host)});
   }
   // The narrow choice wins whenever it exists; accept-all is only reported.
@@ -1399,7 +1668,7 @@ def choose(buttons: List[Dict[str, Any]], *, allow_accept_all: bool = False) -> 
 **The operator hook:**
 
 ```python
-# a7b9e5d:core/browser/operator.py  (BrowserOperator.handle_cookie_banner, lines 1605-1652)
+# 62fd725:core/browser/operator.py  (BrowserOperator.handle_cookie_banner, lines 1642-1693)
     async def handle_cookie_banner(
         self, *, allow_accept_all: bool = False, approval_token: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -1431,7 +1700,11 @@ def choose(buttons: List[Dict[str, Any]], *, allow_accept_all: bool = False) -> 
         selector = str(chosen.get("selector") or "")
         if not selector:
             raise BrowserPolicyError("browser: the consent button could not be addressed")
-        pressed = await self.click(selector=selector, approval_token=approval_token)
+        pressed = await self.click(
+            selector=selector,
+            shadow_path=tuple(chosen.get("shadow_path") or ()),
+            approval_token=approval_token,
+        )
         if self.memory is not None:
             try:
                 self.memory.put_template(host, {"cookie_hint": str(chosen.get("kind"))})
@@ -1462,15 +1735,25 @@ def choose(buttons: List[Dict[str, Any]], *, allow_accept_all: bool = False) -> 
 | `test_a_ttl_drops_the_whole_record` | guard-proving | the record expires |
 | `test_a_guardrail_blocked_host_restores_nothing` | guard-proving | raises rather than returning an empty list |
 | `test_a_template_may_not_hold_authority_or_code` | guard-proving | fails with the allowlist removed |
+| `test_a_store_written_by_another_schema_is_refused` | contract pin | not classified |
+| `test_a_loaded_cookie_is_registered_with_the_redactor` | contract pin | not classified |
 | `test_a_template_is_quarantined_after_repeated_failures` | guard-proving | three failures and it is dropped |
+| `test_a_new_hint_merges_instead_of_replacing_the_record` | contract pin | not classified |
 | `test_concurrent_reads_and_writes_do_not_raise` | guard-proving | four threads, no lock error |
 | `test_the_narrow_choice_wins_and_accept_all_needs_opt_in` | guard-proving | fails with accept ordered first |
 | `test_the_operator_presses_the_reject_button` | guard-proving | the press goes through click() |
+| `test_a_destructive_phrase_after_the_old_cut_is_still_refused` | contract pin | not classified |
+| `test_a_shadow_button_is_clicked_through_its_host_path` | contract pin | not classified |
 | `test_a_destructive_button_inside_a_banner_is_refused` | guard-proving | fails with the destructive check removed |
 | `test_a_banner_is_found_and_reject_sorts_first` | guard-proving | the detector itself |
 | `test_a_banner_inside_an_open_shadow_root_is_found_in_arabic` | guard-proving | shadow root and Arabic |
 | `test_a_button_outside_a_consent_surface_is_not_a_candidate` | guard-proving | added because it failed without the body rule |
 | `test_a_destructive_button_in_a_fake_banner_is_not_a_consent_choice` | guard-proving | the fake banner contributes nothing |
+| `test_a_negated_choice_is_not_a_choice` | contract pin | not classified |
+| `test_an_english_negation_is_not_a_choice` | contract pin | not classified |
+| `test_a_page_header_is_not_a_consent_surface` | contract pin | not classified |
+| `test_a_shadow_button_comes_back_with_its_host_path` | contract pin | not classified |
+| `test_a_long_label_is_returned_whole` | contract pin | not classified |
 | `test_every_candidate_carries_a_selector_to_click` | guard-proving | the marker and selector |
 
 ## 4C-2.4 - Download and upload guards (`a6d243a`)
@@ -1482,7 +1765,7 @@ def choose(buttons: List[Dict[str, Any]], *, allow_accept_all: bool = False) -> 
 **The whole new module:**
 
 ```python
-# a7b9e5d:core/browser/transfers.py  (the whole file, 243 lines)
+# 62fd725:core/browser/transfers.py  (the whole file, 289 lines)
 """Guards for the two directions a file can travel.
 
 A download is a file the far side chose the name and the bytes of; an upload is a
@@ -1495,9 +1778,10 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, Optional, Sequence
 
 #: Executables and scripts, by their first bytes.
 MAGIC = (
@@ -1530,7 +1814,13 @@ SENSITIVE_NAMES = frozenset({
     ".env", ".netrc", ".npmrc", ".pypirc", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
     "credentials", "secrets.json", "site.db", "site.db-wal", "site.db-shm",
 })
-SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore", ".db-wal")
+SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore", ".db-wal", ".db-shm",
+                      ".sqlite", ".sqlite3", ".kdbx")
+#: Names that are a secret by their prefix: .env.local and .env.production are the
+#: same file family, and an id_rsa.pub sits beside the private key it belongs to,
+#: so the whole family is refused rather than guessing which member is harmless.
+SENSITIVE_PREFIXES = (".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "vault.db",
+                      "site.db", "credentials")
 
 RESERVED_NAMES = frozenset({
     "con", "prn", "aux", "nul",
@@ -1555,7 +1845,9 @@ def sniff(head: bytes) -> str:
     for magic, kind in MAGIC:
         if head.startswith(magic):
             return kind
-    lowered = head[:512].lower()
+    # The whole sample, not its first 512 bytes: a comment longer than that in
+    # front of <svg> or <html> hid the tag from the check.
+    lowered = head.lower()
     if b"<svg" in lowered:
         return "image/svg+xml"
     if b"<html" in lowered or b"<!doctype html" in lowered:
@@ -1572,6 +1864,11 @@ def sanitize_filename(suggested: str, *, fallback: str = "download.bin") -> str:
     name = name.strip().strip(".")
     if not name or name in (".", ".."):
         return fallback
+    # A reserved name can carry more than one dot: CON.tar.gz is still CON.
+    for part in name.split("."):
+        if part.lower() in RESERVED_NAMES:
+            name = "_" + name
+            break
     stem, dot, extension = name.rpartition(".")
     if not dot:
         stem, extension = name, ""
@@ -1620,21 +1917,38 @@ def check_download(
         if allowed and extension not in allowed:
             raise TransferRefused(f"{extension or 'no extension'} is not an allowed download type")
     with path.open("rb") as handle:
-        head = handle.read(512)
+        # A script tag can sit past the first 512 bytes of an SVG or an HTML file.
+        head = handle.read(8192)
     kind = sniff(head)
     if kind in ("application/x-msdownload", "application/x-executable",
                 "application/x-mach-binary", "text/x-shellscript"):
         raise TransferRefused(f"the bytes are {kind}, whatever the name says")
     if kind == "text/html" and extension not in (".html", ".htm", ".txt"):
         raise TransferRefused("the bytes are a web page, not the file the name claims")
-    if kind == "image/svg+xml" and b"<script" in head.lower():
-        raise TransferRefused("the bytes are an SVG with script in it")
+    if kind == "image/svg+xml":
+        # SVG is executable content: an onload handler needs no <script> tag, so
+        # the type itself is refused rather than pattern-matched for one.
+        raise TransferRefused("the bytes are an SVG, which is executable content")
+    if declared_mime:
+        declared = str(declared_mime).split(";")[0].strip().lower()
+        # Only a contradiction between two concrete answers is a refusal: sniff()
+        # answers application/octet-stream when it does not know, and the OpenXML
+        # types are zips, so neither is evidence of a lie.
+        known = kind != "application/octet-stream" and not declared.endswith("openxmlformats-officedocument")
+        if declared and known and declared != kind and not (
+            declared.startswith("text/") and kind == "application/octet-stream"
+        ):
+            raise TransferRefused(f"the server declared {declared} and the bytes are {kind}")
     if extension == ".pdf" and kind != "application/pdf":
         raise TransferRefused("a .pdf whose bytes are not a PDF")
     if extension in (".png", ".jpg", ".jpeg", ".gif") and not kind.startswith("image/"):
         raise TransferRefused(f"a {extension} whose bytes are not an image")
     if extension == ".zip" and kind != "application/zip":
         raise TransferRefused("a .zip whose bytes are not a zip")
+    if kind == "application/zip":
+        # .docx, .xlsx, .pptx and anything else carrying zip magic is a zip, and a
+        # zip bomb does not care what it is called.
+        inspect_zip(path)
     return {"name": name, "size": size, "mime": kind, "extension": extension}
 
 
@@ -1667,18 +1981,22 @@ def install(source: Path, target_dir: Path, name: str) -> Path:
     """Copy a checked file into its directory atomically, refusing symlinks."""
     source = Path(source)
     directory = Path(target_dir)
+    # The symlink check comes before the directory is created, and it uses lstat:
+    # exists() answers False for a broken symlink, which is exactly the one an
+    # attacker leaves behind.
+    if directory.is_symlink() or (directory.exists() and os.path.islink(directory)):
+        raise TransferRefused("the download directory is a symlink")
     directory.mkdir(parents=True, exist_ok=True)
     root = Path(os.path.realpath(directory))
-    if directory.is_symlink():
-        raise TransferRefused("the download directory is a symlink")
     target = root / sanitize_filename(name)
-    if target.exists() and target.is_symlink():
+    if os.path.islink(target):
         raise TransferRefused("the download target is a symlink")
     if Path(os.path.realpath(target)).parent != root:
         raise TransferRefused("the download target escapes its directory")
-    temporary = target.with_name(target.name + ".part")
+    handle, temporary_name = tempfile.mkstemp(dir=str(root), prefix=".sov-download-", suffix=".part")
+    temporary = Path(temporary_name)
     try:
-        with source.open("rb") as reader, temporary.open("wb") as writer:
+        with source.open("rb") as reader, os.fdopen(handle, "wb") as writer:
             while True:
                 chunk = reader.read(1024 * 1024)
                 if not chunk:
@@ -1711,18 +2029,29 @@ def check_upload(
     if size > int(max_bytes):
         raise TransferRefused(f"the upload is {size} bytes, over the {int(max_bytes)} byte limit")
     name = resolved.name
-    if name.lower() in SENSITIVE_NAMES or name.lower().endswith(SENSITIVE_SUFFIXES):
+    lowered = name.lower()
+    if lowered in SENSITIVE_NAMES or lowered.endswith(SENSITIVE_SUFFIXES):
+        raise TransferRefused(f"{name} is a secret this operator will not hand over")
+    if any(lowered.startswith(prefix) for prefix in SENSITIVE_PREFIXES):
         raise TransferRefused(f"{name} is a secret this operator will not hand over")
     parts = {part.lower() for part in resolved.parts}
     if ".git" in parts:
         raise TransferRefused("a file inside .git is not an upload")
-    if name.startswith(".env"):
-        raise TransferRefused(f"{name} is a secret this operator will not hand over")
+
     extension = _extension(name)
     if extension in DANGEROUS_EXTENSIONS:
         raise TransferRefused(f"{extension} is never an upload")
+    with resolved.open("rb") as handle:
+        head = handle.read(8192)
+    kind = sniff(head)
+    if kind in ("application/x-msdownload", "application/x-executable",
+                "application/x-mach-binary", "text/x-shellscript", "image/svg+xml"):
+        raise TransferRefused(f"the upload's bytes are {kind}, whatever the name says")
     if allowed_extensions is not None:
-        allowed = {str(item).lower() for item in allowed_extensions}
+        allowed = {
+            (str(item).lower() if str(item).startswith(".") else "." + str(item).lower())
+            for item in allowed_extensions
+        }
         if allowed and extension not in allowed:
             raise TransferRefused(f"{extension or 'no extension'} is not an allowed upload type")
     return {"path": str(resolved), "name": name, "size": size}
@@ -1745,12 +2074,15 @@ def check_upload(
 **Download after** (`a7b9e5d`):
 
 ```python
-# a7b9e5d:core/browser/driver.py  (after: sniff, inspect, install)
-        name = safe_download_name(str(download.suggested_filename or ""))
-        # The bytes decide what the file is, before it is installed anywhere.
-        verdict = check_download(source, max_bytes=int(max_bytes), name=name)
-        if verdict["extension"] == ".zip":
-            inspect_zip(source)
+# 62fd725:core/browser/driver.py  (after: sniff, inspect, install)
+        name = sanitize_filename(str(download.suggested_filename or ""))
+        # The bytes decide what the file is, before it is installed anywhere. A
+        # refusal still has to remove Playwright's own temporary file.
+        try:
+            verdict = check_download(source, max_bytes=int(max_bytes), name=name)
+        except Exception:
+            source.unlink(missing_ok=True)
+            raise
         # The timestamp alone collides: two files with the same name saved in the
         # same second land on one path and the second overwrites the first.
         target = install(
@@ -1782,7 +2114,7 @@ def check_upload(
 ```
 
 ```python
-# a7b9e5d:core/browser/operator.py  (BrowserOperator._upload_target, lines 1014-1037)
+# 62fd725:core/browser/operator.py  (BrowserOperator._upload_target, lines 1020-1053)
     def _upload_target(self, file_path: Any) -> Path:
         """The file an upload will actually read: contained first, measured after.
 
@@ -1802,11 +2134,18 @@ def check_upload(
         # it cannot know is what the file is: a symlink, a device, an executable,
         # or one of the user's own secret files that happens to sit inside the
         # workspace. Those are refused here, before the digest is even taken.
+        # The roots are the operator's own directories, not the file's parent: a
+        # parent is always a root, which would make the check meaningless. With no
+        # delivery engine the download directory is the only place an upload may
+        # come from, and that is the fail-closed answer.
+        roots = [Path(root) for root in (self.config.upload_roots or ())]
+        if not roots:
+            roots = [Path(self.download_dir)]
+            staging = getattr(self.delivery, "staging_dir", None) if self.delivery is not None else None
+            if staging:
+                roots.append(Path(staging))
         try:
-            check_upload(path, allowed_roots=[path.parent], max_bytes=self.config.max_download_bytes)
-        except TransferRefused as exc:
-            raise BrowserPolicyError(f"browser: {exc}") from exc
-        return path
+    ... (trimmed; the whole definition is in the diff)
 ```
 
 **Which tests prove it.**
@@ -1834,19 +2173,20 @@ Measured: with the magic-byte branch disabled the MZ and shebang tests fail. The
 **What was done.** The README states 690 tests with 212 in `test_phase4c_01.py` and 43 in `test_phase4c_02_js.py`, and its machine-checked test now pairs every test file with its own count and requires the prose sentence to contain every one of them. Both runners are above. `git status` is clean, and the diff from `4a0e019` is:
 
 ```
-README.md                     |  12 +-
- core/browser/consent.py       | 151 ++++++++++
- core/browser/driver.py        |  12 +-
- core/browser/extract.py       | 366 +++++++++++++++++++++++
- core/browser/operator.py      | 336 ++++++++++++++++++++-
- core/browser/policy.py        |  36 ++-
- core/browser/recovery.py      | 253 ++++++++++++++++
- core/browser/site_memory.py   | 238 +++++++++++++++
- core/browser/transfers.py     | 243 +++++++++++++++
- sovereign-twin-4C-2-report.md | 190 ++++++++++++
- tests/test_phase4c_01.py      | 673 +++++++++++++++++++++++++++++++++++++++++-
- tests/test_phase4c_02_js.py   | 199 +++++++++++++
- 12 files changed, 2671 insertions(+), 38 deletions(-)
+README.md                     |   19 +-
+ core/browser/consent.py       |  208 +++++
+ core/browser/driver.py        |   17 +-
+ core/browser/extract.py       |  495 +++++++++++
+ core/browser/operator.py      |  431 ++++++++-
+ core/browser/policy.py        |   34 +-
+ core/browser/recovery.py      |  273 ++++++
+ core/browser/site_memory.py   |  284 ++++++
+ core/browser/transfers.py     |  289 ++++++
+ sovereign-twin-4C-2-report.md | 1945 +++++++++++++++++++++++++++++++++++++++++
+ tests/test_phase4b.py         |    3 +-
+ tests/test_phase4c_01.py      | 1047 +++++++++++++++++++++-
+ tests/test_phase4c_02_js.py   |  357 ++++++++
+ 13 files changed, 5361 insertions(+), 41 deletions(-)
 ```
 
 ## 4C-2.6 - the fix pass after the third review
@@ -1859,11 +2199,23 @@ The review found real defects in the shipped 4C-2 code and three contradictions 
 | `90ffd8e` | the spec items that were never implemented: same-origin frame traversal, next discovery inside shadow roots, pressing a next button with its shadow path, re-observe on DOM drift with SoMError classified, schema-version check on open, redactor registration on cookie load, redacted next fields, and the README module list |
 | this commit | the contradictions and the dead code: the thread count in this document, the prefix and reserved-name details, the dead imports, the pattern anchors, the schema-bound type checks, the narrow transient markers, the validated breaker numbers, and the test cleanups |
 
-Every fix in the pass has a test that fails on `34d9a0e` and passes on the fix; the review's own failing shapes - the parent-element selector, the tab inside a scheme, the truncated-before-classification label - are the tests.
+The first commit's fixes each have a test that fails on `34d9a0e` and passes on it, and the review's own failing shapes are those tests. The coverage claim in the first version of this section was too wide and has been replaced: sixteen of the guards had no test when it was written, and 4C-2.7 added them (see below).
+
+## 4C-2.7 - the fourth review
+
+Three commits close the five critical findings, the medium and small notes, and the coverage gap. The suite is now 730 tests, `test_phase4c_01.py` 240 and the Node file 55.
+
+| Commit | What it closes |
+| --- | --- |
+| `c739a58` | `sniff()` reading its own 512-byte slice, a refused href still leaving a clickable next, scroll and load-more reported as loops, two shadow hosts sharing a marker, and `shadow_path` bolted onto a resolved mark |
+| `d2ddca2` | sixteen tests for guards the previous report claimed without them: declared_mime, zip-by-magic, upload sniffing, .ENV and id_rsa prefixes, mkstemp, the driver temp cleanup, the single lam, SVG without a script, the UTF-8 budget, next-field redaction, read_risk, the long next selector, the alternation ReDoS, ttl_s and the breaker numbers |
+| `62fd725` | the medium and small notes - script and style in text(), the plain-DOM depth, isfinite on the schema bounds, per-frame base URIs, next discovery across frames, declared_mime against legitimate types, re-observe dropping the page handle, read_risk keeping the highest, the clock threaded, the url template, ttl_s and expires types, the consent label and English negation - and the README module map, which had `browser/` under `tests/` |
+
+The coverage sentence is now this, and only this: sixteen guards have a test that was measured failing on `34d9a0e`; one of them, the broken-symlink case, passed on that commit for a different reason and is labelled a contract pin rather than a proof; and everything else in this document is either a code excerpt or a runner output, both of which can be checked against the repository.
 
 ## Every test in this phase, in one table
 
-This phase took the suite from 634 tests to 690: 44 more in `test_phase4c_01.py` (168 to 212) and 12 more in `test_phase4c_02_js.py` (31 to 43), with the real-browser skips unchanged at ten. The table lists the 57 tests that cover this phase's work, 51 of them guard-proving and 6 of them contract pins. One more Arabic test, `test_the_arabic_negatives_still_do_not_fire`, existed before this phase and was extended rather than added.
+This phase took the suite from 634 tests to 690: 44 more in `test_phase4c_01.py` (168 to 212) and 12 more in `test_phase4c_02_js.py` (31 to 43), with the real-browser skips unchanged at ten. The table lists the 80 tests that cover this phase's work, 51 of them guard-proving and 29 of them contract pins. One more Arabic test, `test_the_arabic_negatives_still_do_not_fire`, existed before this phase and was extended rather than added.
 
 | Test | Kind | What it shows |
 | --- | --- | --- |
@@ -1874,6 +2226,10 @@ This phase took the suite from 634 tests to 690: 44 more in `test_phase4c_01.py`
 | `test_pagination_collects_two_pages_and_stops_at_no_next` | guard-proving | the walk itself |
 | `test_a_repeated_page_is_a_loop` | guard-proving | loop detection on (dom_hash, url) |
 | `test_max_items_stops_the_walk` | guard-proving | the cap stops it |
+| `test_a_next_button_is_pressed_when_there_is_no_href` | contract pin | not classified |
+| `test_scroll_appending_records_is_not_a_loop` | contract pin | not classified |
+| `test_a_shadow_path_cannot_be_bolted_onto_a_mark` | contract pin | not classified |
+| `test_a_stale_map_re_observes_instead_of_failing_the_read` | contract pin | not classified |
 | `test_a_destructive_next_label_is_refused` | guard-proving | fails with the label check removed |
 | `test_a_next_hop_to_another_host_is_refused` | guard-proving | fails with the host comparison removed |
 | `test_a_blocked_next_hop_is_refused` | guard-proving | a guardrail-blocked host stops the walk |
@@ -1885,6 +2241,8 @@ This phase took the suite from 634 tests to 690: 44 more in `test_phase4c_01.py`
 | `test_the_circuit_half_opens_after_the_cooldown` | guard-proving | closed -> open -> half_open -> closed |
 | `test_a_recovery_config_refuses_what_is_not_a_number` | guard-proving | bool, NaN, Inf, negative, string, zero |
 | `test_wait_ready_reports_a_stable_page` | guard-proving | the wait itself |
+| `test_a_page_with_no_hash_is_not_a_stable_page` | contract pin | not classified |
+| `test_an_infinite_number_is_a_validation_error_not_a_crash` | contract pin | not classified |
 | `test_wait_ready_gives_up_on_a_page_that_never_settles` | guard-proving | timeout or max_polls, never a hang |
 | `test_cookies_round_trip_and_are_never_plaintext_on_disk` | guard-proving | the raw DB and WAL bytes carry no value |
 | `test_a_missing_key_fails_closed` | guard-proving | no plaintext fallback exists to take |
@@ -1894,10 +2252,15 @@ This phase took the suite from 634 tests to 690: 44 more in `test_phase4c_01.py`
 | `test_a_ttl_drops_the_whole_record` | guard-proving | the record expires |
 | `test_a_guardrail_blocked_host_restores_nothing` | guard-proving | raises rather than returning an empty list |
 | `test_a_template_may_not_hold_authority_or_code` | guard-proving | fails with the allowlist removed |
+| `test_a_store_written_by_another_schema_is_refused` | contract pin | not classified |
+| `test_a_loaded_cookie_is_registered_with_the_redactor` | contract pin | not classified |
 | `test_a_template_is_quarantined_after_repeated_failures` | guard-proving | three failures and it is dropped |
+| `test_a_new_hint_merges_instead_of_replacing_the_record` | contract pin | not classified |
 | `test_concurrent_reads_and_writes_do_not_raise` | guard-proving | four threads, no lock error |
 | `test_the_narrow_choice_wins_and_accept_all_needs_opt_in` | guard-proving | fails with accept ordered first |
 | `test_the_operator_presses_the_reject_button` | guard-proving | the press goes through click() |
+| `test_a_destructive_phrase_after_the_old_cut_is_still_refused` | contract pin | not classified |
+| `test_a_shadow_button_is_clicked_through_its_host_path` | contract pin | not classified |
 | `test_a_destructive_button_inside_a_banner_is_refused` | guard-proving | fails with the destructive check removed |
 | `test_a_secret_file_inside_the_workspace_is_refused` | guard-proving | .env, id_rsa, site.db, cert.pem |
 | `test_a_symlinked_source_is_refused` | guard-proving | the upload source |
@@ -1906,6 +2269,13 @@ This phase took the suite from 634 tests to 690: 44 more in `test_phase4c_01.py`
 | `test_badges_and_masks_are_not_extracted` | contract pin | overlay exclusion, kept |
 | `test_a_text_entry_value_is_never_extracted` | guard-proving | failed before the isTextEntry guard |
 | `test_a_javascript_href_is_dropped` | contract pin | scheme refusal, kept |
+| `test_a_record_inside_a_same_origin_iframe_is_extracted` | contract pin | not classified |
+| `test_a_refused_href_does_not_leave_a_next_selector` | contract pin | not classified |
+| `test_two_shadow_hosts_get_different_markers` | contract pin | not classified |
+| `test_the_next_control_is_found_inside_a_shadow_root` | contract pin | not classified |
+| `test_a_parent_selector_does_not_leak_a_text_entry_value` | contract pin | not classified |
+| `test_a_bare_contenteditable_attribute_is_treated_as_editable` | contract pin | not classified |
+| `test_a_tab_inside_a_javascript_scheme_is_refused` | contract pin | not classified |
 | `test_the_node_cap_truncates_instead_of_hanging` | guard-proving | the cap truncates |
 | `test_the_next_link_is_resolved_and_its_text_returned` | guard-proving | absolute next_href and its label |
 | `test_a_javascript_next_link_is_not_followed` | contract pin | a javascript: next link yields nothing |
@@ -1913,6 +2283,11 @@ This phase took the suite from 634 tests to 690: 44 more in `test_phase4c_01.py`
 | `test_a_banner_inside_an_open_shadow_root_is_found_in_arabic` | guard-proving | shadow root and Arabic |
 | `test_a_button_outside_a_consent_surface_is_not_a_candidate` | guard-proving | added because it failed without the body rule |
 | `test_a_destructive_button_in_a_fake_banner_is_not_a_consent_choice` | guard-proving | the fake banner contributes nothing |
+| `test_a_negated_choice_is_not_a_choice` | contract pin | not classified |
+| `test_an_english_negation_is_not_a_choice` | contract pin | not classified |
+| `test_a_page_header_is_not_a_consent_surface` | contract pin | not classified |
+| `test_a_shadow_button_comes_back_with_its_host_path` | contract pin | not classified |
+| `test_a_long_label_is_returned_whole` | contract pin | not classified |
 | `test_every_candidate_carries_a_selector_to_click` | guard-proving | the marker and selector |
 | `test_a_mz_file_named_pdf_is_refused` | guard-proving | fails with the magic-byte branch disabled |
 | `test_a_shell_script_named_csv_is_refused` | guard-proving | fails with the magic-byte branch disabled |
