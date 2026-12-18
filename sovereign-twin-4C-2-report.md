@@ -1463,7 +1463,7 @@ def choose(buttons: List[Dict[str, Any]], *, allow_accept_all: bool = False) -> 
 | `test_a_guardrail_blocked_host_restores_nothing` | guard-proving | raises rather than returning an empty list |
 | `test_a_template_may_not_hold_authority_or_code` | guard-proving | fails with the allowlist removed |
 | `test_a_template_is_quarantined_after_repeated_failures` | guard-proving | three failures and it is dropped |
-| `test_concurrent_reads_and_writes_do_not_raise` | guard-proving | six threads, no lock error |
+| `test_concurrent_reads_and_writes_do_not_raise` | guard-proving | four threads, no lock error |
 | `test_the_narrow_choice_wins_and_accept_all_needs_opt_in` | guard-proving | fails with accept ordered first |
 | `test_the_operator_presses_the_reject_button` | guard-proving | the press goes through click() |
 | `test_a_destructive_button_inside_a_banner_is_refused` | guard-proving | fails with the destructive check removed |
@@ -1849,6 +1849,18 @@ README.md                     |  12 +-
  12 files changed, 2671 insertions(+), 38 deletions(-)
 ```
 
+## 4C-2.6 - the fix pass after the third review
+
+The review found real defects in the shipped 4C-2 code and three contradictions in this document. Three commits close them, and the numbers above are the numbers after them: the suite is now 708 tests, `test_phase4c_01.py` 221 and the Node file 52.
+
+| Commit | What it closes |
+| --- | --- |
+| `580982a` | the five critical groups: the EXTRACT_JS parent-element leak and the contenteditable and scheme checks, the consent shadow path and label truncation and word-boundary matching, the site-memory merge that wiped hints and quarantine, the transfers SVG-as-image and zip-by-magic and upload-root and symlink findings, and the empty-hash, integer-overflow and pagination-marker findings |
+| `90ffd8e` | the spec items that were never implemented: same-origin frame traversal, next discovery inside shadow roots, pressing a next button with its shadow path, re-observe on DOM drift with SoMError classified, schema-version check on open, redactor registration on cookie load, redacted next fields, and the README module list |
+| this commit | the contradictions and the dead code: the thread count in this document, the prefix and reserved-name details, the dead imports, the pattern anchors, the schema-bound type checks, the narrow transient markers, the validated breaker numbers, and the test cleanups |
+
+Every fix in the pass has a test that fails on `34d9a0e` and passes on the fix; the review's own failing shapes - the parent-element selector, the tab inside a scheme, the truncated-before-classification label - are the tests.
+
 ## Every test in this phase, in one table
 
 This phase took the suite from 634 tests to 690: 44 more in `test_phase4c_01.py` (168 to 212) and 12 more in `test_phase4c_02_js.py` (31 to 43), with the real-browser skips unchanged at ten. The table lists the 57 tests that cover this phase's work, 51 of them guard-proving and 6 of them contract pins. One more Arabic test, `test_the_arabic_negatives_still_do_not_fire`, existed before this phase and was extended rather than added.
@@ -1883,7 +1895,7 @@ This phase took the suite from 634 tests to 690: 44 more in `test_phase4c_01.py`
 | `test_a_guardrail_blocked_host_restores_nothing` | guard-proving | raises rather than returning an empty list |
 | `test_a_template_may_not_hold_authority_or_code` | guard-proving | fails with the allowlist removed |
 | `test_a_template_is_quarantined_after_repeated_failures` | guard-proving | three failures and it is dropped |
-| `test_concurrent_reads_and_writes_do_not_raise` | guard-proving | six threads, no lock error |
+| `test_concurrent_reads_and_writes_do_not_raise` | guard-proving | four threads, no lock error |
 | `test_the_narrow_choice_wins_and_accept_all_needs_opt_in` | guard-proving | fails with accept ordered first |
 | `test_the_operator_presses_the_reject_button` | guard-proving | the press goes through click() |
 | `test_a_destructive_button_inside_a_banner_is_refused` | guard-proving | fails with the destructive check removed |

@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 #: Overlays the SoM scanner adds. They are not page content.
 BADGE_CLASS = "__sovereign-som-badge"
@@ -32,9 +32,10 @@ MAX_SELECTOR_CHARS = 200
 
 #: Attributes a field may read, beyond text. A data-* name is allowed only when
 #: the caller names it, so a page cannot push an arbitrary attribute into a record.
-_ATTR_ALLOWED = re.compile(r"^(href|src|alt|title|aria-label|data-[a-z0-9-]{1,40})$")
+_ATTR_ALLOWED = re.compile(r"^(?:href|src|alt|title|aria-label|data-[a-z0-9-]{1,40})\Z")
 _BAD_SCHEME = re.compile(r"^(?:javascript|data|vbscript|file):", re.IGNORECASE)
-_NESTED_QUANTIFIER = re.compile(r"\([^)]*[+*][^)]*\)\s*[+*{]")
+#: A quantifier inside a group that is itself quantified: (a+)+, (a|aa)+, (.*)*.
+_NESTED_QUANTIFIER = re.compile(r"\([^)]*[+*][^)]*\)\s*[+*{]|\([^)]*\|[^)]*\)\s*[+*{]")
 
 
 class ExtractionError(RuntimeError):
@@ -137,7 +138,7 @@ EXTRACT_JS = r"""
     }
     let hosts = [];
     try { hosts = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : []; }
-    catch (err) { hosts = []; }
+    catch (err) { hosts = []; truncated = true; }
     for (const el of hosts) {
       visited += 1;
       if (visited > MAX_NODES) { truncated = true; return; }
@@ -329,6 +330,10 @@ def _validate_value(value: Any, schema: Dict[str, Any], path: str, depth: int,
         if not isinstance(allowed, list) or value not in allowed:
             errors.append(_error(path, "one of the enumerated values"))
 
+    for bound in ("minLength", "maxLength", "minItems", "maxItems"):
+        if bound in schema and not (_is_number(schema[bound]) and float(schema[bound]) == int(float(schema[bound]))):
+            errors.append(_error(path, f"{bound} has to be a whole number in the schema"))
+            return
     if isinstance(value, str):
         if "minLength" in schema and len(value) < int(schema["minLength"]):
             errors.append(_error(path, f"at least {schema['minLength']} characters"))
@@ -341,6 +346,10 @@ def _validate_value(value: Any, schema: Dict[str, Any], path: str, depth: int,
             elif compiled.search(value) is None:
                 errors.append(_error(path, "a value matching the pattern"))
 
+    for bound in ("minimum", "maximum"):
+        if bound in schema and not _is_number(schema[bound]):
+            errors.append(_error(path, f"{bound} has to be a number in the schema"))
+            return
     if _is_number(value):
         number = float(value)
         if not math.isfinite(number):
@@ -446,7 +455,10 @@ def extract_spec(schema: Dict[str, Any], *, max_items: int = MAX_ITEMS,
         "max_shadow_depth": MAX_SHADOW_DEPTH,
     }
     if next_selector:
-        spec["next_selector"] = str(next_selector)[:MAX_SELECTOR_CHARS]
+        if len(str(next_selector)) > MAX_SELECTOR_CHARS:
+            # Truncating a selector silently changes which element it names.
+            raise SchemaError(f"a next selector is capped at {MAX_SELECTOR_CHARS} characters")
+        spec["next_selector"] = str(next_selector)
     return spec
 
 

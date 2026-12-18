@@ -30,6 +30,7 @@ import json
 import math
 import sys
 import tempfile
+import shutil
 import threading
 import unittest
 from pathlib import Path
@@ -46,7 +47,6 @@ from core.browser.extract import SchemaError  # noqa: E402
 from core.browser.site_memory import SiteMemory, SiteMemoryError  # noqa: E402
 from core.browser.transfers import (  # noqa: E402
     TransferRefused,
-    check_download,
     inspect_zip,
     install,
     sanitize_filename,
@@ -58,6 +58,7 @@ from core.browser.recovery import (  # noqa: E402
 )
 from core.browser.driver import (  # noqa: E402
     DownloadResult,
+    DownloadTooLarge,
     DriverError,
     PlaywrightBrowserDriver,
     chromium_available,
@@ -751,7 +752,7 @@ class TestDownloadHardening(unittest.TestCase):
         driver = PlaywrightPageDriver(
             StubDownloadPage(self.source(b"x" * 5000), "big.csv"), action_timeout_ms=1000
         )
-        with self.assertRaises(Exception):
+        with self.assertRaises(DownloadTooLarge):
             asyncio.run(driver.download("#go", max_bytes=100, destination=str(self.root / "out")))
         out = self.root / "out"
         leftovers = list(out.glob("*")) if out.exists() else []
@@ -778,6 +779,7 @@ class TestDownloadHardening(unittest.TestCase):
     def test_a_hostile_file_name_is_made_safe(self):
         self.assertEqual(sanitize_filename("../../etc/passwd"), "passwd")
         self.assertEqual(sanitize_filename("CON.txt"), "_CON.txt")
+        self.assertEqual(sanitize_filename("CON.tar.gz"), "_CON.tar.gz")
         self.assertEqual(sanitize_filename("\u202eexe.pdf"), "exe.pdf")
         self.assertEqual(sanitize_filename("a\x00b.pdf"), "ab.pdf")
         self.assertEqual(sanitize_filename("trail. "), "trail")
@@ -2107,7 +2109,7 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
     def test_the_arabic_negatives_still_do_not_fire(self):
         for label in (
             "حجوزاتي", "وحجوزاتي", "صفحة الردود", "مبيعات", "المبيعات", "طبيعي", "فطبيعي",
-            "ربيع", "وطبيعي", "تردد", "ورد", "برد",
+            "ربيع", "وطبيعي", "تردد", "ورد", "برد", "الالرد",
         ):
             self.assertIsNone(looks_destructive(label), label)
 
@@ -2560,7 +2562,10 @@ class TestSiteMemory(unittest.TestCase):
 
     def memory(self, **kwargs: Any) -> Any:
         root = Path(tempfile.mkdtemp())
-        return SiteMemory(root / "site.db", kwargs.pop("master_key", "k" * 32), **kwargs)
+        memory = SiteMemory(root / "site.db", kwargs.pop("master_key", "k" * 32), **kwargs)
+        self.addCleanup(memory.close)
+        self.addCleanup(shutil.rmtree, root, True)
+        return memory
 
     def test_cookies_round_trip_and_are_never_plaintext_on_disk(self):
         memory = self.memory()

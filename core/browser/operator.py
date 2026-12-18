@@ -33,8 +33,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 from core.browser.credentials import CredentialBridge, DomainMismatch, EncryptedSessionStore, host_of
-from core.browser.consent import build_consent_js, choose  # noqa: E402
-from core.browser.transfers import TransferRefused, check_upload  # noqa: E402
+from core.browser.consent import build_consent_js, choose
+from core.browser.transfers import TransferRefused, check_upload
 from core.browser.recovery import (
     CircuitBreaker,
     RecoveryConfig,
@@ -789,6 +789,7 @@ class BrowserOperator:
         self.breaker = CircuitBreaker(
             failures=self.recovery.circuit_failures,
             cooldown_s=self.recovery.circuit_cooldown_s,
+            clock=lambda: self.clock(),
         )
         self._map: Optional[SoMMap] = None
         self._page: Optional[PageDriver] = None
@@ -1768,12 +1769,7 @@ class BrowserOperator:
         schema in Python, and the result is tagged as untrusted page content so a
         caller cannot mistake an extracted sentence for an instruction.
         """
-        try:
-            limit = int(_visual_number(max_items, "max_items", integral=True))
-        except VisualGroundingError as exc:
-            raise BrowserPolicyError(f"browser: {exc}") from exc
-        if limit < 1 or limit > MAX_ITEMS:
-            raise BrowserPolicyError(f"browser: max_items has to be between 1 and {MAX_ITEMS}, not {limit}")
+        limit = _cap(max_items, "max_items", MAX_ITEMS)
         spec = extract_spec(schema, max_items=limit, next_selector=next_selector)
         page = await self.page()
         target: Optional[ResolvedTarget] = None

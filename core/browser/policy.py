@@ -161,7 +161,7 @@ DESTRUCTIVE_PATTERNS: Tuple[Tuple[str, Pattern[str]], ...] = tuple(
         ("authorize_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"اعتماد(?![\u0621-\u064A])"),
         ("sign_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"توقيع(?![\u0621-\u064A])"),
         ("deactivate_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"تعطيل(?![\u0621-\u064A])"),
-        ("reply_ar", r"(?<![\u0621-\u064A])" + AR_ARTICLE_ONLY + r"(?:رد|الرد|إضافة\s+رد|اضافة\s+رد|أضف\s+رد|اضف\s+رد)(?![\u0621-\u064A])"),
+        ("reply_ar", r"(?<![\u0621-\u064A])(?:رد|الرد|إضافة\s+رد|اضافة\s+رد|أضف\s+رد|اضف\s+رد)(?![\u0621-\u064A])"),
     )
 )
 

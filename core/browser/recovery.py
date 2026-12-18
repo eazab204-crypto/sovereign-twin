@@ -21,10 +21,12 @@ RETRYABLE_STATUS = frozenset({429, 502, 503, 504})
 FINAL_STATUS = frozenset({400, 401, 403, 404, 405, 410, 422})
 
 #: Driver messages that mean the page moved under us, not that the work failed.
+#: Narrow on purpose: "navigation" and "stale" alone appear in errors that are
+#: not transient, and retrying those would repeat work that cannot succeed.
 TRANSIENT_MARKERS = (
     "detached", "execution context was destroyed", "context was destroyed",
     "target closed", "target page, context or browser has been closed",
-    "frame was detached", "stale", "navigation", "net::err_",
+    "frame was detached", "element is not attached", "net::err_",
 )
 
 
@@ -144,8 +146,9 @@ class CircuitBreaker:
 
     def __init__(self, *, failures: int = 3, cooldown_s: float = 30.0,
                  clock: Callable[[], float] = time.monotonic) -> None:
-        self.failures = int(failures)
-        self.cooldown_s = float(cooldown_s)
+        # These two come from a config, and a config can be wrong.
+        self.failures = int(number(failures, "circuit_failures", integral=True, minimum=1, maximum=100))
+        self.cooldown_s = number(cooldown_s, "circuit_cooldown_s", minimum=0.0, maximum=3600.0)
         self.clock = clock
         self._state: Dict[str, Dict[str, float]] = {}
 

@@ -12,9 +12,8 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
-from core.browser.credentials import host_of
 from core.secrets import SecretRedactor
 from core.vault import decrypt_document, encrypt_document
 
@@ -43,6 +42,9 @@ class SiteMemory:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.master_key = master_key
         self.clock = clock
+        if ttl_s is not None:
+            if isinstance(ttl_s, bool) or not isinstance(ttl_s, (int, float)) or ttl_s != ttl_s or ttl_s < 0:
+                raise SiteMemoryError("ttl_s has to be a number of seconds, not a boolean or a negative")
         self.ttl_s = ttl_s
         self.redactor = redactor
         self._lock = threading.Lock()

@@ -13,7 +13,7 @@ import re
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, Optional, Sequence
 
 #: Executables and scripts, by their first bytes.
 MAGIC = (
@@ -94,6 +94,11 @@ def sanitize_filename(suggested: str, *, fallback: str = "download.bin") -> str:
     name = name.strip().strip(".")
     if not name or name in (".", ".."):
         return fallback
+    # A reserved name can carry more than one dot: CON.tar.gz is still CON.
+    for part in name.split("."):
+        if part.lower() in RESERVED_NAMES:
+            name = "_" + name
+            break
     stem, dot, extension = name.rpartition(".")
     if not dot:
         stem, extension = name, ""
@@ -269,7 +274,10 @@ def check_upload(
                 "application/x-mach-binary", "text/x-shellscript", "image/svg+xml"):
         raise TransferRefused(f"the upload's bytes are {kind}, whatever the name says")
     if allowed_extensions is not None:
-        allowed = {str(item).lower() for item in allowed_extensions}
+        allowed = {
+            (str(item).lower() if str(item).startswith(".") else "." + str(item).lower())
+            for item in allowed_extensions
+        }
         if allowed and extension not in allowed:
             raise TransferRefused(f"{extension or 'no extension'} is not an allowed upload type")
     return {"path": str(resolved), "name": name, "size": size}
