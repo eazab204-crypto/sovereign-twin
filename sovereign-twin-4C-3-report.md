@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 4C-3, the hardening pass
 
-Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`, described at `c28acb7`. The table has one row per commit, 13 commits after the starting point, and each row's numbers are the ones its own runner printed at that commit.
+Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`, described at `53c199e`. The table has one row per commit, 15 commits after the starting point, and each row's numbers are the ones its own runner printed at that commit.
 
 ## The commits
 
@@ -20,17 +20,23 @@ Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`, d
 | `917fb43` | report | the report | 788 | 788 | 0 |
 | `c83a64f` | report | the #4a paragraph and the checks that stop it drifting | 788 | 788 | 0 |
 | `c28acb7` | cleanup | the test-written downloads removed and ignored | 788 | 788 | 0 |
+| `7e73b15` | report | the rebuilt report, so the Markdown and the PDF are one document | 788 | 788 | 0 |
+| `53c199e` | cleanup | the fail-open method, the dead listener, and the guards the review found | 798 | 798 | 0 |
 
 ## The two runners on the final tree
 
 ```
 python3 -m unittest discover -s tests -t . -q
-Ran 788 tests in 96.032s
+Ran 798 tests in 102.284s
 OK
 
 python3 -m pytest -q
-788 passed, 1 warning, 99 subtests passed in 98.44s (0:01:38)
+798 passed, 1 warning, 99 subtests passed in 110.57s (0:01:50)
 ```
+
+Two rows differ from their neighbour by exactly one test, and the difference is named rather than left to be noticed: `8a4c903` collected 780 and passed 779, and `56e1458` and `e63769f` collected 782 and passed 781. The one that did not pass in both cases is `test_a_redirect_chain_whose_last_hop_claims_an_executable_is_refused`, which was marked `@unittest.expectedFailure` while the declared type could not reach the check for a real download. It is a pass from `3d75feb` on, because #1 made the headers reachable, and the marker was removed there.
+
+Both runners ran on this tree: `python3 -m unittest discover -s tests -t .` collected 798 tests in 102.3 s, and `python3 -m pytest -q` reported 798 passed and 99 subtests in 110.6 s. They were started together and their output collected in turn, so the two wall times overlap rather than add; each number above is that runner's own summary, not a total.
 
 ## Every test 4C-3 added or repaired
 
@@ -43,17 +49,17 @@ python3 -m pytest -q
 | `test_the_engine_classes_are_ascii` | contract pin | RE2's \w, \d and \s are ASCII; the test states it rather than leaving it to be discovered, and shows \p{Arabic} and \p{Nd} as the way to ask for otherwise |
 | `test_a_pattern_over_the_utf8_byte_cap_is_refused` | guard-proving | mutation 3 drops the pattern byte cap; 129 four-byte characters are inside the character cap and outside the byte cap |
 | `test_a_subject_over_the_utf8_byte_cap_is_refused` | guard-proving | mutation 4 drops the subject byte cap; 751 four-byte characters are 3004 bytes |
-| `test_a_stored_pagination_hint_is_used_when_the_caller_names_none` | guard-proving | mutation 8 never consults the hint; the walk looks it up for the exact host and records the outcome |
+| `test_a_stored_pagination_hint_is_used_when_the_caller_names_none` | guard-proving | mutation 12 never consults the hint; the walk looks it up for the exact host and records the outcome |
 | `test_an_explicit_next_selector_wins_over_a_stored_hint` | new-code guard | the caller's selector wins and the hint is not even looked up |
 | `test_a_quarantined_hint_is_ignored` | new-code guard | get_template returns None once quarantined, and the walk proceeds as before |
 | `test_a_hint_that_is_a_javascript_url_is_not_used` | new-code guard | a stored javascript: selector is refused as untrusted data and nothing is recorded |
 | `test_a_destructive_control_reached_through_a_stored_hint_is_refused` | guard-proving | mutation 10 skips looks_destructive when a hint was used; the walk refuses the Buy now button and records the hint as a failure |
-| `test_a_restored_session_puts_the_saved_cookies_in_the_session` | guard-proving | mutation 9 drops guardrail=self.guardrail from the restore |
+| `test_a_restored_session_puts_the_saved_cookies_in_the_session` | guard-proving | mutation 11 drops guardrail=self.guardrail from the restore |
 | `test_restoring_without_site_memory_is_refused` | new-code guard | no site memory is a refusal, not an empty session |
 | `test_a_restore_for_a_blocked_host_raises_instead_of_looking_empty` | new-code guard | the refusal from load_cookies reaches the caller instead of being read as clean |
 | `test_saving_a_session_is_opt_in_and_exact_host_only` | new-code guard | no opt-in raises; with it, the exact host's cookie is kept and .example.com and other.example are dropped |
 | `test_the_allowlist_is_normalised_and_a_bare_string_is_refused` | new-code guard | case and leading dot normalised, and seven refused shapes including a bare str and bytes |
-| `test_the_download_hands_the_allowlist_to_the_driver` | guard-proving | mutation 16 stops forwarding the allowlist; the driver receives the normalised tuple, None by default, and the config value as the default |
+| `test_the_download_hands_the_allowlist_to_the_driver` | guard-proving | mutation 9 stops forwarding the allowlist; the driver receives the normalised tuple, None by default, and the config value as the default |
 | `test_an_allowlist_cannot_widen_an_upload_past_the_denylist` | new-code guard | an .exe is refused under an allowlist that names it, a real PDF passes, and a PNG outside the allowlist is refused |
 | `test_frames_shadow_dialogs_keyboard_and_pointer` | repaired | had never run: setUpClass read cls.ports before the servers started, then the test clicked a Confirm button without a token, clicked a coordinate on Pay now, and navigated away from a beforeunload page. Each refusal is now asserted and then satisfied with a real token |
 | `test_a_redirect_to_the_metadata_address_is_aborted` | repaired | had never run: it awaited page.url, a property. It asserts that navigate() raises on a 302 to 169.254.169.254 and the page never lands there |
@@ -62,19 +68,19 @@ python3 -m pytest -q
 | `test_a_cross_origin_frame_does_not_stop_the_walk` | new-code guard | a child whose contentDocument throws does not take the extraction down |
 | `test_a_bare_contenteditable_is_not_a_text_entry` | new-code guard | bare and empty contenteditable leak no text through a real isContentEditable |
 | `test_a_tab_inside_a_javascript_scheme_is_refused_by_the_real_parser` | new-code guard | java<TAB>script: is refused after the real URL parse, not by a regex on the raw string |
-| `test_a_reject_button_in_a_shadow_root_is_pressed` | guard-proving | mutation 18 resolves the label in the top document; the reject button inside a shadow root is pressed through its real shadow_path. Found two product defects: the consent climb stopped at the shadow boundary, and click() resolved without its shadow_path |
+| `test_a_reject_button_in_a_shadow_root_is_pressed` | guard-proving | mutation 8 resolves the label in the top document; the reject button inside a shadow root is pressed through its real shadow_path. Found two product defects: the consent climb stopped at the shadow boundary, and click() resolved without its shadow_path |
 | `test_beforeunload_keeps_navigate_fail_closed_and_arms_once` | new-code guard | the navigation is held, one answer is armed with a real token, and the next navigation is held again |
 | `test_a_download_behind_two_redirects_keeps_the_last_hops_type` | new-code guard | two redirects to a PDF install, and the receipt carries a 64-character digest |
-| `test_a_redirect_chain_whose_last_hop_claims_an_executable_is_refused` | guard-proving | mutation 13 stops passing the declared Content-Type; the last hop's x-msdownload over CSV bytes is refused. This was an expected failure until #1 made the headers reachable |
+| `test_a_redirect_chain_whose_last_hop_claims_an_executable_is_refused` | guard-proving | mutation 16 stops passing the declared Content-Type; the last hop's x-msdownload over CSV bytes is refused. This was an expected failure until #1 made the headers reachable |
 | `test_a_small_file_is_fetched_and_counted` | new-code guard | the counted stream writes the file, reports its size and the chain's final status and type, and leaves no part file |
 | `test_a_lying_content_length_cannot_overrun_the_cap` | new-code guard | declares 10 bytes and sends 64 KiB: a client that honours the framing stops at 10, and nothing over the cap lands |
-| `test_a_chunked_response_is_cut_off_mid_stream` | guard-proving | mutation 17 stops counting; a response with no Content-Length is cut off at the cap and leaves nothing |
+| `test_a_chunked_response_is_cut_off_mid_stream` | guard-proving | mutation 6 stops counting; a response with no Content-Length is cut off at the cap and leaves nothing |
 | `test_a_post_download_is_refused_by_name` | new-code guard | a POST download is refused rather than replayed |
 | `test_blob_and_data_downloads_are_refused_by_name` | new-code guard | blob: and data: are refused by name |
 | `test_a_hop_that_the_caller_refuses_is_not_fetched` | new-code guard | the hop check sees both URLs and the second refusal stops the fetch |
 | `test_a_refused_download_removes_the_fetched_file` | new-code guard | a refused download leaves nothing behind; renamed from the browser-temp-file test, because the browser's temp file is no longer in this path |
 | `test_a_blob_download_is_refused_by_name` | new-code guard | a real blob download through the driver is refused by name; it used to be delivered |
-| `test_a_banner_whose_surface_is_the_shadow_host_is_found` | guard-proving | mutation 6 stops the climb at the shadow boundary; a custom-element banner whose surface is the host is found, which the existing jsdom test missed because it put the surface inside the root |
+| `test_a_banner_whose_surface_is_the_shadow_host_is_found` | guard-proving | mutation 7 stops the climb at the shadow boundary; a custom-element banner whose surface is the host is found, which the existing jsdom test missed because it put the surface inside the root |
 
 ## The mutation check
 
@@ -98,6 +104,12 @@ OK       the driver stops passing the declared Content-Type: the test fails when
 OK       the deep DOM truncation is not reported: the test fails when the guard is broken
 OK       the consent negation loses the English forms: the test fails when the guard is broken
 OK       a store from another schema is opened anyway: the test fails when the guard is broken
+OK       the download's method is assumed to be GET: the test fails when the guard is broken
+OK       the hop check compares every hop with the page, not with the hop before it: the test fails when the guard is broken
+OK       an empty allowlist widens the configured one back to the denylist: the test fails when the guard is broken
+OK       an IPv6 origin loses its brackets: the test fails when the guard is broken
+OK       a success lifts a quarantine: the test fails when the guard is broken
+OK       the redirect chain is not kept on the result: the test fails when the guard is broken
 ```
 
 ## Priority 0 - the linear-time engine
@@ -120,11 +132,11 @@ Four mutations prove the engine's guards: a refused pattern compiled anyway, the
 
 ## Priority 2 - the real browser
 
-The ten tests that had always skipped ran for the first time, and "10 skipped" was masking absent coverage rather than a known gap. They did not pass: four defects in the test code, all of them only visible once the code ran, all fixed without weakening a guard - a click on a "Confirm" button now asserts its refusal and then uses a real token, a coordinate moved off a "Pay now" label, a `beforeunload` navigation asserts the hold and arms one answer, and a drag observes first because the operator says it must.
+The ten tests that had always skipped ran for the first time, and "10 skipped" was masking absent coverage rather than a known gap. They did not pass: four defects in the test code, all of them only visible once the code ran, all fixed without weakening a guard: a click on a "Confirm" button now asserts its refusal and then uses a real token, a coordinate moved off a "Pay now" label, a `beforeunload` navigation asserts the hold and arms one answer, and a drag observes first because the operator says it must.
 
 The five smoke tests then found two real defects in the product. A banner built as a custom element with an open shadow root was invisible to consent detection, because the climb from a button to its surface used `parentElement` and a shadow root has none. And a button inside an open shadow root could not be clicked by selector at all, because `click` validated its `shadow_path` and then resolved the target without it, so the label probe ran in the top document. Both are fixed, both have a mutation, and the jsdom test for the first fails without the fix.
 
-`#4a`: a redirected download's declared type is looked up by the download's own URL, which is the first hop - a 302 whose body says `text/html`. The response listener now walks `request.redirected_from` and gives the first hop the last hop's type, so a two-hop redirect to a PDF keeps the PDF's type. What that pass also found is that neither `page.on("response")` nor `context.on("response")` fires for a download in this Chromium, so at that point `declared_mime` still reached the check as `None` for every real download. The test for it was marked as an expected failure rather than hidden, which is what that marker is for: it recorded a gap instead of claiming a pass. #1 then made the headers reachable, because the counted stream reads the response itself and passes its real Content-Type to the check, so the marker was removed and the test is an ordinary pass. The sequence matters: the gap was real when it was found, and it is closed because a later commit closed it, not because the marker was inconvenient.
+`#4a`: a redirected download's declared type was looked up by the download's own URL, which is the first hop - a 302 whose body says `text/html`. The response listener that walked `request.redirected_from` did that job for one commit and is deleted now, because #1 made it unnecessary and the cleanup removed it: the counted stream fetches the URL the browser hands over and reads the type from that response, and the browser resolves the redirects before the download starts, so the URL it hands over is already the last hop. The measured chain for the two-hop test is one hop, `200 application/pdf`, and it is on the receipt rather than inferred. What that pass also found is that neither `page.on("response")` nor `context.on("response")` fires for a download in this Chromium, so at that point `declared_mime` still reached the check as `None` for every real download. The test for it was marked as an expected failure rather than hidden, which is what that marker is for: it recorded a gap instead of claiming a pass. #1 then made the headers reachable, because the counted stream reads the response itself and passes its real Content-Type to the check, so the marker was removed and the test is an ordinary pass. The sequence matters: the gap was real when it was found, and it is closed because a later commit closed it, not because the marker was inconvenient.
 
 ## Priority 3 - scope reconciliation
 
@@ -212,25 +224,36 @@ Moving to 3.12 or 3.13 is separate maintenance, before the Phase 7 packaging,
 and it is what unblocks `google-re2==1.1.20261208` (which requires 3.11+). It is
 not mixed into any 4C-3 commit.
 
+## The cleanup pass
+
+The review that closed 4C-3 found four things, and each is closed here rather than described. The in-repo report was stale and disagreed with the PDF: it is regenerated from this builder, so the two are one document. Seven of the twelve mutation references in the test table were wrong because the list had been reordered: the numbers are now derived from `tools/verify_mutations.py` at build time, and the builder fails if a row names a mutation that no entry covers. The mutation count is 25, six of them added here.
+
+The one real security defect in the cleanup is the download method. `methods.get(download_url, "GET") or "GET"` was fail-open: a download a form POST produced would have been fetched again as a GET, which is the same form submitted twice. What the browser reports was measured rather than assumed - a plain link download emits no request event at all, and a POST download emits one naming its own method - so the code now obeys a recorded method, and refuses when a request it cannot attribute was in flight. Both halves are Chromium tests.
+
+The rest, each with a test that fails when the guard is broken: the hop check compares every hop with the hop before it instead of with the page, so http -> https -> http no longer passes; an empty `allowed_extensions` no longer widens a configured one back to the denylist; `_origin` keeps an IPv6 host's brackets, without which the cookie jar came back empty; a quarantine survives a recorded success, which the store's own docstring already claimed and its code contradicted; and the redirect chain the stream took reaches `DownloadResult` and the receipt. The Chromium and bounded-download tests write into temporary directories that are removed afterwards instead of `./downloads/` and a fixed name under `/tmp`.
+
+Four gaps are documented rather than closed, because closing them is not this pass's work and a sentence is better than a silent assumption: `"no_next"` counts as a settled success, so a stored selector that stops matching anything is never quarantined for being broken; the chunked-download test sends HTTP/1.0 with no Content-Length and closes the connection, so it proves a close-delimited body is counted, not that chunk framing is decoded; the hop check resolves a host and httpx resolves it again, which is a DNS rebinding window for the network layer to close; and `download.cancel()` cannot guarantee the removal of a Playwright temporary file when a small download finished before the cancel arrived.
+
 ## The diff
 
-`git diff --stat 0c7d3cc..c28acb7` - the code base to the point described. The report file's own row counts it as it stood in that tree, which is why it is here rather than in a separate table.
+`git diff --stat 0c7d3cc..53c199e` - the code base to the point described. The report file's own row counts it as it stood in that tree, which is why it is here rather than in a separate table.
 
 ```
 .gitignore                      |    3 +
  README.md                       |   12 +-
  core/browser/consent.py         |   11 +-
- core/browser/driver.py          |  108 ++++-
- core/browser/extract.py         |  337 +++----------
- core/browser/operator.py        |  162 ++++++-
- core/browser/stream_download.py |  148 ++++++
+ core/browser/driver.py          |  138 +++--
+ core/browser/extract.py         |  337 ++--------
+ core/browser/operator.py        |  207 ++++++-
+ core/browser/site_memory.py     |   10 +-
+ core/browser/stream_download.py |  165 +++++
  requirements.txt                |   13 +
- sovereign-twin-4C-2-report.md   |   74 +--
- sovereign-twin-4C-3-report.md   |  243 ++++++++++
+ sovereign-twin-4C-2-report.md   |   74 ++-
+ sovereign-twin-4C-3-report.md   |  236 +++++++
  tests/test_phase4b.py           |   29 +-
- tests/test_phase4c_01.py        | 1000 +++++++++++++++++++++++++++++++++------
+ tests/test_phase4c_01.py        | 1296 +++++++++++++++++++++++++++++++++------
  tests/test_phase4c_02_js.py     |   17 +
- tools/verify_mutations.py       |  194 ++++++++
- 14 files changed, 1843 insertions(+), 508 deletions(-)
+ tools/verify_mutations.py       |  245 ++++++++
+ 15 files changed, 2233 insertions(+), 560 deletions(-)
 ```
 
