@@ -36,11 +36,11 @@ One renderer limitation, stated rather than hidden: Arabic inside a monospace co
 
 ```
 python -m unittest discover -s tests -t . -q
-Ran 737 tests in 73.254s
+Ran 749 tests in 109.935s
 OK (skipped=10)
 
 python -m pytest -q
-727 passed, 10 skipped, 1 warning, 20 subtests passed in 71.72s
+739 passed, 10 skipped, 1 warning, 53 subtests passed in 111.36s (0:01:51)
 ```
 
 The ten skips are the real-Chromium classes. **No live browser ran in this phase.** The JavaScript claims are proven by execution in Node: jsdom for the real-DOM cases, and a purpose-built stub for the geometry cases, faithful about `.form` on a div, `closest('form')`, `getBoundingClientRect()`, a shared `ownerDocument.body`, a throwing `shadowRoot.elementFromPoint` and a throwing cross-origin `contentDocument` getter.
