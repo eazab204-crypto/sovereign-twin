@@ -2710,7 +2710,7 @@ class TestReviewCoverage(unittest.TestCase):
         suffix a repetition can consume a single character, so twenty characters
         already give a million ways to split the subject and the measurement is
         slow. With a one-character suffix a repetition consumes at least two, so
-        twenty characters give only a thousand splits and the same pattern
+        twenty characters give only 4,181 complete splits and the same pattern
         finishes in milliseconds; those need thirty characters, where the tab and
         NUL forms were measured at around a tenth of a second.
         """
@@ -2736,8 +2736,13 @@ class TestReviewCoverage(unittest.TestCase):
             (r"\a", "\a"),
             (r"\0", "\x00"),
         ]
+        # The control-character suffixes are the real characters, not escapes: a
+        # trailing escape such as \t is refused by the escape whitelist before the
+        # escape-atom guard is reached, so only a literal trailing tab exercises the
+        # guard this test exists to cover. The report writes them as <TAB>, <NL>,
+        # <CR>, <FF>, <VT>, <BEL> and <NUL>.
         suffixes = ["", "a", "b", r"\d", r"\w", ".", "[ab]", r"\(", ")", r"\x61", r"\141",
-                    "\t", "\n", "\x00"]
+                    "\t", "\n", "\r", "\f", "\v", "\a", "\x00", r"\b", r"\B"]
         budget = 0.02  # seconds; a linear scan of thirty characters is microseconds
         misses = []
         explosive = []
@@ -2758,7 +2763,10 @@ class TestReviewCoverage(unittest.TestCase):
 
         for atom, unit in families:
             for suffix in suffixes:
-                length = one_char_repetition_length if suffix == "" else two_char_repetition_length
+                # A boundary assertion consumes nothing, so it leaves the repetition
+                # at one character; every other suffix makes it two or more.
+                one_char = suffix in ("", r"\b", r"\B")
+                length = one_char_repetition_length if one_char else two_char_repetition_length
                 measure(f"({atom}+{suffix})+$", unit * length + "!")
         # A backreference is the same shape with a capture in front. Measured as a
         # separate template because the atom generator cannot write one.
@@ -2768,6 +2776,9 @@ class TestReviewCoverage(unittest.TestCase):
         # The property has to be able to find something the case list does not.
         self.assertTrue(explosive, "no pattern crossed the threshold, so the property proved nothing")
         # And it has to reach the escape atoms, or it proves nothing about them.
+        # This assertion alone is weak: it also passes for (\t+)+, which the rule
+        # refuses for its quantified trailing item before the escape-atom guard is
+        # reached. The two-character case is what mutation 12 proves.
         self.assertTrue(
             any("\\t" in pattern for pattern, _ in explosive),
             f"no tab pattern crossed the threshold: {explosive}",

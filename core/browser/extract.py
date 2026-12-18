@@ -115,8 +115,8 @@ def _has_nested_quantifier(pattern: str) -> bool:
 
     The rule is strict on purpose. A group that is repeated is refused when its
     body contains a variable quantifier, an alternation or a flag, unless the
-    body is one quantified atom plus plain literals or punctuation delimiters,
-    with a trailing literal the atom cannot itself match: ``(\\(a+\\))+`` is safe because ``)`` is not an ``a``, while
+    body is one quantified atom, every other item a plain literal or one of the
+    punctuation escapes, with a trailing literal the atom cannot match: ``(\\(a+\\))+`` is safe because ``)`` is not an ``a``, while
     ``(a+a)+``, ``([\\w]+)+``, ``([^x]+a)+`` and ``(a+|b)+`` are not. Every
     attempt to be cleverer than this has opened a new family, so the answer here
     is the narrow rule rather than a better guess.
@@ -158,8 +158,9 @@ def _has_nested_quantifier(pattern: str) -> bool:
             # (?i) makes case comparisons unreliable, and a group under a flag is
             # not a place to be clever.
             return True
-        # The one exception: exactly one quantified atom, followed by exactly one
-        # explicit literal that the atom cannot match.
+        # The one exception: exactly one quantified atom, every other item a
+        # plain literal or one of the punctuation escapes below, with a trailing
+        # literal the atom cannot match.
         quantified = [item for item in items if item["quantified"]]
         trailing = items[-1] if items else None
         # The exception is a closed whitelist, not a guess about escapes: exactly
