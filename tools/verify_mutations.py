@@ -251,7 +251,7 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         "core/approval.py",
         "        return redactor.redact(text) if redactor is not None else text",
         "        return text",
-        "tests.test_phase4c_03b.TestRedactionBeforeTheWrite.test_a_secret_never_reaches_the_disk_or_the_hash",
+        "tests.test_phase4c_03b.TestTheStoreHoldsNoSecret.test_the_secret_is_not_in_the_database_files",
     ),
     (
         "the chain verifier accepts what it is shown",
