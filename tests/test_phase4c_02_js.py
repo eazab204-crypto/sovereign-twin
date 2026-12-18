@@ -548,6 +548,15 @@ class TestConsentExecutes(unittest.TestCase):
         result = self.detect(html)
         self.assertFalse(result["found"], result["buttons"])
 
+    def test_an_english_negation_is_not_a_choice(self):
+        html = (
+            "<!doctype html><html><body><div role='dialog'><p>cookies</p>"
+            "<button>Do not accept</button><button>don't reject</button>"
+            "</div></body></html>"
+        )
+        result = self.detect(html)
+        self.assertFalse(result["found"], result["buttons"])
+
     def test_a_page_header_is_not_a_consent_surface(self):
         # role="banner" is the normal header on most sites, and role="region" is
         # any labelled section.

@@ -268,4 +268,6 @@ async def wait_for_stable_dom(
         if clock() - started >= config.stability_timeout_s:
             return {"stable": False, "hash": last, "polls": polls, "stop_reason": "timeout"}
         await sleep(config.poll_interval_s)
-    return {"stable": False, "hash": last, "polls": polls, "stop_reason": "max_polls"}
+    # No sample ever produced a hash: that is "no_hash", not "max_polls".
+    reason = "no_hash" if not last else "max_polls"
+    return {"stable": False, "hash": last, "polls": polls, "stop_reason": reason}

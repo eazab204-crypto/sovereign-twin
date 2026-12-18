@@ -8,6 +8,7 @@ authority, so nothing here can mint an approval, carry a password, or hold code.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import threading
 import time
@@ -43,7 +44,8 @@ class SiteMemory:
         self.master_key = master_key
         self.clock = clock
         if ttl_s is not None:
-            if isinstance(ttl_s, bool) or not isinstance(ttl_s, (int, float)) or ttl_s != ttl_s or ttl_s < 0:
+            if (isinstance(ttl_s, bool) or not isinstance(ttl_s, (int, float))
+                    or not math.isfinite(float(ttl_s)) or ttl_s < 0):
                 raise SiteMemoryError("ttl_s has to be a number of seconds, not a boolean or a negative")
         self.ttl_s = ttl_s
         self.redactor = redactor
@@ -116,6 +118,9 @@ class SiteMemory:
                 # A cookie for another host never lands in this host's record.
                 continue
             expires = cookie.get("expires")
+            if isinstance(expires, bool):
+                # A bool is not a timestamp.
+                expires = None
             if isinstance(expires, (int, float)) and 0 < float(expires) < now:
                 continue
             kept.append({

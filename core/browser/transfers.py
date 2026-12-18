@@ -163,7 +163,11 @@ def check_download(
         raise TransferRefused("the bytes are an SVG, which is executable content")
     if declared_mime:
         declared = str(declared_mime).split(";")[0].strip().lower()
-        if declared and declared not in ("application/octet-stream", kind) and not (
+        # Only a contradiction between two concrete answers is a refusal: sniff()
+        # answers application/octet-stream when it does not know, and the OpenXML
+        # types are zips, so neither is evidence of a lie.
+        known = kind != "application/octet-stream" and not declared.endswith("openxmlformats-officedocument")
+        if declared and known and declared != kind and not (
             declared.startswith("text/") and kind == "application/octet-stream"
         ):
             raise TransferRefused(f"the server declared {declared} and the bytes are {kind}")

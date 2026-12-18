@@ -72,6 +72,7 @@ from core.browser.driver import (
     sha256_file,
 )
 from core.browser.policy import (
+    RISK_ORDER,
     ActionContext,
     ApprovalChallenge,
     BrowserPolicy,
@@ -1381,6 +1382,7 @@ class BrowserOperator:
                 config=self.recovery,
                 host=host_of(target),
                 breaker=self.breaker,
+                clock=lambda: self.clock(),
                 repeatable=False,
             )
         except Exception as exc:  # noqa: BLE001 - a held beforeunload lands here
@@ -1700,7 +1702,8 @@ class BrowserOperator:
             observation = await self.observe(include_screenshot=False)
             return str((observation.get("observation") or {}).get("dom_hash") or "")
 
-        result = await wait_for_stable_dom(sample, config=self.recovery)
+        result = await wait_for_stable_dom(sample, config=self.recovery,
+                                           clock=lambda: self.clock())
         return self._result("wait_ready", SAFE, None, result)
 
     async def extract(self, mode: str = "markdown", selector: Optional[str] = None) -> Dict[str, Any]:
@@ -1804,10 +1807,12 @@ class BrowserOperator:
                     build_record_js(spec),
                 )
             except SoMError:
-                # The map belongs to a page that is gone: drop it, observe again,
-                # and let the retry read the new one. An approval token never
-                # crosses this, because a read needs none.
+                # The map belongs to a page that is gone: drop it, drop the page
+                # handle with it, observe again, and let the retry read the new
+                # page. An approval token never crosses this, because a read needs
+                # none.
                 self._invalidate()
+                self._page = None
                 await self.observe(include_screenshot=False)
                 raise
 
@@ -1895,7 +1900,11 @@ class BrowserOperator:
                 approval_token=approval_token,
             )
             batch = result["records"]
-            read_risk = result.get("risk", SAFE)
+            # The walk reports the highest risk any of its reads ran at, not the
+            # last one's.
+            candidate = result.get("risk", SAFE)
+            if RISK_ORDER.get(candidate, 0) > RISK_ORDER.get(read_risk, 0):
+                read_risk = candidate
             # The loop marker is the URL plus the first record of this batch: a
             # driver that exposes no dom_hash would otherwise make every page of
             # one URL look like the same page.
@@ -1937,7 +1946,14 @@ class BrowserOperator:
                 stop_reason = "max_pages"
                 break
             if mode == "url":
-                href = str(url_template).format(page=hops + 2)
+                # Only the page number is substituted: a template that names any
+                # other field is refused rather than raising out of the walk.
+                try:
+                    href = str(url_template).replace("{page}", str(hops + 2))
+                except Exception:  # noqa: BLE001 - a template is data
+                    stop_reason = "policy_blocked"
+                    blocked = "the url template could not be built"
+                    break
             else:
                 href = str(result.get("next_href") or "")
                 if not href and result.get("next_selector"):

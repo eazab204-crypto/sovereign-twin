@@ -57,7 +57,10 @@ CONSENT_JS = r"""
     if (!word) return false;
     const pattern = new RegExp('(^|[^\\p{L}])' + escape(word) + '([^\\p{L}]|$)', 'iu');
     if (!pattern.test(value)) return false;
-    const negated = new RegExp('(غير|ليس|لا)\\s+' + escape(word), 'iu');
+    // Negation in either language: "غير موافق" is not "موافق", and
+    // "do not accept" is not "accept".
+    const negated = new RegExp(
+      '(غير|ليس)\\s+' + escape(word) + '|\\b(do not|don.t|not)\\s+' + escape(word), 'iu');
     return !negated.test(value);
   });
 
@@ -161,7 +164,9 @@ CONSENT_JS = r"""
     try { el.setAttribute('data-sov-consent', marker); } catch (err) { continue; }
     // The whole label goes back, not a prefix: a destructive phrase appended
     // after the first 120 characters would never reach the classifier.
-    buttons.push({kind: kind, label: text.slice(0, 400), tag: tag,
+    // The label is not cut: the classifier has to see all of it. It is capped
+    // only to bound the message size, well past anything a button says.
+    buttons.push({kind: kind, label: text.slice(0, 2000), tag: tag,
                   selector: '[data-sov-consent="' + marker + '"]',
                   shadow_path: hostPath(el),
                   in_shadow: Boolean(el.getRootNode && el.getRootNode().host)});

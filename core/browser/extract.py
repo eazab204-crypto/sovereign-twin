@@ -107,6 +107,8 @@ EXTRACT_JS = r"""
       if (nodes > MAX_NODES) { truncated = true; return; }
       const tag = (node.tagName || '').toLowerCase();
       if (tag && (skip(node) || isTextEntry(node))) return;
+      // A script or a style sheet is not page text, and innerText never shows it.
+      if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'template') return;
       if (node.nodeType === 3) {
         out += ' ' + String(node.nodeValue || '');
         return;
@@ -114,7 +116,9 @@ EXTRACT_JS = r"""
       let children = [];
       try { children = node.childNodes ? Array.from(node.childNodes) : []; }
       catch (err) { truncated = true; return; }
-      for (const child of children) visit(child, depth);
+      // The depth cap applies to the plain DOM too, not only to shadow roots: a
+      // thousand nested divs must not blow the stack.
+      for (const child of children) visit(child, depth + 1);
       let shadow = null;
       try { shadow = node.shadowRoot; } catch (err) { truncated = true; return; }
       if (shadow) visit(shadow, depth + 1);
@@ -125,7 +129,7 @@ EXTRACT_JS = r"""
   };
   const queryAll = (root, selector) => {
     try { return root && root.querySelectorAll ? Array.from(root.querySelectorAll(selector)) : []; }
-    catch (err) { return []; }
+    catch (err) { truncated = true; return []; }
   };
   // Every hop is guarded: a detached shadow root or a frame that dies mid-walk
   // must not turn into a partial record set that looks complete.
@@ -159,7 +163,10 @@ EXTRACT_JS = r"""
       // The check is on the parsed URL, not the raw string: "java\tscript:alert(1)"
       // fails a regex on the text and then parses to a javascript: URL.
       let parsed = null;
-      try { parsed = new URL(value, document.baseURI || location.href); }
+      // Relative to the document the element is actually in: an href inside an
+      // iframe resolves against that frame's base, not the top page's.
+      const base = (el.ownerDocument && el.ownerDocument.baseURI) || document.baseURI || location.href;
+      try { parsed = new URL(value, base); }
       catch (err) { return null; }
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
       const absolute = parsed.href;
@@ -223,7 +230,11 @@ EXTRACT_JS = r"""
   try { stale = Array.from(document.querySelectorAll('[data-sov-next]')); } catch (err) { stale = []; }
   for (const el of stale) { try { el.removeAttribute('data-sov-next'); } catch (err) { /* gone */ } }
   const nextCandidates = [];
-  collect(document, spec.next_selector || 'a[rel="next"],link[rel="next"]', nextCandidates, 0);
+  const nextSelectorSpec = spec.next_selector || 'a[rel="next"],link[rel="next"]';
+  collect(document, nextSelectorSpec, nextCandidates, 0);
+  for (const doc of frameDocs(document, 0)) {
+    collect(doc, nextSelectorSpec, nextCandidates, 1);
+  }
   const nextEl = nextCandidates[0] || null;
   if (nextEl) {
     const hostPath = () => {
@@ -342,7 +353,10 @@ def _validate_value(value: Any, schema: Dict[str, Any], path: str, depth: int,
             errors.append(_error(path, "one of the enumerated values"))
 
     for bound in ("minLength", "maxLength", "minItems", "maxItems"):
-        if bound in schema and not (_is_number(schema[bound]) and float(schema[bound]) == int(float(schema[bound]))):
+        if bound in schema and not (
+            _is_number(schema[bound]) and math.isfinite(float(schema[bound]))
+            and float(schema[bound]) == int(float(schema[bound]))
+        ):
             errors.append(_error(path, f"{bound} has to be a whole number in the schema"))
             return
     if isinstance(value, str):
@@ -358,7 +372,7 @@ def _validate_value(value: Any, schema: Dict[str, Any], path: str, depth: int,
                 errors.append(_error(path, "a value matching the pattern"))
 
     for bound in ("minimum", "maximum"):
-        if bound in schema and not _is_number(schema[bound]):
+        if bound in schema and not (_is_number(schema[bound]) and math.isfinite(float(schema[bound]))):
             errors.append(_error(path, f"{bound} has to be a number in the schema"))
             return
     if _is_number(value):
