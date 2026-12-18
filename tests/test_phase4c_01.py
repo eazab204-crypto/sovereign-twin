@@ -163,6 +163,23 @@ class Phase4C0Mixin(Phase4BMixin):
         )
 
 
+class RecordingMemory:
+    """A site-memory double that records what the operator asked it for."""
+
+    def __init__(self, template: Optional[Dict[str, Any]]) -> None:
+        self.template = template
+        self.looked_up: List[str] = []
+        self.recorded: List[Any] = []
+
+    def get_template(self, host: str) -> Optional[Dict[str, Any]]:
+        self.looked_up.append(host)
+        return self.template
+
+    def record_template_result(self, host: str, *, ok: bool) -> Dict[str, Any]:
+        self.recorded.append((host, ok))
+        return {"host": host}
+
+
 class GuardRecordingSession(FakeSession):
     """A session that remembers the guard the operator put on it."""
 
@@ -3496,6 +3513,54 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(_same_host_or_upgrade("https://a.com/1", "https://a.com/2"))
         # A URL that is not a web origin compares equal to nothing.
         self.assertFalse(_same_host_or_upgrade("http:///a", "http:///b"))
+
+    async def test_a_stored_pagination_hint_is_used_when_the_caller_names_none(self):
+        page = self.page_with()
+        self.scripted(page, {"records": [{"title": "A", "price": 1}], "visited": 1, "next_href": None})
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        memory = RecordingMemory({"pagination_selector": ".next-page"})
+        operator.memory = memory
+        result = await operator.extract_records_paginated(self.SCHEMA, mode="next", max_pages=2)
+        self.assertEqual(result["stop_reason"], "no_next")
+        self.assertEqual(memory.looked_up, ["example.com"])
+        # A walk that ended where it should is a success for the hint it used.
+        self.assertEqual(memory.recorded, [("example.com", True)])
+
+    async def test_an_explicit_next_selector_wins_over_a_stored_hint(self):
+        page = self.page_with()
+        self.scripted(page, {"records": [{"title": "A", "price": 1}], "visited": 1, "next_href": None})
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        memory = RecordingMemory({"pagination_selector": ".next-page"})
+        operator.memory = memory
+        await operator.extract_records_paginated(
+            self.SCHEMA, mode="next", max_pages=2, next_selector=".caller-chosen")
+        self.assertEqual(memory.looked_up, [])
+        self.assertEqual(memory.recorded, [])
+
+    async def test_a_quarantined_hint_is_ignored(self):
+        page = self.page_with()
+        self.scripted(page, {"records": [{"title": "A", "price": 1}], "visited": 1, "next_href": None})
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        memory = RecordingMemory(None)  # what get_template returns once quarantined
+        operator.memory = memory
+        result = await operator.extract_records_paginated(self.SCHEMA, mode="next", max_pages=2)
+        self.assertEqual(result["stop_reason"], "no_next")
+        self.assertEqual(memory.looked_up, ["example.com"])
+        self.assertEqual(memory.recorded, [])
+
+    async def test_a_hint_that_is_a_javascript_url_is_not_used(self):
+        page = self.page_with()
+        self.scripted(page, {"records": [{"title": "A", "price": 1}], "visited": 1, "next_href": None})
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        memory = RecordingMemory({"pagination_selector": "javascript:alert(1)"})
+        operator.memory = memory
+        await operator.extract_records_paginated(self.SCHEMA, mode="next", max_pages=2)
+        # Refused as a selector, so it is not used and not recorded as a result.
+        self.assertEqual(memory.recorded, [])
 
     async def test_the_url_mode_walks_two_pages(self):
         page = self.page_with()

@@ -48,6 +48,7 @@ from core.browser.extract import (
     MAX_ITEMS,
     MAX_PAGES,
     MAX_SCROLLS,
+    MAX_SELECTOR_CHARS,
     MAX_TOTAL_BYTES,
     SchemaError,
     build_extract_js as build_record_js,
@@ -1966,6 +1967,29 @@ class BrowserOperator:
         if mode == "url" and not url_template:
             raise BrowserPolicyError("browser: url pagination needs a url_template")
 
+        # A stored pagination hint is consulted only when the caller named no
+        # selector. It came from a page, so it gets the same caps as a caller's
+        # selector, and the walk below still puts every hop through the policy:
+        # a hint changes which control is pressed, never whether it is allowed.
+        hint_host: Optional[str] = None
+        hint_used = False
+        if self.memory is not None and mode == "next" and not next_selector:
+            try:
+                hint_host = urlsplit(str((await self.page()).url)).hostname or ""
+            except Exception:  # noqa: BLE001 - a page without a URL has no hint
+                hint_host = ""
+            stored = None
+            if hint_host:
+                try:
+                    stored = self.memory.get_template(hint_host)
+                except Exception:  # noqa: BLE001 - memory is a convenience, not a gate
+                    stored = None
+            hint = str((stored or {}).get("pagination_selector") or "").strip()
+            if (hint and len(hint) <= MAX_SELECTOR_CHARS
+                    and not hint.lower().startswith("javascript:")):
+                next_selector = hint
+                hint_used = True
+
         records: List[Dict[str, Any]] = []
         seen: set = set()
         visited: set = set()
@@ -2089,6 +2113,16 @@ class BrowserOperator:
             await self.navigate(target_url, approval_token=approval_token)
             hops += 1
 
+        if hint_used and hint_host:
+            # Three failures quarantine the hint inside SiteMemory; a policy block
+            # is a failure too, so a selector that keeps landing on a refused page
+            # is retired instead of retried forever. Only record_template_result
+            # may clear a quarantine, and it never does.
+            settled = stop_reason in ("completed", "max_items", "max_bytes", "max_pages", "no_next")
+            try:
+                self.memory.record_template_result(hint_host, ok=settled)
+            except Exception:  # noqa: BLE001 - memory is a convenience, not a gate
+                pass
         data = {
             "records": records,
             "count": len(records),
