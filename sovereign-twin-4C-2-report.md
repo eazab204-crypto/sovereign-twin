@@ -2756,7 +2756,7 @@ This phase took the suite from 634 tests to 759: 125 more, of which 30 are in `t
 | `test_the_next_fields_are_redacted` | guard-proving | next_href and next_text went out unredacted |
 | `test_the_walk_keeps_the_risk_of_the_read_it_did` | guard-proving | the walk returned a hardcoded SAFE instead of the read's risk |
 | `test_a_next_selector_that_is_too_long_is_refused` | guard-proving | a long next selector was truncated, naming a different element |
-| `test_the_rule_agrees_with_measured_backtracking` | guard-proving | fails on fb10af5: it times generated patterns over a 20 ms threshold and the old rule allowed ([ab]+\B)+ and the escape atoms; it also fails when the escape-atom guard is dropped |
+| `test_the_rule_agrees_with_measured_backtracking` | guard-proving | fails on fb10af5: the old rule allowed ([ab]+\B)+; it also fails when the escape-atom guard is dropped, which the version written at 8d3ff01 could not see |
 | `test_the_escape_families_are_refused` | guard-proving | hex, unicode, octal, named, boundary and control escapes were read as plain literals, and named groups were read as flags |
 | `test_the_strict_rule_refuses_the_ten_families` | guard-proving | the tail heuristic allowed ([\w]+)+, ([a\w]+b)+, ([^x]+a)+, (a+\|b)+, (a+b?a)+, (a+.)+, (a+[ab])+, (a+(a))+, (?i)(a+A)+ and (\w+é)+ |
 | `test_the_nested_quantifier_suite` | guard-proving | the old regex missed ((a+))+ , ((?:a+))+ and (((a+)))+ ; the function is new |
@@ -2840,7 +2840,7 @@ Measured on `58a1826`: all ten families `([\w]+)+`, `([a\w]+b)+`, `([^x]+a)+`, `
 
 Measured on `fb10af5`: `(a+\x61)+`, `(a+\u0061)+`, `(a+\141)+`, `(a+\N{LATIN SMALL LETTER A})+`, `(a+\B)+`, `(0+\B)+`, `([\x61]+a)+`, `([\u0061]+a)+`, `([a-\x7a]+b)+`, `([A-\]]+])+`, `(\t+<TAB>)+` and `([\t]+<TAB>)+` all passed; the re-observe test only covered the fresh-page shape, which is how the in-place regression hid.
 
-The property test times generated `(<atom>+<suffix>)+$` patterns against a failing subject and requires the rule to refuse everything that crosses 20 ms. It found two shapes the case list does not name, `(\w+\B)+` and `([ab]+\B)+`, and the rule refuses both. The mutation check breaks eleven guards in a scratch copy of the repository and requires the named test to fail for each; it runs inside the verifier, so a document cannot be written while a guard is unproven. It covers eleven of the guard-proving rows, not all of them, and the rest are proven by their own measurement recorded above rather than by mutation.
+The property test times generated `(<atom>+<suffix>)+$` patterns against a failing subject and requires the rule to refuse everything that crosses 20 ms. It found two shapes the case list does not name, `(\w+\B)+` and `([ab]+\B)+`, and the rule refuses both. The mutation check breaks twelve guards in a scratch copy of the repository and requires the named test to fail for each; it runs inside the verifier, so a document cannot be written while a guard is unproven. It covers twelve of the guard-proving rows, not all of them, and the rest are proven by their own measurement recorded above rather than by mutation.
 
 ## 4C-2.13 - the eighth review
 
