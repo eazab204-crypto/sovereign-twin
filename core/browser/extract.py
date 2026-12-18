@@ -51,70 +51,12 @@ _LITERAL_ESCAPES = frozenset({
 })
 
 
-_CONTROL_ESCAPES = {"t": "\t", "n": "\n", "r": "\r", "f": "\f", "v": "\v", "a": "\a", "0": "\0"}
-
-
-def _decode_escape(pattern: str, at: int) -> Tuple[Optional[str], int]:
-    """The character an escape names, and where it ends.
-
-    None means "not a character": a boundary assertion, a backreference, or an
-    escape this build does not read. Callers treat that as "cannot reason".
-    """
-    if at + 1 >= len(pattern):
-        return None, at + 1
-    kind = pattern[at + 1]
-    if kind == "x":
-        digits = pattern[at + 2:at + 4]
-        if len(digits) == 2 and all(c in "0123456789abcdefABCDEF" for c in digits):
-            return chr(int(digits, 16)), at + 4
-        return None, at + 2
-    if kind == "u":
-        digits = pattern[at + 2:at + 6]
-        if len(digits) == 4 and all(c in "0123456789abcdefABCDEF" for c in digits):
-            return chr(int(digits, 16)), at + 6
-        return None, at + 2
-    if kind == "U":
-        digits = pattern[at + 2:at + 10]
-        if len(digits) == 8 and all(c in "0123456789abcdefABCDEF" for c in digits):
-            return chr(int(digits, 16)), at + 10
-        return None, at + 2
-    if kind == "N":
-        close = pattern.find("}", at)
-        if close != -1:
-            import unicodedata
-
-            try:
-                return unicodedata.lookup(pattern[at + 3:close]), close + 1
-            except KeyError:
-                return None, close + 1
-        return None, at + 2
-    if kind in "01234567":
-        digits = pattern[at + 1:at + 4]
-        run = ""
-        for ch in digits:
-            if ch in "01234567" and len(run) < 3:
-                run += ch
-            else:
-                break
-        if run:
-            return chr(int(run, 8)), at + 1 + len(run)
-        return None, at + 2
-    if kind in "123456789":
-        # a backreference names no single character
-        return None, at + 2
-    if kind in _CONTROL_ESCAPES:
-        return _CONTROL_ESCAPES[kind], at + 2
-    if kind.isalnum():
-        # \w, \d, \s and friends are classes, not characters
-        return None, at + 2
-    return kind, at + 2
-
-
 def _class_matches(body: str, char: str) -> bool:
-    """Whether a character class body matches ``char``, escapes included.
+    """Whether a character class body matches ``char``.
 
-    Negation is handled by the caller; a body this build cannot read answers True,
-    because a wrong "no" here is a hang.
+    Only the standard class escapes are read here. A class whose body carries any
+    other escape never reaches this function: the caller refuses that group
+    outright rather than reasoning about a character it cannot see.
     """
     index = 0
     length = len(body)
@@ -123,27 +65,19 @@ def _class_matches(body: str, char: str) -> bool:
         char_at = body[index]
         if char_at == "\\" and index + 1 < length:
             kind = body[index + 1]
-            if kind in "wdsWDS":
-                if kind == "w" and (char.isalnum() or char == "_"):
-                    return True
-                if kind == "d" and char.isdigit():
-                    return True
-                if kind == "s" and (char in _SPACE_CHARS or char.isspace()):
-                    return True
-                if kind == "W" and not (char.isalnum() or char == "_"):
-                    return True
-                if kind == "D" and not char.isdigit():
-                    return True
-                if kind == "S" and not (char in _SPACE_CHARS or char.isspace()):
-                    return True
-                index += 2
-                continue
-            decoded, after = _decode_escape(body, index)
-            if decoded is None:
-                # unreadable: do not claim the class cannot match
+            if kind == "w" and (char.isalnum() or char == "_"):
                 return True
-            items.append(decoded)
-            index = after
+            if kind == "d" and char.isdigit():
+                return True
+            if kind == "s" and (char in _SPACE_CHARS or char.isspace()):
+                return True
+            if kind == "W" and not (char.isalnum() or char == "_"):
+                return True
+            if kind == "D" and not char.isdigit():
+                return True
+            if kind == "S" and not (char in _SPACE_CHARS or char.isspace()):
+                return True
+            index += 2
             continue
         items.append(char_at)
         index += 1
@@ -228,12 +162,11 @@ def _has_nested_quantifier(pattern: str) -> bool:
         # explicit literal that the atom cannot match.
         quantified = [item for item in items if item["quantified"]]
         trailing = items[-1] if items else None
-        # The exception is a closed whitelist, not a guess about escapes:
-        # exactly two items, one quantified atom and one explicit trailing
-        # literal, and the literal has to be a character written as itself or as
-        # one of the punctuation escapes below. A hex, unicode, octal, named,
-        # control or boundary escape is not a literal, and a backreference is not
-        # a character at all.
+        # The exception is a closed whitelist, not a guess about escapes: one
+        # quantified atom, every other item a plain literal or one of the
+        # punctuation escapes below, and the trailing literal one the atom cannot
+        # match. A hex, unicode, octal, named, control or boundary escape is not a
+        # literal, and a backreference is not a character at all.
         if not quantified:
             return True
         others = [item for item in items if item is not quantified[0]]
@@ -260,6 +193,11 @@ def _has_nested_quantifier(pattern: str) -> bool:
             if atom["kind"] == "class" and "\\" in atom["text"]:
                 # A class whose body carries an escape can hide the trailing
                 # character; do not reason about it.
+                return True
+            if atom["kind"] == "escape" and atom["text"] not in _LITERAL_ESCAPES \
+                    and atom["text"][1:2] not in "wdsWDS":
+                # \t, \n, \0 and \1 name a character indirectly or name no
+                # character at all; comparing their letter would be a guess.
                 return True
             return _atom_matches(atom["text"], text)
         return True
@@ -315,7 +253,7 @@ def _has_nested_quantifier(pattern: str) -> bool:
             frames.append({"items": [], "alt": False, "flag": False})
             # a flag group such as (?i) is not a matching group
             if (pattern.startswith("(?", index) and index + 2 < length
-                    and pattern[index + 2] in "aiLmsux" and pattern[index + 2] != "P"):
+                    and pattern[index + 2] in "aiLmsux"):
                 # (?i), (?m) and the like: a flag, not a group that matches.
                 if frames:
                     frames[-1]["flag"] = True

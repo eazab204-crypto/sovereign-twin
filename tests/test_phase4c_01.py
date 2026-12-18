@@ -2707,9 +2707,8 @@ class TestReviewCoverage(unittest.TestCase):
 
         from core.browser.extract import _has_nested_quantifier
 
-        atoms = ["a", r"\w", r"\d", "[ab]", "[^x]", "."]
-        suffixes = ["", "a", "b", r"\d", r"\w", ".", "[ab]", r"\(", ")", r"\b", r"\B",
-                    r"\x61", r"\141"]
+        atoms = ["a", r"\w", r"\d", "[ab]", "[^x]", ".", r"\t", r"\0"]
+        suffixes = ["", "a", "b", r"\d", r"\w", ".", "[ab]", r"\(", ")", r"\b", r"\B", r"\x61", r"\141", "\t", "\n"]
         subject = "a" * 20 + "!"
         budget = 0.02  # seconds; a linear scan of 21 characters is microseconds
         misses = []
@@ -2743,7 +2742,8 @@ class TestReviewCoverage(unittest.TestCase):
             r"(a+\x61)+", r"(a+\u0061)+", r"(a+\141)+", r"(a+\N{LATIN SMALL LETTER A})+",
             r"(a+\B)+", r"(0+\B)+",
             r"([\x61]+a)+", r"([\u0061]+a)+", r"([a-\x7a]+b)+", r"([A-\]]+])+",
-            "(\t+\t)+", r"([\t]+\t)+",
+            r"(\t+" + "\t" + ")+", r"(\n+" + "\n" + ")+", r"(\0+" + "\x00" + ")+",
+            r"(a)(\1+a)+", r"(\w)(\1+a)+",
         ]
         for pattern in refused:
             with self.subTest(pattern=pattern):

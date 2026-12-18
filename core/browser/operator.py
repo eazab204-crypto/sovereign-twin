@@ -770,8 +770,12 @@ def _same_origin(left: str, right: str) -> bool:
         b = urlsplit(right)
     except ValueError:
         return False
-    from_port = _effective_port(a)
-    to_port = _effective_port(b)
+    try:
+        from_port = _effective_port(a)
+        to_port = _effective_port(b)
+    except ValueError:
+        # .port raises on a malformed or out-of-range port.
+        return False
     if from_port is None or to_port is None:
         return False
     return (a.scheme.lower(), (a.hostname or "").lower(), from_port) == \
@@ -792,10 +796,11 @@ def _same_host_or_upgrade(left: str, right: str) -> bool:
         return False
     if (a.hostname or "").lower() != (b.hostname or "").lower():
         return False
-    if not (a.hostname or "").strip():
+    try:
+        from_port = _effective_port(a)
+        to_port = _effective_port(b)
+    except ValueError:
         return False
-    from_port = _effective_port(a)
-    to_port = _effective_port(b)
     if from_port is None or to_port is None:
         return False
     from_scheme = a.scheme.lower()
@@ -2034,7 +2039,7 @@ class BrowserOperator:
                 href = template.replace("{page}", str(hops + 2))
                 if not _same_host_or_upgrade(str(page.url), href):
                     stop_reason = "policy_blocked"
-                    blocked = "the url template points at another host"
+                    blocked = "the next hop leaves the host or port, or is not an http to https upgrade"
                     break
             else:
                 href = str(result.get("next_href") or "")
