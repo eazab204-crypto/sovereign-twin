@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 4C-3, the hardening pass
 
-Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`, described at `3d75feb`. The table has one row per commit, 10 commits after the starting point, and each row's numbers are the ones its own runner printed at that commit.
+Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`, described at `c28acb7`. The table has one row per commit, 13 commits after the starting point, and each row's numbers are the ones its own runner printed at that commit.
 
 ## The commits
 
@@ -17,6 +17,9 @@ Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`, d
 | `56e1458` | #4a | a redirected download keeps the last hop's type | 782 | 781 | 0 |
 | `e63769f` | tooling | the mutation check moves into the repository | 782 | 781 | 0 |
 | `3d75feb` | #1 | the counted download stream, and the header that reaches the check | 788 | 788 | 0 |
+| `917fb43` | report | the report | 788 | 788 | 0 |
+| `c83a64f` | report | the #4a paragraph and the checks that stop it drifting | 788 | 788 | 0 |
+| `c28acb7` | cleanup | the test-written downloads removed and ignored | 788 | 788 | 0 |
 
 ## The two runners on the final tree
 
@@ -102,6 +105,8 @@ OK       a store from another schema is opened anyway: the test fails when the g
 The scanner is deleted. It only noticed a nested quantifier when a group closed, so adjacent runs went straight to Python's backtracking `re`: on a 200-character subject `.*.*.*.*x` took 2.18 s, `a+a+a+a+x` 1.99 s and `(\w+)(\w+)(\w+)(\w+)x` 16.67 s, and at the 1000-character subject cap none of the three finished inside ten seconds. The same three patterns on RE2 at 1000 characters measure 0.000006 s, 0.000003 s and 0.000003 s, and 200 records validate end to end in 0.002 s.
 
 `_check_pattern` compiles with `google-re2==1.1.20251105` and `re2.Options(max_mem=8 MiB, log_errors=False, never_capture=True)`. There is no fallback: without the engine every pattern is refused, and a pattern the engine will not take raises `SchemaError` without repeating the engine's message, which quotes the pattern back. Pattern and subject are capped in characters and in UTF-8 bytes (200/512 and 1000/3000), the character cap first so a huge string is never encoded. RE2's classes are ASCII, and the tests state that as a contract: `^\w+$` does not match `مرحبا`, `^\p{Arabic}+$` does.
+
+A note on the Arabic in this document: the monospace face carries the glyphs, but the bidirectional pass can still reorder them on the page. Where a pattern or a value matters, the prose states it, and the Markdown is the reference for copying.
 
 Four mutations prove the engine's guards: a refused pattern compiled anyway, the pattern byte cap dropped, the subject byte cap dropped, and a missing engine falling back to the backtracking one.
 
@@ -209,35 +214,23 @@ not mixed into any 4C-3 commit.
 
 ## The diff
 
+`git diff --stat 0c7d3cc..c28acb7` - the code base to the point described. The report file's own row counts it as it stood in that tree, which is why it is here rather than in a separate table.
+
 ```
-README.md                               |   12 +-
- core/browser/consent.py                 |   11 +-
- core/browser/driver.py                  |  108 +++-
- core/browser/extract.py                 |  337 ++---------
- core/browser/operator.py                |  162 ++++-
- core/browser/stream_download.py         |  148 +++++
- downloads/1797627526-b763852c-final.pdf |    2 +
- downloads/1797627527-d7a69ff8-final.csv |    2 +
- downloads/1797627542-4caa581f-final.pdf |    2 +
- downloads/1797627542-a1e06b44-final.csv |    2 +
- downloads/1797627553-02a687f1-final.csv |    2 +
- downloads/1797627553-39b5c2a1-final.pdf |    2 +
- downloads/1797627559-7b2f6bd8-final.pdf |    2 +
- downloads/1797627566-633f7b83-final.csv |    2 +
- downloads/1797627566-932a4bc7-final.pdf |    2 +
- downloads/1797627607-18c72175-final.csv |    2 +
- downloads/1797627607-c3f9c656-final.pdf |    2 +
- downloads/1797627709-1fb9953e-final.pdf |    2 +
- downloads/1797627710-82ddcae3-final.csv |    2 +
- downloads/1f6f441e-final.pdf            |    2 +
- downloads/54101d5f-final.pdf            |    2 +
- downloads/final.pdf                     |    2 +
- requirements.txt                        |   13 +
- sovereign-twin-4C-2-report.md           |   74 ++-
- tests/test_phase4b.py                   |   29 +-
- tests/test_phase4c_01.py                | 1000 ++++++++++++++++++++++++++-----
- tests/test_phase4c_02_js.py             |   17 +
- tools/verify_mutations.py               |  194 ++++++
- 28 files changed, 1629 insertions(+), 508 deletions(-)
+.gitignore                      |    3 +
+ README.md                       |   12 +-
+ core/browser/consent.py         |   11 +-
+ core/browser/driver.py          |  108 ++++-
+ core/browser/extract.py         |  337 +++----------
+ core/browser/operator.py        |  162 ++++++-
+ core/browser/stream_download.py |  148 ++++++
+ requirements.txt                |   13 +
+ sovereign-twin-4C-2-report.md   |   74 +--
+ sovereign-twin-4C-3-report.md   |  243 ++++++++++
+ tests/test_phase4b.py           |   29 +-
+ tests/test_phase4c_01.py        | 1000 +++++++++++++++++++++++++++++++++------
+ tests/test_phase4c_02_js.py     |   17 +
+ tools/verify_mutations.py       |  194 ++++++++
+ 14 files changed, 1843 insertions(+), 508 deletions(-)
 ```
 
