@@ -2030,17 +2030,40 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(looks_destructive(label), label)
 
     def test_the_arabic_negatives_still_do_not_fire(self):
-        for label in ("حجوزاتي", "صفحة الردود", "مبيعات", "المبيعات", "طبيعي", "ربيع", "تردد", "ورد"):
+        for label in (
+            "حجوزاتي", "وحجوزاتي", "صفحة الردود", "مبيعات", "المبيعات", "طبيعي", "فطبيعي",
+            "ربيع", "وطبيعي", "تردد", "ورد", "برد",
+        ):
             self.assertIsNone(looks_destructive(label), label)
 
-    def test_arabic_attached_prefixes_are_a_known_gap(self):
-        # Pinned deliberately. A prefixed label (للحجز, وإلغاء, بالتوقيع) is not
-        # matched: stripping لل/و/ب needs morphology, and a loose rule would start
-        # matching ordinary words. The standalone forms above are covered, and a
-        # prefixed destructive verb usually appears with a standalone noun beside
-        # it. This test exists so closing the gap in 4C-2 shows up as a failure
-        # here rather than as a silent change.
-        for label in ("للحجز", "وإلغاء", "بالتوقيع"):
+    def test_arabic_attached_prefixes_are_destructive(self):
+        # The 4C-1 gap: the article was the only prefix the patterns allowed, so a
+        # label with its conjunction, preposition or purpose-ل glued on went
+        # unmatched. Each of these is a real button label.
+        cases = {
+            "للحجز": "book_ar",
+            "وإلغاء": "cancel_ar",
+            "والإلغاء": "cancel_ar",
+            "للإلغاء": "cancel_ar",
+            "للالغاء": "cancel_ar",
+            "بالتوقيع": "sign_ar",
+            "كتوقيع": "sign_ar",
+            "واشتراك": "subscribe_ar",
+            "فتبرع": "donate_ar",
+            "بالسداد": "settle_ar",
+            "للمزايدة": "bid_ar",
+            "بالاسترداد": "refund_ar",
+            "للتعطيل": "deactivate_ar",
+            "بالاعتماد": "authorize_ar",
+        }
+        for label, expected in cases.items():
+            self.assertEqual(looks_destructive(label), expected, label)
+
+    def test_a_prefixed_short_root_still_does_not_fire(self):
+        # رد is two letters, so a conjunction glued to it makes an ordinary word:
+        # ورد is "a rose" and برد is "cold". The short root keeps the
+        # article-only prefix, and none of these may fire.
+        for label in ("ورد", "برد", "والورد", "بالبرد", "تردد", "صفحة الردود", "الردود"):
             self.assertIsNone(looks_destructive(label), label)
 
     def test_signing_on_behalf_of_is_a_signature(self):

@@ -62,6 +62,18 @@ GUARDED_ACTIONS = frozenset({
 #: Actions that are always critical, whatever the page says.
 CRITICAL_ACTIONS = frozenset({"upload_file", "fill_secret", "submit"})
 
+#: Arabic commitment nouns carry their grammar glued to the front: the article
+#: (ال), a conjunction (و/ف), a preposition (ب/ك), or the ل of purpose doubled
+#: into the article's ل (لل). Each noun below is three letters or longer, so a
+#: prefix cannot turn it into an ordinary word, and it still has an Arabic-letter
+#: boundary on both sides.
+AR_ATTACHED = r"(?:[وبفك]?(?:ال)?|لل)?"
+
+#: The two-letter root رد is the one exception. و + رد is ورد ("a rose") and ب +
+#: رد is برد ("cold"), so it keeps the article-only prefix: a bare conjunction in
+#: front of it must not fire.
+AR_ARTICLE_ONLY = r"(?:ال)?"
+
 #: Labels that mark a control as destructive, financial or a commitment. Both
 #: languages, because a page can say "Pay now" or "ادفع الآن" and the risk is the
 #: same. Word boundaries where the script allows them; Arabic is matched as a
@@ -137,19 +149,19 @@ DESTRUCTIVE_PATTERNS: Tuple[Tuple[str, Pattern[str]], ...] = tuple(
         # "طبيعي", "ربيع" or "مبيعات". A boundary is a lookaround, not a \b,
         # because \b treats every Arabic letter as a word character and would
         # match the middle of a word.
-        ("book_ar", r"(?<![\u0621-\u064A])(?:ال)?(?:حجز|احجز|أحجز)(?![\u0621-\u064A])"),
-        ("cancel_ar", r"(?<![\u0621-\u064A])(?:ال)?(?:إلغاء|الغاء|إلغي|الغي|ألغي)(?![\u0621-\u064A])"),
-        ("sell_ar", r"(?<![\u0621-\u064A])(?:ال)?(?:بيع|أبيع|ابيع)(?![\u0621-\u064A])"),
+        ("book_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"(?:حجز|احجز|أحجز)(?![\u0621-\u064A])"),
+        ("cancel_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"(?:إلغاء|الغاء|إلغي|الغي|ألغي)(?![\u0621-\u064A])"),
+        ("sell_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"(?:بيع|أبيع|ابيع)(?![\u0621-\u064A])"),
         ("list_for_sale_ar", r"(?:اعرض|أعرض)\s+للبيع"),
-        ("bid_ar", r"(?<![\u0621-\u064A])(?:ال)?(?:مزايدة|مزايده)(?![\u0621-\u064A])"),
-        ("settle_ar", r"(?<![\u0621-\u064A])(?:ال)?سداد(?![\u0621-\u064A])"),
-        ("refund_ar", r"(?<![\u0621-\u064A])(?:ال)?استرداد(?![\u0621-\u064A])"),
-        ("subscribe_ar", r"(?<![\u0621-\u064A])(?:ال)?اشتراك(?![\u0621-\u064A])"),
-        ("donate_ar", r"(?<![\u0621-\u064A])(?:ال)?تبرع(?![\u0621-\u064A])"),
-        ("authorize_ar", r"(?<![\u0621-\u064A])(?:ال)?اعتماد(?![\u0621-\u064A])"),
-        ("sign_ar", r"(?<![\u0621-\u064A])(?:ال)?توقيع(?![\u0621-\u064A])"),
-        ("deactivate_ar", r"(?<![\u0621-\u064A])(?:ال)?تعطيل(?![\u0621-\u064A])"),
-        ("reply_ar", r"(?<![\u0621-\u064A])(?:رد|الرد|إضافة\s+رد|اضافة\s+رد|أضف\s+رد|اضف\s+رد)(?![\u0621-\u064A])"),
+        ("bid_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"(?:مزايدة|مزايده)(?![\u0621-\u064A])"),
+        ("settle_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"سداد(?![\u0621-\u064A])"),
+        ("refund_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"استرداد(?![\u0621-\u064A])"),
+        ("subscribe_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"اشتراك(?![\u0621-\u064A])"),
+        ("donate_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"تبرع(?![\u0621-\u064A])"),
+        ("authorize_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"اعتماد(?![\u0621-\u064A])"),
+        ("sign_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"توقيع(?![\u0621-\u064A])"),
+        ("deactivate_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"تعطيل(?![\u0621-\u064A])"),
+        ("reply_ar", r"(?<![\u0621-\u064A])" + AR_ARTICLE_ONLY + r"(?:رد|الرد|إضافة\s+رد|اضافة\s+رد|أضف\s+رد|اضف\s+رد)(?![\u0621-\u064A])"),
     )
 )
 
