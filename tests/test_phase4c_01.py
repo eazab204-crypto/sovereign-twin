@@ -2494,6 +2494,15 @@ class TestDeclaredMimeMatrix(unittest.TestCase):
                 with self.assertRaises(TransferRefused):
                     self.check("thing.bin", b"just words", declared)
 
+    def test_a_webp_named_file_with_wrong_bytes_is_refused(self):
+        # The extension check covered png, jpg and gif but not webp.
+        with self.assertRaises(TransferRefused):
+            self.check("pic.webp", b"just some bytes", "")
+
+    def test_a_mach_binary_claim_over_unknown_bytes_is_refused(self):
+        with self.assertRaises(TransferRefused):
+            self.check("thing.bin", b"just words", "application/x-mach-binary")
+
     def test_a_fake_webp_is_refused(self):
         # A RIFF container that is not WebP, declared as one.
         with self.assertRaises(TransferRefused):
@@ -2684,6 +2693,18 @@ class TestReviewCoverage(unittest.TestCase):
         schema = {"x-record-selector": ".card", "properties": {"t": {"x-selector": ".t"}}}
         with self.assertRaises(SchemaError):
             extract_spec(schema, next_selector="a" * 300)
+
+    def test_the_strict_rule_refuses_the_ten_families(self):
+        from core.browser.extract import _has_nested_quantifier
+
+        refused = [r"([\w]+)+", r"([a\w]+b)+", r"([^x]+a)+", "(a+|b)+", "(a+b?a)+",
+                   "(a+.)+", "(a+[ab])+", "(a+(a))+", "(?i)(a+A)+", "(\w+\u00e9)+"]
+        for pattern in refused:
+            with self.subTest(pattern=pattern):
+                self.assertTrue(_has_nested_quantifier(pattern))
+        # The single exception the strict rule keeps: one quantified atom and one
+        # trailing literal that atom cannot match.
+        self.assertFalse(_has_nested_quantifier(r"(\(a+\))+"))
 
     def test_the_nested_quantifier_suite(self):
         from core.browser.extract import _has_nested_quantifier
@@ -3358,6 +3379,14 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         self.assertIn('[data-sov-next="1"]', page.clicks)
         self.assertEqual([r["title"] for r in result["records"]], ["One", "Two"])
 
+    async def test_a_pagination_downgrade_is_refused(self):
+        from core.browser.operator import _same_host_or_upgrade
+
+        self.assertTrue(_same_host_or_upgrade("http://a.com/1", "https://a.com/2"))
+        self.assertFalse(_same_host_or_upgrade("https://a.com/1", "http://a.com/2"))
+        self.assertFalse(_same_host_or_upgrade("https://a.com/1", "https://a.com:8443/2"))
+        self.assertFalse(_same_host_or_upgrade("https://a.com/1", "https://b.com/2"))
+
     async def test_the_url_mode_walks_two_pages(self):
         page = self.page_with()
         self.scripted(
@@ -3402,24 +3431,29 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
     async def test_a_re_observe_that_lands_on_another_host_is_refused(self):
         from core.browser.som import SoMError
 
-        page = self.page_with()
-        state = {"stale": True}
+        first = self.page_with()
+        second = self.page_with()
+        second._url = "https://evil.com/list"
+        state = {"moved": False}
 
-        async def evaluate(expression: str) -> Any:
-            if "record_selector" in expression and state["stale"]:
-                state["stale"] = False
-                # The page moves during the re-observe that follows the SoMError,
-                # which is exactly the window the guard exists for.
-                page._url = "https://evil.com/list"
+        async def first_evaluate(expression: str) -> Any:
+            if "record_selector" in expression:
+                state["moved"] = True
                 raise SoMError("the page changed under the map")
-            return page._evaluate(expression, None)
+            return first._evaluate(expression, None)
 
-        page.evaluate = evaluate  # type: ignore[assignment]
-        operator = self.operator_with(page, allowed_domains=["example.com", "evil.com"])
+        first.evaluate = first_evaluate  # type: ignore[assignment]
+
+        class Flip:
+            async def __call__(self) -> Any:
+                return second if state["moved"] else first
+
+        operator = self.operator_with(first, allowed_domains=["example.com", "evil.com"])
+        operator.page = Flip()  # type: ignore[assignment]
         await operator.observe(include_screenshot=False)
         with self.assertRaises(BrowserPolicyError):
             await operator.extract_records(self.SCHEMA)
-        self.assertFalse(state["stale"], "the SoMError path must have run")
+        self.assertTrue(state["moved"], "the SoMError path must have run before the refusal")
 
     async def test_scroll_appending_records_is_not_a_loop(self):
         # Same URL, one more record each time: the old marker looked only at the

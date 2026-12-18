@@ -746,6 +746,51 @@ class ResolvedTarget:
         }
 
 
+def _effective_port(parts: Any) -> int:
+    """The port a URL actually connects to, whether or not it was written."""
+    if parts.port is not None:
+        return int(parts.port)
+    return 443 if parts.scheme == "https" else 80
+
+
+def _same_origin(left: str, right: str) -> bool:
+    """Exact origin: scheme, host and effective port all equal.
+
+    Used inside a single read, where a page that was opened and checked on one
+    origin has no legitimate reason to move to another one mid-read.
+    """
+    try:
+        a = urlsplit(left)
+        b = urlsplit(right)
+    except ValueError:
+        return False
+    return (a.scheme.lower(), (a.hostname or "").lower(), _effective_port(a)) == \
+        (b.scheme.lower(), (b.hostname or "").lower(), _effective_port(b))
+
+
+def _same_host_or_upgrade(left: str, right: str) -> bool:
+    """Host and port equal, with one exception: http:80 may become https:443.
+
+    Pagination is allowed to follow a site's own upgrade to TLS and nothing else:
+    a downgrade, or a change of port, is refused.
+    """
+    try:
+        a = urlsplit(left)
+        b = urlsplit(right)
+    except ValueError:
+        return False
+    if (a.hostname or "").lower() != (b.hostname or "").lower():
+        return False
+    from_port = _effective_port(a)
+    to_port = _effective_port(b)
+    from_scheme = a.scheme.lower()
+    to_scheme = b.scheme.lower()
+    if from_port != to_port:
+        return (from_scheme, from_port, to_scheme, to_port) == ("http", 80, "https", 443)
+    if from_scheme == to_scheme:
+        return True
+    return (from_scheme, to_scheme) == ("http", "https")
+
 class BrowserOperator:
     """Every browser action, guarded, recorded and reported the same way."""
 
@@ -1803,18 +1848,18 @@ class BrowserOperator:
             args={"fields": len(spec["fields"]), "max_items": limit},
         )
         risk, challenge = self.policy.authorize(context, approval_token)
-        initial_host = host_of(str(page.url))
+        initial_url = str(page.url)
 
         async def read_once() -> Any:
             # Both are looked up per attempt: a re-observe replaces the page, and a
             # closure over the old handle would read a page that is already gone.
             attempt_page = await self.page()
-            if host_of(str(attempt_page.url)) != initial_host:
+            if not _same_origin(str(page.url), str(attempt_page.url)):
                 # The policy authorized a read on one host; a page that moved to
                 # another is not covered by it, and the breaker's host key would
                 # be wrong too.
                 raise BrowserPolicyError(
-                    "browser: the page moved to another host during the read; observe again "
+                    "browser: the page moved to another origin during the read; observe again "
                     "before reading it"
                 )
             attempt_target = None
@@ -1974,7 +2019,7 @@ class BrowserOperator:
                     blocked = "the url template must contain {page} and nothing else"
                     break
                 href = template.replace("{page}", str(hops + 2))
-                if host_of(href) != host_of(str(page.url)):
+                if not _same_host_or_upgrade(str(page.url), href):
                     stop_reason = "policy_blocked"
                     blocked = "the url template points at another host"
                     break
@@ -2013,7 +2058,7 @@ class BrowserOperator:
                 stop_reason = "policy_blocked"
                 blocked = f"the next hop could not be resolved: {type(exc).__name__}"
                 break
-            if host_of(target_url) != host_of(str(page.url)):
+            if not _same_host_or_upgrade(str(page.url), target_url):
                 stop_reason = "policy_blocked"
                 blocked = "the next hop is another host"
                 break

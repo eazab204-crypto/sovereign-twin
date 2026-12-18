@@ -43,61 +43,83 @@ _BAD_SCHEME = re.compile(r"^(?:javascript|data|vbscript|file):", re.IGNORECASE)
 _QUANTIFIERS = frozenset("+*")
 
 
-_WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 _SPACE_CHARS = frozenset(" \t\n\r\f\v")
 
 
-def _atom_overlaps(atom: str, char: str) -> bool:
-    """Whether a quantifier over ``atom`` can also consume ``char``.
+def _class_matches(body: str, char: str) -> bool:
+    """Whether a character class body matches ``char``, escapes included.
 
-    Conservative on purpose: a group or a dot answers yes, because guessing wrong
-    in that direction refuses a harmless pattern, and guessing the other way
-    leaves a hang in place.
+    Negation is handled by the caller; a class that cannot be read is treated as
+    matching, because a wrong "no" here is a hang.
     """
-    if not atom or atom == "." or atom == "group":
+    index = 0
+    length = len(body)
+    while index < length:
+        char_at = body[index]
+        if char_at == "\\" and index + 1 < length:
+            kind = body[index + 1]
+            if kind == "w":
+                if char.isalnum() or char == "_":
+                    return True
+            elif kind == "d":
+                if char.isdigit():
+                    return True
+            elif kind == "s":
+                if char in _SPACE_CHARS or char.isspace():
+                    return True
+            elif kind == "W":
+                if not (char.isalnum() or char == "_"):
+                    return True
+            elif kind == "D":
+                if not char.isdigit():
+                    return True
+            elif kind == "S":
+                if not (char in _SPACE_CHARS or char.isspace()):
+                    return True
+            elif kind == char:
+                return True
+            index += 2
+            continue
+        if index + 2 < length and body[index + 1] == "-" and body[index + 2] != "]":
+            if char_at <= char <= body[index + 2]:
+                return True
+            index += 3
+            continue
+        if char_at == char:
+            return True
+        index += 1
+    return False
+
+
+def _atom_matches(atom: str, char: str) -> bool:
+    """Whether a single atom can match ``char``."""
+    if not atom:
+        return True
+    if atom == ".":
         return True
     if atom.startswith("\\"):
-        kind = atom[1]
-        if kind == "w":
-            return char in _WORD_CHARS
-        if kind == "d":
-            return char.isdigit()
-        if kind == "s":
-            return char in _SPACE_CHARS
-        if kind == "W":
-            return char not in _WORD_CHARS
-        if kind == "D":
-            return not char.isdigit()
-        if kind == "S":
-            return char not in _SPACE_CHARS
-        return atom[1:] == char
+        return _class_matches(atom, char) if atom[1:2] in "wdsWDS" else atom[1:] == char
     if atom.startswith("["):
-        body = atom[1:-1].lstrip("^")
-        if char in body:
-            return True
-        for position in range(len(body) - 2):
-            if body[position + 1] == "-" and body[position] <= char <= body[position + 2]:
-                return True
-        return False
+        body = atom[1:-1]
+        if body.startswith("^"):
+            return not _class_matches(body[1:], char)
+        return _class_matches(body, char)
     return atom == char
 
 
 def _has_nested_quantifier(pattern: str) -> bool:
-    """True when a quantified group can backtrack over a variable-length run.
+    """True when a repeated group can backtrack over a variable-length run.
 
-    Linear in the length of the pattern and safe on hostile input, which is the
-    point: a regex that looks for this shape can itself be made to backtrack.
+    The rule is strict on purpose. A group that is repeated is refused when its
+    body contains a variable quantifier, an alternation or a flag, unless the
+    body is a single atom followed by one explicit literal that the atom cannot
+    itself match: ``(\\(a+\\))+`` is safe because ``)`` is not an ``a``, while
+    ``(a+a)+``, ``([\\w]+)+``, ``([^x]+a)+`` and ``(a+|b)+`` are not. Every
+    attempt to be cleverer than this has opened a new family, so the answer here
+    is the narrow rule rather than a better guess.
 
-    A group is dangerous when it is itself quantified and its body ends in a
-    variable-length run that the following literal cannot rule out. Three things
-    make a body variable: a quantifier (``+``, ``*``, ``?``, or a brace with a
-    range), an alternation, and a quantified group. What follows only makes it
-    safe when the following literal cannot be consumed by the quantified atom:
-    ``(\\(a+\\))+`` is safe because ``)`` is not an ``a``, while ``(a+a)+`` and
-    ``(\\w+a)+`` are not, because the trailing ``a`` can come from the quantifier
-    itself. Measured here: ``(a+)+$`` and ``(a+a)+$`` against 28 characters plus
-    one that fails take seconds, and ``(\\(a+\\))+$`` at the same length takes
-    0.0002 s.
+    Linear in the length of the pattern, and safe on hostile input: a regex that
+    looked for this shape could itself be made to backtrack.
     """
     frames: List[Dict[str, Any]] = []
     in_class = False
@@ -106,9 +128,10 @@ def _has_nested_quantifier(pattern: str) -> bool:
     escaped = False
     index = 0
     length = len(pattern)
-    previous_atom = ""
+    last_atom = ""
+    flags_seen = [False]
 
-    def quantified_at(at: int) -> bool:
+    def repeated_at(at: int) -> bool:
         probe = at
         while probe < length and pattern[probe] in " \t":
             probe += 1
@@ -124,29 +147,71 @@ def _has_nested_quantifier(pattern: str) -> bool:
             return pattern[probe + 1:close].strip() != "1"
         return False
 
+    def close(frame: Dict[str, Any]) -> bool:
+        items = frame["items"]
+        variable = frame["alt"] or frame["flag"] or any(item["quantified"] for item in items)
+        if not variable:
+            return False
+        if flags_seen[0]:
+            # (?i) makes case comparisons unreliable, and a group under a flag is
+            # not a place to be clever.
+            return True
+        # The one exception: exactly one quantified atom, followed by exactly one
+        # explicit literal that the atom cannot match.
+        quantified = [item for item in items if item["quantified"]]
+        trailing = items[-1] if items else None
+        if (len(quantified) == 1 and not frame["alt"] and not frame["flag"]
+                and trailing is not None and trailing["kind"] in ("literal", "escape")
+                and not trailing["quantified"]):
+            text = trailing["text"]
+            if trailing["kind"] == "escape":
+                if text[1:2] in "wdsWDS":
+                    return True
+                text = text[1:2]
+            if len(text) != 1:
+                return True
+            atom = quantified[0]["text"]
+            if quantified[0]["kind"] == "group":
+                return True
+            return _atom_matches(atom, text)
+        return True
+
     while index < length:
         char = pattern[index]
+        if in_class:
+            if escaped:
+                class_text.append("\\" + char)
+                escaped = False
+                index += 1
+                continue
+            if char == "\\":
+                escaped = True
+                class_start = False
+                index += 1
+                continue
+            if char == "]" and not class_start:
+                in_class = False
+                class_text.append("]")
+                last_atom = "".join(class_text)
+                if frames:
+                    frames[-1]["items"].append({"kind": "class", "text": last_atom, "quantified": False})
+                index += 1
+                continue
+            class_text.append(char)
+            class_start = False
+            index += 1
+            continue
         if escaped:
             escaped = False
-            atom = "\\" + char
-            previous_atom = atom
+            last_atom = "\\" + char
             if frames:
-                frames[-1]["tail"] += atom
+                frames[-1]["items"].append(
+                    {"kind": "escape", "text": last_atom, "quantified": False}
+                )
             index += 1
             continue
         if char == "\\":
             escaped = True
-            index += 1
-            continue
-        if in_class:
-            class_text.append(char)
-            if char == "]" and not class_start:
-                in_class = False
-                atom = "".join(class_text)
-                previous_atom = atom
-                if frames:
-                    frames[-1]["tail"] += atom
-            class_start = False
             index += 1
             continue
         if char == "[":
@@ -159,8 +224,13 @@ def _has_nested_quantifier(pattern: str) -> bool:
                 index += 1
             continue
         if char == "(":
-            frames.append({"var": False, "atom": "", "tail": ""})
-            previous_atom = ""
+            frames.append({"items": [], "alt": False, "flag": False})
+            last_atom = ""
+            # a flag group such as (?i) is not a matching group
+            if pattern.startswith("(?", index) and index + 2 < length and pattern[index + 2] not in ":=!":
+                if frames:
+                    frames[-1]["flag"] = True
+                flags_seen[0] = True
             index += 1
             continue
         if char == ")":
@@ -168,60 +238,47 @@ def _has_nested_quantifier(pattern: str) -> bool:
                 index += 1
                 continue
             frame = frames.pop()
-            tail = frame["tail"]
-            variable = bool(frame["var"])
-            if variable and tail:
-                if tail.startswith("\\") and len(tail) > 1:
-                    kind = tail[1]
-                    # A class escape such as \w or \s can match almost anything,
-                    # so it never makes the group safe.
-                    variable = True if kind in "wdsWDS" else _atom_overlaps(frame["atom"], kind)
-                else:
-                    variable = _atom_overlaps(frame["atom"], tail[0])
-            if variable and quantified_at(index + 1):
+            dangerous = close(frame)
+            if dangerous and repeated_at(index + 1):
                 return True
             if frames:
-                frames[-1]["tail"] += "group"
-                if variable:
-                    frames[-1]["var"] = True
-                    frames[-1]["atom"] = "group"
-                    frames[-1]["tail"] = ""
-            previous_atom = "group"
+                frames[-1]["items"].append(
+                    {"kind": "group", "text": "", "quantified": dangerous}
+                )
+                if dangerous:
+                    frames[-1]["alt"] = True
+            last_atom = ""
             index += 1
             continue
         if char == "{":
-            close = pattern.find("}", index)
-            if close == -1:
+            close_at = pattern.find("}", index)
+            if close_at == -1:
                 if frames:
-                    frames[-1]["tail"] += char
+                    frames[-1]["items"].append({"kind": "literal", "text": char, "quantified": False})
                 index += 1
                 continue
-            body = pattern[index + 1:close].strip()
-            if frames and body != "1":
-                frames[-1]["var"] = True
-                frames[-1]["atom"] = previous_atom or "."
-                frames[-1]["tail"] = ""
-            elif frames:
-                frames[-1]["tail"] += "x"
-            index = close + 1
+            body = pattern[index + 1:close_at].strip()
+            if frames and frames[-1]["items"] and body != "1":
+                frames[-1]["items"][-1]["quantified"] = True
+            elif frames and frames[-1]["items"]:
+                frames[-1]["items"][-1]["quantified"] = False
+            index = close_at + 1
             continue
         if char in "+*?":
-            if frames:
-                frames[-1]["var"] = True
-                frames[-1]["atom"] = previous_atom or "."
-                frames[-1]["tail"] = ""
+            if frames and frames[-1]["items"]:
+                frames[-1]["items"][-1]["quantified"] = True
             index += 1
             continue
         if char == "|":
             if frames:
-                frames[-1]["var"] = True
-                frames[-1]["atom"] = previous_atom or "."
-                frames[-1]["tail"] = ""
+                frames[-1]["alt"] = True
+            last_atom = ""
             index += 1
             continue
-        previous_atom = char
+        last_atom = char
         if frames:
-            frames[-1]["tail"] += char
+            kind = "dot" if char == "." else "literal"
+            frames[-1]["items"].append({"kind": kind, "text": char, "quantified": False})
         index += 1
     return False
 
@@ -430,8 +487,8 @@ EXTRACT_JS = r"""
   // A marker from an earlier call can belong to a page that is gone. One pass
   // clears both kinds, and it does not spend the record budget: a page that is
   // near the node cap must not lose its record walk to housekeeping.
-  const clearMarkers = (root, depth) => {
-    if (!root || depth > MAX_DOM_DEPTH) return;
+  const clearMarkers = (root, depth, cap) => {
+    if (!root || depth > cap) return;
     let marked = [];
     try {
       marked = Array.from(root.querySelectorAll('[data-sov-next],[data-sov-host^="sov-next-host-"]'));
@@ -450,11 +507,13 @@ EXTRACT_JS = r"""
     for (const el of hosts) {
       let shadow = null;
       try { shadow = el.shadowRoot; } catch (err) { shadow = null; }
-      if (shadow) clearMarkers(shadow, depth + 1);
+      // A shadow tree is capped like the collector that marked it, not like the
+      // light DOM: nothing below MAX_DEPTH can carry a marker.
+      if (shadow) clearMarkers(shadow, depth + 1, MAX_DEPTH);
     }
   };
-  clearMarkers(document, 0);
-  for (const doc of frameDocs(document, 0)) { clearMarkers(doc, 1); }
+  clearMarkers(document, 0, MAX_DOM_DEPTH);
+  for (const doc of frameDocs(document, 0)) { clearMarkers(doc, 1, MAX_DOM_DEPTH); }
   const nextCandidates = [];
   const nextSelectorSpec = spec.next_selector || 'a[rel="next"],link[rel="next"]';
   collect(document, nextSelectorSpec, nextCandidates, 0);

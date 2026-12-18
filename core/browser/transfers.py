@@ -137,6 +137,7 @@ SNIFFABLE_TYPES = frozenset({
     # contradiction rather than a gap.
     "application/x-msdownload",
     "application/x-executable",
+    "application/x-mach-binary",
     "text/x-shellscript",
 })
 
@@ -157,8 +158,9 @@ def _declared_conflict(declared: str, kind: str) -> Optional[str]:
     """The refusal message for a server type that contradicts the bytes, or None.
 
     ``sniff()`` answers ``application/octet-stream`` when it cannot name the
-    bytes, which covers text, csv, json, markdown and webp. In that case only a
-    claim of a type sniff *can* name is a contradiction; a plain text file
+    bytes, which covers text, csv, json and markdown; WebP has its own signature,
+    so a WebP claim is checked against the bytes like any other. In that case only
+    a claim of a type sniff *can* name is a contradiction; a plain text file
     declared ``text/plain`` is honest, not suspicious.
     """
     if declared in SILENT_TYPES:
@@ -227,7 +229,7 @@ def check_download(
             raise TransferRefused(conflict)
     if extension == ".pdf" and kind != "application/pdf":
         raise TransferRefused("a .pdf whose bytes are not a PDF")
-    if extension in (".png", ".jpg", ".jpeg", ".gif") and not kind.startswith("image/"):
+    if extension in (".png", ".jpg", ".jpeg", ".gif", ".webp") and not kind.startswith("image/"):
         raise TransferRefused(f"a {extension} whose bytes are not an image")
     if extension == ".zip" and kind != "application/zip":
         raise TransferRefused("a .zip whose bytes are not a zip")
