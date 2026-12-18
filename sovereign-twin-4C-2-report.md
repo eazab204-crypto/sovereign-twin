@@ -2,7 +2,7 @@
 
 The table below lists every commit in the range, one row each, with the numbers that commit's own runner produced. This document's own commit comes after the range and is not in it: the table ends at the last commit it describes.
 
-Branch `feat/phase4-web-operator`, from `4a0e019` to `b93001e`. Twenty-one commits, each one a sub-phase of the specification. Every code block below is extracted from the repository at the named commit, by qualified name through the syntax tree or by literal markers, so nothing here is retyped from memory.
+Branch `feat/phase4-web-operator`, from `4a0e019` to `68932f3`. The table has one row per commit, the starting point included. Twenty commits after it, each one a sub-phase of the specification. Every code block below is extracted from the repository at the named commit, by qualified name through the syntax tree or by literal markers, so nothing here is retyped from memory.
 
 One renderer limitation, stated rather than hidden: Arabic inside a monospace code block is shaped for display, but the bidirectional algorithm can still reorder the ASCII punctuation around it, so a regex that mixes the two reads more reliably in the Markdown source than in this PDF. Where a pattern matters, the prose gives it as code points, which cannot be reordered.
 
@@ -31,16 +31,19 @@ One renderer limitation, stated rather than hidden: Arabic inside a monospace co
 | `da4c1fa` | 4C-2.8 | the report's commit table | 737 | 727 | 10 | 58 |
 | `0a60af8` | 4C-2.9 | declared_mime, the pattern scanner, truncation and the cleanups | 737 | 727 | 10 | 58 |
 | `b93001e` | 4C-2.9 | the regression tests | 749 | 739 | 10 | 61 |
+| `bd1e750` | 4C-2.9 | the report | 749 | 739 | 10 | 61 |
+| `2c03ab9` | 4C-2.9 | the runners block and the footer from the build | 749 | 739 | 10 | 61 |
+| `68932f3` | 4C-2.10 | the scanner, the merged marker pass, the tightened tests | 751 | 741 | 10 | 61 |
 
 ## The two runners on the final tree
 
 ```
 python -m unittest discover -s tests -t . -q
-Ran 749 tests in 109.935s
+Ran 751 tests in 113.959s
 OK (skipped=10)
 
 python -m pytest -q
-739 passed, 10 skipped, 1 warning, 53 subtests passed in 111.36s (0:01:51)
+741 passed, 10 skipped, 1 warning, 64 subtests passed in 114.96s (0:01:54)
 ```
 
 The ten skips are the real-Chromium classes. **No live browser ran in this phase.** The JavaScript claims are proven by execution in Node: jsdom for the real-DOM cases, and a purpose-built stub for the geometry cases, faithful about `.form` on a div, `closest('form')`, `getBoundingClientRect()`, a shared `ownerDocument.body`, a throwing `shadowRoot.elementFromPoint` and a throwing cross-origin `contentDocument` getter.
@@ -62,10 +65,10 @@ The ten skips are the real-Chromium classes. **No live browser ran in this phase
         ("book_ar", r"(?<![\u0621-\u064A])(?:ال)?(?:حجز|احجز|أحجز)(?![\u0621-\u064A])"),
 ```
 
-**After** (`b93001e`), the constants and the same line:
+**After** (`68932f3`), the constants and the same line:
 
 ```python
-# b93001e:core/browser/policy.py  (the two prefix constants)
+# 68932f3:core/browser/policy.py  (the two prefix constants)
 AR_ATTACHED = r"(?:[وبفك]?(?:ال)?|لل|ل)?"
 
 #: The two-letter root رد is the one exception. و + رد is ورد ("a rose") and ب +
@@ -75,7 +78,7 @@ AR_ARTICLE_ONLY = r"(?:ال)?"
 ```
 
 ```python
-# b93001e:core/browser/policy.py  (the book_ar line after)
+# 68932f3:core/browser/policy.py  (the book_ar line after)
         ("book_ar", r"(?<![\u0621-\u064A])" + AR_ATTACHED + r"(?:حجز|احجز|أحجز)(?![\u0621-\u064A])"),
 ```
 
@@ -100,7 +103,7 @@ The snippet walks open shadow roots depth-capped at 8 with a try/catch on every 
 **The whole new module**, because a diff of a new file is unreadable:
 
 ```python
-# b93001e:core/browser/extract.py  (the whole file, 628 lines)
+# 68932f3:core/browser/extract.py  (the whole file, 726 lines)
 """Structured extraction and schema validation for the browser operator.
 
 The page is untrusted: every string that comes back is page content, every
@@ -140,11 +143,49 @@ _BAD_SCHEME = re.compile(r"^(?:javascript|data|vbscript|file):", re.IGNORECASE)
 #: A quantifier inside a group that is itself quantified: (a+)+, (a|aa)+, (.*)*.
 #: A quantified group that itself contains a quantifier or an alternation, at any
 #: nesting depth: (a+)+, (a|aa)+, ((a+))+. The character class is the whole
-#: pattern, so the inner group is found rather than only the first one.
 #: A quantifier applied to a group that itself repeats: (a+)+, (a|aa)+, ((a+))+.
 #: The pattern is scanned once, left to right, with a stack of open groups; a
 #: regex could not see past the first closing parenthesis of a nested group.
 _QUANTIFIERS = frozenset("+*")
+
+
+_WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+_SPACE_CHARS = frozenset(" \t\n\r\f\v")
+
+
+def _atom_overlaps(atom: str, char: str) -> bool:
+    """Whether a quantifier over ``atom`` can also consume ``char``.
+
+    Conservative on purpose: a group or a dot answers yes, because guessing wrong
+    in that direction refuses a harmless pattern, and guessing the other way
+    leaves a hang in place.
+    """
+    if not atom or atom == "." or atom == "group":
+        return True
+    if atom.startswith("\\"):
+        kind = atom[1]
+        if kind == "w":
+            return char in _WORD_CHARS
+        if kind == "d":
+            return char.isdigit()
+        if kind == "s":
+            return char in _SPACE_CHARS
+        if kind == "W":
+            return char not in _WORD_CHARS
+        if kind == "D":
+            return not char.isdigit()
+        if kind == "S":
+            return char not in _SPACE_CHARS
+        return atom[1:] == char
+    if atom.startswith("["):
+        body = atom[1:-1].lstrip("^")
+        if char in body:
+            return True
+        for position in range(len(body) - 2):
+            if body[position + 1] == "-" and body[position] <= char <= body[position + 2]:
+                return True
+        return False
+    return atom == char
 
 
 def _has_nested_quantifier(pattern: str) -> bool:
@@ -154,17 +195,24 @@ def _has_nested_quantifier(pattern: str) -> bool:
     point: a regex that looks for this shape can itself be made to backtrack.
 
     A group is dangerous when it is itself quantified and its body ends in a
-    quantifier or an alternation. ``(a+)+`` is catastrophic; a group that ends in
-    a literal is not, because every repetition has to consume that literal.
-    Measured here: ``(a+)+$`` against 28 characters plus one that fails takes
-    6.1 s, and ``(\\(a+\\))+$`` against the same length takes 0.0002 s.
+    variable-length run that the following literal cannot rule out. Three things
+    make a body variable: a quantifier (``+``, ``*``, ``?``, or a brace with a
+    range), an alternation, and a quantified group. What follows only makes it
+    safe when the following literal cannot be consumed by the quantified atom:
+    ``(\\(a+\\))+`` is safe because ``)`` is not an ``a``, while ``(a+a)+`` and
+    ``(\\w+a)+`` are not, because the trailing ``a`` can come from the quantifier
+    itself. Measured here: ``(a+)+$`` and ``(a+a)+$`` against 28 characters plus
+    one that fails take seconds, and ``(\\(a+\\))+$`` at the same length takes
+    0.0002 s.
     """
-    frames: List[Dict[str, bool]] = []
+    frames: List[Dict[str, Any]] = []
     in_class = False
     class_start = False
+    class_text: List[str] = []
     escaped = False
     index = 0
     length = len(pattern)
+    previous_atom = ""
 
     def quantified_at(at: int) -> bool:
         probe = at
@@ -173,7 +221,7 @@ def _has_nested_quantifier(pattern: str) -> bool:
         if probe >= length:
             return False
         char = pattern[probe]
-        if char in "+*":
+        if char in "+*?":
             return True
         if char == "{":
             close = pattern.find("}", probe)
@@ -186,8 +234,10 @@ def _has_nested_quantifier(pattern: str) -> bool:
         char = pattern[index]
         if escaped:
             escaped = False
+            atom = "\\" + char
+            previous_atom = atom
             if frames:
-                frames[-1]["tail_literal"] = True
+                frames[-1]["tail"] += atom
             index += 1
             continue
         if char == "\\":
@@ -195,22 +245,28 @@ def _has_nested_quantifier(pattern: str) -> bool:
             index += 1
             continue
         if in_class:
+            class_text.append(char)
             if char == "]" and not class_start:
                 in_class = False
+                atom = "".join(class_text)
+                previous_atom = atom
                 if frames:
-                    frames[-1]["tail_literal"] = True
+                    frames[-1]["tail"] += atom
             class_start = False
             index += 1
             continue
         if char == "[":
             in_class = True
             class_start = True
+            class_text = ["["]
             index += 1
             if index < length and pattern[index] == "^":
+                class_text.append("^")
                 index += 1
             continue
         if char == "(":
-            frames.append({"quant": False, "alt": False, "tail_literal": False})
+            frames.append({"var": False, "atom": "", "tail": ""})
+            previous_atom = ""
             index += 1
             continue
         if char == ")":
@@ -218,31 +274,60 @@ def _has_nested_quantifier(pattern: str) -> bool:
                 index += 1
                 continue
             frame = frames.pop()
-            # An alternation is variable-length however the branch ends; a
-            # quantifier is only dangerous when nothing required follows it.
-            variable = frame["alt"] or (frame["quant"] and not frame["tail_literal"])
+            tail = frame["tail"]
+            variable = bool(frame["var"])
+            if variable and tail:
+                if tail.startswith("\\") and len(tail) > 1:
+                    kind = tail[1]
+                    # A class escape such as \w or \s can match almost anything,
+                    # so it never makes the group safe.
+                    variable = True if kind in "wdsWDS" else _atom_overlaps(frame["atom"], kind)
+                else:
+                    variable = _atom_overlaps(frame["atom"], tail[0])
             if variable and quantified_at(index + 1):
                 return True
             if frames:
-                frames[-1]["tail_literal"] = not variable
+                frames[-1]["tail"] += "group"
                 if variable:
-                    frames[-1]["quant"] = True
+                    frames[-1]["var"] = True
+                    frames[-1]["atom"] = "group"
+                    frames[-1]["tail"] = ""
+            previous_atom = "group"
             index += 1
             continue
-        if char in _QUANTIFIERS or char == "{":
+        if char == "{":
+            close = pattern.find("}", index)
+            if close == -1:
+                if frames:
+                    frames[-1]["tail"] += char
+                index += 1
+                continue
+            body = pattern[index + 1:close].strip()
+            if frames and body != "1":
+                frames[-1]["var"] = True
+                frames[-1]["atom"] = previous_atom or "."
+                frames[-1]["tail"] = ""
+            elif frames:
+                frames[-1]["tail"] += "x"
+            index = close + 1
+            continue
+        if char in "+*?":
             if frames:
-                frames[-1]["quant"] = True
-                frames[-1]["tail_literal"] = False
+                frames[-1]["var"] = True
+                frames[-1]["atom"] = previous_atom or "."
+                frames[-1]["tail"] = ""
             index += 1
             continue
         if char == "|":
             if frames:
-                frames[-1]["alt"] = True
-                frames[-1]["tail_literal"] = False
+                frames[-1]["var"] = True
+                frames[-1]["atom"] = previous_atom or "."
+                frames[-1]["tail"] = ""
             index += 1
             continue
+        previous_atom = char
         if frames:
-            frames[-1]["tail_literal"] = True
+            frames[-1]["tail"] += char
         index += 1
     return False
 
@@ -341,7 +426,9 @@ EXTRACT_JS = r"""
       }
       let shadow = null;
       try { shadow = node.shadowRoot; } catch (err) { truncated = true; return; }
-      if (shadow) visit(shadow, depth + 1);
+      if (shadow) {
+        if (depth + 1 > MAX_DOM_DEPTH) { truncated = true; } else { visit(shadow, depth + 1); }
+      }
     };
     try { visit(el, 0); } catch (err) { truncated = true; return ''; }
     const collapsed = out.replace(/\s+/g, ' ').trim();
@@ -446,20 +533,34 @@ EXTRACT_JS = r"""
   let nextHostSeq = 0;
   // The next control can be inside an open shadow root, so the search is the
   // deep walk rather than a document-level querySelector.
-  // A marker from an earlier call can belong to a page that is gone.
-  const stale = [];
-  collect(document, '[data-sov-next]', stale, 0);
-  for (const doc of frameDocs(document, 0)) { collect(doc, '[data-sov-next]', stale, 1); }
-  for (const el of stale) { try { el.removeAttribute('data-sov-next'); } catch (err) { /* gone */ } }
-  // The host markers this snippet added are its own; consent.py's are not touched.
-  const staleHosts = [];
-  collect(document, '[data-sov-host^="sov-next-host-"]', staleHosts, 0);
-  for (const doc of frameDocs(document, 0)) {
-    collect(doc, '[data-sov-host^="sov-next-host-"]', staleHosts, 1);
-  }
-  for (const el of staleHosts) {
-    try { el.removeAttribute('data-sov-host'); } catch (err) { /* gone */ }
-  }
+  // A marker from an earlier call can belong to a page that is gone. One pass
+  // clears both kinds, and it does not spend the record budget: a page that is
+  // near the node cap must not lose its record walk to housekeeping.
+  const clearMarkers = (root, depth) => {
+    if (!root || depth > MAX_DOM_DEPTH) return;
+    let marked = [];
+    try {
+      marked = Array.from(root.querySelectorAll('[data-sov-next],[data-sov-host^="sov-next-host-"]'));
+    } catch (err) { marked = []; }
+    for (const el of marked) {
+      try { el.removeAttribute('data-sov-next'); } catch (err) { /* gone */ }
+      let host = '';
+      try { host = el.getAttribute('data-sov-host') || ''; } catch (err) { host = ''; }
+      if (host.indexOf('sov-next-host-') === 0) {
+        try { el.removeAttribute('data-sov-host'); } catch (err) { /* gone */ }
+      }
+    }
+    let hosts = [];
+    try { hosts = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : []; }
+    catch (err) { hosts = []; }
+    for (const el of hosts) {
+      let shadow = null;
+      try { shadow = el.shadowRoot; } catch (err) { shadow = null; }
+      if (shadow) clearMarkers(shadow, depth + 1);
+    }
+  };
+  clearMarkers(document, 0);
+  for (const doc of frameDocs(document, 0)) { clearMarkers(doc, 1); }
   const nextCandidates = [];
   const nextSelectorSpec = spec.next_selector || 'a[rel="next"],link[rel="next"]';
   collect(document, nextSelectorSpec, nextCandidates, 0);
@@ -734,7 +835,7 @@ def record_key(record: Dict[str, Any]) -> str:
 **The operator surface** (new methods, so there is no before):
 
 ```python
-# b93001e:core/browser/operator.py  (BrowserOperator.extract_records, lines 1775-1874)
+# 68932f3:core/browser/operator.py  (BrowserOperator.extract_records, lines 1775-1874)
     async def extract_records(
         self,
         schema: Dict[str, Any],
@@ -799,7 +900,7 @@ def record_key(record: Dict[str, Any]) -> str:
 ```
 
 ```python
-# b93001e:core/browser/operator.py  (BrowserOperator.extract_records_paginated, lines 1876-2039)
+# 68932f3:core/browser/operator.py  (BrowserOperator.extract_records_paginated, lines 1876-2039)
     async def extract_records_paginated(
         self,
         schema: Dict[str, Any],
@@ -966,7 +1067,7 @@ Measured: with validation replaced by a pass-through the schema test fails; with
 **The whole new module:**
 
 ```python
-# b93001e:core/browser/recovery.py  (the whole file, 273 lines)
+# 68932f3:core/browser/recovery.py  (the whole file, 273 lines)
 """Bounded retry, recovery and readiness for the browser operator.
 
 The rule that shapes this module: a retry is only safe when repeating the work
@@ -1271,7 +1372,7 @@ async def wait_for_stable_dom(
 ```
 
 ```python
-# b93001e:core/browser/operator.py  (after: repeatable=False)
+# 68932f3:core/browser/operator.py  (after: repeatable=False)
         mark = self.dialogs.sequence()
         try:
             # repeatable=False: a navigation that timed out may still have
@@ -1320,7 +1421,7 @@ No new in-page JavaScript was introduced here: the readiness wait samples the ex
 **The whole new module, site memory:**
 
 ```python
-# b93001e:core/browser/site_memory.py  (the whole file, 286 lines)
+# 68932f3:core/browser/site_memory.py  (the whole file, 286 lines)
 """Per-site memory: encrypted cookies, and data-only interaction hints.
 
 Two rules shape this module. Cookies are secrets, so they are encrypted with the
@@ -1612,7 +1713,7 @@ class SiteMemory:
 **The whole new module, consent:**
 
 ```python
-# b93001e:core/browser/consent.py  (the whole file, 208 lines)
+# 68932f3:core/browser/consent.py  (the whole file, 208 lines)
 """Cookie-consent detection and the privacy-first default (4C-2.3 groundwork).
 
 The default is refuse: a banner is answered with the narrowest choice it offers,
@@ -1826,7 +1927,7 @@ def choose(buttons: List[Dict[str, Any]], *, allow_accept_all: bool = False) -> 
 **The operator hook:**
 
 ```python
-# b93001e:core/browser/operator.py  (BrowserOperator.handle_cookie_banner, lines 1646-1697)
+# 68932f3:core/browser/operator.py  (BrowserOperator.handle_cookie_banner, lines 1646-1697)
     async def handle_cookie_banner(
         self, *, allow_accept_all: bool = False, approval_token: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -1925,7 +2026,7 @@ def choose(buttons: List[Dict[str, Any]], *, allow_accept_all: bool = False) -> 
 **The whole new module:**
 
 ```python
-# b93001e:core/browser/transfers.py  (the whole file, 330 lines)
+# 68932f3:core/browser/transfers.py  (the whole file, 343 lines)
 """Guards for the two directions a file can travel.
 
 A download is a file the far side chose the name and the bytes of; an upload is a
@@ -1956,6 +2057,7 @@ MAGIC = (
     (b"\xff\xd8\xff", "image/jpeg"),
     (b"GIF8", "image/gif"),
     (b"PK\x03\x04", "application/zip"),
+    (b"RIFF", "application/riff"),
 )
 
 #: Extensions that are never a download and never an upload.
@@ -1999,6 +2101,11 @@ def sniff(head: bytes) -> str:
     """What the bytes say the file is, which is not what its name says."""
     for magic, kind in MAGIC:
         if head.startswith(magic):
+            # RIFF is a container: WebP is the one a browser may keep.
+            if kind == "application/riff":
+                if len(head) >= 12 and head[8:12] == b"WEBP":
+                    return "image/webp"
+                return "application/riff"
             return kind
     # The whole sample, not its first 512 bytes: a comment longer than that in
     # front of <svg> or <html> hid the tag from the check.
@@ -2053,6 +2160,13 @@ SNIFFABLE_TYPES = frozenset({
     "application/zip",
     "text/html",
     "image/svg+xml",
+    "image/webp",
+    # A server that names an executable type is telling the truth about something
+    # this build refuses outright, so a claim of one over unknown bytes is a
+    # contradiction rather than a gap.
+    "application/x-msdownload",
+    "application/x-executable",
+    "text/x-shellscript",
 })
 
 #: The three Office Open XML types. All three are zip containers, so zip magic is
@@ -2272,10 +2386,10 @@ def check_upload(
         source.unlink(missing_ok=True)
 ```
 
-**Download after** (`b93001e`):
+**Download after** (`68932f3`):
 
 ```python
-# b93001e:core/browser/driver.py  (after: sniff, inspect, install)
+# 68932f3:core/browser/driver.py  (after: sniff, inspect, install)
         name = sanitize_filename(str(download.suggested_filename or ""))
         # The bytes decide what the file is, before it is installed anywhere. A
         # refusal still has to remove Playwright's own temporary file.
@@ -2321,7 +2435,7 @@ def check_upload(
 ```
 
 ```python
-# b93001e:core/browser/operator.py  (BrowserOperator._upload_target, lines 1020-1053)
+# 68932f3:core/browser/operator.py  (BrowserOperator._upload_target, lines 1020-1053)
     def _upload_target(self, file_path: Any) -> Path:
         """The file an upload will actually read: contained first, measured after.
 
@@ -2395,7 +2509,7 @@ README.md                     |  12 +-
  12 files changed, 2671 insertions(+), 38 deletions(-)
 ```
 
-## Final verification (`4a0e019`..`b93001e`)
+## Final verification (`4a0e019`..`68932f3`)
 
 Both runners are at the head of this document, and the cumulative diff is:
 
@@ -2403,17 +2517,17 @@ Both runners are at the head of this document, and the cumulative diff is:
 README.md                     |   19 +-
  core/browser/consent.py       |  208 ++++
  core/browser/driver.py        |   62 +-
- core/browser/extract.py       |  628 +++++++++++
+ core/browser/extract.py       |  726 ++++++++++++
  core/browser/operator.py      |  455 +++++++-
  core/browser/policy.py        |   34 +-
  core/browser/recovery.py      |  273 +++++
  core/browser/site_memory.py   |  286 +++++
- core/browser/transfers.py     |  330 ++++++
- sovereign-twin-4C-2-report.md | 2406 +++++++++++++++++++++++++++++++++++++++++
+ core/browser/transfers.py     |  343 ++++++
+ sovereign-twin-4C-2-report.md | 2597 +++++++++++++++++++++++++++++++++++++++++
  tests/test_phase4b.py         |    3 +-
- tests/test_phase4c_01.py      | 1322 +++++++++++++++++++++-
- tests/test_phase4c_02_js.py   |  474 ++++++++
- 13 files changed, 6455 insertions(+), 45 deletions(-)
+ tests/test_phase4c_01.py      | 1334 ++++++++++++++++++++-
+ tests/test_phase4c_02_js.py   |  484 ++++++++
+ 13 files changed, 6779 insertions(+), 45 deletions(-)
 ```
 
 ## 4C-2.6 - the fix pass after the third review
@@ -2442,7 +2556,7 @@ The coverage sentence is now this, and only this: fifteen guards have a test tha
 
 ## Every test in this phase, in one table
 
-This phase took the suite from 634 tests to 749: 85 more in `test_phase4c_01.py` (168 to 253) and 30 more in `test_phase4c_02_js.py` (31 to 61), with the real-browser skips unchanged at ten. The table lists the 118 tests that cover this phase's work, 105 of them guard-proving and 13 of them contract pins; the counts are computed from the rows themselves, not typed. One more Arabic test, `test_the_arabic_negatives_still_do_not_fire`, existed before this phase and was extended rather than added.
+This phase took the suite from 634 tests to 749: 85 more in `test_phase4c_01.py` (168 to 253) and 30 more in `test_phase4c_02_js.py` (31 to 61), with the real-browser skips unchanged at ten. The table lists the 123 tests that cover this phase's work, 108 of them guard-proving and 15 of them contract pins; the counts are computed from the rows themselves, not typed. One more Arabic test, `test_the_arabic_negatives_still_do_not_fire`, existed before this phase and was extended rather than added.
 
 | Test | Kind | What it shows |
 | --- | --- | --- |
@@ -2562,18 +2676,24 @@ This phase took the suite from 634 tests to 749: 85 more in `test_phase4c_01.py`
 | `test_a_symlinked_destination_is_refused` | guard-proving | install() refuses a symlinked directory |
 | `test_a_dangerous_suggested_name_is_made_safe` | guard-proving | a suggested name carrying a path or a dangerous extension is refused or rewritten |
 | `test_a_dot_only_name_lands_on_a_real_file` | contract pin | a name of dots only cannot produce an empty filename |
+| `test_legitimate_declared_types_are_accepted` | guard-proving | text/plain, text/csv, application/json, text/markdown and image/webp were refused as contradictions |
+| `test_office_types_with_zip_bytes_are_accepted` | contract pin | the three OpenXML types over zip bytes still install |
+| `test_a_server_that_names_an_executable_type_is_refused` | guard-proving | x-msdownload, x-executable and text/x-shellscript over unknown bytes were accepted |
+| `test_a_fake_webp_is_refused` | guard-proving | a RIFF container that is not WebP passed as image/webp |
+| `test_a_sniffable_type_over_unknown_bytes_is_refused` | contract pin | a sniffable type claimed over unknown bytes is still refused |
 | `test_arabic_attached_prefixes_are_destructive` | guard-proving | fails on 4a0e019 with None != 'book_ar' : للحجز |
 | `test_a_prefixed_short_root_still_does_not_fire` | contract pin | ورد and برد were already clean and stay clean |
 
 ## 4C-2.8 - the fourth review
 
-Three commits closed the five critical findings and the medium notes, and one added the sixteen tests an earlier coverage sentence had claimed without them.
+Four commits: three closed the five critical findings and the medium notes, and the fourth put the report's own commit table right.
 
 | Commit | What it closed |
 | --- | --- |
 | `f84552a` | hrefRefused computed before nextHref (every real next link lost its selector), declared_mime refusing legitimate files, the light-DOM depth cap at 8, the retry reading the dead page handle, the Arabic negation losing لا |
 | `18d465f` | the server's Content-Type captured through a response listener and passed to check_download |
 | `0374d80` | the document: the commit table, the numbers, the Arabic patterns as code points |
+| `da4c1fa` | the commit table's own last row |
 
 Measured on the commit before each fix: `test_a_good_next_link_keeps_its_selector` failed with a null selector, `test_a_legitimate_declared_mime_is_not_a_contradiction` with a refusal of a real .docx, `test_the_retry_after_a_stale_map_uses_the_new_page` with the second page never read, `test_an_arabic_negation_and_a_settings_button_survive` with لا موافق read as accept, and `test_a_downloads_declared_type_reaches_the_check` with the declared type never reaching the check.
 
