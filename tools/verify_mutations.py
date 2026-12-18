@@ -218,6 +218,67 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         "            chain=(),",
         "tests.test_phase4c_01.TestDownloadHardening.test_the_redirect_chain_is_on_the_result",
     ),
+    (
+        "an approval is not bound to the action it was granted for",
+        "core/approval.py",
+        '        return hashlib.sha256(canonical(self.as_dict()).encode("utf-8")).hexdigest()',
+        '        return hashlib.sha256(b"action").hexdigest()',
+        "tests.test_phase4c_03b.TestAnApprovalIsBoundToItsAction.test_an_approval_cannot_be_spent_on_another_action",
+    ),
+    (
+        "a spent approval can be spent again",
+        "core/approval.py",
+        "        with self._lock:\n"
+        "            row = self._db.execute(\n"
+        '                "SELECT token, expires_at, approved_at FROM approvals WHERE digest = ?"\n'
+        '                " AND consumed_at IS NULL ORDER BY issued_at DESC LIMIT 1", (digest,)).fetchone()\n'
+        "            if row is None:\n"
+        '                reason = "no live approval for this action"\n'
+        "            elif row[2] is None:\n"
+        '                reason = "the approval for this action was never granted"\n'
+        "            elif float(row[1]) <= now:\n"
+        '                reason = "the approval for this action has expired"\n'
+        "            else:\n"
+        "                updated = self._db.execute(\n"
+        '                    "UPDATE approvals SET consumed_at = ? WHERE token = ? AND consumed_at IS NULL",\n'
+        "                    (now, str(row[0]))).rowcount\n"
+        "                self._db.commit()\n"
+        '                reason = "" if updated == 1 else "the approval was already spent"\n',
+        "        with self._lock:\n"
+        "            self._db.execute(\n"
+        '                "UPDATE approvals SET consumed_at = ? WHERE digest = ?", (now, digest))\n'
+        "            self._db.commit()\n"
+        '            reason = ""\n',
+        "tests.test_phase4c_03b.TestAnApprovalIsSpentOnce.test_a_second_consume_is_refused",
+    ),
+    (
+        "an expired approval is accepted",
+        "core/approval.py",
+        "            elif float(row[1]) <= now:",
+        "            elif False:",
+        "tests.test_phase4c_03b.TestAnApprovalExpires.test_an_expired_approval_cannot_be_spent",
+    ),
+    (
+        "the audit hash does not cover the entry before it",
+        "core/approval.py",
+        "            entry_hash = self._hash(entry)",
+        '            entry_hash = self._hash({k: v for k, v in entry.items() if k != "prev_hash"})',
+        "tests.test_phase4c_03b.TestTheAuditLog.test_a_rehashed_entry_still_breaks_the_link",
+    ),
+    (
+        "the audit text is stored before it is redacted",
+        "core/approval.py",
+        "        return self.redactor.redact(text) if self.redactor is not None else text",
+        "        return text",
+        "tests.test_phase4c_03b.TestRedactionBeforeTheWrite.test_a_secret_never_reaches_the_disk_or_the_hash",
+    ),
+    (
+        "the chain verifier accepts what it is shown",
+        "core/approval.py",
+        '            if self._hash(payload) != str(row["entry_hash"]):',
+        "            if False:",
+        "tests.test_phase4c_03b.TestTheAuditLog.test_an_edited_entry_breaks_the_chain",
+    ),
 ]
 
 
