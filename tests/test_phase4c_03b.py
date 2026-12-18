@@ -468,5 +468,54 @@ class TestTheReadPaths(GateFixture):
         self.assertTrue(self.gate.consume(binding), "the approval was spent anyway")
 
 
+class TestTheDiffstatCheck(unittest.TestCase):
+    """The check that a stat block and the diff beside it describe one range.
+
+    A document can carry a block from one range next to a diff from another and
+    look right: the numbers are each correct, and thirty lines apart. These tests
+    are the proof that the check refuses that pair.
+    """
+
+    BLOCK = (
+        " README.md          | 14 ++++++++++++--\n"
+        " core/approval.py   | 11 ++++++++++-\n"
+        " tests/x.py         |  3 ++-\n"
+        " 3 files changed, 22 insertions(+), 6 deletions(-)\n"
+    )
+
+    def test_a_block_that_adds_up_passes(self):
+        from tools.verify_diffstat import check
+
+        ok, why = check(self.BLOCK)
+        self.assertTrue(ok, why)
+        self.assertIn("3 files", why)
+
+    def test_a_block_whose_rows_do_not_match_its_totals_is_refused(self):
+        from tools.verify_diffstat import check
+
+        mismatched = self.BLOCK.replace("3 files changed", "4 files changed")
+        ok, why = check(mismatched)
+        self.assertFalse(ok)
+        self.assertIn("4 files", why)
+
+    def test_a_block_from_another_range_is_refused_even_when_it_adds_up(self):
+        from tools.verify_diffstat import check
+
+        other = (
+            " README.md          | 14 ++++++++++++--\n"
+            " 1 file changed, 12 insertions(+), 2 deletions(-)\n"
+        )
+        ok, why = check(self.BLOCK, expected=other)
+        self.assertFalse(ok)
+        self.assertIn("not git's output", why)
+
+    def test_a_block_with_no_totals_line_is_refused(self):
+        from tools.verify_diffstat import check
+
+        ok, why = check(" README.md | 3 +++\n")
+        self.assertFalse(ok)
+        self.assertIn("no totals line", why)
+
+
 if __name__ == "__main__":
     unittest.main()

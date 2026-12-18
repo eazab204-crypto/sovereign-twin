@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 4C-3 and 4C-3b
 
-Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`, described at `080ed01`. One table of every commit from the starting point, 23 of them after the code base; 91 tests added or repaired across the two passes; 34 mutations in the check; and a suite of 840 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`, described at `593ef6a`. One table of every commit from the starting point, 25 of them after the code base; 95 tests added or repaired across the two passes; 34 mutations in the check; and a suite of 840 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
 
 ## The commits
 
@@ -29,6 +29,9 @@ Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`, d
 | `fb2b670` | report | the 4C-3b document | 824 | 824 | 0 |
 | `0a61a51` | report | the combined report | 824 | 824 | 0 |
 | `080ed01` | review | the empty cookie jar, the audit race, and the guards the SQL did not implement | 840 | 840 | 0 |
+| `7a4c260` | report | the combined document at 080ed01 | 840 | 840 | 0 |
+| `593ef6a` | review | the redaction mutation points at the test that reads the journal | 840 | 840 | 0 |
+| this commit | report | this document, the last commit in the range | 840 | 840 | 0 |
 
 Two rows differ from their neighbour by exactly one test, and the difference is named rather than left to be noticed: `8a4c903` collected 780 and passed 779, and `56e1458` and `e63769f` collected 782 and passed 781. The one that did not pass in both cases is `test_a_redirect_chain_whose_last_hop_claims_an_executable_is_refused`, which was marked `@unittest.expectedFailure` while the declared type could not reach the check for a real download. It is a pass from `3d75feb` on, because #1 made the headers reachable, and the marker was removed there.
 
@@ -166,6 +169,10 @@ The two tests that had passed for the wrong reason are named here as the same cl
 | `test_the_audit_carries_a_reference_and_not_the_token` | new-code guard | the log records a digest of the token, never the token or its nonce |
 | `test_the_workflow_is_on_every_event` | new-code guard | issue, grant and consume all carry the same workflow_id and step_index |
 | `test_a_failed_audit_write_rolls_the_approval_back` | guard-proving | mutation 34 commits the approval and the audit separately, so a decision that cannot be recorded still happens |
+| `test_a_block_that_adds_up_passes` | contract pin | the check accepts a stat block whose rows and totals agree |
+| `test_a_block_whose_rows_do_not_match_its_totals_is_refused` | new-code guard | a block that claims four files and lists three is refused: this is the defect of a document whose numbers do not add up |
+| `test_a_block_from_another_range_is_refused_even_when_it_adds_up` | new-code guard | a block that adds up but is not git's output for the range is refused too |
+| `test_a_block_with_no_totals_line_is_refused` | new-code guard | a block with no totals line cannot be checked, so it is refused rather than trusted |
 
 ## The mutation check
 
@@ -220,7 +227,7 @@ These are named in the code and here, because closing them is not this pass's wo
 
 ## The diff
 
-`git diff --stat 0c7d3cc..080ed01` - the last 4C-2 code commit to the point described. This block cannot count the commit that contains this document: the report file's own row is the version that was in that tree, and the commit that adds the combined report sits after it.
+`git diff --stat 0c7d3cc..593ef6a` - the last 4C-2 code commit to the point described. This block cannot count the commit that contains this document: the report file's own row is the version that was in that tree, and the commit that adds the combined report sits after it.
 
 ```
 .gitignore                              |    3 +
@@ -234,14 +241,15 @@ These are named in the code and here, because closing them is not this pass's wo
  core/browser/stream_download.py         |  169 ++++
  requirements.txt                        |   13 +
  sovereign-twin-4C-2-report.md           |   74 +-
- sovereign-twin-4C-3-and-4C-3b-report.md |  217 +++++
+ sovereign-twin-4C-3-and-4C-3b-report.md |  255 ++++++
  sovereign-twin-4C-3-report.md           |  271 +++++++
  sovereign-twin-4C-3b-report.md          |  117 +++
  tests/test_phase4b.py                   |   29 +-
  tests/test_phase4c_01.py                | 1350 +++++++++++++++++++++++++++----
  tests/test_phase4c_02_js.py             |   17 +
- tests/test_phase4c_03b.py               |  472 +++++++++++
+ tests/test_phase4c_03b.py               |  521 ++++++++++++
+ tools/verify_diffstat.py                |   91 +++
  tools/verify_mutations.py               |  348 ++++++++
- 19 files changed, 3793 insertions(+), 564 deletions(-)
+ 20 files changed, 3971 insertions(+), 564 deletions(-)
 ```
 
