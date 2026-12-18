@@ -2164,6 +2164,205 @@ class TestRealChromium4C1(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
 
 
 # ---------------------------------------------------------------------------
+# 4C-3 2.2: the 4C-2 JavaScript claims, executed in a real browser
+# ---------------------------------------------------------------------------
+@unittest.skipUnless(_CHROMIUM_OK, f"no real browser here: {_CHROMIUM_NOTE}")
+class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
+    """The five 4C-2 JavaScript behaviours that jsdom and the stub could not prove.
+
+    Each one is a place where the page's own objects decide the answer:
+    ``ownerDocument.baseURI`` inside a frame, a cross-origin ``contentDocument``
+    that throws, ``isContentEditable`` on a real div, a real ``URL`` parse of a
+    scheme with a tab inside it, and a shadow-root button pressed through a real
+    shadow path.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import http.server
+        import threading
+
+        routes: Dict[str, Any] = {}
+        cls.servers: List[Any] = []
+        cls.ports: List[int] = []
+
+        def serve() -> Any:
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self) -> None:  # noqa: N802 - http.server's spelling
+                    status, headers, body = routes.get(
+                        self.path.split("?")[0], (404, {}, "not found"))
+                    payload = body.encode()
+                    self.send_response(status)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(payload)))
+                    for name, value in headers.items():
+                        self.send_header(name, value)
+                    self.end_headers()
+                    self.wfile.write(payload)
+
+                def log_message(self, *args: Any) -> None:
+                    return None
+
+            return Handler
+
+        for _ in range(2):
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), serve())
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            cls.servers.append(server)
+            cls.ports.append(server.server_address[1])
+
+        same, other = cls.ports[0], cls.ports[1]
+        routes.update({
+            "/shadow": (200, {}, f"""<!doctype html><html><body>
+                <div id="host"></div>
+                <script>
+                  const root = document.getElementById('host').attachShadow({{mode: 'open'}});
+                  root.innerHTML = '<button id="inner">Shadow button</button>'
+                    + '<a id="shadownav" href="/target">next</a>';
+                </script></body></html>"""),
+            "/frame": (200, {}, """<!doctype html><html><body>
+                <div class="card"><a id="rel" href="/target">relative in a frame</a></div>
+                </body></html>"""),
+            "/framed": (200, {}, f"""<!doctype html><html><body>
+                <iframe id="child" src="http://127.0.0.1:{same}/frame"></iframe>
+                </body></html>"""),
+            "/crossed": (200, {}, f"""<!doctype html><html><body>
+                <a id="main" href="/target">main</a>
+                <iframe id="far" src="http://127.0.0.1:{other}/frame"></iframe>
+                </body></html>"""),
+            "/editable": (200, {}, """<!doctype html><html><body>
+                <div id="bare" contenteditable>secret bare text</div>
+                <div id="empty" contenteditable="">secret empty text</div>
+                <a id="tabbed" href="java&#9;script:alert(1)">tabbed</a>
+                <a id="fine" href="/target">fine</a>
+                </body></html>"""),
+            "/consent": (200, {}, """<!doctype html><html><body>
+                <div id="banner" class="cookie-consent" role="dialog"
+                     aria-label="cookie consent"></div>
+                <script>
+                  const root = document.getElementById('banner').attachShadow({mode: 'open'});
+                  root.innerHTML = '<p>نستخدم ملفات تعريف الارتباط</p>'
+                    + '<button id="accept">موافق</button>'
+                    + '<button id="reject">رفض</button>'
+                    + '<button id="negated">غير موافق</button>';
+                  root.getElementById('reject').addEventListener('click', () => {
+                    document.title = 'rejected';
+                  });
+                </script></body></html>"""),
+            "/leave": (200, {}, """<!doctype html><html><body>
+                <p>unsaved work</p>
+                <button id="type">type something</button>
+                <script>
+                  window.addEventListener('beforeunload', (event) => {
+                    event.preventDefault(); event.returnValue = 'x';
+                  });
+                </script></body></html>"""),
+            "/target": (200, {}, "<!doctype html><html><body><p id=done>done</p></body></html>"),
+        })
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        for server in cls.servers:
+            server.shutdown()
+            server.server_close()
+
+    async def open_operator(self) -> Any:
+        from core.browser.driver import PlaywrightBrowserDriver
+
+        config = BrowserConfig(allow_local_test_urls=True, viewport=(1000, 800))
+        session = await PlaywrightBrowserDriver.launch(config)
+        self.addAsyncCleanup(session.close)
+        return BrowserOperator(
+            session,
+            config=config,
+            policy=BrowserPolicy(gate=AllowAllGate()),
+            guardrail=UrlGuardrail(allow_local_test_urls=True),
+        )
+
+    async def test_a_shadow_root_and_a_frame_are_scanned_by_the_real_dom(self):
+        operator = await self.open_operator()
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/shadow")
+        observation = await operator.observe(include_screenshot=False)
+        selectors = {e["css_selector"]: e for e in observation["observation"]["elements"]}
+        self.assertIn("#inner", selectors)
+        self.assertTrue(selectors["#inner"]["in_shadow"])
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/framed")
+        schema = {
+            "x-record-selector": ".card",
+            "type": "object",
+            "properties": {"h": {"x-selector": "a", "x-attr": "href"}},
+        }
+        page = await operator.page()
+        frames = await page.frames()
+        child = next(frame for frame in frames if not frame.is_main)
+        extracted = await operator.extract_records(schema, frame_id=child.frame_id)
+        self.assertEqual(len(extracted["records"]), 1, extracted)
+        # The relative href inside the frame resolves against that frame's own
+        # baseURI: the frame's URL, not the top page's.
+        self.assertEqual(extracted["records"][0]["h"], f"http://127.0.0.1:{self.ports[0]}/target")
+
+    async def test_a_cross_origin_frame_does_not_stop_the_walk(self):
+        operator = await self.open_operator()
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/crossed")
+        observation = await operator.observe(include_screenshot=False)
+        selectors = {e["css_selector"] for e in observation["observation"]["elements"]}
+        # The readable content is read, and the child that would throw on
+        # contentDocument does not take the extraction down with it.
+        self.assertIn("#main", selectors)
+        self.assertTrue(observation["observation"]["elements"])
+
+    async def test_a_bare_contenteditable_is_not_a_text_entry(self):
+        operator = await self.open_operator()
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/editable")
+        observation = await operator.observe(include_screenshot=False)
+        elements = observation["observation"]["elements"]
+        for element in elements:
+            self.assertNotIn("secret bare text", str(element.get("value") or ""))
+            self.assertNotIn("secret empty text", str(element.get("value") or ""))
+
+    async def test_a_tab_inside_a_javascript_scheme_is_refused_by_the_real_parser(self):
+        operator = await self.open_operator()
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/editable")
+        observation = await operator.observe(include_screenshot=False)
+        elements = {e["css_selector"]: e for e in observation["observation"]["elements"]}
+        tabbed = elements.get("#tabbed")
+        # Either the link is not offered at all, or its href is not javascript:.
+        if tabbed is not None:
+            self.assertFalse(str(tabbed.get("href") or "").lower().startswith("javascript:"))
+        self.assertIn("#fine", elements)
+
+    async def test_a_reject_button_in_a_shadow_root_is_pressed(self):
+        operator = await self.open_operator()
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/consent")
+        result = await operator.handle_cookie_banner()
+        self.assertTrue(result["handled"], result)
+        self.assertEqual(result["kind"], "reject")
+        page = await operator.page()
+        title = await page.evaluate("(() => document.title)()")
+        self.assertEqual(title, "rejected", "the shadow button's own listener has to run")
+
+    async def test_beforeunload_keeps_navigate_fail_closed_and_arms_once(self):
+        operator = await self.open_operator()
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/leave")
+        # A browser only fires beforeunload after a user gesture on the page.
+        await operator.click(selector="#type")
+        with self.assertRaises(BrowserPolicyError):
+            await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/target")
+        leave = await operator.issue_approval_challenge(
+            "handle_dialog", decision="accept", dialog_type="beforeunload", message_pattern="")
+        await operator.handle_dialog(
+            "accept", dialog_type="beforeunload", message_pattern="", approval_token=leave.token)
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/target")
+        self.assertIn("/target", str((await operator.page()).url))
+        # One shot: back to a page with a handler, and the next navigation is held
+        # again because the arm was consumed.
+        await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/leave")
+        await operator.click(selector="#type")
+        with self.assertRaises(BrowserPolicyError):
+            await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/target")
+
+
+# ---------------------------------------------------------------------------
 # 7. Pre-4C-2 fix pass: the eight items from the diff review
 # ---------------------------------------------------------------------------
 class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):

@@ -616,6 +616,23 @@ class TestConsentExecutes(unittest.TestCase):
         self.assertEqual(result["buttons"][0]["kind"], "reject")
         self.assertTrue(result["buttons"][0]["in_shadow"])
 
+    def test_a_banner_whose_surface_is_the_shadow_host_is_found(self):
+        # The surface is the host element and the buttons are inside its shadow
+        # root, which is how a custom-element banner is built. The climb out of the
+        # root used parentElement only, so it stopped inside the shadow tree and
+        # never reached the host that carries the class.
+        html = (
+            "<!doctype html><html><body>"
+            "<div id='banner' class='cookie-consent' role='dialog'></div>"
+            "<script>document.getElementById('banner').attachShadow({mode:'open'}).innerHTML = "
+            "'<p>ملفات تعريف الارتباط</p><button>موافق</button><button>رفض</button>';</script>"
+            "</body></html>"
+        )
+        result = self.detect(html)
+        self.assertTrue(result["found"], result)
+        self.assertEqual(result["buttons"][0]["kind"], "reject")
+        self.assertTrue(result["buttons"][0]["in_shadow"])
+
     def test_a_button_outside_a_consent_surface_is_not_a_candidate(self):
         html = (
             "<!doctype html><html><body><div><button>Accept all</button></div>"

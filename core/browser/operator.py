@@ -1086,6 +1086,7 @@ class BrowserOperator:
         mark_id: Optional[int] = None,
         selector: Optional[str] = None,
         frame_id: Optional[str] = None,
+        shadow_path: Sequence[str] = (),
     ) -> ResolvedTarget:
         """Everything about the element an action is aimed at.
 
@@ -1119,7 +1120,10 @@ class BrowserOperator:
         if not selector:
             raise SoMError("give a mark id from observe, or a css selector")
         target_frame = str(frame_id or "main")
-        shadow_path: Tuple[str, ...] = ()
+        # A caller that names the host chain gets its label read in that root: the
+        # consent path does exactly this, and without it the probe ran in the top
+        # document and reported "no element matches" for a button it could see.
+        shadow_path: Tuple[str, ...] = tuple(str(part) for part in shadow_path)
         frame_url = str(page.url)
         cross_origin = False
         if self._map is not None:
@@ -1630,7 +1634,7 @@ class BrowserOperator:
                 if not part.strip() or len(part) > 200:
                     raise BrowserPolicyError("browser: a shadow host selector is 1 to 200 characters")
         page = await self.page()
-        target = await self._resolve_target(page, mark_id, selector, frame_id)
+        target = await self._resolve_target(page, mark_id, selector, frame_id, shadow_path=path)
         if path:
             target = replace(target, shadow_path=path)
         args = {"button": button, "click_count": int(click_count)}

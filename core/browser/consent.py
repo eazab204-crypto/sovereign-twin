@@ -100,7 +100,16 @@ CONSENT_JS = r"""
         || cls.indexOf('consent') >= 0 || cls.indexOf('gdpr') >= 0
         || matches(text, WORDS);
       if (isSurface) return {node: node, tag: tag || role || 'div'};
-      node = node.parentElement;
+      let parent = node.parentElement;
+      if (!parent) {
+        // A shadow root has no parentElement, so a banner built as a custom
+        // element with an open shadow root was invisible here: the climb stopped
+        // inside the root and never reached the host that carries the class.
+        let root = null;
+        try { root = node.getRootNode ? node.getRootNode() : null; } catch (err) { root = null; }
+        parent = (root && root.host) || null;
+      }
+      node = parent;
       hops += 1;
     }
     return null;
