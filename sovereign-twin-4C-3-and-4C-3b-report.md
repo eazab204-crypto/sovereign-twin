@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 4C-3 and 4C-3b
 
-Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`, described at `fb2b670`. One table of every commit from the starting point, 21 of them after the code base; 75 tests added or repaired across the two passes; 31 mutations in the check; and a suite of 824 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`, described at `080ed01`. One table of every commit from the starting point, 23 of them after the code base; 91 tests added or repaired across the two passes; 34 mutations in the check; and a suite of 840 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
 
 ## The commits
 
@@ -27,20 +27,22 @@ Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`, d
 | `7c8bef2` | report | the 4C-3 document rebuilt at 43e159c | 798 | 798 | 0 |
 | `212890f` | 4C-3b | the durable approval gate and the hash-chained audit log | 824 | 824 | 0 |
 | `fb2b670` | report | the 4C-3b document | 824 | 824 | 0 |
+| `0a61a51` | report | the combined report | 824 | 824 | 0 |
+| `080ed01` | review | the empty cookie jar, the audit race, and the guards the SQL did not implement | 840 | 840 | 0 |
 
 Two rows differ from their neighbour by exactly one test, and the difference is named rather than left to be noticed: `8a4c903` collected 780 and passed 779, and `56e1458` and `e63769f` collected 782 and passed 781. The one that did not pass in both cases is `test_a_redirect_chain_whose_last_hop_claims_an_executable_is_refused`, which was marked `@unittest.expectedFailure` while the declared type could not reach the check for a real download. It is a pass from `3d75feb` on, because #1 made the headers reachable, and the marker was removed there.
 
-The jump from 798 to 824 at `212890f` is 4C-3b's 26 tests. The suite total is 824, and it is one suite: nothing here adds 4C-3's number to 4C-3b's.
+The jump from 798 to 824 at `212890f` is 4C-3b's 26 tests. The suite total is 840, and it is one suite: nothing here adds 4C-3's number to 4C-3b's.
 
 ## The two runners on the final tree
 
 ```
 python3 -m unittest discover -s tests -t . -q
-Ran 824 tests in 115.682s
+Ran 840 tests in 100.473s
 OK
 
 python3 -m pytest -q
-824 passed, 1 warning, 102 subtests passed in 107.89s (0:01:47)
+840 passed, 1 warning, 113 subtests passed in 101.63s (0:01:41)
 ```
 
 Both runners ran on this tree. They were started together and their output collected in turn, so the two wall times overlap rather than add; each number above is that runner's own summary, not a total.
@@ -60,6 +62,14 @@ The report that closed 4C-3 named this gap in its own words: `BrowserPolicy` kee
 `DurableApprovalGate` writes an approval to SQLite bound to a SHA-256 digest of the action - the operation, the target and the path - so an approval granted for one action cannot be spent on another. It carries a TTL and is spent exactly once, through a single conditional `UPDATE`, so two callers cannot spend one approval and a restart cannot resurrect a spent one. `AuditLog` is append-only and hash-chained: each row stores the hash of the row before it and a hash over its own fields, so removing, reordering or editing a row breaks the chain and `verify_chain()` says where. Every text field passes through `SecretRedactor` before it is hashed and before it is written. Both tables carry `workflow_id` and `step_index` from the first day, so 4C-4 can build on them without a migration.
 
 Saga orchestration is 4C-4 and is not here: nothing in either pass coordinates more than one step.
+
+## The review pass
+
+The outside review of the two passes found real defects in both, and this section says what they were rather than folding them into the narrative. In 4C-3, the download's cookie jar had never worked: `_cookies_for` called the async `BrowserContext.cookies()` without awaiting it, `list()` raised `TypeError`, a broad `except` turned that into an empty list, and the method read a `_context` attribute that class never had - so a download behind a login went out with no cookies and nothing said so. It is async now, awaited, asked for the hop's own URL, and a real Chromium test sets two cookies and asserts the server received them. The same pass put `install()` back into the download path, which is where the symlink and containment checks lived before the counted stream dropped them.
+
+In 4C-3b the review found that the docstring described behaviour the SQL did not implement, and that two tests had passed for reasons unrelated to what they claimed. `consume()`'s `UPDATE` now repeats every condition its `SELECT` used, so an approval that expires or is spent between the two changes no rows; `grant()` believes the rowcount; a pending approval can no longer shadow a granted one; the audit append takes a write lock before it reads the sequence number, because two processes used to pick the same one; the approval and its record commit together when they share a file; the action is redacted before it is stored while the digest stays over what was asked for; and one TTL check, used by the constructor and by `issue()`, refuses `nan`, `inf` and `True`.
+
+The two tests that had passed for the wrong reason are named here as the same class of defect as the mutation harness's fake `OK`: the redaction test read only the main database file while the rows sat in `-wal`, and the two-caller test called the two gates in sequence rather than in parallel. Both are rewritten - one reads the database and its journal, the other runs in a thread pool - and both fail when the guard is broken.
 
 ## Every test 4C-3 and 4C-3b added or repaired
 
@@ -82,6 +92,9 @@ Saga orchestration is 4C-4 and is not here: nothing in either pass coordinates m
 | `test_a_real_store_with_no_master_key_refuses_to_restore` | new-code guard | the real SiteMemory, not the double: no master key, no plaintext fallback, and the refusal reaches the caller |
 | `test_three_failures_through_the_real_store_quarantine_the_hint` | guard-proving | mutation 24 lets a recorded success lift the quarantine; three failures demote the hint in the real store and a later success does not revive it |
 | `test_an_upload_with_the_real_store_attached_still_holds_the_allowlist` | new-code guard | the real store attached changes nothing about the allowlist: a PNG is refused against [.pdf] and a PDF is accepted |
+| `test_a_download_carries_the_session_cookies` | new-code guard | two cookies set on the context arrive at the server on the download; the jar was empty for every download before this |
+| `test_a_download_into_a_symlinked_directory_is_refused` | new-code guard | install() is back in the download path: a symlinked destination is refused and nothing lands through it |
+| `test_a_host_key_reads_an_ipv6_authority` | new-code guard | `[::1]:8080` keys as `::1`, not `[`, and a trailing dot comes off an absolute host name |
 | `test_a_stored_pagination_hint_is_used_when_the_caller_names_none` | guard-proving | mutation 12 never consults the hint; the walk looks it up for the exact host and records the outcome |
 | `test_an_explicit_next_selector_wins_over_a_stored_hint` | new-code guard | the caller's selector wins and the hint is not even looked up |
 | `test_a_quarantined_hint_is_ignored` | new-code guard | get_template returns None once quarantined, and the walk proceeds as before |
@@ -136,14 +149,27 @@ Saga orchestration is 4C-4 and is not here: nothing in either pass coordinates m
 | `test_an_edited_entry_breaks_the_chain` | guard-proving | mutation 31 makes the verifier accept what it is shown; an edited row is then invisible |
 | `test_a_deleted_entry_breaks_the_chain` | new-code guard | a removed row is caught by the sequence number before the hash is even recomputed |
 | `test_a_rehashed_entry_still_breaks_the_link` | guard-proving | mutation 29 leaves the previous hash out of the hash input, so an edited row with a recomputed hash stops being detectable |
-| `test_a_secret_never_reaches_the_disk_or_the_hash` | guard-proving | mutation 30 writes before redacting; the secret is then in the database file |
+| `test_a_secret_never_reaches_the_disk_or_the_hash` | new-code guard | the audit entries carry no secret, and the database and its journal are read for the bytes |
+| `test_a_direct_append_is_redacted_too` | guard-proving | mutation 32 stops the log redacting what it is given directly, which the gate's own cleaning had been hiding |
 | `test_the_hash_is_over_the_redacted_text` | new-code guard | a clean log verifies with a redactor attached, which is only true if the hash was taken after redaction |
 | `test_workflow_and_step_are_stored_on_the_approval_and_the_audit_entry` | new-code guard | both schemas carry `workflow_id` and `step_index` from the first day, and both are optional |
 | `test_an_unknown_token_is_refused_without_raising` | new-code guard | an unknown token is a refusal, not an exception |
+| `test_nan_inf_and_bool_are_refused_by_the_constructor` | new-code guard | nan, inf, True, 0, a negative and a string are all refused by the constructor |
+| `test_nan_inf_and_bool_are_refused_by_issue` | new-code guard | the same six are refused by `issue()`, which used to check only `<= 0` and let nan and inf through |
+| `test_the_action_is_redacted_in_the_store_and_the_digest_is_not` | new-code guard | the columns hold the redacted action, the digest is still over what was asked for, and the approval still spends |
+| `test_the_secret_is_not_in_the_database_files` | guard-proving | mutation 30 writes before redacting; the old test read only the main file while the rows sat in -wal, so this one reads the database and its journal |
+| `test_parallel_appends_from_two_logs_lose_nothing` | guard-proving | mutation 33 appends without the write lock; two logs on one file pick the same sequence number and the second insert dies |
+| `test_two_gates_spend_one_approval_once_in_parallel` | new-code guard | two gates and two threads spend the same approval: exactly one wins |
+| `test_a_pending_approval_does_not_shadow_a_granted_one` | new-code guard | a newer pending approval for the same action no longer hides a granted one from the spend |
+| `test_a_limit_of_zero_returns_nothing` | new-code guard | `entries(limit=0)` is empty; `rows[-0:]` used to be the whole log |
+| `test_closing_a_gate_does_not_close_a_shared_log` | new-code guard | a gate closes the log it created and not one it was handed |
+| `test_the_audit_carries_a_reference_and_not_the_token` | new-code guard | the log records a digest of the token, never the token or its nonce |
+| `test_the_workflow_is_on_every_event` | new-code guard | issue, grant and consume all carry the same workflow_id and step_index |
+| `test_a_failed_audit_write_rolls_the_approval_back` | guard-proving | mutation 34 commits the approval and the audit separately, so a decision that cannot be recorded still happens |
 
 ## The mutation check
 
-All 31 entries. Each one runs its test on a clean copy first - it has to exist and pass, which is the proof the id resolves - and only then applies the break, so a non-zero exit code alone is never accepted as a kill:
+All 34 entries. Each one runs its test on a clean copy first - it has to exist and pass, which is the proof the id resolves - and only then applies the break, so a non-zero exit code alone is never accepted as a kill:
 
 ```
 OK       the origin guard reads the live page instead of the initial URL: ran 1, passes clean, fails when the guard is broken
@@ -177,6 +203,9 @@ OK       an expired approval is accepted: ran 1, passes clean, fails when the gu
 OK       the audit hash does not cover the entry before it: ran 1, passes clean, fails when the guard is broken
 OK       the audit text is stored before it is redacted: ran 1, passes clean, fails when the guard is broken
 OK       the chain verifier accepts what it is shown: ran 1, passes clean, fails when the guard is broken
+OK       a directly appended entry is stored unredacted: ran 1, passes clean, fails when the guard is broken
+OK       the audit append takes no write lock: ran 1, passes clean, fails when the guard is broken
+OK       the approval and its audit entry commit separately: ran 1, passes clean, fails when the guard is broken
 ```
 
 ## What is not proven
@@ -191,27 +220,28 @@ These are named in the code and here, because closing them is not this pass's wo
 
 ## The diff
 
-`git diff --stat 0c7d3cc..fb2b670` - the last 4C-2 code commit to the point described. This block cannot count the commit that contains this document: the report file's own row is the version that was in that tree, and the commit that adds the combined report sits after it.
+`git diff --stat 0c7d3cc..080ed01` - the last 4C-2 code commit to the point described. This block cannot count the commit that contains this document: the report file's own row is the version that was in that tree, and the commit that adds the combined report sits after it.
 
 ```
-.gitignore                      |    3 +
- README.md                       |   14 +-
- core/approval.py                |  372 ++++++++++-
- core/browser/consent.py         |   11 +-
- core/browser/driver.py          |  138 +++--
- core/browser/extract.py         |  337 ++--------
- core/browser/operator.py        |  208 ++++++-
- core/browser/site_memory.py     |   10 +-
- core/browser/stream_download.py |  165 +++++
- requirements.txt                |   13 +
- sovereign-twin-4C-2-report.md   |   74 ++-
- sovereign-twin-4C-3-report.md   |  271 ++++++++
- sovereign-twin-4C-3b-report.md  |  117 ++++
- tests/test_phase4b.py           |   29 +-
- tests/test_phase4c_01.py        | 1296 +++++++++++++++++++++++++++++++++------
- tests/test_phase4c_02_js.py     |   17 +
- tests/test_phase4c_03b.py       |  298 +++++++++
- tools/verify_mutations.py       |  343 +++++++++++
- 18 files changed, 3154 insertions(+), 562 deletions(-)
+.gitignore                              |    3 +
+ README.md                               |   14 +-
+ core/approval.py                        |  513 +++++++++++-
+ core/browser/consent.py                 |   11 +-
+ core/browser/driver.py                  |  174 ++--
+ core/browser/extract.py                 |  337 ++------
+ core/browser/operator.py                |  218 ++++-
+ core/browser/site_memory.py             |   10 +-
+ core/browser/stream_download.py         |  169 ++++
+ requirements.txt                        |   13 +
+ sovereign-twin-4C-2-report.md           |   74 +-
+ sovereign-twin-4C-3-and-4C-3b-report.md |  217 +++++
+ sovereign-twin-4C-3-report.md           |  271 +++++++
+ sovereign-twin-4C-3b-report.md          |  117 +++
+ tests/test_phase4b.py                   |   29 +-
+ tests/test_phase4c_01.py                | 1350 +++++++++++++++++++++++++++----
+ tests/test_phase4c_02_js.py             |   17 +
+ tests/test_phase4c_03b.py               |  472 +++++++++++
+ tools/verify_mutations.py               |  348 ++++++++
+ 19 files changed, 3793 insertions(+), 564 deletions(-)
 ```
 
