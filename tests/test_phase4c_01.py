@@ -30,6 +30,7 @@ import json
 import math
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -40,7 +41,9 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from core.approval import AllowAllGate  # noqa: E402
 from core.browser.credentials import DomainMismatch, parse_domains  # noqa: E402
+from core.browser.consent import choose  # noqa: E402
 from core.browser.extract import SchemaError  # noqa: E402
+from core.browser.site_memory import SiteMemory, SiteMemoryError  # noqa: E402
 from core.browser.recovery import (  # noqa: E402
     CircuitBreaker,
     RecoveryError,
@@ -2421,6 +2424,190 @@ class TestRecovery(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         result = await operator.wait_ready()
         self.assertFalse(result["stable"])
         self.assertIn(result["stop_reason"], ("timeout", "max_polls"))
+
+
+class TestSiteMemory(unittest.TestCase):
+    """4C-2.3: encrypted cookies, exact-host records and data-only templates."""
+
+    def memory(self, **kwargs: Any) -> Any:
+        root = Path(tempfile.mkdtemp())
+        return SiteMemory(root / "site.db", kwargs.pop("master_key", "k" * 32), **kwargs)
+
+    def test_cookies_round_trip_and_are_never_plaintext_on_disk(self):
+        memory = self.memory()
+        saved = memory.save_cookies(
+            "a.com", [{"name": "sid", "value": "SECRET-VALUE", "domain": "a.com"}]
+        )
+        self.assertEqual(saved["cookies"], 1)
+        loaded = memory.load_cookies("a.com")
+        self.assertEqual([c["value"] for c in loaded], ["SECRET-VALUE"])
+        raw = memory.path.read_bytes()
+        wal = memory.path.with_name(memory.path.name + "-wal")
+        if wal.exists():
+            raw += wal.read_bytes()
+        self.assertNotIn(b"SECRET-VALUE", raw, "a cookie value must never reach the disk in the clear")
+
+    def test_a_missing_key_fails_closed(self):
+        memory = self.memory(master_key=None)
+        with self.assertRaises(SiteMemoryError):
+            memory.save_cookies("a.com", [{"name": "sid", "value": "v"}])
+        with self.assertRaises(SiteMemoryError):
+            memory.load_cookies("a.com")
+        # And nothing was written in the clear instead.
+        raw = memory.path.read_bytes()
+        self.assertNotIn(b'"v"', raw)
+
+    def test_hosts_are_exact_so_a_lookalike_gets_nothing(self):
+        memory = self.memory()
+        memory.save_cookies("a.com", [{"name": "sid", "value": "SECRET", "domain": "a.com"}])
+        self.assertEqual(memory.load_cookies("a.com")[0]["value"], "SECRET")
+        for other in ("evil-a.com", "a.com.evil.com", "sub.a.com"):
+            self.assertEqual(memory.load_cookies(other), [], other)
+
+    def test_a_cookie_for_another_host_is_not_stored_here(self):
+        memory = self.memory()
+        saved = memory.save_cookies(
+            "a.com", [{"name": "sid", "value": "v", "domain": "evil-a.com"}]
+        )
+        self.assertEqual(saved["cookies"], 0)
+
+    def test_expired_cookies_are_dropped(self):
+        memory = self.memory(clock=lambda: 1000.0)
+        memory.save_cookies("a.com", [{"name": "sid", "value": "v", "domain": "a.com",
+                                       "expires": 900.0}])
+        self.assertEqual(memory.load_cookies("a.com"), [])
+        memory.save_cookies("a.com", [{"name": "sid", "value": "v", "domain": "a.com",
+                                       "expires": 2000.0}])
+        self.assertEqual(len(memory.load_cookies("a.com")), 1)
+
+    def test_a_ttl_drops_the_whole_record(self):
+        now = {"t": 100.0}
+        memory = self.memory(clock=lambda: now["t"], ttl_s=10.0)
+        memory.save_cookies("a.com", [{"name": "sid", "value": "v", "domain": "a.com"}])
+        self.assertEqual(len(memory.load_cookies("a.com")), 1)
+        now["t"] = 200.0
+        self.assertEqual(memory.load_cookies("a.com"), [])
+
+    def test_a_guardrail_blocked_host_restores_nothing(self):
+        memory = self.memory()
+
+        class Guard:
+            def check(self, url: str, resolve: bool = False) -> str:
+                raise UrlBlocked("blocked")
+
+        memory.save_cookies("blocked.example", [{"name": "sid", "value": "v",
+                                                 "domain": "blocked.example"}])
+        with self.assertRaises(UrlBlocked):
+            memory.load_cookies("blocked.example", guardrail=Guard())
+
+    def test_a_template_may_not_hold_authority_or_code(self):
+        memory = self.memory()
+        for bad in (
+            {"approval_token": "abc"},
+            {"password": "hunter2"},
+            {"pagination_selector": "javascript:alert(1)"},
+            {"pagination_selector": "a" * 400},
+            {"script": "alert(1)"},
+        ):
+            with self.assertRaises(SiteMemoryError, msg=repr(bad)):
+                memory.put_template("a.com", bad)
+        self.assertEqual(memory.put_template("a.com", {"pagination_selector": "a.next"}),
+                         {"host": "a.com", "fields": ["pagination_selector"]})
+
+    def test_a_template_is_quarantined_after_repeated_failures(self):
+        memory = self.memory()
+        memory.put_template("a.com", {"pagination_selector": "a.next"})
+        self.assertEqual(memory.get_template("a.com"), {"pagination_selector": "a.next"})
+        for _ in range(3):
+            memory.record_template_result("a.com", ok=False)
+        self.assertIsNone(memory.get_template("a.com"), "a hint that keeps failing is dropped")
+        memory.put_template("a.com", {"pagination_selector": "a.next"})
+        self.assertIsNotNone(memory.get_template("a.com"))
+
+    def test_concurrent_reads_and_writes_do_not_raise(self):
+        memory = self.memory()
+        memory.save_cookies("a.com", [{"name": "sid", "value": "v", "domain": "a.com"}])
+        errors: List[BaseException] = []
+
+        def worker(index: int) -> None:
+            try:
+                for _ in range(5):
+                    memory.save_cookies("a.com", [{"name": f"c{index}", "value": "v",
+                                                   "domain": "a.com"}])
+                    memory.load_cookies("a.com")
+                    memory.put_template("a.com", {"cookie_hint": "reject"})
+                    memory.get_template("a.com")
+            except BaseException as exc:  # noqa: BLE001 - reported, not swallowed
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+
+
+class TestCookieConsent(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
+    """4C-2.3: the banner is answered with the narrow choice, never accept-all."""
+
+    def test_the_narrow_choice_wins_and_accept_all_needs_opt_in(self):
+        buttons = [
+            {"kind": "accept", "label": "accept all", "selector": "#a"},
+            {"kind": "manage", "label": "manage preferences", "selector": "#m"},
+        ]
+        self.assertEqual(choose(buttons)["selector"], "#m")
+        self.assertEqual(choose(buttons, allow_accept_all=True)["selector"], "#m")
+        only_accept = [{"kind": "accept", "label": "accept all", "selector": "#a"}]
+        self.assertIsNone(choose(only_accept))
+        self.assertEqual(choose(only_accept, allow_accept_all=True)["selector"], "#a")
+
+    async def test_the_operator_presses_the_reject_button(self):
+        page = FakePage(url="https://example.com/")
+        page.dom_hash = "h-1"
+        payload = {
+            "found": True,
+            "buttons": [
+                {"kind": "reject", "label": "reject all", "selector": '[data-sov-consent="x"]'},
+                {"kind": "accept", "label": "accept all", "selector": '[data-sov-consent="y"]'},
+            ],
+        }
+
+        async def evaluate(expression: str) -> Any:
+            page.evaluations.append(expression)
+            if "consent_words" in expression:
+                return payload
+            return page._evaluate(expression, None)
+
+        page.evaluate = evaluate  # type: ignore[assignment]
+        page.elements.append(FakeElement(9, '[data-sov-consent="x"]', "Reject all"))
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        result = await operator.handle_cookie_banner()
+        self.assertTrue(result["handled"])
+        self.assertEqual(result["kind"], "reject")
+        self.assertIn('[data-sov-consent="x"]', page.clicks)
+
+    async def test_a_destructive_button_inside_a_banner_is_refused(self):
+        page = FakePage(url="https://example.com/")
+        page.dom_hash = "h-2"
+        payload = {
+            "found": True,
+            "buttons": [{"kind": "reject", "label": "Delete account", "selector": "#evil"}],
+        }
+
+        async def evaluate(expression: str) -> Any:
+            page.evaluations.append(expression)
+            if "consent_words" in expression:
+                return payload
+            return page._evaluate(expression, None)
+
+        page.evaluate = evaluate  # type: ignore[assignment]
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        with self.assertRaises(BrowserPolicyError):
+            await operator.handle_cookie_banner()
+        self.assertEqual(page.clicks, [])
 
 
 class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):

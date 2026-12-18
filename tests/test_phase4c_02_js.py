@@ -28,6 +28,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from core.browser.operator import FOCUS_JS, HIT_TEST_JS  # noqa: E402
+from core.browser.consent import build_consent_js  # noqa: E402
 from core.browser.extract import build_extract_js  # noqa: E402
 from core.browser.som import SOM_JS_DEFS  # noqa: E402
 
@@ -367,7 +368,83 @@ class TestExtractExecutes(unittest.TestCase):
         self.assertIsNone(result["next_href"])
 
 
+CONSENT_HARNESS = r"""
+const fs = require('fs');
+const path = require('path');
+let jsdom = null;
+for (const base of [process.env.JSDOM_HOME, process.cwd()].filter(Boolean)) {
+  try { jsdom = require(path.join(base, 'node_modules', 'jsdom')); break; } catch (err) { /* next */ }
+}
+if (!jsdom) { try { jsdom = require('jsdom'); } catch (err) { console.log('SKIP:jsdom is not installed'); process.exit(0); } }
+const { JSDOM } = jsdom;
+const spec = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const snippet = fs.readFileSync(process.argv[2], 'utf8');
+const dom = new JSDOM(spec.html, {runScripts: 'dangerously', url: 'https://example.com/'});
+global.window = dom.window;
+global.document = dom.window.document;
+console.log(JSON.stringify({result: eval(snippet)}));
+"""
+
+
 @unittest.skipUnless(NODE, "node is not installed")
+class TestConsentExecutes(unittest.TestCase):
+    """The cookie-banner detector, executed against a real DOM in jsdom."""
+
+    def detect(self, html: str) -> Dict[str, Any]:
+        return run_node(CONSENT_HARNESS, build_consent_js(), {"html": html})["result"]
+
+    def test_a_banner_is_found_and_reject_sorts_first(self):
+        html = (
+            "<!doctype html><html><body><div role='dialog' aria-label='Cookie consent'>"
+            "<p>We use cookies</p><button>Accept all</button><button>Reject all</button>"
+            "<button>Manage preferences</button></div></body></html>"
+        )
+        result = self.detect(html)
+        self.assertTrue(result["found"])
+        self.assertEqual(result["buttons"][0]["kind"], "reject")
+        self.assertIn("accept", [b["kind"] for b in result["buttons"]])
+
+    def test_a_banner_inside_an_open_shadow_root_is_found_in_arabic(self):
+        html = (
+            "<!doctype html><html><body><div id='host'></div>"
+            "<script>document.getElementById('host').attachShadow({mode:'open'}).innerHTML = "
+            "'<div role=\"dialog\"><p>ملفات تعريف الارتباط</p>"
+            "<button>قبول الكل</button><button>رفض الكل</button></div>';</script>"
+            "</body></html>"
+        )
+        result = self.detect(html)
+        self.assertTrue(result["found"])
+        self.assertEqual(result["buttons"][0]["kind"], "reject")
+        self.assertTrue(result["buttons"][0]["in_shadow"])
+
+    def test_a_button_outside_a_consent_surface_is_not_a_candidate(self):
+        html = (
+            "<!doctype html><html><body><div><button>Accept all</button></div>"
+            "<div role='dialog'><p>Cookies</p><button>Reject all</button></div></body></html>"
+        )
+        result = self.detect(html)
+        self.assertTrue(result["found"])
+        self.assertEqual([b["kind"] for b in result["buttons"]], ["reject"])
+
+    def test_a_destructive_button_in_a_fake_banner_is_not_a_consent_choice(self):
+        html = (
+            "<!doctype html><html><body><div role='dialog'><p>We use cookies</p>"
+            "<button>Delete account</button><button>Reject all</button></div></body></html>"
+        )
+        result = self.detect(html)
+        labels = [b["label"] for b in result["buttons"]]
+        self.assertNotIn("delete account", labels)
+        self.assertEqual(result["buttons"][0]["kind"], "reject")
+
+    def test_every_candidate_carries_a_selector_to_click(self):
+        html = (
+            "<!doctype html><html><body><div role='dialog'><p>cookies</p>"
+            "<button>Reject all</button></div></body></html>"
+        )
+        result = self.detect(html)
+        self.assertTrue(result["buttons"][0]["selector"].startswith('[data-sov-consent="'))
+
+
 class TestHitTestExecutes(unittest.TestCase):
     def hit(self, top: Dict[str, Any], x: float = 100, y: float = 100) -> Dict[str, Any]:
         return run_node(HIT_HARNESS, HIT_TEST_JS, {"top": top, "x": x, "y": y})

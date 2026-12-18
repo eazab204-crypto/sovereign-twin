@@ -33,6 +33,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 from core.browser.credentials import CredentialBridge, DomainMismatch, EncryptedSessionStore, host_of
+from core.browser.consent import build_consent_js, choose  # noqa: E402
 from core.browser.recovery import (
     CircuitBreaker,
     RecoveryConfig,
@@ -757,6 +758,7 @@ class BrowserOperator:
         clock: Callable[[], float] = None,
         visual_grounder: Optional[VisualGrounder] = None,
         recovery: Optional[RecoveryConfig] = None,
+        site_memory: Optional[Any] = None,
     ) -> None:
         self.session = session
         self.config = config or BrowserConfig()
@@ -778,6 +780,7 @@ class BrowserOperator:
         # Bounded retry is only ever applied to work that can be repeated; the
         # breaker is per host, so one dead host cannot stall the rest.
         self.recovery = recovery or build_config()
+        self.memory = site_memory
         self.breaker = CircuitBreaker(
             failures=self.recovery.circuit_failures,
             cooldown_s=self.recovery.circuit_cooldown_s,
@@ -1589,6 +1592,55 @@ class BrowserOperator:
         risk, challenge = self.policy.authorize(context, None)
         await page.wait_for(selector=selector, text=text, state=state, timeout_ms=int(timeout_ms))
         return self._result("wait_for", risk, challenge, {"state": state})
+
+    async def handle_cookie_banner(
+        self, *, allow_accept_all: bool = False, approval_token: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Answer a cookie banner with the narrowest choice it offers.
+
+        The default is refuse, the same direction as a beforeunload dismissal:
+        accepting non-essential cookies is a choice a person makes, not one an
+        operator makes for them. A button whose label reads as a commitment is
+        refused rather than pressed, even if it sits inside something that looks
+        like a banner.
+        """
+        page = await self.page()
+        host = host_of(str(page.url))
+        payload = await self._frame_evaluate(page, None, build_consent_js())
+        if not isinstance(payload, dict) or not payload.get("found"):
+            return self._result("handle_cookie_banner", SAFE, None,
+                                {"handled": False, "reason": "no_banner"})
+        buttons = [b for b in (payload.get("buttons") or []) if isinstance(b, dict)]
+        chosen = choose(buttons, allow_accept_all=bool(allow_accept_all))
+        if chosen is None:
+            return self._result("handle_cookie_banner", SAFE, None,
+                                {"handled": False, "reason": "no_narrow_choice"})
+        destructive = looks_destructive(str(chosen.get("label") or ""))
+        if destructive:
+            raise BrowserPolicyError(
+                f"browser: the consent button {chosen.get('label')!r} reads as {destructive}; "
+                "refusing to press it"
+            )
+        selector = str(chosen.get("selector") or "")
+        if not selector:
+            raise BrowserPolicyError("browser: the consent button could not be addressed")
+        pressed = await self.click(selector=selector, approval_token=approval_token)
+        if self.memory is not None:
+            try:
+                self.memory.put_template(host, {"cookie_hint": str(chosen.get("kind"))})
+            except Exception:  # noqa: BLE001 - memory is a convenience, not a gate
+                pass
+        return self._result(
+            "handle_cookie_banner",
+            pressed.get("risk", SAFE),
+            pressed.get("challenge"),
+            {
+                "handled": True,
+                "kind": str(chosen.get("kind")),
+                "label": str(chosen.get("label") or "")[:120],
+                "untrusted": True,
+            },
+        )
 
     async def wait_ready(self) -> Dict[str, Any]:
         """Wait until the page's DOM hash stops moving.
