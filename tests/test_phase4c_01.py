@@ -1990,13 +1990,11 @@ class TestRealChromium4C1(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         import http.server
         import threading
 
-        routes = {
-            "/": (200, {}, cls.main_document()),
-            "/frame": (200, {}, cls.child_document()),
-            "/slider": (200, {}, cls.slider_document()),
-            "/redirect-metadata": (302, {"Location": "http://169.254.169.254/latest/meta-data/"}, ""),
-            "/redirect-blocked": (302, {"Location": "https://blocked.example/landing"}, ""),
-        }
+        # The documents are built after the servers are up: main_document embeds
+        # the child frame's port, and reading cls.ports before it is filled was an
+        # AttributeError that nobody saw, because this class never ran without a
+        # real Chromium.
+        routes: Dict[str, Any] = {}
         cls.servers: List[Any] = []
         cls.ports: List[int] = []
         for port_index in range(2):
@@ -2024,11 +2022,19 @@ class TestRealChromium4C1(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
             threading.Thread(target=server.serve_forever, daemon=True).start()
             cls.servers.append(server)
             cls.ports.append(server.server_address[1])
+        routes.update({
+            "/": (200, {}, cls.main_document()),
+            "/frame": (200, {}, cls.child_document()),
+            "/slider": (200, {}, cls.slider_document()),
+            "/redirect-metadata": (302, {"Location": "http://169.254.169.254/latest/meta-data/"}, ""),
+            "/redirect-blocked": (302, {"Location": "https://blocked.example/landing"}, ""),
+        })
 
     @classmethod
     def tearDownClass(cls) -> None:
         for server in cls.servers:
             server.shutdown()
+            server.server_close()
 
     @classmethod
     def main_document(cls) -> str:
@@ -2102,8 +2108,14 @@ class TestRealChromium4C1(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         await operator.wait_for(state="domcontentloaded", timeout_ms=5000)
         text = (await operator.observe(include_screenshot=False))["text"]
         self.assertIn("[native-dialog:alert:accept]", text)
-        # A destructive confirm is dismissed by default, not accepted.
-        await operator.click(selector="#confirm")
+        # A destructive confirm is dismissed by default, not accepted. Clicking a
+        # control whose label reads as a commitment is critical, so the click is
+        # refused first and then allowed by a real token: the gate is part of the
+        # scenario, not something the test steps around.
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.click(selector="#confirm")
+        challenge = await operator.issue_approval_challenge("click", selector="#confirm")
+        await operator.click(selector="#confirm", approval_token=challenge.token)
         await operator.wait_for(state="domcontentloaded", timeout_ms=5000)
         events = operator.recent_dialogs()["dialogs"]
         self.assertTrue(any(event["dialog_type"] == "confirm" and event["decision"] == "dismiss" for event in events))
@@ -2111,9 +2123,22 @@ class TestRealChromium4C1(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         # Keyboard and pointer reach the page.
         await operator.press_key("Escape")
         await operator.hover(selector="#pay")
-        await operator.click_at(60, 30)
+        # A coordinate over empty page, not over the "Pay now" button: this line is
+        # about the pointer reaching the page. A click on a commitment label is
+        # critical and is covered by the approval test above.
+        await operator.click_at(700, 60)
+        # The main document carries a beforeunload handler, so leaving it is held
+        # by that dialog and refused until an answer is armed: fail-closed, and the
+        # arm is one shot with a real token.
+        with self.assertRaises(BrowserPolicyError):
+            await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/slider")
+        leave = await operator.issue_approval_challenge(
+            "handle_dialog", decision="accept", dialog_type="beforeunload", message_pattern="")
+        await operator.handle_dialog(
+            "accept", dialog_type="beforeunload", message_pattern="", approval_token=leave.token)
         # A pointer drag on a real element, which the mouse has to perform.
         await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/slider")
+        await operator.observe(include_screenshot=False)  # a drag by selector needs the map
         await operator.drag_and_drop(source_selector="#knob", target_selector="#track", steps=8)
         moved = await (await operator.page()).evaluate(
             "(() => document.getElementById('knob').getBoundingClientRect().left)()"
@@ -2126,14 +2151,16 @@ class TestRealChromium4C1(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         # The route guard sees the 302 itself, which goto() never sees.
         with self.assertRaises(Exception):
             await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/redirect-metadata")
-        self.assertNotIn("169.254.169.254", str(await (await operator.page()).url))
+        # page.url is a property, not a coroutine: awaiting it was the bug that
+        # this class's first real run exposed.
+        self.assertNotIn("169.254.169.254", str((await operator.page()).url))
 
     async def test_a_redirect_to_a_disallowed_domain_is_aborted(self):
         operator = await self.open_operator()
         await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/")
         with self.assertRaises(Exception):
             await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/redirect-blocked")
-        self.assertNotIn("blocked.example", str(await (await operator.page()).url))
+        self.assertNotIn("blocked.example", str((await operator.page()).url))
 
 
 # ---------------------------------------------------------------------------
