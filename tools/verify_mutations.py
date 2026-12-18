@@ -10,12 +10,20 @@ happens.
 
 Each entry names one guard, the exact text that implements it, the broken version,
 and the test that is supposed to notice. The check copies the repository to a
-scratch directory, applies the break there, runs that one test, and requires it to
-fail. A test that still passes is a test that does not prove its guard, and the
-report must not be written.
+scratch directory, runs that one test there first - it has to exist and pass, and
+that is the proof the id resolves - then applies the break and runs it again. A
+test that still passes is a test that does not prove its guard, and the report
+must not be written.
+
+A non-zero exit code is not enough to call that a kill. `unittest` exits non-zero
+when it cannot find the test at all: a wrong class name in an entry printed a
+mutation as OK without ever running the test, which is exactly the false green
+this file exists to prevent. So the run has to show a test count: zero tests run
+is a harness failure and fails this check, whichever way it came about.
 """
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import tempfile
@@ -187,7 +195,7 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         "core/browser/operator.py",
         "    elif isinstance(source, (list, tuple, set, frozenset)) and not source:",
         "    elif False:",
-        "tests.test_phase4c_01.TestReviewCoverage.test_the_allowlist_is_normalised_and_a_bare_string_is_refused",
+        "tests.test_phase4c_01.TestExtraction.test_the_allowlist_is_normalised_and_a_bare_string_is_refused",
     ),
     (
         "an IPv6 origin loses its brackets",
@@ -213,6 +221,22 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
 ]
 
 
+def tests_run(output: str) -> int:
+    """How many tests the runner says it executed, or 0 when it says nothing.
+
+    `unittest` writes "Ran 3 tests in 0.01s" for a real run and "Ran 0 tests" when
+    it could not load what it was asked for. The count is the difference between a
+    kill and a typo in a test path.
+    """
+    found = re.search(r"^Ran (\d+) tests? in ", output, re.M)
+    return int(found.group(1)) if found else 0
+
+
+def _run_test(cwd: Path, test: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["python3", "-m", "unittest", test, "-q"], cwd=cwd, capture_output=True, text=True)
+
+
 def run() -> int:
     failures = 0
     for name, path, old, new, test in MUTATIONS:
@@ -228,16 +252,29 @@ def run() -> int:
                       "the mutation is stale and this run fails")
                 failures += 1
                 continue
+            # Before the break: the test has to exist and pass. Without this a
+            # misspelled class name fails to load, exits non-zero, and reads as a
+            # kill - which is how one entry printed OK without running at all.
+            clean = _run_test(copy, test)
+            if clean.returncode != 0 or tests_run(clean.stdout + clean.stderr) == 0:
+                print(f"MISMATCH {name}: the test does not pass on the clean tree "
+                      f"({tests_run(clean.stdout + clean.stderr)} run); the entry names "
+                      "a test that is missing or broken")
+                failures += 1
+                continue
             target.write_text(text.replace(old, new, 1), encoding="utf-8")
-            done = subprocess.run(
-                ["python3", "-m", "unittest", test, "-q"],
-                cwd=copy, capture_output=True, text=True,
-            )
-            if done.returncode == 0:
+            done = _run_test(copy, test)
+            ran = tests_run(done.stdout + done.stderr)
+            if ran == 0:
+                print(f"MISMATCH {name}: the mutated tree ran no test at all, so this "
+                      "entry proves nothing; check the test path before trusting it")
+                failures += 1
+            elif done.returncode == 0:
                 print(f"MISMATCH {name}: the test still passes with the guard broken")
                 failures += 1
             else:
-                print(f"OK       {name}: the test fails when the guard is broken")
+                print(f"OK       {name}: ran {ran}, passes clean, fails when the guard "
+                      "is broken")
     return failures
 
 

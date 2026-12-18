@@ -772,7 +772,8 @@ def _extension_allowlist(value: Any, fallback: Any = ()) -> Optional[Tuple[str, 
     type. An empty list is not a request to widen: passing ``[]`` to a caller
     that has a configured ``allowed_extensions`` leaves that configuration in
     place, because "I did not name any" and "I name none at all" are different
-    answers and only the second one is expressible by ``None``. With nothing
+    answers. ``None`` means the same thing - it falls back to the configuration
+    too - so an empty value of any kind never widens anything. With nothing
     configured, empty still means "no allowlist": the default denylist plus the
     magic check, which is the narrower behaviour.
     """

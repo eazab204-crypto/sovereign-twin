@@ -2169,11 +2169,6 @@ class TestRealChromium4C1(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
     async def open_operator(self) -> Any:
         from core.browser.driver import PlaywrightBrowserDriver
 
-        # A temporary directory of this test's own: writing downloads into
-        # ./downloads/ puts them in the repository for the next commit to pick
-        # up, which is how twenty of them got committed once already.
-        download_dir = tempfile.mkdtemp(prefix="4c3-smoke-")
-        self.addCleanup(shutil.rmtree, download_dir, True)
         config = BrowserConfig(allow_local_test_urls=True, viewport=(1000, 800))
         session = await PlaywrightBrowserDriver.launch(config)
         self.addAsyncCleanup(session.close)
@@ -2182,7 +2177,6 @@ class TestRealChromium4C1(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
             config=config,
             policy=BrowserPolicy(gate=AllowAllGate()),
             guardrail=UrlGuardrail(allow_local_test_urls=True),
-            download_dir=download_dir,
         )
 
     async def test_frames_shadow_dialogs_keyboard_and_pointer(self):
@@ -2402,6 +2396,11 @@ class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
     async def open_operator(self) -> Any:
         from core.browser.driver import PlaywrightBrowserDriver
 
+        # A temporary directory of this test's own: writing downloads into
+        # ./downloads/ puts them in the repository for the next commit to pick
+        # up, which is how twenty of them got committed once already.
+        download_dir = tempfile.mkdtemp(prefix="4c3-smoke-")
+        self.addCleanup(shutil.rmtree, download_dir, True)
         config = BrowserConfig(allow_local_test_urls=True, viewport=(1000, 800))
         session = await PlaywrightBrowserDriver.launch(config)
         self.addAsyncCleanup(session.close)
@@ -2410,6 +2409,7 @@ class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
             config=config,
             policy=BrowserPolicy(gate=AllowAllGate()),
             guardrail=UrlGuardrail(allow_local_test_urls=True),
+            download_dir=download_dir,
         )
 
     async def test_a_shadow_root_and_a_frame_are_scanned_by_the_real_dom(self):
