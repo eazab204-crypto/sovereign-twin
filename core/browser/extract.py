@@ -35,7 +35,10 @@ MAX_SELECTOR_CHARS = 200
 _ATTR_ALLOWED = re.compile(r"^(?:href|src|alt|title|aria-label|data-[a-z0-9-]{1,40})\Z")
 _BAD_SCHEME = re.compile(r"^(?:javascript|data|vbscript|file):", re.IGNORECASE)
 #: A quantifier inside a group that is itself quantified: (a+)+, (a|aa)+, (.*)*.
-_NESTED_QUANTIFIER = re.compile(r"\([^)]*[+*][^)]*\)\s*[+*{]|\([^)]*\|[^)]*\)\s*[+*{]")
+#: A quantified group that itself contains a quantifier or an alternation, at any
+#: nesting depth: (a+)+, (a|aa)+, ((a+))+. The character class is the whole
+#: pattern, so the inner group is found rather than only the first one.
+_NESTED_QUANTIFIER = re.compile(r"\((?:[^()]|\([^()]*\))*[+*|](?:[^()]|\([^()]*\))*\)\s*[+*{]")
 
 
 class ExtractionError(RuntimeError):
@@ -53,6 +56,9 @@ EXTRACT_JS = r"""
   const MAX_CHARS = spec.max_field_chars || 2000;
   const MAX_ITEMS = spec.max_items || 200;
   const MAX_DEPTH = spec.max_shadow_depth || 8;
+  // The light DOM nests far deeper than a shadow tree: a component library
+  // routinely puts a card twelve levels down, and a cap of 8 hid its text.
+  const MAX_DOM_DEPTH = 128;
   const SKIP = ['__sovereign-som-badge', '__sovereign-som-mask'];
   const BAD = /^(javascript|data|vbscript|file):/i;
   let visited = 0;
@@ -101,10 +107,13 @@ EXTRACT_JS = r"""
     if (!el) return '';
     let out = '';
     let nodes = 0;
+    // The text walk has its own budget and its own depth cap: the light DOM nests
+    // deeper than a shadow tree, and a walk that ran out must not look empty.
+    let cut = false;
     const visit = (node, depth) => {
-      if (!node || depth > MAX_DEPTH || out.length > MAX_CHARS) return;
+      if (!node || depth > MAX_DOM_DEPTH || out.length > MAX_CHARS) { if (node) cut = true; return; }
       nodes += 1;
-      if (nodes > MAX_NODES) { truncated = true; return; }
+      if (nodes > MAX_NODES) { cut = true; return; }
       const tag = (node.tagName || '').toLowerCase();
       if (tag && (skip(node) || isTextEntry(node))) return;
       // A script or a style sheet is not page text, and innerText never shows it.
@@ -115,15 +124,19 @@ EXTRACT_JS = r"""
       }
       let children = [];
       try { children = node.childNodes ? Array.from(node.childNodes) : []; }
-      catch (err) { truncated = true; return; }
+      catch (err) { cut = true; return; }
       // The depth cap applies to the plain DOM too, not only to shadow roots: a
       // thousand nested divs must not blow the stack.
-      for (const child of children) visit(child, depth + 1);
+      for (const child of children) {
+        if (depth + 1 > MAX_DOM_DEPTH) { cut = true; continue; }
+        visit(child, depth + 1);
+      }
       let shadow = null;
-      try { shadow = node.shadowRoot; } catch (err) { truncated = true; return; }
+      try { shadow = node.shadowRoot; } catch (err) { cut = true; return; }
       if (shadow) visit(shadow, depth + 1);
     };
-    try { visit(el, 0); } catch (err) { truncated = true; return ''; }
+    try { visit(el, 0); } catch (err) { cut = true; return ''; }
+    if (cut) { try { el.setAttribute('data-sov-cut', '1'); } catch (err) { /* not addressable */ } }
     const collapsed = out.replace(/\s+/g, ' ').trim();
     return collapsed.length > MAX_CHARS ? collapsed.slice(0, MAX_CHARS) : collapsed;
   };
@@ -223,11 +236,13 @@ EXTRACT_JS = r"""
   let nextHref = null;
   let nextSelector = null;
   let nextShadowPath = [];
+  let nextHostSeq = 0;
   // The next control can be inside an open shadow root, so the search is the
   // deep walk rather than a document-level querySelector.
   // A marker from an earlier call can belong to a page that is gone.
-  let stale = [];
-  try { stale = Array.from(document.querySelectorAll('[data-sov-next]')); } catch (err) { stale = []; }
+  const stale = [];
+  collect(document, '[data-sov-next]', stale, 0);
+  for (const doc of frameDocs(document, 0)) { collect(doc, '[data-sov-next]', stale, 1); }
   for (const el of stale) { try { el.removeAttribute('data-sov-next'); } catch (err) { /* gone */ } }
   const nextCandidates = [];
   const nextSelectorSpec = spec.next_selector || 'a[rel="next"],link[rel="next"]';
@@ -249,7 +264,8 @@ EXTRACT_JS = r"""
         let marker = '';
         try { marker = host.getAttribute('data-sov-host') || ''; } catch (err) { marker = ''; }
         if (!marker) {
-          marker = 'sov-next-host-' + hops;
+          nextHostSeq += 1;
+          marker = 'sov-next-host-' + nextHostSeq;
           try { host.setAttribute('data-sov-host', marker); } catch (err) { return []; }
         }
         path.unshift('[data-sov-host="' + marker + '"]');
@@ -258,24 +274,28 @@ EXTRACT_JS = r"""
       }
       return path;
     };
-    // A link whose href was refused is not a control to press: clicking it would
-    // run the very scheme the href check exists to stop.
+    // The href is decided first: whether the element is safe to press depends on
+    // whether its href survived the scheme check, so that answer has to exist.
+    // fieldValue resolves the URL and refuses a scheme that is not http(s), so a
+    // non-null answer here is a link the operator may follow.
+    const resolved = fieldValue(nextEl, {attr: 'href'});
+    if (resolved) nextHref = resolved;
     const tag = (nextEl.tagName || '').toLowerCase();
     const rawHref = tag === 'a' || tag === 'link' ? attr(nextEl, 'href') : '';
     const hrefRefused = Boolean(rawHref) && !nextHref;
-    if (!hrefRefused) {
+    // A selector is only addressable in the document the operator clicks in, so a
+    // control found inside a frame is followed by its href, never by a selector.
+    let inTopDocument = true;
+    try {
+      inTopDocument = !nextEl.ownerDocument || nextEl.ownerDocument === document;
+    } catch (err) { inTopDocument = false; }
+    if (!hrefRefused && inTopDocument) {
       try { nextEl.setAttribute('data-sov-next', '1'); } catch (err) { /* not addressable */ }
       nextSelector = '[data-sov-next="1"]';
       nextShadowPath = hostPath();
     }
-    const raw = fieldValue(nextEl, {attr: 'href'});
-    if (raw) {
-      try {
-        const parsed = new URL(raw, document.baseURI || location.href);
-        nextHref = (parsed.protocol === 'http:' || parsed.protocol === 'https:') ? parsed.href : null;
-      } catch (err) { nextHref = null; }
-    }
   }
+
   const nextText = nextEl ? text(nextEl) : '';
   return {records: records, truncated: truncated, visited: visited,
           next_href: nextHref, next_text: nextText,

@@ -1462,11 +1462,15 @@ class BrowserOperator:
                     "browser: shadow_path cannot be combined with mark_id; name the element "
                     "with a selector, or drop the path"
                 )
+            if isinstance(shadow_path, (str, bytes)):
+                raise BrowserPolicyError(
+                    "browser: shadow_path is a list of host selectors, not a string"
+                )
             path = tuple(str(part) for part in shadow_path)
             if not 1 <= len(path) <= 8:
                 raise BrowserPolicyError("browser: a shadow path is 1 to 8 hosts deep")
             for part in path:
-                if not part or len(part) > 200:
+                if not part.strip() or len(part) > 200:
                     raise BrowserPolicyError("browser: a shadow host selector is 1 to 200 characters")
         page = await self.page()
         target = await self._resolve_target(page, mark_id, selector, frame_id)
@@ -1800,10 +1804,18 @@ class BrowserOperator:
         )
         risk, challenge = self.policy.authorize(context, approval_token)
         async def read_once() -> Any:
+            # Both are looked up per attempt: a re-observe replaces the page, and a
+            # closure over the old handle would read a page that is already gone.
+            attempt_page = await self.page()
+            attempt_target = None
+            if mark_id is not None or selector is not None:
+                attempt_target = await self._resolve_target(
+                    attempt_page, mark_id, selector, frame_id
+                )
             try:
                 return await self._frame_evaluate(
-                    page,
-                    target.frame_id if target is not None else None,
+                    attempt_page,
+                    attempt_target.frame_id if attempt_target is not None else None,
                     build_record_js(spec),
                 )
             except SoMError:
@@ -1821,6 +1833,7 @@ class BrowserOperator:
             config=self.recovery,
             host=host_of(str(page.url)),
             breaker=self.breaker,
+            clock=lambda: self.clock(),
         )
         if not isinstance(payload, dict) or "records" not in payload:
             raise ExtractionError("browser: the page returned no extraction result")
@@ -1909,9 +1922,8 @@ class BrowserOperator:
             # driver that exposes no dom_hash would otherwise make every page of
             # one URL look like the same page.
             # The whole batch, not its first record: a scroll or a "load more"
-            # appends to the same URL, and a marker that only looked at the first
-            # record called the second page a loop and threw the new items away.
-            marker = (url, len(batch), record_key(batch[-1]) if batch else "")
+            # appends to the same URL, so the marker is every record key in order.
+            marker = (url, tuple(record_key(record) for record in batch))
             if marker in visited:
                 stop_reason = "no_next" if mode == "scroll" else "loop_detected"
                 break
@@ -1946,14 +1958,14 @@ class BrowserOperator:
                 stop_reason = "max_pages"
                 break
             if mode == "url":
-                # Only the page number is substituted: a template that names any
-                # other field is refused rather than raising out of the walk.
-                try:
-                    href = str(url_template).replace("{page}", str(hops + 2))
-                except Exception:  # noqa: BLE001 - a template is data
+                # Only {page} is substituted. A template that leaves it out, or
+                # names another field, is refused rather than half-built.
+                template = str(url_template)
+                if "{page}" not in template or re.search(r"\{[^}]*\}", template.replace("{page}", "")):
                     stop_reason = "policy_blocked"
-                    blocked = "the url template could not be built"
+                    blocked = "the url template must contain {page} and nothing else"
                     break
+                href = template.replace("{page}", str(hops + 2))
             else:
                 href = str(result.get("next_href") or "")
                 if not href and result.get("next_selector"):

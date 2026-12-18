@@ -361,6 +361,27 @@ class TestExtractExecutes(unittest.TestCase):
         self.assertIn("Top", titles)
         self.assertIn("InFrame", titles)
 
+    def test_a_good_next_link_keeps_its_selector(self):
+        # hrefRefused was computed before nextHref, so every real link lost its
+        # selector and only the javascript: case passed.
+        html = (
+            "<!doctype html><html><body><div class='card'><span class='t'>A</span></div>"
+            "<a rel='next' href='/page/2'>Next</a></body></html>"
+        )
+        result = self.run_extract(html)
+        self.assertEqual(result["next_href"], "https://example.com/page/2")
+        self.assertEqual(result["next_selector"], '[data-sov-next="1"]')
+
+    def test_text_survives_a_deep_plain_dom(self):
+        # A card twelve levels down is ordinary; a cap of 8 returned its text empty.
+        html = (
+            "<!doctype html><html><body><div class='card'>"
+            + "<div>" * 12 + "<span class='t'>Deep</span>" + "</div>" * 12
+            + "</div></body></html>"
+        )
+        result = self.run_extract(html)
+        self.assertEqual([r["title"] for r in result["records"]], ["Deep"])
+
     def test_a_refused_href_does_not_leave_a_next_selector(self):
         # The href was refused but the selector came back anyway, so the walk
         # pressed the link and ran the javascript: it had just rejected.
@@ -547,6 +568,20 @@ class TestConsentExecutes(unittest.TestCase):
         )
         result = self.detect(html)
         self.assertFalse(result["found"], result["buttons"])
+
+    def test_an_arabic_negation_and_a_settings_button_survive(self):
+        # The negation pattern lost لا and had no left boundary, so "لا موافق" read
+        # as accept and "تغيير الإعدادات" was swallowed as a negation of غير.
+        html = (
+            "<!doctype html><html><body><div role='dialog'><p>cookies</p>"
+            "<button>لا موافق</button><button>تغيير الإعدادات</button>"
+            "<button>رفض الكل</button></div></body></html>"
+        )
+        result = self.detect(html)
+        kinds = {b["label"]: b["kind"] for b in result["buttons"]}
+        self.assertNotEqual(kinds.get("لا موافق"), "accept")
+        self.assertIn("تغيير الإعدادات", kinds, "a settings button must not vanish")
+        self.assertIn("reject", kinds.values())
 
     def test_an_english_negation_is_not_a_choice(self):
         html = (

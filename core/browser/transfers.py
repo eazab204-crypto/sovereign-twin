@@ -145,7 +145,10 @@ def check_download(
         # A caller that names its types gets exactly those; the default is the
         # denylist plus the magic check, because a browser cannot know every
         # harmless extension a site will serve.
-        allowed = {str(item).lower() for item in allowed_extensions}
+        allowed = {
+        (str(item).lower() if str(item).startswith(".") else "." + str(item).lower())
+        for item in allowed_extensions
+    }
         if allowed and extension not in allowed:
             raise TransferRefused(f"{extension or 'no extension'} is not an allowed download type")
     with path.open("rb") as handle:
@@ -163,13 +166,17 @@ def check_download(
         raise TransferRefused("the bytes are an SVG, which is executable content")
     if declared_mime:
         declared = str(declared_mime).split(";")[0].strip().lower()
-        # Only a contradiction between two concrete answers is a refusal: sniff()
-        # answers application/octet-stream when it does not know, and the OpenXML
-        # types are zips, so neither is evidence of a lie.
-        known = kind != "application/octet-stream" and not declared.endswith("openxmlformats-officedocument")
-        if declared and known and declared != kind and not (
-            declared.startswith("text/") and kind == "application/octet-stream"
-        ):
+        # Only a contradiction between two concrete answers is a refusal. A server
+        # that says application/octet-stream is saying nothing, and the four
+        # OpenXML types are zips by design, so both are taken as no evidence.
+        openxml = declared in (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        )
+        silent = declared in ("", "application/octet-stream", "binary/octet-stream")
+        if declared and not silent and not (openxml and kind == "application/zip") \
+                and declared != kind and not (declared.startswith("text/") and kind == "text/plain"):
             raise TransferRefused(f"the server declared {declared} and the bytes are {kind}")
     if extension == ".pdf" and kind != "application/pdf":
         raise TransferRefused("a .pdf whose bytes are not a PDF")

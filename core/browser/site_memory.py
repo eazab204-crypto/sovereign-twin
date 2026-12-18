@@ -167,6 +167,8 @@ class SiteMemory:
         kept = []
         for cookie in payload.get("cookies") or []:
             expires = cookie.get("expires")
+            if isinstance(expires, bool):
+                expires = None
             if isinstance(expires, (int, float)) and 0 < float(expires) < now:
                 continue
             if str(cookie.get("domain") or "").lstrip(".").lower() != key:

@@ -2380,6 +2380,20 @@ class TestReviewCoverage(unittest.TestCase):
         path.write_bytes(data)
         return path
 
+    def test_a_legitimate_declared_mime_is_not_a_contradiction(self):
+        import zipfile
+
+        docx = self.root / "notes.docx"
+        with zipfile.ZipFile(docx, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("word/document.xml", b"<w/>")
+        check_download(
+            docx, max_bytes=10**6, name="notes.docx",
+            declared_mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+        pdf = self.file("report.pdf", b"%PDF-1.4\nhello")
+        check_download(pdf, max_bytes=10**6, name="report.pdf",
+                       declared_mime="application/octet-stream")
+
     def test_a_declared_mime_that_contradicts_the_bytes_is_refused(self):
         path = self.file("report.pdf", b"%PDF-1.4\nhello")
         self.assertEqual(check_download(path, max_bytes=10**6, name="report.pdf")["mime"],
@@ -3202,6 +3216,43 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
             await operator.click(selector="#a", shadow_path=["h%d" % i for i in range(9)])
         with self.assertRaises(BrowserPolicyError):
             await operator.click(selector="#a", shadow_path=[""])
+
+    async def test_the_retry_after_a_stale_map_uses_the_new_page(self):
+        from core.browser.som import SoMError
+
+        first = self.page_with()
+        second = self.page_with()
+        state = {"stale": True}
+
+        async def first_evaluate(expression: str) -> Any:
+            first.evaluations.append(expression)
+            if "record_selector" in expression and state["stale"]:
+                state["stale"] = False
+                raise SoMError("the page changed under the map")
+            return first._evaluate(expression, None)
+
+        async def second_evaluate(expression: str) -> Any:
+            second.evaluations.append(expression)
+            if "record_selector" in expression:
+                return {"records": [{"title": "Fresh", "price": 1}], "visited": 1, "next_href": None}
+            return second._evaluate(expression, None)
+
+        first.evaluate = first_evaluate  # type: ignore[assignment]
+        second.evaluate = second_evaluate  # type: ignore[assignment]
+
+        class Flip:
+            async def __call__(self) -> Any:
+                return first if state["stale"] else second
+
+        operator = self.operator_with(first, allowed_domains=["example.com"])
+        operator.page = Flip()  # type: ignore[assignment]
+        await operator.observe(include_screenshot=False)
+        result = await operator.extract_records(self.SCHEMA)
+        self.assertEqual(result["count"], 1)
+        self.assertTrue(
+            any("record_selector" in expression for expression in second.evaluations),
+            "the retry must read through the new page handle",
+        )
 
     async def test_a_stale_map_re_observes_instead_of_failing_the_read(self):
         from core.browser.som import SoMError
