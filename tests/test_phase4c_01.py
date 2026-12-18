@@ -3539,6 +3539,70 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         # A URL that is not a web origin compares equal to nothing.
         self.assertFalse(_same_host_or_upgrade("http:///a", "http:///b"))
 
+    def test_the_allowlist_is_normalised_and_a_bare_string_is_refused(self):
+        from core.browser.operator import BrowserPolicyError, _extension_allowlist
+
+        self.assertEqual(_extension_allowlist([".PDF", "txt"]), (".pdf", ".txt"))
+        # Empty and None both mean "no allowlist", which is the narrower default.
+        self.assertIsNone(_extension_allowlist(None))
+        self.assertIsNone(_extension_allowlist([]))
+        # A bare string would iterate into ".", "p", "d", "f" and allow every
+        # one-letter extension, so it is refused rather than split.
+        for bad in (".pdf", b".pdf", {"pdf": True}, 7, [""], [b".pdf"], [1]):
+            with self.subTest(bad=bad):
+                with self.assertRaises(BrowserPolicyError):
+                    _extension_allowlist(bad)
+
+    async def test_the_download_hands_the_allowlist_to_the_driver(self):
+        import types
+
+        page = self.page_with()
+        page.download_result = DownloadResult(
+            path=Path(self.root.name) / "x", suggested_filename="report.pdf",
+            byte_size=10, sha256="0" * 64)
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        counter = {"n": 0}
+
+        async def resolved(*args: Any, **kwargs: Any) -> Any:
+            # A distinct selector each time: three identical downloads are a stuck
+            # loop, and this test is about the allowlist, not the loop detector.
+            counter["n"] += 1
+            return types.SimpleNamespace(
+                selector=f".go{counter['n']}", label="go", frame_id=None, shadow_path=())
+
+        operator._resolve_target = resolved  # type: ignore[assignment]
+        await operator.download(mark_id=1, allowed_extensions=[".PDF"])
+        self.assertEqual(page.download_allowlists[-1], (".pdf",))
+        # With no allowlist anywhere, the driver gets None: the default denylist
+        # plus the magic check, which is what it already did.
+        await operator.download(mark_id=1)
+        self.assertIsNone(page.download_allowlists[-1])
+        operator.config.allowed_extensions = (".pdf",)
+        await operator.download(mark_id=1)
+        self.assertEqual(page.download_allowlists[-1], (".pdf",))
+
+    def test_an_allowlist_cannot_widen_an_upload_past_the_denylist(self):
+        from core.browser.operator import BrowserPolicyError
+
+        page = self.page_with()
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        root = Path(operator.download_dir)
+        root.mkdir(parents=True, exist_ok=True)
+        exe = root / "payload.exe"
+        exe.write_bytes(b"MZ" + b"\x00" * 32)
+        with self.assertRaises(BrowserPolicyError):
+            operator._upload_target(str(exe), [".exe", ".pdf"])
+        # The same allowlist accepts a real PDF, so the refusal is about the type.
+        pdf = root / "ok.pdf"
+        pdf.write_bytes(b"%PDF-1.4\n" + b"\x00" * 32)
+        self.assertEqual(operator._upload_target(str(pdf), [".exe", ".pdf"]), pdf)
+        # And an extension outside the allowlist is refused even when harmless.
+        png = root / "ok.png"
+        png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+        with self.assertRaises(BrowserPolicyError):
+            operator._upload_target(str(png), [".pdf"])
+
     async def test_a_destructive_control_reached_through_a_stored_hint_is_refused(self):
         # The hint changes which control the walk reaches; it does not change what
         # that control is allowed to say. A "Buy now" button found this way is

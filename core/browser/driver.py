@@ -248,6 +248,7 @@ class PageDriver(Protocol):
         destination: str,
         frame_id: Optional[str] = None,
         shadow_path: Sequence[str] = (),
+        allowed_extensions: Optional[Sequence[str]] = None,
     ) -> DownloadResult: ...
 
 
@@ -595,6 +596,7 @@ class PlaywrightPageDriver:
         destination: str,
         frame_id: Optional[str] = None,
         shadow_path: Sequence[str] = (),
+        allowed_extensions: Optional[Sequence[str]] = None,
     ) -> DownloadResult:
         """Click something that downloads, then keep the file inside the limit.
 
@@ -657,6 +659,7 @@ class PlaywrightPageDriver:
                 max_bytes=int(max_bytes),
                 name=name,
                 declared_mime=declared.get(download_url) or None,
+                allowed_extensions=allowed_extensions,
             )
         except Exception:
             source.unlink(missing_ok=True)

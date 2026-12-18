@@ -143,6 +143,11 @@ class BrowserConfig:
     upload_roots: Tuple[str, ...] = ()
     observation_budget: int = 6000
     max_download_bytes: int = 100 * 1024 * 1024
+    #: The download and upload types this operator will accept, as extensions.
+    #: Empty means the default: the dangerous-extension denylist plus the magic
+    #: check. A caller that names types gets exactly those, and the denylist and
+    #: the magic check still apply, so an allowlist can only narrow.
+    allowed_extensions: Tuple[str, ...] = ()
     download_dir: str = ""
     session_state_path: str = ""
     #: A coordinate click on an element the page did not describe is a blind
@@ -758,6 +763,30 @@ def _effective_port(parts: Any) -> Optional[int]:
     return 443 if parts.scheme.lower() == "https" else 80
 
 
+def _extension_allowlist(value: Any, fallback: Any = ()) -> Optional[Tuple[str, ...]]:
+    """Normalise an extension allowlist, or refuse it.
+
+    A bare string is refused rather than iterated: ``".pdf"`` would become
+    ``".", "p", "d", "f"`` and quietly allow every one-letter extension. Items are
+    lower-cased and given a leading dot, so ``"PDF"`` and ``".pdf"`` are the same
+    type. Empty means "no allowlist": the caller gets the default denylist plus
+    the magic check, which is the narrower behaviour.
+    """
+    source = value if value not in (None, ()) else fallback
+    if source in (None, ()):
+        return None
+    if isinstance(source, (str, bytes)) or not isinstance(source, (list, tuple, set, frozenset)):
+        raise BrowserPolicyError(
+            "browser: allowed_extensions has to be a list of extensions, not a single string")
+    cleaned: List[str] = []
+    for item in source:
+        if not isinstance(item, str) or not item.strip():
+            raise BrowserPolicyError("browser: every allowed extension has to be a non-empty string")
+        text = item.strip().lower()
+        cleaned.append(text if text.startswith(".") else "." + text)
+    return tuple(cleaned) if cleaned else None
+
+
 def _host_key(host: str) -> str:
     """The exact host a site record is keyed by: lower case, no port, no dot."""
     value = str(host or "").strip().lower().rstrip(".")
@@ -1138,7 +1167,8 @@ class BrowserOperator:
         """The selector and label of a target, for callers that need only those."""
         target = await self._resolve_target(page, mark_id, selector)
         return target.selector, target.label
-    def _upload_target(self, file_path: Any) -> Path:
+    def _upload_target(self, file_path: Any,
+                       allowed_extensions: Optional[Sequence[str]] = None) -> Path:
         """The file an upload will actually read: contained first, measured after.
 
         Containment runs before anything looks at the path. ``is_file()`` on a
@@ -1168,7 +1198,13 @@ class BrowserOperator:
             if staging:
                 roots.append(Path(staging))
         try:
-            check_upload(path, allowed_roots=roots, max_bytes=self.config.max_download_bytes)
+            check_upload(
+                path,
+                allowed_roots=roots,
+                max_bytes=self.config.max_download_bytes,
+                allowed_extensions=_extension_allowlist(
+                    allowed_extensions, self.config.allowed_extensions),
+            )
         except TransferRefused as exc:
             raise BrowserPolicyError(f"browser: {exc}") from exc
         return path
@@ -2200,9 +2236,10 @@ class BrowserOperator:
         selector: Optional[str] = None,
         frame_id: Optional[str] = None,
         approval_token: Optional[str] = None,
+        allowed_extensions: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         page = await self.page()
-        path = self._upload_target(file_path)
+        path = self._upload_target(file_path, allowed_extensions)
         target = await self._resolve_target(page, mark_id, selector, frame_id)
         args = {
             "file_name": path.name,
@@ -2237,6 +2274,7 @@ class BrowserOperator:
         frame_id: Optional[str] = None,
         constraints: Optional[Any] = None,
         approval_token: Optional[str] = None,
+        allowed_extensions: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         """Click a download, keep it inside the byte limit, hand it to delivery."""
         page = await self.page()
@@ -2252,12 +2290,14 @@ class BrowserOperator:
         destination = self.download_dir
         if self.delivery is not None:
             destination = str(Path(getattr(self.delivery, "staging_dir", destination)) / "downloads")
+        allowlist = _extension_allowlist(allowed_extensions, self.config.allowed_extensions)
         download: DownloadResult = await page.download(
             target.selector,
             max_bytes=self.config.max_download_bytes,
             destination=destination,
             frame_id=target.frame_id,
             shadow_path=target.shadow_path,
+            allowed_extensions=allowlist,
         )
         await self._record(page, "download", target.selector)
         result = self._result(
