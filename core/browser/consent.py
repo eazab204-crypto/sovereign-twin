@@ -105,6 +105,7 @@ CONSENT_JS = r"""
 
   // A button inside a shadow root cannot be clicked by a plain selector, so every
   // host on the way down is marked and its selector returned as the path.
+  let hostSeq = 0;
   const hostPath = (el) => {
     const path = [];
     let node = el;
@@ -117,7 +118,10 @@ CONSENT_JS = r"""
       let marker = '';
       try { marker = host.getAttribute('data-sov-host') || ''; } catch (err) { marker = ''; }
       if (!marker) {
-        marker = 'sov-host-' + hops + '-' + path.length;
+        // A counter, not the depth: two hosts at the same depth used to share a
+        // marker, so a path could point at the wrong one.
+        hostSeq += 1;
+        marker = 'sov-host-' + hostSeq;
         try { host.setAttribute('data-sov-host', marker); } catch (err) { return []; }
       }
       path.unshift('[data-sov-host="' + marker + '"]');

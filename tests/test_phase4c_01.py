@@ -744,6 +744,13 @@ class TestDownloadHardening(unittest.TestCase):
         with self.assertRaises(TransferRefused):
             asyncio.run(self.download(b"#!/bin/sh\necho hi\n", "data.csv"))
 
+    def test_a_long_comment_before_the_tag_is_still_seen(self):
+        # The sniff only looked at the first 512 bytes, so a comment longer than
+        # that hid the <svg> that followed it.
+        payload = b"<!--" + (b"x" * 600) + b"--><svg onload='alert(1)'></svg>"
+        with self.assertRaises(TransferRefused):
+            asyncio.run(self.download(payload, "logo.png"))
+
     def test_an_svg_with_script_named_png_is_refused(self):
         with self.assertRaises(TransferRefused):
             asyncio.run(self.download(b"<svg><script>alert(1)</script></svg>", "logo.png"))
@@ -2985,6 +2992,36 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         result = await operator.extract_records_paginated(self.SCHEMA, max_pages=5)
         self.assertIn('[data-sov-next="1"]', page.clicks)
         self.assertEqual([r["title"] for r in result["records"]], ["One", "Two"])
+
+    async def test_scroll_appending_records_is_not_a_loop(self):
+        # Same URL, one more record each time: the old marker looked only at the
+        # first record, so the second batch was thrown away as a loop.
+        page = self.page_with()
+        self.scripted(
+            page,
+            {"records": [{"title": "A", "price": 1}], "visited": 1, "next_href": None},
+            {"records": [{"title": "A", "price": 1}, {"title": "B", "price": 2}], "visited": 2,
+             "next_href": None},
+            {"records": [{"title": "A", "price": 1}, {"title": "B", "price": 2},
+                         {"title": "C", "price": 3}], "visited": 3, "next_href": None},
+        )
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        result = await operator.extract_records_paginated(
+            self.SCHEMA, mode="scroll", max_scrolls=2, max_pages=10
+        )
+        self.assertEqual([r["title"] for r in result["records"]], ["A", "B", "C"])
+
+    async def test_a_shadow_path_cannot_be_bolted_onto_a_mark(self):
+        page = self.page_with()
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        with self.assertRaises(BrowserPolicyError):
+            await operator.click(mark_id=1, shadow_path=['[data-sov-host="x"]'])
+        with self.assertRaises(BrowserPolicyError):
+            await operator.click(selector="#a", shadow_path=["h%d" % i for i in range(9)])
+        with self.assertRaises(BrowserPolicyError):
+            await operator.click(selector="#a", shadow_path=[""])
 
     async def test_a_stale_map_re_observes_instead_of_failing_the_read(self):
         from core.browser.som import SoMError

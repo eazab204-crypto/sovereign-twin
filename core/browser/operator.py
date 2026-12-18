@@ -1449,13 +1449,27 @@ class BrowserOperator:
         shadow_path: Sequence[str] = (),
         approval_token: Optional[str] = None,
     ) -> Dict[str, Any]:
+        # The path is checked before anything is resolved: a caller that knows the
+        # host chain can name it, but it cannot be bolted onto a mark (that would
+        # keep the mark's safe label and click something else), and a path that is
+        # not a short list of selectors is refused rather than passed on.
+        path: Tuple[str, ...] = ()
+        if shadow_path:
+            if mark_id is not None:
+                raise BrowserPolicyError(
+                    "browser: shadow_path cannot be combined with mark_id; name the element "
+                    "with a selector, or drop the path"
+                )
+            path = tuple(str(part) for part in shadow_path)
+            if not 1 <= len(path) <= 8:
+                raise BrowserPolicyError("browser: a shadow path is 1 to 8 hosts deep")
+            for part in path:
+                if not part or len(part) > 200:
+                    raise BrowserPolicyError("browser: a shadow host selector is 1 to 200 characters")
         page = await self.page()
         target = await self._resolve_target(page, mark_id, selector, frame_id)
-        if shadow_path:
-            # A caller that knows the host chain - the consent detector does - can
-            # name it, so a button inside an open shadow root is reachable without
-            # the SoM map having scanned it first.
-            target = replace(target, shadow_path=tuple(shadow_path))
+        if path:
+            target = replace(target, shadow_path=path)
         args = {"button": button, "click_count": int(click_count)}
         args.update(self._frame_args(target))
         context = self._context(
@@ -1885,9 +1899,12 @@ class BrowserOperator:
             # The loop marker is the URL plus the first record of this batch: a
             # driver that exposes no dom_hash would otherwise make every page of
             # one URL look like the same page.
-            marker = (url, record_key(batch[0]) if batch else "")
+            # The whole batch, not its first record: a scroll or a "load more"
+            # appends to the same URL, and a marker that only looked at the first
+            # record called the second page a loop and threw the new items away.
+            marker = (url, len(batch), record_key(batch[-1]) if batch else "")
             if marker in visited:
-                stop_reason = "loop_detected"
+                stop_reason = "no_next" if mode == "scroll" else "loop_detected"
                 break
             visited.add(marker)
             for record in batch:

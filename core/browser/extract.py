@@ -218,6 +218,10 @@ EXTRACT_JS = r"""
   let nextShadowPath = [];
   // The next control can be inside an open shadow root, so the search is the
   // deep walk rather than a document-level querySelector.
+  // A marker from an earlier call can belong to a page that is gone.
+  let stale = [];
+  try { stale = Array.from(document.querySelectorAll('[data-sov-next]')); } catch (err) { stale = []; }
+  for (const el of stale) { try { el.removeAttribute('data-sov-next'); } catch (err) { /* gone */ } }
   const nextCandidates = [];
   collect(document, spec.next_selector || 'a[rel="next"],link[rel="next"]', nextCandidates, 0);
   const nextEl = nextCandidates[0] || null;
@@ -243,9 +247,16 @@ EXTRACT_JS = r"""
       }
       return path;
     };
-    try { nextEl.setAttribute('data-sov-next', '1'); } catch (err) { /* not addressable */ }
-    nextSelector = '[data-sov-next="1"]';
-    nextShadowPath = hostPath();
+    // A link whose href was refused is not a control to press: clicking it would
+    // run the very scheme the href check exists to stop.
+    const tag = (nextEl.tagName || '').toLowerCase();
+    const rawHref = tag === 'a' || tag === 'link' ? attr(nextEl, 'href') : '';
+    const hrefRefused = Boolean(rawHref) && !nextHref;
+    if (!hrefRefused) {
+      try { nextEl.setAttribute('data-sov-next', '1'); } catch (err) { /* not addressable */ }
+      nextSelector = '[data-sov-next="1"]';
+      nextShadowPath = hostPath();
+    }
     const raw = fieldValue(nextEl, {attr: 'href'});
     if (raw) {
       try {

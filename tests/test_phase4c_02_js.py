@@ -361,6 +361,33 @@ class TestExtractExecutes(unittest.TestCase):
         self.assertIn("Top", titles)
         self.assertIn("InFrame", titles)
 
+    def test_a_refused_href_does_not_leave_a_next_selector(self):
+        # The href was refused but the selector came back anyway, so the walk
+        # pressed the link and ran the javascript: it had just rejected.
+        html = (
+            "<!doctype html><html><body><div class='card'><span class='t'>A</span></div>"
+            "<a rel='next' href='javascript:alert(1)'>Next</a></body></html>"
+        )
+        result = self.run_extract(html)
+        self.assertIsNone(result["next_href"])
+        self.assertIsNone(result["next_selector"])
+
+    def test_two_shadow_hosts_get_different_markers(self):
+        html = (
+            "<!doctype html><html><body><div id='a'></div><div id='b'></div>"
+            "<script>"
+            "document.getElementById('a').attachShadow({mode:'open'}).innerHTML = "
+            "'<div role=\"dialog\"><p>cookies</p><button>Accept all</button></div>';"
+            "document.getElementById('b').attachShadow({mode:'open'}).innerHTML = "
+            "'<div role=\"dialog\"><p>cookies</p><button>Reject all</button></div>';"
+            "</script></body></html>"
+        )
+        from core.browser.consent import build_consent_js
+        result = run_node(CONSENT_HARNESS, build_consent_js(), {"html": html})["result"]
+        paths = [b["shadow_path"][0] for b in result["buttons"]]
+        self.assertEqual(len(paths), 2)
+        self.assertNotEqual(paths[0], paths[1], "two hosts at the same depth must not share a marker")
+
     def test_the_next_control_is_found_inside_a_shadow_root(self):
         html = (
             "<!doctype html><html><body><div class='card'><span class='t'>A</span></div>"

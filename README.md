@@ -147,8 +147,8 @@ sovereign-twin/
 │   ├── test_phase4b.py      browser operator, delivery, DNS guard, real Chromium: 85 unit tests
 │   ├── browser/             the operator: policy, driver, som, dialogs, credentials,
 │   │                        extract, recovery, site_memory, consent, transfers
-│   ├── test_phase4c_01.py   4C-0 security fixes, 4C-1 frames/dialogs/pointer, 4C-2 extraction, recovery, site memory, transfers: 221 unit tests
-│   └── test_phase4c_02_js.py the in-page JavaScript, executed in Node: 52 tests
+│   ├── test_phase4c_01.py   4C-0 security fixes, 4C-1 frames/dialogs/pointer, 4C-2 extraction, recovery, site memory, transfers: 224 unit tests
+│   └── test_phase4c_02_js.py the in-page JavaScript, executed in Node: 54 tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
 ├── main.py                  interactive console, vault CLI, --check
@@ -665,13 +665,13 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-708 tests, no network and no API keys: 59 for the core, 80 for the studio and
+713 tests, no network and no API keys: 59 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 59 for the
 Stage 4 vault, the redactor and the approval gate, 85 for the browser operator,
-file delivery and the DNS guard, 221 for the Phase 4C-0 fixes and Phase 4C-1
+file delivery and the DNS guard, 224 for the Phase 4C-0 fixes and Phase 4C-1
 (iframes, open shadow DOM, native dialogs, keyboard, pointer and visual
-grounding), and 52 that execute the in-page JavaScript in Node against jsdom or
-a purpose-built stub - those 52 skip on a machine with no Node or no jsdom, and
+grounding), and 54 that execute the in-page JavaScript in Node against jsdom or
+a purpose-built stub - those 54 skip on a machine with no Node or no jsdom, and
 `TestNodeReallyRuns` fails rather than skips when Node is there and jsdom is not.
 The Stage 2 suite runs a stub Colab worker, stub search pages and stub pages,
 and a fake Blender binary, so nothing leaves the machine. The Stage 3 suite runs

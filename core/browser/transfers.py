@@ -77,7 +77,9 @@ def sniff(head: bytes) -> str:
     for magic, kind in MAGIC:
         if head.startswith(magic):
             return kind
-    lowered = head[:512].lower()
+    # The whole sample, not its first 512 bytes: a comment longer than that in
+    # front of <svg> or <html> hid the tag from the check.
+    lowered = head.lower()
     if b"<svg" in lowered:
         return "image/svg+xml"
     if b"<html" in lowered or b"<!doctype html" in lowered:
