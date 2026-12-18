@@ -2698,39 +2698,80 @@ class TestReviewCoverage(unittest.TestCase):
         """The property: what actually blows up must be refused.
 
         The case list covers the shapes we thought of. This generates patterns of
-        the form ``(<atom>+<suffix>)+$``, times each one against a subject that
-        fails at the end, and requires the rule to refuse whatever crosses the
-        threshold. A pattern that runs in linear time may pass.
+        the form ``(<atom>+<suffix>)+$`` and times each one against a subject built
+        from that atom's own alphabet - tabs for a tab atom, NULs for a NUL atom,
+        digits for ``\\d`` - so the measurement is of the pattern the atom
+        describes, not of a pattern that fails on its first character. A pattern
+        that runs in linear time may pass; one that crosses the threshold must be
+        refused.
+
+        The subject length is chosen from how many characters one repetition
+        consumes, because that is what sets the number of decompositions. With no
+        suffix a repetition can consume a single character, so twenty characters
+        already give a million ways to split the subject and the measurement is
+        slow. With a one-character suffix a repetition consumes at least two, so
+        twenty characters give only a thousand splits and the same pattern
+        finishes in milliseconds; those need thirty characters, where the tab and
+        NUL forms were measured at around a tenth of a second.
         """
         import re
         import time as _time
 
         from core.browser.extract import _has_nested_quantifier
 
-        atoms = ["a", r"\w", r"\d", "[ab]", "[^x]", ".", r"\t", r"\0"]
-        suffixes = ["", "a", "b", r"\d", r"\w", ".", "[ab]", r"\(", ")", r"\b", r"\B", r"\x61", r"\141", "\t", "\n"]
-        subject = "a" * 20 + "!"
-        budget = 0.02  # seconds; a linear scan of 21 characters is microseconds
+        one_char_repetition_length = 20
+        two_char_repetition_length = 30
+        families = [
+            ("a", "a"),
+            (r"\w", "a"),
+            (r"\d", "1"),
+            ("[ab]", "a"),
+            ("[^x]", "a"),
+            (".", "a"),
+            (r"\t", "\t"),
+            (r"\n", "\n"),
+            (r"\r", "\r"),
+            (r"\f", "\f"),
+            (r"\v", "\v"),
+            (r"\a", "\a"),
+            (r"\0", "\x00"),
+        ]
+        suffixes = ["", "a", "b", r"\d", r"\w", ".", "[ab]", r"\(", ")", r"\x61", r"\141",
+                    "\t", "\n", "\x00"]
+        budget = 0.02  # seconds; a linear scan of thirty characters is microseconds
         misses = []
         explosive = []
-        for atom in atoms:
+
+        def measure(pattern: str, subject: str) -> None:
+            try:
+                compiled = re.compile(pattern)
+            except re.error:
+                return
+            started = _time.perf_counter()
+            compiled.search(subject)
+            elapsed = _time.perf_counter() - started
+            if elapsed < budget:
+                return
+            explosive.append((pattern, round(elapsed, 3)))
+            if not _has_nested_quantifier(pattern):
+                misses.append(pattern)
+
+        for atom, unit in families:
             for suffix in suffixes:
-                pattern = f"({atom}+{suffix})+$"
-                try:
-                    compiled = re.compile(pattern)
-                except re.error:
-                    continue
-                started = _time.perf_counter()
-                compiled.search(subject)
-                elapsed = _time.perf_counter() - started
-                if elapsed < budget:
-                    continue
-                explosive.append((pattern, round(elapsed, 3)))
-                if not _has_nested_quantifier(pattern):
-                    misses.append(pattern)
+                length = one_char_repetition_length if suffix == "" else two_char_repetition_length
+                measure(f"({atom}+{suffix})+$", unit * length + "!")
+        # A backreference is the same shape with a capture in front. Measured as a
+        # separate template because the atom generator cannot write one.
+        for suffix in ("a", "b"):
+            measure(f"(a)(\\1+{suffix})+$", "a" * two_char_repetition_length + "!")
         self.assertEqual(misses, [], f"patterns that measured slow and were allowed: {misses}")
         # The property has to be able to find something the case list does not.
         self.assertTrue(explosive, "no pattern crossed the threshold, so the property proved nothing")
+        # And it has to reach the escape atoms, or it proves nothing about them.
+        self.assertTrue(
+            any("\\t" in pattern for pattern, _ in explosive),
+            f"no tab pattern crossed the threshold: {explosive}",
+        )
 
     def test_the_escape_families_are_refused(self):
         # Every one of these writes the trailing character indirectly, or writes
@@ -2744,6 +2785,7 @@ class TestReviewCoverage(unittest.TestCase):
             r"([\x61]+a)+", r"([\u0061]+a)+", r"([a-\x7a]+b)+", r"([A-\]]+])+",
             r"(\t+" + "\t" + ")+", r"(\n+" + "\n" + ")+", r"(\0+" + "\x00" + ")+",
             r"(a)(\1+a)+", r"(\w)(\1+a)+",
+            r"([\t]+" + "\t" + ")+",
         ]
         for pattern in refused:
             with self.subTest(pattern=pattern):
@@ -3435,6 +3477,26 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         result = await operator.extract_records_paginated(self.SCHEMA, max_pages=5)
         self.assertIn('[data-sov-next="1"]', page.clicks)
         self.assertEqual([r["title"] for r in result["records"]], ["One", "Two"])
+
+    async def test_a_malformed_port_is_refused_not_raised(self):
+        from core.browser.operator import _same_host_or_upgrade, _same_origin
+
+        for bad in ("http://a.com:abc/x", "http://a.com:99999/x"):
+            with self.subTest(url=bad):
+                self.assertFalse(_same_origin(bad, "http://a.com/y"))
+                self.assertFalse(_same_host_or_upgrade(bad, "http://a.com/y"))
+
+    async def test_the_walk_refuses_a_downgrade_in_the_url_template(self):
+        page = self.page_with()
+        self.scripted(page, {"records": [{"title": "A", "price": 1}], "visited": 1, "next_href": None})
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        # The page is on https; the template asks for http on the same host.
+        page._url = "https://example.com/list"
+        result = await operator.extract_records_paginated(
+            self.SCHEMA, mode="url", url_template="http://example.com/list?p={page}", max_pages=2
+        )
+        self.assertEqual(result["stop_reason"], "policy_blocked")
 
     async def test_a_pagination_downgrade_is_refused(self):
         from core.browser.operator import _same_host_or_upgrade

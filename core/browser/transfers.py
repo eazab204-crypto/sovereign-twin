@@ -157,10 +157,10 @@ SILENT_TYPES = frozenset({"", "application/octet-stream", "binary/octet-stream"}
 def _declared_conflict(declared: str, kind: str) -> Optional[str]:
     """The refusal message for a server type that contradicts the bytes, or None.
 
-    ``sniff()`` answers ``application/octet-stream`` when it cannot name the
-    bytes, which covers text, csv, json and markdown; WebP has its own signature,
-    so a WebP claim is checked against the bytes like any other. In that case only
-    a claim of a type sniff *can* name is a contradiction; a plain text file
+    WebP has its own signature, so a WebP claim is checked against the bytes like
+    any other. ``sniff()`` answers ``application/octet-stream`` when it cannot
+    name the bytes, which covers text, csv, json and markdown; in that case only a
+    claim of a type sniff *can* name is a contradiction, and a plain text file
     declared ``text/plain`` is honest, not suspicious.
     """
     if declared in SILENT_TYPES:
