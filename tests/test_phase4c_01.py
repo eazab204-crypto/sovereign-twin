@@ -45,7 +45,6 @@ from core.browser.driver import (  # noqa: E402
     DriverError,
     PlaywrightBrowserDriver,
     chromium_available,
-    PlaywrightBrowserDriver,
     PlaywrightPageDriver,
     RequestCheck,
     safe_download_name,
@@ -2334,6 +2333,7 @@ class TestThirdPassFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
 
     def test_parse_domains_ignores_spaces_around_the_equals(self):
         self.assertEqual(parse_domains("domain=a.com, env = prod"), ["a.com"])
+        self.assertEqual(parse_domains("domain=a.com, b.com, env = prod"), ["a.com", "b.com"])
 
     def test_parse_domains_handles_spaces_before_the_first_equals(self):
         # The normalisation used to run only on the pieces after the one that
@@ -2358,7 +2358,7 @@ class TestThirdPassFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
                 )
 
     async def test_the_new_tab_id_is_the_index_the_session_returns(self):
-        # PlaywrightBrowserSession.tabs("new") answers {"tabs": n, "active": i}
+        # PlaywrightBrowserDriver.tabs("new") answers {"tabs": n, "active": i}
         # where active is the index of the new tab, and this session names tabs by
         # that index as a string. The close call has to pass that string, not a
         # bool and not the tab count.
@@ -2381,7 +2381,6 @@ class TestThirdPassFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["active"], 0)
         # The id it hands back is what the close call uses, and it resolves.
         self.assertEqual(session._tab_index(str(result["active"]), default=9), 0)
-        self.assertEqual(parse_domains("domain=a.com, b.com, env = prod"), ["a.com", "b.com"])
 
     async def test_the_refused_tab_is_closed_by_its_id(self):
         class LandingSession(FakeSession):
