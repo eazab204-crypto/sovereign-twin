@@ -62,6 +62,13 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         "tests.test_phase4c_01.TestReviewCoverage.test_the_engine_refuses_every_pattern_when_it_is_missing",
     ),
     (
+        "the stream stops counting bytes",
+        "core/browser/stream_download.py",
+        "                            if total > limit:",
+        "                            if False:",
+        "tests.test_phase4c_01.TestBoundedDownload.test_a_chunked_response_is_cut_off_mid_stream",
+    ),
+    (
         "the consent climb stops at the shadow boundary",
         "core/browser/consent.py",
         "      let parent = node.parentElement;\n      if (!parent) {",
@@ -127,9 +134,9 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         "the driver stops passing the declared Content-Type",
         "core/browser/driver.py",
-        "                declared_mime=declared.get(download_url) or None,",
+        '                declared_mime=str(fetched.get("content_type") or "") or None,',
         "                declared_mime=None,",
-        "tests.test_phase4c_01.TestDownloadHardening.test_a_downloads_declared_type_reaches_the_check",
+        "tests.test_phase4c_01.TestRealChromium4C3Smoke.test_a_redirect_chain_whose_last_hop_claims_an_executable_is_refused",
     ),
     (
         "the deep DOM truncation is not reported",

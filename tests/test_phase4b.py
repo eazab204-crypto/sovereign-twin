@@ -495,6 +495,7 @@ class FakePage:
         frame_id: Optional[str] = None,
         shadow_path: Sequence[str] = (),
         allowed_extensions: Optional[Sequence[str]] = None,
+        hop_check: Optional[Callable[[str], Awaitable[None]]] = None,
     ) -> DownloadResult:
         self.shadow_paths.append((selector, tuple(shadow_path)))
         self.download_allowlists.append(allowed_extensions)
@@ -1605,7 +1606,15 @@ class TestRealChromium(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
             await self.page.evaluate("document.querySelectorAll('.__sovereign-som-mask').length"), 0
         )
 
-    async def test_a_real_download_is_delivered(self):
+    async def test_a_blob_download_is_refused_by_name(self):
+        """A blob exists only inside the page, so it is refused, not replayed.
+
+        4C-3 #1 replaced the browser's finished-file handover with a counted
+        stream in Python. A blob: URL cannot be fetched again, and the answer is a
+        named refusal rather than letting Chromium save it unbounded. The HTTP
+        download path is covered in TestBoundedDownload and in the 4C-3 smoke
+        class.
+        """
         engine = self.engine()
         await self.page._page.evaluate(
             """
@@ -1626,14 +1635,13 @@ class TestRealChromium(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
             })()
             """
         )
-        result = await self.page.download(
-            "#dl", max_bytes=1024 * 1024, destination=str(self.root / "downloads")
-        )
-        self.assertEqual(result.suggested_filename, "invoice.csv")
-        self.assertGreater(result.byte_size, 0)
-        delivery = engine.deliver_download(result)
-        self.assertEqual(delivery.strategy, DIRECT)
-        self.assertEqual(delivery.mime_type, "text/csv")
+        from core.browser.stream_download import DownloadRefused
+
+        with self.assertRaises(DownloadRefused) as caught:
+            await self.page.download(
+                "#dl", max_bytes=1024 * 1024, destination=str(self.root / "downloads")
+            )
+        self.assertIn("blob:", str(caught.exception))
 
     async def test_the_session_state_round_trips_through_the_encrypted_store(self):
         await self.page._page.evaluate("document.cookie = 'session=abc123secret; path=/'")

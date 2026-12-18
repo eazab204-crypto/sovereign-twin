@@ -704,6 +704,62 @@ class StubLocator:
         return None
 
 
+class _DownloadServer:
+    """A loopback server for the download tests: it serves exactly what is published.
+
+    4C-3 #1 made the download a counted stream in Python, so a stub that hands
+    over a finished file no longer exercises the path. These tests now publish
+    their bytes here and let the real stream fetch them.
+    """
+
+    def __init__(self) -> None:
+        import http.server
+        import threading
+
+        self.routes: Dict[str, Any] = {}
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def do_GET(self) -> None:  # noqa: N802 - http.server's spelling
+                entry = outer.routes.get(self.path.split("?")[0])
+                if entry is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                data, content_type = entry
+                self.send_response(200)
+                if content_type:
+                    self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args: Any) -> None:
+                return None
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.count = 0
+
+    def publish(self, data: bytes, content_type: str = "") -> str:
+        self.count += 1
+        path = f"/d{self.count}"
+        self.routes[path] = (data, content_type)
+        return f"http://127.0.0.1:{self.port}{path}"
+
+
+_DOWNLOAD_SERVER: List[Any] = []
+
+
+def download_server() -> "_DownloadServer":
+    if not _DOWNLOAD_SERVER:
+        _DOWNLOAD_SERVER.append(_DownloadServer())
+    return _DOWNLOAD_SERVER[0]
+
+
 class StubDownload:
     def __init__(self, path: Path, name: str, url: str = "") -> None:
         self._path = path
@@ -712,6 +768,10 @@ class StubDownload:
 
     async def path(self) -> str:
         return str(self._path)
+
+    async def cancel(self) -> None:
+        """The browser's own transfer is cancelled; there is nothing to cancel here."""
+        return None
 
 
 class StubDownloadContext:
@@ -730,9 +790,10 @@ class StubDownloadContext:
 
 
 class StubDownloadPage:
-    def __init__(self, source: Path, name: str) -> None:
+    def __init__(self, source: Path, name: str, url: str = "") -> None:
         self._source = source
         self._name = name
+        self._url = url
         self._locator = StubLocator()
 
     def set_default_timeout(self, value: int) -> None:
@@ -742,7 +803,7 @@ class StubDownloadPage:
         return self._locator
 
     def expect_download(self) -> StubDownloadContext:
-        return StubDownloadContext(StubDownload(self._source, self._name))
+        return StubDownloadContext(StubDownload(self._source, self._name, self._url))
 
 
 class DeclaringDownloadPage(StubDownloadPage):
@@ -750,10 +811,11 @@ class DeclaringDownloadPage(StubDownloadPage):
 
     def __init__(self, source: Path, name: str, content_type: str, url: str = "https://a.com/f",
                  header_name: str = "content-type") -> None:
-        super().__init__(source, name)
+        # The declared type is served by the loopback server now: the stream reads
+        # it from the response, so the listener this class used to model is gone.
+        super().__init__(source, name, url=download_server().publish(source.read_bytes(), content_type))
         self._content_type = content_type
         self._header_name = header_name
-        self._url = url
         self._listeners: Dict[str, Any] = {}
 
     def on(self, event: str, handler: Any) -> None:
@@ -790,8 +852,10 @@ class TestDownloadHardening(unittest.TestCase):
         path.write_bytes(data)
         return path
 
-    async def download(self, data: bytes, name: str) -> Any:
-        driver = PlaywrightPageDriver(StubDownloadPage(self.source(data), name), action_timeout_ms=1000)
+    async def download(self, data: bytes, name: str, content_type: str = "") -> Any:
+        url = download_server().publish(data, content_type)
+        driver = PlaywrightPageDriver(
+            StubDownloadPage(self.source(data), name, url=url), action_timeout_ms=1000)
         return await driver.download("#go", max_bytes=10 * 1024 * 1024, destination=str(self.root / "out"))
 
     def test_a_chunked_digest_matches_the_whole_file_digest(self):
@@ -880,8 +944,9 @@ class TestDownloadHardening(unittest.TestCase):
             asyncio.run(self.download(b"<svg><script>alert(1)</script></svg>", "logo.png"))
 
     def test_an_oversized_download_leaves_nothing_behind(self):
+        url = download_server().publish(b"x" * 5000)
         driver = PlaywrightPageDriver(
-            StubDownloadPage(self.source(b"x" * 5000), "big.csv"), action_timeout_ms=1000
+            StubDownloadPage(self.source(b"x" * 5000), "big.csv", url=url), action_timeout_ms=1000
         )
         with self.assertRaises(DownloadTooLarge):
             asyncio.run(driver.download("#go", max_bytes=100, destination=str(self.root / "out")))
@@ -2193,7 +2258,11 @@ class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
                         self.path.split("?")[0], (404, {}, "not found"))
                     payload = body.encode()
                     self.send_response(status)
-                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    # A route that names its own Content-Type keeps it: sending the
+                    # default as well produced two headers and the client read the
+                    # first, which made a PDF look like text/html.
+                    if not any(str(name).lower() == "content-type" for name in headers):
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Content-Length", str(len(payload)))
                     for name, value in headers.items():
                         self.send_header(name, value)
@@ -2369,7 +2438,6 @@ class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         # so the receipt's digest is the evidence that a real PDF came through.
         self.assertEqual(len(result["sha256"]), 64, result)
 
-    @unittest.expectedFailure
     async def test_a_redirect_chain_whose_last_hop_claims_an_executable_is_refused(self):
         # Known gap, measured here rather than assumed: neither the page nor the
         # context emits a response event for a download in this Chromium, so
@@ -2382,10 +2450,19 @@ class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/downloads")
         observation = await operator.observe(include_screenshot=False)
         marks = {e["css_selector"]: e["mark_id"] for e in observation["observation"]["elements"]}
-        with self.assertRaises(Exception):
+        from core.browser.transfers import TransferRefused
+
+        # With the counted stream in place the last hop's real Content-Type reaches
+        # the check, so the executable-type refusal fires on a real download - it
+        # did not before #1, which is why this test was an expected failure.
+        before = {p.name for p in Path(operator.download_dir).glob("*") if p.is_file()}
+        with self.assertRaises(TransferRefused) as caught:
             await operator.download(mark_id=marks["#getbad"])
-        leftovers = [p for p in Path(operator.download_dir).glob("*") if p.is_file()]
-        self.assertEqual([p.name for p in leftovers if p.suffix == ".csv"], [])
+        self.assertIn("x-msdownload", str(caught.exception))
+        # The refused file was written and then removed: nothing new may be left,
+        # and no part file either.
+        after = {p.name for p in Path(operator.download_dir).glob("*") if p.is_file()}
+        self.assertEqual(sorted(after - before), [])
 
     async def test_beforeunload_keeps_navigate_fail_closed_and_arms_once(self):
         operator = await self.open_operator()
@@ -2406,6 +2483,152 @@ class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         await operator.click(selector="#type")
         with self.assertRaises(BrowserPolicyError):
             await operator.navigate(f"http://127.0.0.1:{self.ports[0]}/target")
+
+
+# ---------------------------------------------------------------------------
+# 4C-3 #1: the counted download stream
+# ---------------------------------------------------------------------------
+class TestBoundedDownload(unittest.IsolatedAsyncioTestCase):
+    """The download that counts bytes before it writes them.
+
+    A local server, no browser: the point of #1 is that the bytes are counted
+    here, so these tests drive `fetch_bounded` directly and check both the
+    refusal and the state of the disk afterwards.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import http.server
+        import threading
+
+        cls.payload = b"%PDF-1.4\n" + b"0" * 512
+        cls.big = b"x" * (64 * 1024)
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def do_GET(self) -> None:  # noqa: N802 - http.server's spelling
+                path = self.path.split("?")[0]
+                if path == "/small":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/pdf")
+                    self.send_header("Content-Length", str(len(TestBoundedDownload.payload)))
+                    self.end_headers()
+                    self.wfile.write(TestBoundedDownload.payload)
+                    return
+                if path == "/forged":
+                    # Declares ten bytes and then sends 64 KiB.
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/pdf")
+                    self.send_header("Content-Length", "10")
+                    self.end_headers()
+                    self.wfile.write(TestBoundedDownload.big)
+                    return
+                if path == "/chunked":
+                    # No Content-Length at all: the client learns the end when the
+                    # connection closes.
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/pdf")
+                    self.end_headers()
+                    for _ in range(16):
+                        self.wfile.write(TestBoundedDownload.big[:4096])
+                        self.wfile.flush()
+                    return
+                if path == "/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "/elsewhere")
+                    self.end_headers()
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def log_message(self, *args: Any) -> None:
+                return None
+
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.port = cls.server.server_address[1]
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def url(self, path: str) -> str:
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    async def fetch(self, path: str, **kwargs: Any) -> Any:
+        from core.browser.stream_download import fetch_bounded
+
+        self.root = Path(self.id().replace(".", "_"))
+        destination = Path("/tmp") / self.root
+        if destination.exists():
+            for leftover in destination.iterdir():
+                leftover.unlink()
+        return await fetch_bounded(
+            self.url(path), max_bytes=kwargs.pop("max_bytes", 4096),
+            destination=destination, name=kwargs.pop("name", "report.pdf"), **kwargs)
+
+    async def test_a_small_file_is_fetched_and_counted(self):
+        fetched = await self.fetch("/small")
+        path = Path(fetched["path"])
+        self.assertTrue(path.is_file())
+        self.assertEqual(fetched["byte_size"], len(self.payload))
+        self.assertEqual(path.read_bytes(), self.payload)
+        self.assertEqual(fetched["chain"][-1][1], 200)
+        self.assertEqual(fetched["chain"][-1][2], "application/pdf")
+        self.assertEqual([p.name for p in path.parent.iterdir() if p.name.startswith(".part-")], [])
+
+    async def test_a_lying_content_length_cannot_overrun_the_cap(self):
+        # The server declares ten bytes and then sends 64 KiB. A client that
+        # honours Content-Length reads ten and stops, so the overrun this guards
+        # against is not reachable here - measured, not assumed. What must hold is
+        # that nothing over the cap lands on disk and no part file survives.
+        fetched = await self.fetch("/forged", max_bytes=4096)
+        self.assertLessEqual(fetched["byte_size"], 10)
+        self.assertLessEqual(Path(fetched["path"]).stat().st_size, 4096)
+        leftovers = [p.name for p in (Path("/tmp") / self.root).iterdir()]
+        self.assertEqual([n for n in leftovers if n.startswith(".part-")], [])
+
+    async def test_a_chunked_response_is_cut_off_mid_stream(self):
+        from core.browser.stream_download import DownloadTooLarge
+
+        with self.assertRaises(DownloadTooLarge):
+            await self.fetch("/chunked", max_bytes=4096)
+        leftovers = list((Path("/tmp") / self.root).iterdir()) if (Path("/tmp") / self.root).exists() else []
+        self.assertEqual([p.name for p in leftovers], [])
+
+    async def test_a_post_download_is_refused_by_name(self):
+        from core.browser.stream_download import DownloadRefused
+
+        with self.assertRaises(DownloadRefused) as caught:
+            await self.fetch("/small", method="POST")
+        self.assertIn("POST", str(caught.exception))
+
+    async def test_blob_and_data_downloads_are_refused_by_name(self):
+        from core.browser.stream_download import DownloadRefused, fetch_bounded
+
+        for url, word in (("blob:https://example.com/abc", "blob:"),
+                          ("data:text/csv,a,b", "data:")):
+            with self.subTest(url=url):
+                with self.assertRaises(DownloadRefused) as caught:
+                    await fetch_bounded(url, max_bytes=4096, destination=Path("/tmp"), name="x")
+                self.assertIn(word, str(caught.exception))
+
+    async def test_a_hop_that_the_caller_refuses_is_not_fetched(self):
+        from core.browser.stream_download import fetch_bounded
+
+        seen: List[str] = []
+
+        async def hop_check(url: str) -> None:
+            seen.append(url)
+            if url.endswith("/elsewhere"):
+                raise RuntimeError("the hop left the host")
+
+        with self.assertRaises(RuntimeError):
+            await fetch_bounded(self.url("/redirect"), max_bytes=4096, destination=Path("/tmp"),
+                                name="x", hop_check=hop_check)
+        self.assertEqual(seen, [self.url("/redirect"), self.url("/elsewhere")])
 
 
 # ---------------------------------------------------------------------------
@@ -2913,14 +3136,21 @@ class TestReviewCoverage(unittest.TestCase):
         self.assertEqual(outside.read_text(), "original", "the symlink was not followed")
         self.assertEqual((target / "payload.txt").read_bytes(), b"new")
 
-    def test_a_refused_download_removes_the_browsers_temp_file(self):
-        source = self.file("incoming.bin", b"MZ\x90\x00" + b"0" * 100)
+    def test_a_refused_download_removes_the_fetched_file(self):
+        # 4C-3 #1 removed the browser's temporary file from this path entirely: the
+        # bytes are fetched here, so what has to disappear after a refusal is the
+        # file this code wrote.
+        data = b"MZ\x90\x00" + b"0" * 100
+        source = self.file("incoming.bin", data)
+        url = download_server().publish(data)
         driver = PlaywrightPageDriver(
-            StubDownloadPage(source, "report.pdf"), action_timeout_ms=1000
+            StubDownloadPage(source, "report.pdf", url=url), action_timeout_ms=1000
         )
         with self.assertRaises(TransferRefused):
             asyncio.run(driver.download("#go", max_bytes=10**6, destination=str(self.root / "out")))
-        self.assertFalse(source.exists(), "a refused download must not leave the temp file behind")
+        out = self.root / "out"
+        self.assertEqual([p.name for p in out.glob("*")] if out.exists() else [], [],
+                         "a refused download must not leave the fetched file behind")
 
     def test_a_single_lam_prefix_is_matched(self):
         self.assertEqual(looks_destructive("لحجز"), "book_ar")

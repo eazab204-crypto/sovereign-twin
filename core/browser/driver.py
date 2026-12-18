@@ -28,6 +28,7 @@ from typing import (
 from urllib.parse import urlsplit
 
 from core.browser.dialogs import DialogPrompt
+from core.browser.stream_download import DownloadTooLarge, fetch_bounded
 from core.browser.transfers import check_download, install, sanitize_filename
 
 
@@ -38,9 +39,6 @@ class DriverError(RuntimeError):
 class PlaywrightNotInstalled(DriverError):
     """Playwright or its browser is missing on this machine."""
 
-
-class DownloadTooLarge(DriverError):
-    """A download exceeded the byte limit, so it was not kept."""
 
 
 @dataclass(frozen=True)
@@ -249,6 +247,7 @@ class PageDriver(Protocol):
         frame_id: Optional[str] = None,
         shadow_path: Sequence[str] = (),
         allowed_extensions: Optional[Sequence[str]] = None,
+        hop_check: Optional[Callable[[str], Awaitable[None]]] = None,
     ) -> DownloadResult: ...
 
 
@@ -597,14 +596,15 @@ class PlaywrightPageDriver:
         frame_id: Optional[str] = None,
         shadow_path: Sequence[str] = (),
         allowed_extensions: Optional[Sequence[str]] = None,
+        hop_check: Optional[Callable[[str], Awaitable[None]]] = None,
     ) -> DownloadResult:
-        """Click something that downloads, then keep the file inside the limit.
+        """Click something that downloads, then fetch it here with a counted read.
 
-        Playwright hands the download over as a finished file; it does not expose
-        a byte counter while the transfer runs. The size is therefore checked on
-        the completed download, before it is copied into the staging directory,
-        and an oversized file is discarded. The limit bounds what this process
-        keeps, not what the far side sends.
+        The click reveals the URL; the browser's own transfer is cancelled at
+        once, and the file is streamed in Python so the byte limit is applied to
+        every chunk before it is written. What the browser would have done in the
+        background - land the whole file in a temporary directory and hand over a
+        finished path - is exactly what made the old limit post-hoc.
         """
         # The response headers are the only place the server's own Content-Type
         # appears: the Download object does not carry it. The listener is attached
@@ -638,12 +638,28 @@ class PlaywrightPageDriver:
             except Exception:  # noqa: BLE001 - a listener must never break the download
                 return
 
+        methods: Dict[str, str] = {}
+
+        def remember_request(request: Any) -> None:
+            try:
+                url = str(getattr(request, "url", "") or "")
+                if url:
+                    methods[url] = str(getattr(request, "method", "") or "")
+            except Exception:  # noqa: BLE001 - a listener must never break the download
+                return
+
         listening = False
+        request_listening = False
         try:
             self._page.on("response", remember)
             listening = True
         except Exception:  # noqa: BLE001 - a page without events still downloads
             listening = False
+        try:
+            self._page.on("request", remember_request)
+            request_listening = True
+        except Exception:  # noqa: BLE001
+            request_listening = False
         try:
             async with self._page.expect_download() as pending:
                 await self._locator(selector, frame_id, shadow_path).click()
@@ -654,34 +670,47 @@ class PlaywrightPageDriver:
                     self._page.remove_listener("response", remember)
                 except Exception:  # noqa: BLE001
                     pass
-        source = Path(await download.path())
-        size = source.stat().st_size
-        if size > int(max_bytes):
-            source.unlink(missing_ok=True)
-            raise DownloadTooLarge(
-                f"download is {size} bytes, over the {int(max_bytes)} byte limit; it was discarded"
-            )
-        name = sanitize_filename(str(download.suggested_filename or ""))
-        # The bytes decide what the file is, before it is installed anywhere. A
-        # refusal still has to remove Playwright's own temporary file.
+            if request_listening:
+                try:
+                    self._page.remove_listener("request", remember_request)
+                except Exception:  # noqa: BLE001
+                    pass
         download_url = str(getattr(download, "url", "") or "")
+        suggested = str(getattr(download, "suggested_filename", "") or "")
+        method = methods.get(download_url, "GET") or "GET"
+        # Cancel the browser's own transfer before it has written the file: the
+        # counted read below is the only path that is allowed to produce bytes.
+        try:
+            await download.cancel()
+        except Exception:  # noqa: BLE001 - an already-finished download cannot be cancelled
+            pass
+        fetched = await fetch_bounded(
+            download_url,
+            max_bytes=int(max_bytes),
+            destination=Path(destination),
+            name=suggested,
+            method=method,
+            cookies_for=self._cookies_for,
+            hop_check=hop_check,
+        )
+        source = Path(fetched["path"])
+        size = int(fetched["byte_size"])
+        name = sanitize_filename(suggested or source.name)
         try:
             verdict = check_download(
                 source,
                 max_bytes=int(max_bytes),
                 name=name,
-                declared_mime=declared.get(download_url) or None,
+                declared_mime=str(fetched.get("content_type") or "") or None,
                 allowed_extensions=allowed_extensions,
             )
         except Exception:
             source.unlink(missing_ok=True)
             raise
-        # The timestamp alone collides: two files with the same name saved in the
-        # same second land on one path and the second overwrites the first.
-        target = install(
-            source, Path(destination), f"{int(time.time())}-{secrets.token_hex(4)}-{verdict['name']}"
-        )
-        source.unlink(missing_ok=True)
+        # The name on disk already carries the random prefix that keeps two
+        # downloads in the same second apart, and fetch_bounded sanitised it, so
+        # it is not renamed to the bare suggested name here.
+        target = source
         digest = sha256_file(target)
         return DownloadResult(
             path=str(target),
@@ -689,6 +718,18 @@ class PlaywrightPageDriver:
             byte_size=size,
             sha256=digest,
         )
+
+    def _cookies_for(self, origin: str) -> List[Dict[str, Any]]:
+        """The cookies for exactly this origin, and no other.
+
+        A redirect is followed by this code, one hop at a time, so the jar is
+        rebuilt per hop: a 302 from one site to another carries the first site's
+        cookies to the first site only.
+        """
+        try:
+            return list(self._context.cookies([origin]) or [])
+        except Exception:  # noqa: BLE001 - a context without cookies sends none
+            return []
 
 
 class PlaywrightBrowserDriver:

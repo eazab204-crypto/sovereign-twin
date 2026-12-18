@@ -2295,6 +2295,22 @@ class BrowserOperator:
         if self.delivery is not None:
             destination = str(Path(getattr(self.delivery, "staging_dir", destination)) / "downloads")
         allowlist = _extension_allowlist(allowed_extensions, self.config.allowed_extensions)
+
+        async def hop_check(url: str) -> None:
+            """Judge one hop of the download before it is fetched.
+
+            The stream fetches the file itself, so every redirect is judged here:
+            the guardrail resolves the host, the origin/upgrade rule refuses a
+            different host or a downgrade, and the landing-URL check runs on the
+            resolved address.
+            """
+            resolved = await self.guardrail.acheck(url, resolve=True)
+            if not _same_host_or_upgrade(str(page.url), resolved):
+                raise BrowserPolicyError(
+                    "browser: the download hop leaves the host or port, or is not an "
+                    "http to https upgrade")
+            self._check_final_url(resolved)
+
         download: DownloadResult = await page.download(
             target.selector,
             max_bytes=self.config.max_download_bytes,
@@ -2302,6 +2318,7 @@ class BrowserOperator:
             frame_id=target.frame_id,
             shadow_path=target.shadow_path,
             allowed_extensions=allowlist,
+            hop_check=hop_check,
         )
         await self._record(page, "download", target.selector)
         result = self._result(
