@@ -2643,6 +2643,30 @@ class TestSiteMemory(unittest.TestCase):
         self.assertEqual(memory.put_template("a.com", {"pagination_selector": "a.next"}),
                          {"host": "a.com", "fields": ["pagination_selector"]})
 
+    def test_a_store_written_by_another_schema_is_refused(self):
+        import sqlite3
+
+        memory = self.memory()
+        memory.close()
+        db = sqlite3.connect(memory.path)
+        db.execute("UPDATE meta SET value = '99' WHERE key = 'schema_version'")
+        db.commit()
+        db.close()
+        with self.assertRaises(SiteMemoryError):
+            SiteMemory(memory.path, "k" * 32)
+
+    def test_a_loaded_cookie_is_registered_with_the_redactor(self):
+        from core.secrets import SecretRedactor
+
+        redactor = SecretRedactor()
+        root = Path(tempfile.mkdtemp())
+        memory = SiteMemory(root / "site.db", "k" * 32, redactor=redactor)
+        memory.save_cookies("a.com", [{"name": "sid", "value": "SECRET-VALUE", "domain": "a.com"}])
+        redactor = SecretRedactor()
+        memory.redactor = redactor
+        memory.load_cookies("a.com")
+        self.assertNotIn("SECRET-VALUE", redactor.redact("the value is SECRET-VALUE"))
+
     def test_a_template_is_quarantined_after_repeated_failures(self):
         memory = self.memory()
         memory.put_template("a.com", {"pagination_selector": "a.next"})
@@ -2939,6 +2963,47 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         result = await operator.extract_records_paginated(self.SCHEMA, max_pages=5, max_items=2)
         self.assertEqual(result["stop_reason"], "max_items")
         self.assertEqual(result["count"], 2)
+
+    async def test_a_next_button_is_pressed_when_there_is_no_href(self):
+        page = self.page_with()
+        self.scripted(
+            page,
+            {"records": [{"title": "One", "price": 1}], "truncated": False, "visited": 1,
+             "next_href": None, "next_text": "Load more",
+             "next_selector": '[data-sov-next="1"]', "next_shadow_path": []},
+            {"records": [{"title": "Two", "price": 2}], "truncated": False, "visited": 1,
+             "next_href": None, "next_text": "", "next_selector": None, "next_shadow_path": []},
+        )
+        page.elements.append(FakeElement(11, '[data-sov-next="1"]', "Load more"))
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        result = await operator.extract_records_paginated(self.SCHEMA, max_pages=5)
+        self.assertIn('[data-sov-next="1"]', page.clicks)
+        self.assertEqual([r["title"] for r in result["records"]], ["One", "Two"])
+
+    async def test_a_stale_map_re_observes_instead_of_failing_the_read(self):
+        from core.browser.som import SoMError
+
+        page = self.page_with()
+        state = {"first": True}
+
+        async def evaluate(expression: str) -> Any:
+            page.evaluations.append(expression)
+            if "record_selector" in expression:
+                if state["first"]:
+                    state["first"] = False
+                    raise SoMError("the page changed under the map")
+                return {"records": [{"title": "Fresh", "price": 1}], "visited": 1, "next_href": None}
+            return page._evaluate(expression, None)
+
+        page.evaluate = evaluate  # type: ignore[assignment]
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        result = await operator.extract_records(self.SCHEMA)
+        self.assertEqual(result["count"], 1)
+        self.assertGreaterEqual(result["recovery"]["attempts"], 2)
+        # The map was rebuilt by the re-observe, not reused.
+        self.assertIsNotNone(operator._map)
 
     async def test_a_destructive_next_label_is_refused(self):
         page = self.page_with()

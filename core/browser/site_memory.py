@@ -63,11 +63,22 @@ class SiteMemory:
             " successes INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0,"
             " quarantined INTEGER NOT NULL DEFAULT 0, updated_at REAL NOT NULL)"
         )
-        self._db.execute(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
-            (str(SCHEMA_VERSION),),
-        )
-        self._db.commit()
+        row = self._db.execute(
+            "SELECT value FROM meta WHERE key = 'schema_version'"
+        ).fetchone()
+        if row is None:
+            self._db.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
+                (str(SCHEMA_VERSION),),
+            )
+            self._db.commit()
+        elif str(row[0]) != str(SCHEMA_VERSION):
+            # A file written by another version is refused rather than read with
+            # the wrong rules: the schema is what says which columns mean what.
+            self._db.close()
+            raise SiteMemoryError(
+                f"site memory at {self.path} is schema {row[0]}, this build is {SCHEMA_VERSION}"
+            )
 
     # ------------------------------------------------------------- helpers
     def close(self) -> None:
@@ -154,6 +165,10 @@ class SiteMemory:
             if str(cookie.get("domain") or "").lstrip(".").lower() != key:
                 continue
             kept.append(cookie)
+            if self.redactor is not None:
+                # A value that comes back out is a value that can leak into a log
+                # or an error later, so it is registered the moment it is read.
+                self.redactor.add(str(cookie.get("value") or ""), name=f"cookie:{cookie.get('name')}")
         return kept
 
     def purge_cookies(self, host: str) -> bool:

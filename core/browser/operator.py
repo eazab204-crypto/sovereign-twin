@@ -1786,12 +1786,23 @@ class BrowserOperator:
             args={"fields": len(spec["fields"]), "max_items": limit},
         )
         risk, challenge = self.policy.authorize(context, approval_token)
+        async def read_once() -> Any:
+            try:
+                return await self._frame_evaluate(
+                    page,
+                    target.frame_id if target is not None else None,
+                    build_record_js(spec),
+                )
+            except SoMError:
+                # The map belongs to a page that is gone: drop it, observe again,
+                # and let the retry read the new one. An approval token never
+                # crosses this, because a read needs none.
+                self._invalidate()
+                await self.observe(include_screenshot=False)
+                raise
+
         payload, recovery = await run_with_recovery(
-            lambda: self._frame_evaluate(
-                page,
-                target.frame_id if target is not None else None,
-                build_record_js(spec),
-            ),
+            read_once,
             config=self.recovery,
             host=host_of(str(page.url)),
             breaker=self.breaker,
@@ -1816,6 +1827,8 @@ class BrowserOperator:
             # through the redactor with the records.
             "next_href": next_href,
             "next_text": next_text,
+            "next_selector": payload.get("next_selector"),
+            "next_shadow_path": list(payload.get("next_shadow_path") or []),
             "untrusted": True,
             "recovery": recovery,
         }
@@ -1857,6 +1870,7 @@ class BrowserOperator:
         visited: set = set()
         stop_reason = "completed"
         blocked: Optional[str] = None
+        read_risk: str = SAFE
         bytes_used = 0
         hops = 0
         scrolls_done = 0
@@ -1871,6 +1885,7 @@ class BrowserOperator:
                 approval_token=approval_token,
             )
             batch = result["records"]
+            read_risk = result.get("risk", SAFE)
             # The loop marker is the URL plus the first record of this batch: a
             # driver that exposes no dom_hash would otherwise make every page of
             # one URL look like the same page.
@@ -1912,6 +1927,20 @@ class BrowserOperator:
                 href = str(url_template).format(page=hops + 2)
             else:
                 href = str(result.get("next_href") or "")
+                if not href and result.get("next_selector"):
+                    # A pagination control that is a button has no href: press it,
+                    # through the normal click and its policy, with its host path.
+                    if looks_destructive(result.get("next_text") or ""):
+                        stop_reason = "policy_blocked"
+                        blocked = "the next control reads as a commitment"
+                        break
+                    await self.click(
+                        selector=str(result["next_selector"]),
+                        shadow_path=tuple(result.get("next_shadow_path") or ()),
+                        approval_token=approval_token,
+                    )
+                    hops += 1
+                    continue
                 if not href:
                     # A first page with no next link is nothing to paginate; a
                     # last page with none is a walk that finished.
@@ -1952,9 +1981,9 @@ class BrowserOperator:
             "blocked_reason": blocked,
             "bytes": bytes_used,
             "untrusted": True,
-            "read_risk": SAFE,
+            "read_risk": read_risk,
         }
-        return self._result("extract_records_paginated", SAFE, None, data)
+        return self._result("extract_records_paginated", read_risk, None, data)
 
     async def upload_file(
         self,

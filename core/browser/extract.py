@@ -172,8 +172,28 @@ EXTRACT_JS = r"""
     return null;
   };
 
+  // Same-origin frames are part of the page: a record inside one is a record.
+  // A cross-origin frame cannot be read, and is skipped rather than failing the
+  // whole extraction, because its absence is not an error in what was readable.
+  const frameDocs = (root, depth) => {
+    const docs = [];
+    if (!root || depth > MAX_DEPTH) return docs;
+    let frames = [];
+    try { frames = root.querySelectorAll ? Array.from(root.querySelectorAll('iframe')) : []; }
+    catch (err) { frames = []; }
+    for (const frame of frames) {
+      let doc = null;
+      try { doc = frame.contentDocument; } catch (err) { doc = null; }
+      if (doc) { docs.push(doc); docs.push(...frameDocs(doc, depth + 1)); }
+    }
+    return docs;
+  };
+
   const roots = [];
   collect(document, spec.record_selector, roots, 0);
+  for (const doc of frameDocs(document, 0)) {
+    collect(doc, spec.record_selector, roots, 1);
+  }
   const records = [];
   for (const root of roots) {
     if (records.length >= MAX_ITEMS) { truncated = true; break; }
@@ -193,8 +213,38 @@ EXTRACT_JS = r"""
     records.push(record);
   }
   let nextHref = null;
-  const nextEl = first(document, spec.next_selector || 'a[rel="next"],link[rel="next"]');
+  let nextSelector = null;
+  let nextShadowPath = [];
+  // The next control can be inside an open shadow root, so the search is the
+  // deep walk rather than a document-level querySelector.
+  const nextCandidates = [];
+  collect(document, spec.next_selector || 'a[rel="next"],link[rel="next"]', nextCandidates, 0);
+  const nextEl = nextCandidates[0] || null;
   if (nextEl) {
+    const hostPath = () => {
+      const path = [];
+      let node = nextEl;
+      let hops = 0;
+      while (node && hops < 8) {
+        let root = null;
+        try { root = node.getRootNode ? node.getRootNode() : null; } catch (err) { root = null; }
+        if (!root || !root.host) break;
+        const host = root.host;
+        let marker = '';
+        try { marker = host.getAttribute('data-sov-host') || ''; } catch (err) { marker = ''; }
+        if (!marker) {
+          marker = 'sov-next-host-' + hops;
+          try { host.setAttribute('data-sov-host', marker); } catch (err) { return []; }
+        }
+        path.unshift('[data-sov-host="' + marker + '"]');
+        node = host;
+        hops += 1;
+      }
+      return path;
+    };
+    try { nextEl.setAttribute('data-sov-next', '1'); } catch (err) { /* not addressable */ }
+    nextSelector = '[data-sov-next="1"]';
+    nextShadowPath = hostPath();
     const raw = fieldValue(nextEl, {attr: 'href'});
     if (raw) {
       try {
@@ -205,7 +255,8 @@ EXTRACT_JS = r"""
   }
   const nextText = nextEl ? text(nextEl) : '';
   return {records: records, truncated: truncated, visited: visited,
-          next_href: nextHref, next_text: nextText};
+          next_href: nextHref, next_text: nextText,
+          next_selector: nextSelector, next_shadow_path: nextShadowPath};
 })()
 """
 

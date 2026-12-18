@@ -107,6 +107,12 @@ def classify(exc: BaseException) -> Tuple[bool, str]:
     from core.browser.policy import BrowserPolicyError
     from core.browser.visual import VisualGroundingError
 
+    from core.browser.som import SoMError
+
+    if isinstance(exc, SoMError):
+        # The page moved under the read. The caller re-observes before retrying;
+        # a mutating action is never repeated, so this only helps a read.
+        return True, "stale_dom"
     if isinstance(exc, DomainMismatch):
         return False, "domain"
     if isinstance(exc, VisualGroundingError):

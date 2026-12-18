@@ -345,6 +345,33 @@ class TestExtractExecutes(unittest.TestCase):
         # "java\tscript:" through, since new URL strips the tab.
         self.assertEqual(result["records"][1]["link"], "https://example.com/safe")
 
+    def test_a_record_inside_a_same_origin_iframe_is_extracted(self):
+        # The walk only covered the top document and its shadow roots, so a
+        # listing rendered in a frame produced nothing at all.
+        html = (
+            "<!doctype html><html><body><div class='card'><span class='t'>Top</span></div>"
+            "<iframe id='frame'></iframe>"
+            "<script>const f = document.getElementById('frame');"
+            "const d = f.contentDocument; d.body.innerHTML = "
+            "\"<div class='card'><span class='t'>InFrame</span></div>\";</script>"
+            "</body></html>"
+        )
+        result = self.run_extract(html)
+        titles = [r["title"] for r in result["records"]]
+        self.assertIn("Top", titles)
+        self.assertIn("InFrame", titles)
+
+    def test_the_next_control_is_found_inside_a_shadow_root(self):
+        html = (
+            "<!doctype html><html><body><div class='card'><span class='t'>A</span></div>"
+            "<div id='host'></div>"
+            "<script>document.getElementById('host').attachShadow({mode:'open'}).innerHTML = "
+            "'<a rel=\"next\" href=\"/page/2\">Next</a>';</script>"
+            "</body></html>"
+        )
+        result = self.run_extract(html)
+        self.assertEqual(result["next_href"], "https://example.com/page/2")
+
     def test_a_parent_selector_does_not_leak_a_text_entry_value(self):
         # The selector names the card, not the field. Reading textContent on the
         # card took the textarea's value, the select's options and the
