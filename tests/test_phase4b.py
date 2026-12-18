@@ -599,7 +599,8 @@ class Phase4BMixin:
             })
         return BrowserOperator(
             session,
-            config=BrowserConfig(observation_budget=2000, download_dir=str(self.root / "downloads")),
+            config=BrowserConfig(observation_budget=2000, download_dir=str(self.root / "downloads"),
+                               upload_roots=(str(self.root),)),
             policy=policy or BrowserPolicy(gate=AllowAllGate()),
             bridge=bridge,
             redactor=redactor or self.redactor,

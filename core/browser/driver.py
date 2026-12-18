@@ -28,7 +28,7 @@ from typing import (
 from urllib.parse import urlsplit
 
 from core.browser.dialogs import DialogPrompt
-from core.browser.transfers import check_download, inspect_zip, install
+from core.browser.transfers import check_download, install, sanitize_filename
 
 
 class DriverError(RuntimeError):
@@ -614,11 +614,14 @@ class PlaywrightPageDriver:
             raise DownloadTooLarge(
                 f"download is {size} bytes, over the {int(max_bytes)} byte limit; it was discarded"
             )
-        name = safe_download_name(str(download.suggested_filename or ""))
-        # The bytes decide what the file is, before it is installed anywhere.
-        verdict = check_download(source, max_bytes=int(max_bytes), name=name)
-        if verdict["extension"] == ".zip":
-            inspect_zip(source)
+        name = sanitize_filename(str(download.suggested_filename or ""))
+        # The bytes decide what the file is, before it is installed anywhere. A
+        # refusal still has to remove Playwright's own temporary file.
+        try:
+            verdict = check_download(source, max_bytes=int(max_bytes), name=name)
+        except Exception:
+            source.unlink(missing_ok=True)
+            raise
         # The timestamp alone collides: two files with the same name saved in the
         # same second land on one path and the second overwrites the first.
         target = install(

@@ -74,10 +74,16 @@ EXTRACT_JS = r"""
     const tag = (el && el.tagName ? el.tagName : '').toLowerCase();
     let editable = false;
     try { editable = Boolean(el && el.isContentEditable); } catch (err) { editable = false; }
-    // jsdom does not implement isContentEditable, so the attribute decides there.
-    if (!editable) {
-      const flag = String(attr(el, 'contenteditable') || '').toLowerCase();
-      editable = flag === '' ? false : flag !== 'false';
+    // jsdom does not implement isContentEditable, and a bare <div contenteditable>
+    // or contenteditable="" is editable in real HTML: the attribute being present
+    // is what decides, and only an explicit "false" turns it off.
+    if (!editable && el && el.hasAttribute) {
+      let present = false;
+      try { present = el.hasAttribute('contenteditable'); } catch (err) { present = false; }
+      if (present) {
+        const flag = String(attr(el, 'contenteditable') || '').trim().toLowerCase();
+        editable = flag !== 'false';
+      }
     }
     if (tag === 'textarea' || tag === 'select' || editable) return true;
     if (tag === 'input') {
@@ -86,11 +92,34 @@ EXTRACT_JS = r"""
     }
     return false;
   };
+  // The text of an element is gathered node by node, and a subtree that is a
+  // text-entry control or an overlay is skipped whole. Reading textContent on the
+  // element would take a textarea's value, a select's options, a contenteditable
+  // field or a badge along with it whenever the caller's selector names a parent.
   const text = (el) => {
-    if (isTextEntry(el)) return '';
-    let raw = '';
-    try { raw = (el && (el.innerText || el.textContent)) || ''; } catch (err) { raw = ''; }
-    const collapsed = String(raw).replace(/\s+/g, ' ').trim();
+    if (!el) return '';
+    let out = '';
+    let nodes = 0;
+    const visit = (node, depth) => {
+      if (!node || depth > MAX_DEPTH || out.length > MAX_CHARS) return;
+      nodes += 1;
+      if (nodes > MAX_NODES) { truncated = true; return; }
+      const tag = (node.tagName || '').toLowerCase();
+      if (tag && (skip(node) || isTextEntry(node))) return;
+      if (node.nodeType === 3) {
+        out += ' ' + String(node.nodeValue || '');
+        return;
+      }
+      let children = [];
+      try { children = node.childNodes ? Array.from(node.childNodes) : []; }
+      catch (err) { truncated = true; return; }
+      for (const child of children) visit(child, depth);
+      let shadow = null;
+      try { shadow = node.shadowRoot; } catch (err) { truncated = true; return; }
+      if (shadow) visit(shadow, depth + 1);
+    };
+    try { visit(el, 0); } catch (err) { truncated = true; return ''; }
+    const collapsed = out.replace(/\s+/g, ' ').trim();
     return collapsed.length > MAX_CHARS ? collapsed.slice(0, MAX_CHARS) : collapsed;
   };
   const queryAll = (root, selector) => {
@@ -125,7 +154,16 @@ EXTRACT_JS = r"""
     catch (err) { return null; }
     if (raw === null || raw === undefined) return null;
     const value = String(raw).trim();
-    if ((field.attr === 'href' || field.attr === 'src') && BAD.test(value)) return null;
+    if (field.attr === 'href' || field.attr === 'src') {
+      // The check is on the parsed URL, not the raw string: "java\tscript:alert(1)"
+      // fails a regex on the text and then parses to a javascript: URL.
+      let parsed = null;
+      try { parsed = new URL(value, document.baseURI || location.href); }
+      catch (err) { return null; }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      const absolute = parsed.href;
+      return absolute.length > MAX_CHARS ? absolute.slice(0, MAX_CHARS) : absolute;
+    }
     return value.length > MAX_CHARS ? value.slice(0, MAX_CHARS) : value;
   };
   const first = (root, selector) => {
@@ -159,8 +197,10 @@ EXTRACT_JS = r"""
   if (nextEl) {
     const raw = fieldValue(nextEl, {attr: 'href'});
     if (raw) {
-      try { nextHref = new URL(raw, document.baseURI || location.href).href; }
-      catch (err) { nextHref = null; }
+      try {
+        const parsed = new URL(raw, document.baseURI || location.href);
+        nextHref = (parsed.protocol === 'http:' || parsed.protocol === 'https:') ? parsed.href : null;
+      } catch (err) { nextHref = null; }
     }
   }
   const nextText = nextEl ? text(nextEl) : '';
@@ -220,7 +260,8 @@ def _validate_value(value: Any, schema: Dict[str, Any], path: str, depth: int,
                 ok = True
             elif one == "string" and isinstance(value, str):
                 ok = True
-            elif one == "integer" and _is_number(value) and float(value) == int(float(value)):
+            elif (one == "integer" and _is_number(value) and math.isfinite(float(value))
+                  and float(value) == int(float(value))):
                 ok = True
             elif one == "number" and _is_number(value) and math.isfinite(float(value)):
                 ok = True

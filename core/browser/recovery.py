@@ -239,7 +239,16 @@ async def wait_for_stable_dom(
     polls = 0
     while polls < config.stability_polls:
         polls += 1
-        current = await sample()
+        current = str(await sample() or "")
+        if not current:
+            # A page that cannot report a hash has not settled: two empty answers
+            # are two failures to look, not two matching ones.
+            stable = 0
+            last = ""
+            if clock() - started >= config.stability_timeout_s:
+                return {"stable": False, "hash": "", "polls": polls, "stop_reason": "no_hash"}
+            await sleep(config.poll_interval_s)
+            continue
         if current == last:
             stable += 1
         else:

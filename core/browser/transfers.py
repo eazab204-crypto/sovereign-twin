@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
@@ -45,7 +46,13 @@ SENSITIVE_NAMES = frozenset({
     ".env", ".netrc", ".npmrc", ".pypirc", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
     "credentials", "secrets.json", "site.db", "site.db-wal", "site.db-shm",
 })
-SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore", ".db-wal")
+SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore", ".db-wal", ".db-shm",
+                      ".sqlite", ".sqlite3", ".kdbx")
+#: Names that are a secret by their prefix: .env.local and .env.production are the
+#: same file family, and an id_rsa.pub sits beside the private key it belongs to,
+#: so the whole family is refused rather than guessing which member is harmless.
+SENSITIVE_PREFIXES = (".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "vault.db",
+                      "site.db", "credentials")
 
 RESERVED_NAMES = frozenset({
     "con", "prn", "aux", "nul",
@@ -135,21 +142,34 @@ def check_download(
         if allowed and extension not in allowed:
             raise TransferRefused(f"{extension or 'no extension'} is not an allowed download type")
     with path.open("rb") as handle:
-        head = handle.read(512)
+        # A script tag can sit past the first 512 bytes of an SVG or an HTML file.
+        head = handle.read(8192)
     kind = sniff(head)
     if kind in ("application/x-msdownload", "application/x-executable",
                 "application/x-mach-binary", "text/x-shellscript"):
         raise TransferRefused(f"the bytes are {kind}, whatever the name says")
     if kind == "text/html" and extension not in (".html", ".htm", ".txt"):
         raise TransferRefused("the bytes are a web page, not the file the name claims")
-    if kind == "image/svg+xml" and b"<script" in head.lower():
-        raise TransferRefused("the bytes are an SVG with script in it")
+    if kind == "image/svg+xml":
+        # SVG is executable content: an onload handler needs no <script> tag, so
+        # the type itself is refused rather than pattern-matched for one.
+        raise TransferRefused("the bytes are an SVG, which is executable content")
+    if declared_mime:
+        declared = str(declared_mime).split(";")[0].strip().lower()
+        if declared and declared not in ("application/octet-stream", kind) and not (
+            declared.startswith("text/") and kind == "application/octet-stream"
+        ):
+            raise TransferRefused(f"the server declared {declared} and the bytes are {kind}")
     if extension == ".pdf" and kind != "application/pdf":
         raise TransferRefused("a .pdf whose bytes are not a PDF")
     if extension in (".png", ".jpg", ".jpeg", ".gif") and not kind.startswith("image/"):
         raise TransferRefused(f"a {extension} whose bytes are not an image")
     if extension == ".zip" and kind != "application/zip":
         raise TransferRefused("a .zip whose bytes are not a zip")
+    if kind == "application/zip":
+        # .docx, .xlsx, .pptx and anything else carrying zip magic is a zip, and a
+        # zip bomb does not care what it is called.
+        inspect_zip(path)
     return {"name": name, "size": size, "mime": kind, "extension": extension}
 
 
@@ -182,18 +202,22 @@ def install(source: Path, target_dir: Path, name: str) -> Path:
     """Copy a checked file into its directory atomically, refusing symlinks."""
     source = Path(source)
     directory = Path(target_dir)
+    # The symlink check comes before the directory is created, and it uses lstat:
+    # exists() answers False for a broken symlink, which is exactly the one an
+    # attacker leaves behind.
+    if directory.is_symlink() or (directory.exists() and os.path.islink(directory)):
+        raise TransferRefused("the download directory is a symlink")
     directory.mkdir(parents=True, exist_ok=True)
     root = Path(os.path.realpath(directory))
-    if directory.is_symlink():
-        raise TransferRefused("the download directory is a symlink")
     target = root / sanitize_filename(name)
-    if target.exists() and target.is_symlink():
+    if os.path.islink(target):
         raise TransferRefused("the download target is a symlink")
     if Path(os.path.realpath(target)).parent != root:
         raise TransferRefused("the download target escapes its directory")
-    temporary = target.with_name(target.name + ".part")
+    handle, temporary_name = tempfile.mkstemp(dir=str(root), prefix=".sov-download-", suffix=".part")
+    temporary = Path(temporary_name)
     try:
-        with source.open("rb") as reader, temporary.open("wb") as writer:
+        with source.open("rb") as reader, os.fdopen(handle, "wb") as writer:
             while True:
                 chunk = reader.read(1024 * 1024)
                 if not chunk:
@@ -226,16 +250,24 @@ def check_upload(
     if size > int(max_bytes):
         raise TransferRefused(f"the upload is {size} bytes, over the {int(max_bytes)} byte limit")
     name = resolved.name
-    if name.lower() in SENSITIVE_NAMES or name.lower().endswith(SENSITIVE_SUFFIXES):
+    lowered = name.lower()
+    if lowered in SENSITIVE_NAMES or lowered.endswith(SENSITIVE_SUFFIXES):
+        raise TransferRefused(f"{name} is a secret this operator will not hand over")
+    if any(lowered.startswith(prefix) for prefix in SENSITIVE_PREFIXES):
         raise TransferRefused(f"{name} is a secret this operator will not hand over")
     parts = {part.lower() for part in resolved.parts}
     if ".git" in parts:
         raise TransferRefused("a file inside .git is not an upload")
-    if name.startswith(".env"):
-        raise TransferRefused(f"{name} is a secret this operator will not hand over")
+
     extension = _extension(name)
     if extension in DANGEROUS_EXTENSIONS:
         raise TransferRefused(f"{extension} is never an upload")
+    with resolved.open("rb") as handle:
+        head = handle.read(8192)
+    kind = sniff(head)
+    if kind in ("application/x-msdownload", "application/x-executable",
+                "application/x-mach-binary", "text/x-shellscript", "image/svg+xml"):
+        raise TransferRefused(f"the upload's bytes are {kind}, whatever the name says")
     if allowed_extensions is not None:
         allowed = {str(item).lower() for item in allowed_extensions}
         if allowed and extension not in allowed:

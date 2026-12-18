@@ -184,19 +184,43 @@ class SiteMemory:
             raise SiteMemoryError("a template is capped at 4 KB")
         return clean
 
-    def put_template(self, host: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    def put_template(self, host: str, data: Dict[str, Any], *,
+                     reset_quarantine: bool = False) -> Dict[str, Any]:
+        """Merge one hint into what this host already has.
+
+        Replacing the whole record lost the other hints and, worse, cleared a
+        quarantine: a banner outcome would silently un-quarantine a pagination
+        selector that had failed three times. Only ``reset_quarantine`` does that,
+        and it has to be asked for.
+        """
         key = self._key(host)
         clean = self._validate_template(data)
         with self._lock:
+            row = self._db.execute(
+                "SELECT data, successes, failures, quarantined FROM templates WHERE host = ?",
+                (key,),
+            ).fetchone()
+            merged = dict(clean)
+            successes, failures, quarantined = 0, 0, 0
+            if row is not None:
+                try:
+                    merged = {**json.loads(row[0]), **clean}
+                except (TypeError, ValueError):
+                    merged = dict(clean)
+                successes, failures, quarantined = int(row[1]), int(row[2]), int(row[3])
+                if reset_quarantine:
+                    successes, failures, quarantined = 0, 0, 0
             self._db.execute(
                 "INSERT INTO templates (host, data, successes, failures, quarantined, updated_at)"
-                " VALUES (?, ?, 0, 0, 0, ?)"
+                " VALUES (?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(host) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at,"
-                " successes = 0, failures = 0, quarantined = 0",
-                (key, json.dumps(clean, ensure_ascii=False), float(self.clock())),
+                " successes = excluded.successes, failures = excluded.failures,"
+                " quarantined = excluded.quarantined",
+                (key, json.dumps(merged, ensure_ascii=False), successes, failures, quarantined,
+                 float(self.clock())),
             )
             self._db.commit()
-        return {"host": key, "fields": sorted(clean)}
+        return {"host": key, "fields": sorted(merged)}
 
     def get_template(self, host: str) -> Optional[Dict[str, Any]]:
         key = self._key(host)

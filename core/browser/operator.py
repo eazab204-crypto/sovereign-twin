@@ -27,7 +27,7 @@ import math
 import re
 import socket
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
@@ -135,6 +135,10 @@ class BrowserConfig:
     action_timeout_ms: int = 15000
     navigation_timeout_ms: int = 30000
     allow_local_test_urls: bool = False
+    #: Where an upload may come from. Empty means the operator's own download
+    #: directory plus the delivery engine's staging area, which is the fail-closed
+    #: answer; a caller with a real workspace names it here.
+    upload_roots: Tuple[str, ...] = ()
     observation_budget: int = 6000
     max_download_bytes: int = 100 * 1024 * 1024
     download_dir: str = ""
@@ -1030,8 +1034,18 @@ class BrowserOperator:
         # it cannot know is what the file is: a symlink, a device, an executable,
         # or one of the user's own secret files that happens to sit inside the
         # workspace. Those are refused here, before the digest is even taken.
+        # The roots are the operator's own directories, not the file's parent: a
+        # parent is always a root, which would make the check meaningless. With no
+        # delivery engine the download directory is the only place an upload may
+        # come from, and that is the fail-closed answer.
+        roots = [Path(root) for root in (self.config.upload_roots or ())]
+        if not roots:
+            roots = [Path(self.download_dir)]
+            staging = getattr(self.delivery, "staging_dir", None) if self.delivery is not None else None
+            if staging:
+                roots.append(Path(staging))
         try:
-            check_upload(path, allowed_roots=[path.parent], max_bytes=self.config.max_download_bytes)
+            check_upload(path, allowed_roots=roots, max_bytes=self.config.max_download_bytes)
         except TransferRefused as exc:
             raise BrowserPolicyError(f"browser: {exc}") from exc
         return path
@@ -1431,10 +1445,16 @@ class BrowserOperator:
         frame_id: Optional[str] = None,
         button: str = "left",
         click_count: int = 1,
+        shadow_path: Sequence[str] = (),
         approval_token: Optional[str] = None,
     ) -> Dict[str, Any]:
         page = await self.page()
         target = await self._resolve_target(page, mark_id, selector, frame_id)
+        if shadow_path:
+            # A caller that knows the host chain - the consent detector does - can
+            # name it, so a button inside an open shadow root is reachable without
+            # the SoM map having scanned it first.
+            target = replace(target, shadow_path=tuple(shadow_path))
         args = {"button": button, "click_count": int(click_count)}
         args.update(self._frame_args(target))
         context = self._context(
@@ -1633,7 +1653,11 @@ class BrowserOperator:
         selector = str(chosen.get("selector") or "")
         if not selector:
             raise BrowserPolicyError("browser: the consent button could not be addressed")
-        pressed = await self.click(selector=selector, approval_token=approval_token)
+        pressed = await self.click(
+            selector=selector,
+            shadow_path=tuple(chosen.get("shadow_path") or ()),
+            approval_token=approval_token,
+        )
         if self.memory is not None:
             try:
                 self.memory.put_template(host, {"cookie_hint": str(chosen.get("kind"))})
@@ -1775,16 +1799,23 @@ class BrowserOperator:
         if not isinstance(payload, dict) or "records" not in payload:
             raise ExtractionError("browser: the page returned no extraction result")
         accepted, errors = validate_records(payload.get("records"), schema, max_items=limit)
+        next_href = payload.get("next_href")
+        next_text = str(payload.get("next_text") or "")[:200]
         if self.redactor is not None:
             accepted = json.loads(self.redactor.redact(json.dumps(accepted, ensure_ascii=False)))
+            if next_href:
+                next_href = self.redactor.redact(str(next_href))
+            next_text = self.redactor.redact(next_text)
         data = {
             "records": accepted,
             "count": len(accepted),
             "errors": errors[:10],
             "error_count": len(errors),
             "truncated": bool(payload.get("truncated")),
-            "next_href": payload.get("next_href"),
-            "next_text": str(payload.get("next_text") or "")[:200],
+            # A next href can carry a token in its query string, so it goes
+            # through the redactor with the records.
+            "next_href": next_href,
+            "next_text": next_text,
             "untrusted": True,
             "recovery": recovery,
         }
@@ -1832,48 +1863,51 @@ class BrowserOperator:
 
         while True:
             page = await self.page()
-            marker = (str(getattr(page, "dom_hash", "")), str(page.url))
-            if marker in visited:
-                stop_reason = "loop_detected"
-                break
-            visited.add(marker)
+            url = str(page.url)
             result = await self.extract_records(
                 schema,
                 max_items=items,
                 next_selector=next_selector,
                 approval_token=approval_token,
             )
-            for record in result["records"]:
+            batch = result["records"]
+            # The loop marker is the URL plus the first record of this batch: a
+            # driver that exposes no dom_hash would otherwise make every page of
+            # one URL look like the same page.
+            marker = (url, record_key(batch[0]) if batch else "")
+            if marker in visited:
+                stop_reason = "loop_detected"
+                break
+            visited.add(marker)
+            for record in batch:
                 key = record_key(record)
                 if key in seen:
                     continue
+                size = len(json.dumps(record, ensure_ascii=False).encode("utf-8"))
+                if bytes_used + size > budget:
+                    # The budget is checked before the record is kept, so the
+                    # answer never carries more than it says it does.
+                    stop_reason = "max_bytes"
+                    break
                 seen.add(key)
                 records.append(record)
-                bytes_used += len(json.dumps(record, ensure_ascii=False))
+                bytes_used += size
                 if len(records) >= items:
                     stop_reason = "max_items"
                     break
-            if stop_reason == "max_items":
-                break
-            if bytes_used > budget:
-                stop_reason = "max_bytes"
-                break
-            if hops + 1 >= pages:
-                stop_reason = "max_pages"
+            if stop_reason in ("max_items", "max_bytes"):
                 break
             if mode == "scroll":
                 if scrolls_done >= scrolls:
                     stop_reason = "max_scrolls"
                     break
-                before = (str(getattr(page, "dom_hash", "")), len(records))
                 await self.scroll("down")
                 scrolls_done += 1
-                page = await self.page()
-                if (str(getattr(page, "dom_hash", "")), len(records)) == before:
-                    stop_reason = "no_next"
-                    break
                 hops += 1
                 continue
+            if hops + 1 >= pages:
+                stop_reason = "max_pages"
+                break
             if mode == "url":
                 href = str(url_template).format(page=hops + 2)
             else:
@@ -1918,6 +1952,7 @@ class BrowserOperator:
             "blocked_reason": blocked,
             "bytes": bytes_used,
             "untrusted": True,
+            "read_risk": SAFE,
         }
         return self._result("extract_records_paginated", SAFE, None, data)
 

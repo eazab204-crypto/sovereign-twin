@@ -67,7 +67,7 @@ CRITICAL_ACTIONS = frozenset({"upload_file", "fill_secret", "submit"})
 #: into the article's ل (لل). Each noun below is three letters or longer, so a
 #: prefix cannot turn it into an ordinary word, and it still has an Arabic-letter
 #: boundary on both sides.
-AR_ATTACHED = r"(?:[وبفك]?(?:ال)?|لل)?"
+AR_ATTACHED = r"(?:[وبفك]?(?:ال)?|لل|ل)?"
 
 #: The two-letter root رد is the one exception. و + رد is ورد ("a rose") and ب +
 #: رد is برد ("cold"), so it keeps the article-only prefix: a bare conjunction in

@@ -340,7 +340,55 @@ class TestExtractExecutes(unittest.TestCase):
         )
         result = self.run_extract(html)
         self.assertIsNone(result["records"][0]["link"])
-        self.assertEqual(result["records"][1]["link"], "/safe")
+        # The href is normalized against the document's base URL now, because the
+        # scheme check has to run on the parsed URL: a raw string check lets
+        # "java\tscript:" through, since new URL strips the tab.
+        self.assertEqual(result["records"][1]["link"], "https://example.com/safe")
+
+    def test_a_parent_selector_does_not_leak_a_text_entry_value(self):
+        # The selector names the card, not the field. Reading textContent on the
+        # card took the textarea's value, the select's options and the
+        # contenteditable text along with the visible title.
+        html = (
+            "<!doctype html><html><body><div class='card'><div class='wrap'>"
+            "<span class='t'>Visible</span>"
+            "<textarea>hunter2-note</textarea>"
+            "<select><option>hunter2-option</option></select>"
+            "<div contenteditable='true'>hunter2-typed</div>"
+            "<span class='__sovereign-som-badge'>9</span>"
+            "<input type='password' value='hunter2-secret'>"
+            "</div></div></body></html>"
+        )
+        spec = dict(self.SPEC)
+        spec["fields"] = [{"name": "whole", "selector": ".wrap"}]
+        result = self.run_extract(html, spec)
+        dumped = json.dumps(result["records"])
+        self.assertNotIn("hunter2", dumped)
+        self.assertNotIn("9", result["records"][0]["whole"])
+        self.assertIn("Visible", result["records"][0]["whole"])
+
+    def test_a_bare_contenteditable_attribute_is_treated_as_editable(self):
+        # <div contenteditable> and contenteditable="" are editable in real HTML;
+        # the old test used contenteditable="true" and never hit this.
+        for attribute in ("contenteditable", "contenteditable=''", "contenteditable='TRUE'"):
+            html = (
+                "<!doctype html><html><body><div class='card'>"
+                f"<div id='editor' {attribute}>hunter2-typed</div>"
+                "<span class='t'>Visible</span></div></body></html>"
+            )
+            spec = dict(self.SPEC)
+            spec["fields"] = [{"name": "editor", "selector": "#editor"}]
+            result = self.run_extract(html, spec)
+            self.assertNotIn("hunter2", json.dumps(result["records"]), attribute)
+
+    def test_a_tab_inside_a_javascript_scheme_is_refused(self):
+        # A regex on the raw string passes this; the parsed URL is javascript:.
+        html = (
+            "<!doctype html><html><body><div class='card'><span class='t'>A</span>"
+            "<a class='link' href='java\tscript:alert(1)'>x</a></div></body></html>"
+        )
+        result = self.run_extract(html)
+        self.assertIsNone(result["records"][0]["link"])
 
     def test_the_node_cap_truncates_instead_of_hanging(self):
         cards = "".join(f"<div class='card'><span class='t'>T{i}</span></div>" for i in range(200))
@@ -435,6 +483,53 @@ class TestConsentExecutes(unittest.TestCase):
         labels = [b["label"] for b in result["buttons"]]
         self.assertNotIn("delete account", labels)
         self.assertEqual(result["buttons"][0]["kind"], "reject")
+
+    def test_a_negated_choice_is_not_a_choice(self):
+        # indexOf matched "موافق" inside "غير موافق" and "agree" inside "disagree".
+        html = (
+            "<!doctype html><html><body><div role='dialog'><p>cookies</p>"
+            "<button>غير موافق</button><button>disagree</button>"
+            "<button>acceptable use</button></div></body></html>"
+        )
+        result = self.detect(html)
+        self.assertFalse(result["found"], result["buttons"])
+
+    def test_a_page_header_is_not_a_consent_surface(self):
+        # role="banner" is the normal header on most sites, and role="region" is
+        # any labelled section.
+        html = (
+            "<!doctype html><html><body><div role='banner'>"
+            "<button>Accept all</button></div>"
+            "<div role='region' aria-label='offers'><button>Reject all</button></div>"
+            "</body></html>"
+        )
+        result = self.detect(html)
+        self.assertFalse(result["found"], result["buttons"])
+
+    def test_a_shadow_button_comes_back_with_its_host_path(self):
+        html = (
+            "<!doctype html><html><body><div id='host'></div>"
+            "<script>document.getElementById('host').attachShadow({mode:'open'}).innerHTML = "
+            "'<div role=\"dialog\"><p>cookies</p><button>Reject all</button></div>';</script>"
+            "</body></html>"
+        )
+        result = self.detect(html)
+        button = result["buttons"][0]
+        self.assertTrue(button["in_shadow"])
+        self.assertEqual(len(button["shadow_path"]), 1)
+        self.assertTrue(button["shadow_path"][0].startswith('[data-sov-host="'))
+
+    def test_a_long_label_is_returned_whole(self):
+        # The classifier has to see the whole label: a destructive phrase appended
+        # after the first 120 characters must not be cut off before it is read.
+        filler = "x" * 200
+        html = (
+            "<!doctype html><html><body><div role='dialog'><p>cookies</p>"
+            f"<button>Reject all {filler} Delete account</button></div></body></html>"
+        )
+        result = self.detect(html)
+        self.assertGreater(len(result["buttons"][0]["label"]), 120)
+        self.assertIn("delete account", result["buttons"][0]["label"])
 
     def test_every_candidate_carries_a_selector_to_click(self):
         html = (

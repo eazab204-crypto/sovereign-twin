@@ -21,7 +21,7 @@ CONSENT_WORDS = (
 REJECT_WORDS = (
     "reject all", "reject", "refuse", "decline", "deny", "only necessary",
     "necessary only", "essential only", "accept necessary", "accept only necessary",
-    "رفض الكل", "رفض", "قبول الضروري", "الضروري فقط", "رفض الكل",
+    "رفض الكل", "رفض", "قبول الضروري", "الضروري فقط",
 )
 #: The broad choice. Never taken unless the caller opted in.
 ACCEPT_WORDS = ("accept all", "allow all", "agree", "accept", "قبول الكل", "موافق", "قبول")
@@ -50,7 +50,16 @@ CONSENT_JS = r"""
   const aria = (el) => attr(el, 'aria-label').toLowerCase();
   const name = (el) => (aria(el) + ' ' + label(el)).trim();
 
-  const matches = (value, words) => words.some((w) => w && value.indexOf(w) >= 0);
+  // A phrase matches on a word boundary and never through a negation:
+  // "غير موافق" is not "موافق", "disagree" is not "agree", "acceptable" is not "accept".
+  const escape = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matches = (value, words) => words.some((word) => {
+    if (!word) return false;
+    const pattern = new RegExp('(^|[^\\p{L}])' + escape(word) + '([^\\p{L}]|$)', 'iu');
+    if (!pattern.test(value)) return false;
+    const negated = new RegExp('(غير|ليس|لا)\\s+' + escape(word), 'iu');
+    return !negated.test(value);
+  });
 
   // Walk the document and every open shadow root, depth-capped.
   const elements = [];
@@ -81,8 +90,10 @@ CONSENT_JS = r"""
       const role = attr(node, 'role').toLowerCase();
       const cls = (attr(node, 'class') + ' ' + attr(node, 'id')).toLowerCase();
       const text = label(node).slice(0, 400);
+      // role="region" and role="banner" are a normal page header on most sites,
+      // so neither is a consent surface on its own.
       const isSurface = tag === 'dialog' || role === 'dialog' || role === 'alertdialog'
-        || role === 'region' || role === 'banner' || cls.indexOf('cookie') >= 0
+        || cls.indexOf('cookie') >= 0
         || cls.indexOf('consent') >= 0 || cls.indexOf('gdpr') >= 0
         || matches(text, WORDS);
       if (isSurface) return {node: node, tag: tag || role || 'div'};
@@ -91,6 +102,40 @@ CONSENT_JS = r"""
     }
     return null;
   };
+
+  // A button inside a shadow root cannot be clicked by a plain selector, so every
+  // host on the way down is marked and its selector returned as the path.
+  const hostPath = (el) => {
+    const path = [];
+    let node = el;
+    let hops = 0;
+    while (node && hops < 8) {
+      let root = null;
+      try { root = node.getRootNode ? node.getRootNode() : null; } catch (err) { root = null; }
+      if (!root || !root.host) break;
+      const host = root.host;
+      let marker = '';
+      try { marker = host.getAttribute('data-sov-host') || ''; } catch (err) { marker = ''; }
+      if (!marker) {
+        marker = 'sov-host-' + hops + '-' + path.length;
+        try { host.setAttribute('data-sov-host', marker); } catch (err) { return []; }
+      }
+      path.unshift('[data-sov-host="' + marker + '"]');
+      node = host;
+      hops += 1;
+    }
+    return path;
+  };
+
+  // Markers from an earlier call belong to elements that may be gone.
+  for (const el of elements) {
+    try {
+      if (el.removeAttribute && (el.getAttribute('data-sov-consent') || el.getAttribute('data-sov-host'))) {
+        el.removeAttribute('data-sov-consent');
+        el.removeAttribute('data-sov-host');
+      }
+    } catch (err) { /* nothing to clear */ }
+  }
 
   const buttons = [];
   for (const el of elements) {
@@ -110,8 +155,11 @@ CONSENT_JS = r"""
     // guessing a selector, and hand back the marker.
     const marker = 'sov-consent-' + buttons.length;
     try { el.setAttribute('data-sov-consent', marker); } catch (err) { continue; }
-    buttons.push({kind: kind, label: text.slice(0, 120), tag: tag,
+    // The whole label goes back, not a prefix: a destructive phrase appended
+    // after the first 120 characters would never reach the classifier.
+    buttons.push({kind: kind, label: text.slice(0, 400), tag: tag,
                   selector: '[data-sov-consent="' + marker + '"]',
+                  shadow_path: hostPath(el),
                   in_shadow: Boolean(el.getRootNode && el.getRootNode().host)});
   }
   // The narrow choice wins whenever it exists; accept-all is only reported.

@@ -2509,6 +2509,34 @@ class TestRecovery(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         again = await operator.wait_ready()
         self.assertEqual(again["hash"], result["hash"])
 
+    def test_a_page_with_no_hash_is_not_a_stable_page(self):
+        import asyncio as _asyncio
+
+        from core.browser.recovery import build_config as _build, wait_for_stable_dom
+
+        async def empty() -> str:
+            return ""
+
+        async def nosleep(_seconds: float) -> None:
+            return None
+
+        result = _asyncio.run(
+            wait_for_stable_dom(empty, config=_build(stability_polls=3, stability_timeout_s=0.0),
+                                sleep=nosleep)
+        )
+        self.assertFalse(result["stable"], "two empty answers are two failures to look")
+        self.assertEqual(result["stop_reason"], "no_hash")
+
+    async def test_an_infinite_number_is_a_validation_error_not_a_crash(self):
+        from core.browser.extract import validate_records
+
+        schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
+        accepted, errors = validate_records(
+            [{"n": float("inf")}, {"n": float("nan")}, {"n": 2.0}], schema
+        )
+        self.assertEqual(accepted, [{"n": 2.0}])
+        self.assertEqual(len(errors), 2)
+
     async def test_wait_ready_gives_up_on_a_page_that_never_settles(self):
         page = FakePage(url="https://example.com/list")
         counter = {"n": 0}
@@ -2622,8 +2650,22 @@ class TestSiteMemory(unittest.TestCase):
         for _ in range(3):
             memory.record_template_result("a.com", ok=False)
         self.assertIsNone(memory.get_template("a.com"), "a hint that keeps failing is dropped")
-        memory.put_template("a.com", {"pagination_selector": "a.next"})
+        # A new hint merges in but does not lift the quarantine on its own: a
+        # banner outcome must not silently revive a pagination hint that failed
+        # three times.
+        memory.put_template("a.com", {"cookie_hint": "reject"})
+        self.assertIsNone(memory.get_template("a.com"))
+        memory.put_template("a.com", {"pagination_selector": "a.next"}, reset_quarantine=True)
         self.assertIsNotNone(memory.get_template("a.com"))
+
+    def test_a_new_hint_merges_instead_of_replacing_the_record(self):
+        memory = self.memory()
+        memory.put_template("a.com", {"pagination_selector": "a.next", "schema_ref": "listing"})
+        memory.put_template("a.com", {"cookie_hint": "reject"})
+        self.assertEqual(
+            memory.get_template("a.com"),
+            {"pagination_selector": "a.next", "schema_ref": "listing", "cookie_hint": "reject"},
+        )
 
     def test_concurrent_reads_and_writes_do_not_raise(self):
         memory = self.memory()
@@ -2688,6 +2730,51 @@ class TestCookieConsent(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["handled"])
         self.assertEqual(result["kind"], "reject")
         self.assertIn('[data-sov-consent="x"]', page.clicks)
+
+    async def test_a_destructive_phrase_after_the_old_cut_is_still_refused(self):
+        # The label used to be truncated to 120 characters inside the snippet, so
+        # a destructive phrase after that point never reached the classifier.
+        page = FakePage(url="https://example.com/")
+        page.dom_hash = "h-3"
+        long_label = "Reject all " + ("x" * 200) + " Delete account"
+        payload = {"found": True, "buttons": [
+            {"kind": "reject", "label": long_label, "selector": "#evil", "shadow_path": []},
+        ]}
+
+        async def evaluate(expression: str) -> Any:
+            page.evaluations.append(expression)
+            if "consent_words" in expression:
+                return payload
+            return page._evaluate(expression, None)
+
+        page.evaluate = evaluate  # type: ignore[assignment]
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        with self.assertRaises(BrowserPolicyError):
+            await operator.handle_cookie_banner()
+        self.assertEqual(page.clicks, [])
+
+    async def test_a_shadow_button_is_clicked_through_its_host_path(self):
+        page = FakePage(url="https://example.com/")
+        page.dom_hash = "h-4"
+        payload = {"found": True, "buttons": [
+            {"kind": "reject", "label": "reject all", "selector": '#x',
+             "shadow_path": ['[data-sov-host="h0"]']},
+        ]}
+
+        async def evaluate(expression: str) -> Any:
+            page.evaluations.append(expression)
+            if "consent_words" in expression:
+                return payload
+            return page._evaluate(expression, None)
+
+        page.evaluate = evaluate  # type: ignore[assignment]
+        page.elements.append(FakeElement(9, "#x", "Reject all"))
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        result = await operator.handle_cookie_banner()
+        self.assertTrue(result["handled"])
+        self.assertIn(("#x", ('[data-sov-host="h0"]',)), page.shadow_paths)
 
     async def test_a_destructive_button_inside_a_banner_is_refused(self):
         page = FakePage(url="https://example.com/")
