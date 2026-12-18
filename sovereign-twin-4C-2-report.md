@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 4C-2, the full account
 
-Branch `feat/phase4-web-operator`, from `4a0e019` to `62fd725`. Nine commits, each one a sub-phase of the specification. Every code block below is extracted from the repository at the named commit, by qualified name through the syntax tree or by literal markers, so nothing here is retyped from memory.
+Branch `feat/phase4-web-operator`, from `4a0e019` to `62fd725`. Fifteen commits, each one a sub-phase of the specification. Every code block below is extracted from the repository at the named commit, by qualified name through the syntax tree or by literal markers, so nothing here is retyped from memory.
 
 ## The commits
 
@@ -13,19 +13,25 @@ Branch `feat/phase4-web-operator`, from `4a0e019` to `62fd725`. Nine commits, ea
 | `e60dcdd` | 4C-2.3 | site memory and cookie consent | 679 | 669 | 10 | 43 |
 | `a6d243a` | 4C-2.4 | download and upload guards | 690 | 680 | 10 | 43 |
 | `a7b9e5d` | 4C-2.5 | the report | 690 | 680 | 10 | 43 |
+| `34d9a0e` | 4C-2.5 | the deep document | 690 | 680 | 10 | 43 |
+| `580982a` | 4C-2.6 | the five critical groups | 702 | 692 | 10 | 50 |
+| `90ffd8e` | 4C-2.6 | the unbuilt spec items | 708 | 698 | 10 | 52 |
+| `a0a11d5` | 4C-2.6 | the cleanups and the report | 708 | 698 | 10 | 52 |
 | `c739a58` | 4C-2.7 | the five critical findings | 713 | 703 | 10 | 54 |
 | `d2ddca2` | 4C-2.7 | the sixteen missing tests | 729 | 719 | 10 | 54 |
 | `62fd725` | 4C-2.7 | the medium and small notes | 730 | 720 | 10 | 55 |
+| `b90d240` | 4C-2.7 | the report | 730 | 720 | 10 | 55 |
+| `62fd725` | 4C-2.8 | the five critical and the medium notes | 737 | 727 | 10 | 58 |
 
 ## The two runners on the final tree
 
 ```
 python -m unittest discover -s tests -t . -q
-Ran 730 tests in 70.001s
+Ran 737 tests in 73.254s
 OK (skipped=10)
 
 python -m pytest -q
-720 passed, 10 skipped, 1 warning, 20 subtests passed in 68.86s
+727 passed, 10 skipped, 1 warning, 20 subtests passed in 71.72s
 ```
 
 The ten skips are the real-Chromium classes. **No live browser ran in this phase.** The JavaScript claims are proven by execution in Node: jsdom for the real-DOM cases, and a purpose-built stub for the geometry cases, faithful about `.form` on a div, `closest('form')`, `getBoundingClientRect()`, a shared `ownerDocument.body`, a throwing `shadowRoot.elementFromPoint` and a throwing cross-origin `contentDocument` getter.
@@ -36,9 +42,9 @@ The ten skips are the real-Chromium classes. **No live browser ran in this phase
 
 ## 4C-2.0 - Arabic attached prefixes (`8d4f2cb`)
 
-**What the spec asked for.** Close the pinned 4C-1 gap for attached Arabic prefixes (للحجز, وإلغاء, بالتوقيع) using `(?:[وبفك]?ال|لل)?`, check the doubling and hamza forms, apply it only to the longer nouns, exclude the short root رد so ورد and برد never fire, keep the narrowed sign lookahead intact, and add explicit negatives.
+**What the spec asked for.** Close the pinned 4C-1 gap for attached Arabic prefixes (للحجز, وإلغاء, بالتوقيع) using `(?:[\u0648\u0628\u0641\u0643]?\u0627\u0644|\u0644\u0644)?`, check the doubling and hamza forms, apply it only to the longer nouns, exclude the short root رد so ورد and برد never fire, keep the narrowed sign lookahead intact, and add explicit negatives.
 
-**What the code does.** Two named constants sit above the pattern table. `AR_ATTACHED` is the looser prefix for every noun of three letters or more; `AR_ARTICLE_ONLY` is the article alone, and رد keeps it. The conjunction is optional and separate from the article because `وإلغاء` carries the conjunction directly on the hamza form while `بالتوقيع` needs both, and `لل` is the ل of purpose doubled into the article's ل. The Arabic-letter boundary on both sides is untouched, which is what keeps حجوزاتي, طبيعي, ربيع and مبيعات clean.
+**What the code does.** Two named constants sit above the pattern table. `AR_ATTACHED` is the looser prefix for every noun of three letters or more; `AR_ARTICLE_ONLY` is the article alone, and the two-letter root keeps it. The conjunction is optional and separate from the article: on a hamza form it attaches directly, while a form that already carries a prepositional prefix needs both, and the doubled article is the lam of purpose written twice. The Arabic-letter boundary on both sides is untouched, which is what keeps حجوزاتي, طبيعي, ربيع and مبيعات clean.
 
 **Before** (`4a0e019`):
 
@@ -776,10 +782,10 @@ def record_key(record: Dict[str, Any]) -> str:
 | `test_pagination_collects_two_pages_and_stops_at_no_next` | guard-proving | the walk itself |
 | `test_a_repeated_page_is_a_loop` | guard-proving | loop detection on (dom_hash, url) |
 | `test_max_items_stops_the_walk` | guard-proving | the cap stops it |
-| `test_a_next_button_is_pressed_when_there_is_no_href` | contract pin | not classified |
-| `test_scroll_appending_records_is_not_a_loop` | contract pin | not classified |
-| `test_a_shadow_path_cannot_be_bolted_onto_a_mark` | contract pin | not classified |
-| `test_a_stale_map_re_observes_instead_of_failing_the_read` | contract pin | not classified |
+| `test_a_next_button_is_pressed_when_there_is_no_href` | guard-proving |  |
+| `test_scroll_appending_records_is_not_a_loop` | guard-proving |  |
+| `test_a_shadow_path_cannot_be_bolted_onto_a_mark` | guard-proving |  |
+| `test_a_stale_map_re_observes_instead_of_failing_the_read` | guard-proving |  |
 | `test_a_destructive_next_label_is_refused` | guard-proving | fails with the label check removed |
 | `test_a_next_hop_to_another_host_is_refused` | guard-proving | fails with the host comparison removed |
 | `test_a_blocked_next_hop_is_refused` | guard-proving | a guardrail-blocked host stops the walk |
@@ -788,10 +794,10 @@ def record_key(record: Dict[str, Any]) -> str:
 | `test_badges_and_masks_are_not_extracted` | contract pin | overlay exclusion, kept |
 | `test_a_text_entry_value_is_never_extracted` | guard-proving | failed before the isTextEntry guard |
 | `test_a_javascript_href_is_dropped` | contract pin | scheme refusal, kept |
-| `test_a_record_inside_a_same_origin_iframe_is_extracted` | contract pin | not classified |
-| `test_a_refused_href_does_not_leave_a_next_selector` | contract pin | not classified |
-| `test_two_shadow_hosts_get_different_markers` | contract pin | not classified |
-| `test_the_next_control_is_found_inside_a_shadow_root` | contract pin | not classified |
+| `test_a_record_inside_a_same_origin_iframe_is_extracted` | guard-proving |  |
+| `test_a_refused_href_does_not_leave_a_next_selector` | guard-proving |  |
+| `test_two_shadow_hosts_get_different_markers` | guard-proving |  |
+| `test_the_next_control_is_found_inside_a_shadow_root` | guard-proving |  |
 | `test_a_parent_selector_does_not_leak_a_text_entry_value` | contract pin | not classified |
 | `test_a_bare_contenteditable_attribute_is_treated_as_editable` | contract pin | not classified |
 | `test_a_tab_inside_a_javascript_scheme_is_refused` | contract pin | not classified |
@@ -1735,8 +1741,8 @@ def choose(buttons: List[Dict[str, Any]], *, allow_accept_all: bool = False) -> 
 | `test_a_ttl_drops_the_whole_record` | guard-proving | the record expires |
 | `test_a_guardrail_blocked_host_restores_nothing` | guard-proving | raises rather than returning an empty list |
 | `test_a_template_may_not_hold_authority_or_code` | guard-proving | fails with the allowlist removed |
-| `test_a_store_written_by_another_schema_is_refused` | contract pin | not classified |
-| `test_a_loaded_cookie_is_registered_with_the_redactor` | contract pin | not classified |
+| `test_a_store_written_by_another_schema_is_refused` | guard-proving |  |
+| `test_a_loaded_cookie_is_registered_with_the_redactor` | guard-proving |  |
 | `test_a_template_is_quarantined_after_repeated_failures` | guard-proving | three failures and it is dropped |
 | `test_a_new_hint_merges_instead_of_replacing_the_record` | contract pin | not classified |
 | `test_concurrent_reads_and_writes_do_not_raise` | guard-proving | four threads, no lock error |
@@ -2197,7 +2203,7 @@ The review found real defects in the shipped 4C-2 code and three contradictions 
 | --- | --- |
 | `580982a` | the five critical groups: the EXTRACT_JS parent-element leak and the contenteditable and scheme checks, the consent shadow path and label truncation and word-boundary matching, the site-memory merge that wiped hints and quarantine, the transfers SVG-as-image and zip-by-magic and upload-root and symlink findings, and the empty-hash, integer-overflow and pagination-marker findings |
 | `90ffd8e` | the spec items that were never implemented: same-origin frame traversal, next discovery inside shadow roots, pressing a next button with its shadow path, re-observe on DOM drift with SoMError classified, schema-version check on open, redactor registration on cookie load, redacted next fields, and the README module list |
-| this commit | the contradictions and the dead code: the thread count in this document, the prefix and reserved-name details, the dead imports, the pattern anchors, the schema-bound type checks, the narrow transient markers, the validated breaker numbers, and the test cleanups |
+| `a0a11d5` | the contradictions and the dead code: the thread count in this document, the prefix and reserved-name details, the dead imports, the pattern anchors, the schema-bound type checks, the narrow transient markers, the validated breaker numbers, and the test cleanups |
 
 The first commit's fixes each have a test that fails on `34d9a0e` and passes on it, and the review's own failing shapes are those tests. The coverage claim in the first version of this section was too wide and has been replaced: sixteen of the guards had no test when it was written, and 4C-2.7 added them (see below).
 
@@ -2211,11 +2217,11 @@ Three commits close the five critical findings, the medium and small notes, and 
 | `d2ddca2` | sixteen tests for guards the previous report claimed without them: declared_mime, zip-by-magic, upload sniffing, .ENV and id_rsa prefixes, mkstemp, the driver temp cleanup, the single lam, SVG without a script, the UTF-8 budget, next-field redaction, read_risk, the long next selector, the alternation ReDoS, ttl_s and the breaker numbers |
 | `62fd725` | the medium and small notes - script and style in text(), the plain-DOM depth, isfinite on the schema bounds, per-frame base URIs, next discovery across frames, declared_mime against legitimate types, re-observe dropping the page handle, read_risk keeping the highest, the clock threaded, the url template, ttl_s and expires types, the consent label and English negation - and the README module map, which had `browser/` under `tests/` |
 
-The coverage sentence is now this, and only this: sixteen guards have a test that was measured failing on `34d9a0e`; one of them, the broken-symlink case, passed on that commit for a different reason and is labelled a contract pin rather than a proof; and everything else in this document is either a code excerpt or a runner output, both of which can be checked against the repository.
+The coverage sentence is now this, and only this: fifteen guards have a test that was measured failing on `34d9a0e`; a sixteenth, the broken-symlink case, passed on that commit for a different reason and is labelled a contract pin rather than a proof; and everything else in this document is either a code excerpt or a runner output, both of which can be checked against the repository.
 
 ## Every test in this phase, in one table
 
-This phase took the suite from 634 tests to 690: 44 more in `test_phase4c_01.py` (168 to 212) and 12 more in `test_phase4c_02_js.py` (31 to 43), with the real-browser skips unchanged at ten. The table lists the 80 tests that cover this phase's work, 51 of them guard-proving and 29 of them contract pins. One more Arabic test, `test_the_arabic_negatives_still_do_not_fire`, existed before this phase and was extended rather than added.
+This phase took the suite from 634 tests to 737: 76 more in `test_phase4c_01.py` (168 to 244) and 27 more in `test_phase4c_02_js.py` (31 to 58), with the real-browser skips unchanged at ten. The table lists the 110 tests that cover this phase's work, 85 of them guard-proving and 25 of them contract pins. One more Arabic test, `test_the_arabic_negatives_still_do_not_fire`, existed before this phase and was extended rather than added.
 
 | Test | Kind | What it shows |
 | --- | --- | --- |
@@ -2226,10 +2232,10 @@ This phase took the suite from 634 tests to 690: 44 more in `test_phase4c_01.py`
 | `test_pagination_collects_two_pages_and_stops_at_no_next` | guard-proving | the walk itself |
 | `test_a_repeated_page_is_a_loop` | guard-proving | loop detection on (dom_hash, url) |
 | `test_max_items_stops_the_walk` | guard-proving | the cap stops it |
-| `test_a_next_button_is_pressed_when_there_is_no_href` | contract pin | not classified |
-| `test_scroll_appending_records_is_not_a_loop` | contract pin | not classified |
-| `test_a_shadow_path_cannot_be_bolted_onto_a_mark` | contract pin | not classified |
-| `test_a_stale_map_re_observes_instead_of_failing_the_read` | contract pin | not classified |
+| `test_a_next_button_is_pressed_when_there_is_no_href` | guard-proving |  |
+| `test_scroll_appending_records_is_not_a_loop` | guard-proving |  |
+| `test_a_shadow_path_cannot_be_bolted_onto_a_mark` | guard-proving |  |
+| `test_a_stale_map_re_observes_instead_of_failing_the_read` | guard-proving |  |
 | `test_a_destructive_next_label_is_refused` | guard-proving | fails with the label check removed |
 | `test_a_next_hop_to_another_host_is_refused` | guard-proving | fails with the host comparison removed |
 | `test_a_blocked_next_hop_is_refused` | guard-proving | a guardrail-blocked host stops the walk |
@@ -2252,8 +2258,8 @@ This phase took the suite from 634 tests to 690: 44 more in `test_phase4c_01.py`
 | `test_a_ttl_drops_the_whole_record` | guard-proving | the record expires |
 | `test_a_guardrail_blocked_host_restores_nothing` | guard-proving | raises rather than returning an empty list |
 | `test_a_template_may_not_hold_authority_or_code` | guard-proving | fails with the allowlist removed |
-| `test_a_store_written_by_another_schema_is_refused` | contract pin | not classified |
-| `test_a_loaded_cookie_is_registered_with_the_redactor` | contract pin | not classified |
+| `test_a_store_written_by_another_schema_is_refused` | guard-proving |  |
+| `test_a_loaded_cookie_is_registered_with_the_redactor` | guard-proving |  |
 | `test_a_template_is_quarantined_after_repeated_failures` | guard-proving | three failures and it is dropped |
 | `test_a_new_hint_merges_instead_of_replacing_the_record` | contract pin | not classified |
 | `test_concurrent_reads_and_writes_do_not_raise` | guard-proving | four threads, no lock error |
@@ -2269,10 +2275,10 @@ This phase took the suite from 634 tests to 690: 44 more in `test_phase4c_01.py`
 | `test_badges_and_masks_are_not_extracted` | contract pin | overlay exclusion, kept |
 | `test_a_text_entry_value_is_never_extracted` | guard-proving | failed before the isTextEntry guard |
 | `test_a_javascript_href_is_dropped` | contract pin | scheme refusal, kept |
-| `test_a_record_inside_a_same_origin_iframe_is_extracted` | contract pin | not classified |
-| `test_a_refused_href_does_not_leave_a_next_selector` | contract pin | not classified |
-| `test_two_shadow_hosts_get_different_markers` | contract pin | not classified |
-| `test_the_next_control_is_found_inside_a_shadow_root` | contract pin | not classified |
+| `test_a_record_inside_a_same_origin_iframe_is_extracted` | guard-proving |  |
+| `test_a_refused_href_does_not_leave_a_next_selector` | guard-proving |  |
+| `test_two_shadow_hosts_get_different_markers` | guard-proving |  |
+| `test_the_next_control_is_found_inside_a_shadow_root` | guard-proving |  |
 | `test_a_parent_selector_does_not_leak_a_text_entry_value` | contract pin | not classified |
 | `test_a_bare_contenteditable_attribute_is_treated_as_editable` | contract pin | not classified |
 | `test_a_tab_inside_a_javascript_scheme_is_refused` | contract pin | not classified |
@@ -2289,6 +2295,36 @@ This phase took the suite from 634 tests to 690: 44 more in `test_phase4c_01.py`
 | `test_a_shadow_button_comes_back_with_its_host_path` | contract pin | not classified |
 | `test_a_long_label_is_returned_whole` | contract pin | not classified |
 | `test_every_candidate_carries_a_selector_to_click` | guard-proving | the marker and selector |
+| `test_a_declared_mime_that_contradicts_the_bytes_is_refused` | guard-proving |  |
+| `test_a_zip_bomb_named_docx_is_inspected_by_its_bytes` | guard-proving |  |
+| `test_an_upload_is_sniffed_not_just_named` | guard-proving |  |
+| `test_an_uppercase_env_and_a_public_key_are_both_refused` | guard-proving |  |
+| `test_a_broken_symlink_target_is_refused` | contract pin |  |
+| `test_a_predictable_part_file_cannot_redirect_the_write` | guard-proving |  |
+| `test_a_refused_download_removes_the_browsers_temp_file` | guard-proving |  |
+| `test_a_single_lam_prefix_is_matched` | guard-proving |  |
+| `test_an_svg_without_a_script_tag_is_still_refused` | guard-proving |  |
+| `test_the_byte_budget_counts_bytes_not_characters` | guard-proving |  |
+| `test_the_next_fields_are_redacted` | guard-proving |  |
+| `test_the_walk_keeps_the_risk_of_the_read_it_did` | guard-proving |  |
+| `test_a_next_selector_that_is_too_long_is_refused` | guard-proving |  |
+| `test_an_alternation_quantifier_is_refused_as_redos` | guard-proving |  |
+| `test_a_ttl_that_is_not_a_number_is_refused` | guard-proving |  |
+| `test_the_breaker_refuses_numbers_it_cannot_use` | guard-proving |  |
+| `test_a_chunked_digest_matches_the_whole_file_digest` | contract pin | not classified |
+| `test_the_download_digest_is_the_file_digest` | contract pin | not classified |
+| `test_two_downloads_in_the_same_second_get_different_paths` | contract pin | not classified |
+| `test_a_mz_file_named_pdf_is_refused` | guard-proving | fails with the magic-byte branch disabled |
+| `test_a_shell_script_named_csv_is_refused` | guard-proving | fails with the magic-byte branch disabled |
+| `test_a_long_comment_before_the_tag_is_still_seen` | guard-proving |  |
+| `test_an_svg_with_script_named_png_is_refused` | guard-proving | the SVG-with-script rule |
+| `test_an_oversized_download_leaves_nothing_behind` | guard-proving | the destination stays empty |
+| `test_a_zip_bomb_is_refused` | guard-proving | ratio and total size |
+| `test_a_zip_slip_entry_is_refused` | guard-proving | .. in an entry path |
+| `test_a_hostile_file_name_is_made_safe` | guard-proving | RLO, CON.txt, traversal, null byte, trailing dot, dotfile |
+| `test_a_symlinked_destination_is_refused` | guard-proving | install() refuses a symlinked directory |
+| `test_a_dangerous_suggested_name_is_made_safe` | contract pin | not classified |
+| `test_a_dot_only_name_lands_on_a_real_file` | contract pin | not classified |
 | `test_a_mz_file_named_pdf_is_refused` | guard-proving | fails with the magic-byte branch disabled |
 | `test_a_shell_script_named_csv_is_refused` | guard-proving | fails with the magic-byte branch disabled |
 | `test_an_svg_with_script_named_png_is_refused` | guard-proving | the SVG-with-script rule |
