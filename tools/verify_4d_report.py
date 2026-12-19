@@ -46,8 +46,12 @@ def main(argv: List[str] | None = None) -> int:
 
     table = text.split("## The commits")[1].split("\n## ")[0]
     listed = re.findall(r"^\| `([0-9a-f]{7})` \|", table, re.M)
-    check("the commit table is git's log for the range", listed == commits,
-          f"{len(listed)} rows against {len(commits)} commits")
+    # The document's own row is not a commit: the table is git's log up to the
+    # commit that contains the document, and its last row is this document.
+    expected = commits[:-1]
+    check("the commit table is git's log for the range", listed == expected,
+          f"{len(listed)} rows against {len(expected)} commits before this one")
+    check("the document's row says it adds no test", "the report, which adds no test" in table, "")
 
     for sha in listed:
         readme = git("show", f"{sha}:README.md")

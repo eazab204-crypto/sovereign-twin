@@ -182,7 +182,8 @@ def build() -> str:
     add = out.append
     add("# sovereign-twin: Phase 4D, the master agent\n")
     add(f"Branch `feat/phase4-web-operator`, on top of `{BASE}` (the last 4C-4 commit). "
-        f"This document covers the whole phase: {len(commits)} commits, {total} tests, "
+        f"This document covers the whole phase: {len(commits)} commits and this report, "
+        f"{total} tests, "
         f"{mutation_count} mutations, and the diff block below, which is "
         f"`git diff --stat {BASE}..HEAD`. Every number here is read from the artefact it "
         "describes when this document is built, and the build stops if two of them "
