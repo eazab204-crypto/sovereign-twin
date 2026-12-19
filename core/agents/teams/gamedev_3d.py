@@ -70,6 +70,14 @@ class GameDev3DAgent:
         max_triangles = int(inputs["max_triangles"]) if inputs.get("max_triangles") is not None \
             else 250_000
         max_lod = int(inputs["max_lod"]) if inputs.get("max_lod") is not None else 4
+        if isinstance(inputs.get("max_triangles"), bool) or isinstance(inputs.get("max_lod"), bool):
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed", output={"action": "build_manifest"},
+                               error="a budget is an integer, not a boolean")
+        if max_lod < 0:
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed", output={"action": "build_manifest"},
+                               error=f"max_lod cannot be negative, not {max_lod}")
         if max_triangles < 0:
             return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
                                status="failed", output={"action": "build_manifest"},

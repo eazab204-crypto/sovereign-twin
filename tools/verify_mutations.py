@@ -1665,6 +1665,38 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'tests.test_phase5_02.TestTheConsumedApproval.test_a_string_is_not_a_receipt',
     ),
 
+
+    (
+        'a github path keeps the whitespace around it',
+        'core/agents/teams/comms.py',
+        '        path = str(payload.get("path") or "").strip()',
+        '        path = str(payload.get("path") or "")',
+        'tests.test_phase5_02.TestTheCommsTeam'
+        '.test_a_github_path_with_whitespace_around_it_is_refused',
+    ),
+    (
+        'a domain entry with a port or userinfo is accepted',
+        'core/agents/contract.py',
+        '            if any(character in str(domain) for character in "@:?#"):',
+        '            if False:',
+        'tests.test_phase5_01.TestTheTwoSmallContractHoles'
+        '.test_a_domain_entry_that_is_not_a_host_is_refused',
+    ),
+    (
+        'a boolean is accepted as a triangle or lod budget',
+        'core/agents/teams/gamedev_3d.py',
+        '        if isinstance(inputs.get("max_triangles"), bool) or isinstance(inputs.get("max_lod"), bool):',
+        '        if False:',
+        'tests.test_phase5_02.TestThe3DTeam.test_a_boolean_or_negative_budget_is_refused',
+    ),
+    (
+        'a boolean is accepted as an entry budget',
+        'core/agents/teams/engineering.py',
+        '            if isinstance(inputs.get("max_entries"), bool):',
+        '            if False:',
+        'tests.test_phase5_02.TestTheEngineeringTeam.test_a_boolean_entry_budget_is_refused',
+    ),
+
 ]
 
 

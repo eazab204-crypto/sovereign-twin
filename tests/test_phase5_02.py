@@ -154,6 +154,11 @@ class TestTheEngineeringTeam(unittest.TestCase):
                                         {"action": "tree", "max_entries": 0})
         self.assertEqual(result.output["entries"], [])
 
+    def test_a_boolean_entry_budget_is_refused(self):
+        result = EngineeringAgent().run(context(EngineeringAgent(), workspace_root=self.root),
+                                        {"action": "tree", "max_entries": True})
+        self.assertEqual(result.status, "failed")
+
     def test_a_negative_entry_budget_is_refused(self):
         result = EngineeringAgent().run(context(EngineeringAgent(), workspace_root=self.root),
                                         {"action": "tree", "max_entries": -1})
@@ -210,6 +215,13 @@ class TestThe3DTeam(unittest.TestCase):
                                                    "path": "chair.obj"}]})
         self.assertEqual(len(result.output["assets"][0]["sha256"]), 64)
 
+
+    def test_a_boolean_or_negative_budget_is_refused(self):
+        for inputs in ({"assets": [], "max_triangles": True},
+                       {"assets": [], "max_lod": False},
+                       {"assets": [], "max_lod": -1}):
+            result = GameDev3DAgent().run(context(GameDev3DAgent()), inputs)
+            self.assertEqual(result.status, "failed", inputs)
 
     def test_a_negative_triangle_budget_is_refused(self):
         result = GameDev3DAgent().run(context(GameDev3DAgent()),
@@ -406,6 +418,23 @@ class TestTheCommsTeam(unittest.TestCase):
                                         "payload": {"path": "/repos/acme/repo/issues"}})
         self.assertEqual(result.status, "failed")
         self.assertEqual(github.calls, [])
+
+    def test_a_github_path_with_whitespace_around_it_is_refused(self):
+        class Github:
+            def __init__(self) -> None:
+                self.calls: List[Any] = []
+
+            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
+                self.calls.append(path)
+                return {"ok": True}
+
+        for path in ("  /repos/acme/repo/issues", "/repos/acme/repo/issues\n", "   "):
+            github = Github()
+            result = CommsAgent().run(
+                context(CommsAgent(), adapters={"github": github}),
+                {"operation": "list_issues", "payload": {"path": path}})
+            self.assertEqual(result.status, "failed", repr(path))
+            self.assertEqual(github.calls, [], repr(path))
 
     def test_a_github_read_cannot_be_sent_as_a_write(self):
         class Github:

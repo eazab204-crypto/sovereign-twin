@@ -199,7 +199,13 @@ def contain_artifact(context: AgentContext, relative: Any, *, root: str = "stage
     path = context.path(relative, root=root)
     if not path.is_file():
         raise PermissionDenied(f"{relative} is not a file inside {root}_root")
-    digest = sha256 or hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = sha256
+    if not digest:
+        hasher = hashlib.sha256()
+        with path.open("rb") as handle:
+            for block in iter(lambda: handle.read(65536), b""):
+                hasher.update(block)
+        digest = hasher.hexdigest()
     size = int(byte_size) or path.stat().st_size
     return {"path": str(Path(relative)), "sha256": digest, "byte_size": size,
             "untrusted": True}

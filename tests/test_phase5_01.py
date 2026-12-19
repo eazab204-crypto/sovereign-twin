@@ -45,7 +45,9 @@ class TestTheTwoSmallContractHoles(unittest.TestCase):
         self.assertEqual(validated.status, "unavailable")
 
     def test_a_domain_entry_that_is_not_a_host_is_refused(self):
-        for entry in (".", "  ", "https://example.test", "example.test/path", "exa mple.test"):
+        for entry in (".", "  ", "https://example.test", "example.test/path", "exa mple.test",
+                      "user@example.test", "example.test:443", "example.test?q=1",
+                      "example.test#frag", "example..test"):
             with self.assertRaises(ManifestError) as caught:
                 manifest(allowed_domains=(entry,))
             self.assertIn("allowed_domains", str(caught.exception))

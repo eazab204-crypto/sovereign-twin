@@ -266,6 +266,13 @@ class SubAgentManifest:
                 raise ManifestError(
                     f"{self.name}: allowed_domains holds {domain!r}; an entry is a host, not a "
                     "URL or a path")
+            if any(character in str(domain) for character in "@:?#"):
+                raise ManifestError(
+                    f"{self.name}: allowed_domains holds {domain!r}; a host has no userinfo, "
+                    "port, query or fragment")
+            if any(not label for label in str(domain).strip(".").split(".")):
+                raise ManifestError(
+                    f"{self.name}: allowed_domains holds {domain!r}, which has an empty label")
         if not _is_number(self.timeout_s) or not _finite(float(self.timeout_s)):
             raise ManifestError(f"{self.name}: timeout_s must be a finite number")
         if not (0 < float(self.timeout_s) <= MAX_TIMEOUT_S):

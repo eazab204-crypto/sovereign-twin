@@ -69,10 +69,13 @@ def _github(default_method: str, *, allowed_methods: Any) -> Any:
         if method not in allowed:
             raise ValueError(
                 f"method {method!r} is not allowed for this operation; allowed: {list(allowed)}")
-        path = str(payload.get("path") or "")
+        path = str(payload.get("path") or "").strip()
         if not path:
             raise ValueError("a github operation needs payload['path']; the adapter is called "
                              "request(method, path, payload)")
+        if path != str(payload.get("path")):
+            raise ValueError(f"payload['path'] is {payload.get('path')!r}; a path has no "
+                             "leading or trailing whitespace")
         return adapter.request(method, path, payload=payload.get("payload"))
 
     return call

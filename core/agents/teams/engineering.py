@@ -74,6 +74,10 @@ class EngineeringAgent:
             # ``or`` would turn an explicit 0 into the default.
             limit = int(inputs["max_entries"]) if inputs.get("max_entries") is not None \
                 else DEFAULT_ENTRIES
+            if isinstance(inputs.get("max_entries"), bool):
+                return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                                   status="failed", output={"action": "tree"},
+                                   error="max_entries is an integer, not a boolean")
             if limit < 0:
                 return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
                                    status="failed", output={"action": "tree"},
@@ -104,9 +108,10 @@ class EngineeringAgent:
 
         with target.open("rb") as handle:
             chunk = handle.read(200_000)
-        # final=... only when the read was not truncated, so a multi-byte
-        # character cut in half at the cap becomes one replacement character
-        # instead of a decode error or a wrong character.
+        # The incremental decoder buffers a partial multi-byte sequence instead of
+        # failing on it, and ``final`` is True only when the read ended before the
+        # cap: a character cut in half at exactly the cap is then reported as one
+        # replacement character rather than as a decode error.
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         text = decoder.decode(chunk, final=len(chunk) < 200_000)
         return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team, status="completed",

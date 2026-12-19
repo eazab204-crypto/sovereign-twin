@@ -85,7 +85,11 @@ class MediaAgent:
                                output={"path": str(inputs["path"]), "sha256": "",
                                        "byte_size": size},
                                error=str(exc))
-        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        digest = hashlib.sha256()
+        with source.open("rb") as handle:
+            for block in iter(lambda: handle.read(65536), b""):
+                digest.update(block)
+        digest = digest.hexdigest()
         staged = ""
         delivery = None
         for name in context.manifest.allowed_adapters:

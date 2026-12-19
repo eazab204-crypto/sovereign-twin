@@ -517,7 +517,11 @@ def _comms_capability_is_reachable(capability: str, present: Any) -> bool:
 
 
 class _CliAudit:
-    """Where a CLI dispatch is recorded: a file when one was given, memory otherwise.
+    """Where a CLI dispatch is recorded when there is no state directory.
+
+    This is the in-memory fallback, used only when ``--state-dir`` is omitted.
+    With a state directory the runtime opens the Phase 4 hash-chained ``AuditLog``
+    in ``agents-audit.db`` and this class is not used at all.
 
     A gated action is only allowed when its record can be written, so the CLI needs
     somewhere to write it. This class is the fallback for a run with no
