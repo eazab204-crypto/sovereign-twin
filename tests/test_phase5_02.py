@@ -99,6 +99,38 @@ class TestTheResearchTeam(unittest.TestCase):
         self.assertEqual(browser.calls, [], "the browser was asked for a domain the manifest denies")
 
 
+    def test_only_http_and_https_on_an_allowed_host_are_fetched(self):
+        from core.agents.sandbox import AgentContext
+
+        class Browser:
+            def __init__(self) -> None:
+                self.calls: List[str] = []
+
+            def fetch(self, url: str, workflow_id: str = "") -> Dict[str, Any]:
+                self.calls.append(url)
+                return {"result": {"summary": "s", "pagination_status": "completed",
+                                   "complete": True}}
+
+        allowed = _manifest(allowed_domains=("example.test",), allowed_adapters=("browser",))
+        refused = ["file://example.test/etc/passwd",
+                   "javascript://example.test/%0aalert(1)",
+                   "https://notexample.test/",
+                   "https://example.test@evil.test/"]
+        for url in refused:
+            browser = Browser()
+            result = ResearchAgent().run(AgentContext(allowed, adapters={"browser": browser}),
+                                         {"url": url})
+            self.assertEqual(result.status, "failed", url)
+            self.assertEqual(browser.calls, [], url)
+
+        # A trailing dot is the same host to DNS.
+        browser = Browser()
+        result = ResearchAgent().run(AgentContext(allowed, adapters={"browser": browser}),
+                                     {"url": "https://example.test./x"})
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(browser.calls, ["https://example.test./x"])
+
+
 class TestTheEngineeringTeam(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="5a-workspace-"))

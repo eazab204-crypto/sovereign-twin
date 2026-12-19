@@ -48,22 +48,42 @@ MANIFEST = SubAgentManifest(
 PROVEN_COMPLETE = ("completed",)
 
 
+def _url_allowed(url: str, domains: Any) -> bool:
+    """Whether a URL is http(s) on one of the declared domains.
+
+    ``urlparse(...).hostname`` alone accepted ``file://example.test/etc/passwd``
+    and ``javascript://example.test/%0aalert(1)``: the host matched and the scheme
+    was never looked at. A trailing dot is the same host to DNS, so it is stripped
+    before the comparison, and a domain entry is normalised the same way.
+    """
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(str(url))
+    if parts.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parts.hostname or "").strip().rstrip(".").lower()
+    if not host:
+        return False
+    for raw in domains:
+        domain = str(raw).strip().strip(".").lower()
+        if not domain:
+            continue
+        if host == domain or host.endswith("." + domain):
+            return True
+    return False
+
+
 class ResearchAgent:
     manifest = MANIFEST
 
     def run(self, context: Any, inputs: Dict[str, Any]) -> AgentResult:
         url = str(inputs["url"])
         domains = tuple(getattr(context, "allowed_domains", ()) or ())
-        if domains:
-            from urllib.parse import urlparse
-
-            host = (urlparse(url).hostname or "").lower()
-            if not any(host == domain.lower() or host.endswith("." + domain.lower())
-                       for domain in domains):
-                return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
-                                   status="failed", output={}, untrusted=True,
-                                   error=f"{host or url!r} is not one of the domains this "
-                                         f"manifest allows: {list(domains)}")
+        if domains and not _url_allowed(url, domains):
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed", output={}, untrusted=True,
+                               error=f"{url!r} is not one of the domains this manifest allows: "
+                                     f"{list(domains)}")
         try:
             browser = context.adapter("browser")
         except Exception as exc:  # noqa: BLE001 - a missing adapter is reported, not raised

@@ -34,6 +34,12 @@ class TestTheTwoSmallContractHoles(unittest.TestCase):
         with self.assertRaises(ManifestError):
             manifest(approval_tools=("*",))
 
+    def test_a_domain_entry_that_is_not_a_host_is_refused(self):
+        for entry in (".", "  ", "https://example.test", "example.test/path", "exa mple.test"):
+            with self.assertRaises(ManifestError) as caught:
+                manifest(allowed_domains=(entry,))
+            self.assertIn("allowed_domains", str(caught.exception))
+
     def test_a_non_string_in_approval_tools_is_refused(self):
         with self.assertRaises(ManifestError):
             manifest(approval_tools=("gmail.send", 7))

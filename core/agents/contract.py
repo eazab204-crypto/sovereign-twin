@@ -252,6 +252,20 @@ class SubAgentManifest:
                     raise ManifestError(
                         f"{self.name}: {group} holds the wildcard {item!r}; a plugin declares "
                         "what it may use, it does not ask for everything")
+        for domain in self.allowed_domains:
+            # A domain entry is a host, not a URL and not a pattern. "." passed the
+            # wildcard check and then matched nothing anybody meant.
+            stripped = str(domain).strip().strip(".")
+            if not stripped:
+                raise ManifestError(
+                    f"{self.name}: allowed_domains holds {domain!r}, which is not a host")
+            if any(character.isspace() for character in str(domain)):
+                raise ManifestError(
+                    f"{self.name}: allowed_domains holds {domain!r}, which has whitespace in it")
+            if "://" in str(domain) or "/" in str(domain):
+                raise ManifestError(
+                    f"{self.name}: allowed_domains holds {domain!r}; an entry is a host, not a "
+                    "URL or a path")
         if not _is_number(self.timeout_s) or not _finite(float(self.timeout_s)):
             raise ManifestError(f"{self.name}: timeout_s must be a finite number")
         if not (0 < float(self.timeout_s) <= MAX_TIMEOUT_S):
