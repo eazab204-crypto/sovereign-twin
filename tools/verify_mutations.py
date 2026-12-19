@@ -1218,7 +1218,7 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'an external-write step is marked idempotent',
         'core/agents/orchestrator.py',
-        '                        idempotent=manifest.side_effects not in ("external_write", "destructive"),',
+        '                        idempotent=reversible,',
         '                        idempotent=True,',
         'tests.test_phase5_02.TestTheHandoffIsTyped.test_a_compatible_pipeline_is_built_and_carries_its_flags',
     ),
