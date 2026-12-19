@@ -234,7 +234,8 @@ class SubAgentManifest:
         for group, values in (("capabilities", self.capabilities),
                               ("allowed_tools", self.allowed_tools),
                               ("allowed_adapters", self.allowed_adapters),
-                              ("allowed_domains", self.allowed_domains)):
+                              ("allowed_domains", self.allowed_domains),
+                              ("approval_tools", self.approval_tools)):
             for item in values:
                 if not isinstance(item, str) or not item.strip():
                     raise ManifestError(f"{self.name}: {group} holds a non-string entry")
@@ -360,6 +361,9 @@ def validate_output(manifest: SubAgentManifest, result: AgentResult, *,
             f"the result names the agent {result.agent!r}, not {manifest.name!r}")
     if result.status not in STATUSES:
         raise ContractError(f"status {result.status!r} is not one of {STATUSES}")
+    if not isinstance(result.output, Mapping):
+        raise ContractError(
+            f"{manifest.name} returned {type(result.output).__name__} as its output, not an object")
     validate_payload(manifest.output_schema, dict(result.output), path="output")
     offending = credential_keys(result.output)
     if offending:

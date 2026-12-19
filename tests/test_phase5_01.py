@@ -27,6 +27,25 @@ from core.agents.registry import SubAgentRegistry
 from core.secrets import SecretRedactor
 
 
+class TestTheTwoSmallContractHoles(unittest.TestCase):
+    """A wildcard where a list of tools goes, and an output that is not an object."""
+
+    def test_a_wildcard_in_approval_tools_is_refused(self):
+        with self.assertRaises(ManifestError):
+            manifest(approval_tools=("*",))
+
+    def test_a_non_string_in_approval_tools_is_refused(self):
+        with self.assertRaises(ManifestError):
+            manifest(approval_tools=("gmail.send", 7))
+
+    def test_an_output_that_is_not_an_object_is_refused(self):
+        result = AgentResult(ok=True, agent="research", team="research",
+                             status="completed", output=["not", "an", "object"])
+        with self.assertRaises(ContractError) as caught:
+            validate_output(manifest(), result)
+        self.assertIn("not an object", str(caught.exception))
+
+
 def manifest(**overrides: Any) -> SubAgentManifest:
     fields: Dict[str, Any] = dict(
         name="research", team="research", version="1.0.0", description="reads the web",

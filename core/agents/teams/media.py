@@ -73,7 +73,9 @@ class MediaAgent:
                                status="failed", output={"path": str(inputs["path"]),
                                                         "sha256": "", "byte_size": 0},
                                error=f"{inputs['path']} is not a file in the stage root")
-        max_bytes = int(inputs.get("max_bytes") or DEFAULT_MAX_BYTES)
+        # ``or`` would turn an explicit 0 into the default.
+        max_bytes = int(inputs["max_bytes"]) if inputs.get("max_bytes") is not None \
+            else DEFAULT_MAX_BYTES
         size = source.stat().st_size
         try:
             verdict = check_download(source, max_bytes=max_bytes, name=source.name)
@@ -100,7 +102,9 @@ class MediaAgent:
                                output={"path": str(inputs["path"]), "sha256": digest,
                                        "byte_size": size},
                                error="staging was asked for and no delivery adapter is configured")
-        if delivery is not None:
+        # Staging is a write into the delivery root. It happens when the caller
+        # asked for it, not because an adapter happened to be configured.
+        if inputs.get("stage") and delivery is not None:
             stage = getattr(delivery, "stage", None)
             if callable(stage):
                 try:

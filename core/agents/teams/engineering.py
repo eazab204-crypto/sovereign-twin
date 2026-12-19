@@ -71,7 +71,9 @@ class EngineeringAgent:
                                untrusted=False,
                                error="no workspace_root was given, so there is nothing to inspect")
         if action == "tree":
-            limit = int(inputs.get("max_entries") or DEFAULT_ENTRIES)
+            # ``or`` would turn an explicit 0 into the default.
+            limit = int(inputs["max_entries"]) if inputs.get("max_entries") is not None \
+                else DEFAULT_ENTRIES
             entries: List[str] = []
             for path in sorted(root.rglob("*")):
                 relative = path.relative_to(root)
