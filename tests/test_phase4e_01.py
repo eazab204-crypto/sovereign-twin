@@ -12,6 +12,7 @@ import http.server
 import shutil
 import tempfile
 import threading
+import sys
 import unittest
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -581,3 +582,47 @@ class TestTheBrowserCopyIsDeleted(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(DownloadResult(path="p", suggested_filename="n", byte_size=1,
                                        sha256="0" * 64).browser_copy_removed)
+
+
+class TestTheLiveSmokeScript(unittest.TestCase):
+    """Item 9: opt-in, and honest when there is nothing to check."""
+
+    def run_script(self, env: Optional[Dict[str, str]] = None) -> Any:
+        import os
+        import subprocess
+
+        root = Path(__file__).resolve().parent.parent
+        clean = {key: value for key, value in os.environ.items()
+                 if key not in ("GITHUB_TOKEN", "TELEGRAM_BOT_TOKEN",
+                                "GMAIL_CREDENTIALS_PATH", "GMAIL_TOKEN_PATH")}
+        clean.update(env or {})
+        return subprocess.run([sys.executable, "tools/smoke_live_connectors.py"],
+                              cwd=str(root), capture_output=True, text=True, env=clean)
+
+    def test_with_no_credentials_it_exits_two_and_says_so(self):
+        done = self.run_script()
+        self.assertEqual(done.returncode, 2,
+                         "a smoke run that never happened must not read as a pass")
+        self.assertIn("no connector credentials", done.stdout)
+        self.assertIn("GITHUB_TOKEN", done.stdout)
+
+    def test_it_names_the_credential_each_connector_needs(self):
+        from tools.smoke_live_connectors import CONNECTORS
+
+        self.assertEqual([name for name, _needs, _call in CONNECTORS],
+                         ["github", "gmail", "telegram"])
+        for name, needs, _call in CONNECTORS:
+            self.assertTrue(needs, f"{name} declares no credential")
+
+    def test_the_suite_does_not_import_it(self):
+        # It is a script a person runs, not a test: nothing in the suite may pull
+        # it in and make a live call on a normal run.
+        import subprocess
+
+        root = Path(__file__).resolve().parent.parent
+        done = subprocess.run(
+            ["grep", "-rl", "--include=*.py", "smoke_live_connectors", "tests/"],
+            cwd=str(root), capture_output=True, text=True)
+        hits = [line for line in done.stdout.splitlines() if line.strip()]
+        self.assertEqual(hits, ["tests/test_phase4e_01.py"],
+                         f"another test module mentions the smoke script: {hits}")

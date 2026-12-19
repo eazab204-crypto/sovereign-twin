@@ -945,6 +945,13 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '    if False:\n        for name in ("browser", "delivery"):',
         'tests.test_phase4d_cli.TestTheAdaptersAreDiscoveredNotInvented.test_the_browser_and_delivery_adapters_are_discovered_too',
     ),
+    (
+        'the live smoke script reports a pass when it never ran',
+        'tools/smoke_live_connectors.py',
+        '        return 2\n    print(f"\\n{configured} connector(s) answered")',
+        '        return 0\n    print(f"\\n{configured} connector(s) answered")',
+        'tests.test_phase4e_01.TestTheLiveSmokeScript.test_with_no_credentials_it_exits_two_and_says_so',
+    ),
 ]
 
 
