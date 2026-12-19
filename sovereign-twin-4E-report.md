@@ -20,6 +20,8 @@ Branch `feat/phase4-web-operator`, on top of `c72b7e4` (the last 4D commit). Thi
 | Adapter discovery | closed | `8f670b0` | all five adapters are discovered the same way when a stage root is given |
 | Live connector smoke | closed | `74bd21b` | an opt-in script makes one live call each and exits 2 when nothing is configured |
 | State lock | closed | `4b11dde` | one writer per state directory, behind a seam that says whether it is cross-process |
+| Audit-pin lag | not done | `-` | no code in this phase; see what is not done |
+| Telegram restart rehydration | not done | `-` | no code in this phase; see what is not done |
 
 ## The commits
 
@@ -234,6 +236,12 @@ OK       the live smoke script reports a pass when it never ran: ran 1, passes c
 OK       the state directory is opened without taking the lock: ran 1, passes clean, fails when the guard is broken
 ```
 
+## What is not done
+
+- **Item 5, audit-pin lag reconciliation - no code.** The chain is verified before every state-changing call and the sidecar pin is advanced after it, in a separate write, so a crash between the database commit and the pin write leaves the pin one step behind. That is safe (a stale pin still verifies against a longer chain) and it is still a lag: nothing in this phase reconciles it on open. Left undone rather than half-done, and named here so the item list cannot read as complete.
+
+- **Item 6, Telegram restart rehydration - no code.** The owner channel keeps the raw approval token under its reference in process memory and drops it when the owner answers, so a restart loses it and a resumed saga refuses a stale reference instead of re-issuing the prompt. Nothing in this phase changes that.
+
 ## What is not proven
 
 - **The pins are proven at the socket and handshake level, not by a certificate chain against a public CA.** The connector transport is tested with the socket call it makes and the TLS context it uses; the browser pin is proven in real Chromium with the server's own SNI callback, against a self-signed test certificate. A live handshake to a public site is not part of the suite, because the suite makes no network calls.
@@ -246,7 +254,7 @@ OK       the state directory is opened without taking the lock: ran 1, passes cl
 
 ## The diff
 
-The block below is `git diff --stat c72b7e4..4b11dde`, taken from git for that range. The report's own row in it is the copy of this file that the range contains, so the shipped file is longer than its own row says.
+The block below is `git diff --stat c72b7e4..4b11dde`, taken from git for that range, and it is the same range the diff handed over with this document covers: 25 files changed, 2119 insertions(+), 103 deletions(-). This document's own commits come after `4b11dde` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges.
 
 ```
  README.md                          |  15 +-

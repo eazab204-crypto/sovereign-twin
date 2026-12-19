@@ -107,10 +107,19 @@ def main(argv: List[str] | None = None) -> int:
 
     items = text.split("## The items")[1].split("\n## ")[0]
     for label, state, tag, _meaning in _items():
-        sha = first_commit_for(tag)
-        check(f"the item '{label}' names the {tag[:-1]} commit, and git has it",
-              bool(sha) and f"`{sha}`" in items, sha or "no such commit")
-        check(f"the item '{label}' is listed as {state}", state in items, "")
+        if tag:
+            sha = first_commit_for(tag)
+            check(f"the item '{label}' names the {tag[:-1]} commit, and git has it",
+                  bool(sha) and f"`{sha}`" in items, sha or "no such commit")
+        check(f"the item '{label}' is listed as {state}", label in items and state in items, "")
+
+    not_done = text.split("## What is not done")[1].split("\n## ")[0]
+    for label in ("Item 5", "Item 6"):
+        check(f"what is not done names {label}", label in not_done, "")
+    check("the not-done section is not empty",
+          len([line for line in not_done.splitlines() if line.strip()]) >= 2, "")
+    check("the item table agrees with the not-done section",
+          "not done" in items, "the table says which items have no code")
 
     unproven = text.split("## What is not proven")[1].split("\n## ")[0]
     for needle, label in (

@@ -110,6 +110,7 @@ def build() -> str:
         raise SystemExit(f"no commits in {start}..{end}")
     total = commit_row(end)[0]
     diffstat = git("diff", "--stat", f"{start}..{end}").rstrip("\n")
+    code_stat = git("diff", "--shortstat", f"{start}..{end}").strip()
     head_text, tail_text, ran = runners()
     p_head, p_tail = pytest_runs()
     mutation_text, mutation_count = mutations()
@@ -172,14 +173,20 @@ def build() -> str:
     add(mutation_text)
     add("```\n")
 
+    add("## What is not done\n")
+    for line in NOT_DONE:
+        add(f"- {line}\n")
+
     add("## What is not proven\n")
     for line in NOT_PROVEN:
         add(f"- {line}\n")
 
     add("## The diff\n")
     add(f"The block below is `git diff --stat {start}..{end}`, taken from git for that "
-        "range. The report's own row in it is the copy of this file that the range "
-        "contains, so the shipped file is longer than its own row says.\n")
+        "range, and it is the same range the diff handed over with this document covers: "
+        f"{code_stat}. This document's own commits come after `{end}` and are not in it, "
+        "so the block and the handed-over diff describe the same code and nobody has to "
+        "reconcile two ranges.\n")
     add("```")
     add(diffstat)
     add("```\n")
@@ -204,6 +211,21 @@ ITEMS: List[Tuple[str, str, str, str]] = [
     ("Adapter discovery", "closed", "4E-8:", "all five adapters are discovered the same way when a stage root is given"),
     ("Live connector smoke", "closed", "4E-9:", "an opt-in script makes one live call each and exits 2 when nothing is configured"),
     ("State lock", "closed", "4E-10:", "one writer per state directory, behind a seam that says whether it is cross-process"),
+    ("Audit-pin lag", "not done", "", "no code in this phase; see what is not done"),
+    ("Telegram restart rehydration", "not done", "", "no code in this phase; see what is not done"),
+]
+
+NOT_DONE: List[str] = [
+    "**Item 5, audit-pin lag reconciliation - no code.** The chain is verified before "
+    "every state-changing call and the sidecar pin is advanced after it, in a separate "
+    "write, so a crash between the database commit and the pin write leaves the pin one "
+    "step behind. That is safe (a stale pin still verifies against a longer chain) and it "
+    "is still a lag: nothing in this phase reconciles it on open. Left undone rather than "
+    "half-done, and named here so the item list cannot read as complete.",
+    "**Item 6, Telegram restart rehydration - no code.** The owner channel keeps the raw "
+    "approval token under its reference in process memory and drops it when the owner "
+    "answers, so a restart loses it and a resumed saga refuses a stale reference instead "
+    "of re-issuing the prompt. Nothing in this phase changes that.",
 ]
 
 NOT_PROVEN: List[str] = [
