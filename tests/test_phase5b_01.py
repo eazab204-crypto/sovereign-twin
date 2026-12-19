@@ -258,6 +258,24 @@ class TestTheEducationTeam(unittest.TestCase):
         self.assertEqual(result.output["ease_factor"], 1.3)
         self.assertEqual(result.output["repetitions"], 0)
         self.assertEqual(result.output["due_date"], "2026-01-02")
+        # A third successful repetition multiplies, and the floor keeps a zero
+        # interval at one day instead of scheduling a card for today for ever.
+        third = self.run_action("review_schedule", {
+            "card_id": "c1", "repetitions": 2, "interval_days": 6, "ease_factor": 2.5,
+            "quality": 4, "as_of": "2026-01-01"})
+        self.assertEqual(third.output["repetitions"], 3)
+        self.assertEqual(third.output["interval_days"], 15)
+        self.assertEqual(third.output["due_date"], "2026-01-16")
+        floored = self.run_action("review_schedule", {
+            "card_id": "c1", "repetitions": 2, "interval_days": 0, "ease_factor": 1.3,
+            "quality": 4, "as_of": "2026-01-01"})
+        self.assertEqual(floored.output["interval_days"], 1,
+                         "a zero interval would come back today and never grow")
+        # A good answer lifts the ease factor; a bad one lowers it, never below 1.3.
+        lifted = self.run_action("review_schedule", {
+            "card_id": "c1", "repetitions": 0, "interval_days": 1, "ease_factor": 2.0,
+            "quality": 5, "as_of": "2026-01-01"})
+        self.assertEqual(lifted.output["ease_factor"], 2.1)
 
     def test_an_out_of_range_review_is_refused(self):
         base = {"card_id": "c1", "repetitions": 1, "interval_days": 6, "ease_factor": 2.5,

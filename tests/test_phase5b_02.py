@@ -112,6 +112,13 @@ class TestTheMarketingTeam(unittest.TestCase):
             "entries": [{"date": "2026-03-02", "channel": "email", "title": "a", "copy": "x",
                          "asset_path": "../asset.png"}]})
         self.assertEqual(outside.status, "failed")
+        # Inside the root and still not there: a calendar that lists an asset it
+        # cannot see is a calendar somebody will publish with a broken image.
+        missing = self.run_action("content_calendar", {
+            "start_date": "2026-03-01", "end_date": "2026-03-31",
+            "entries": [{"date": "2026-03-02", "channel": "email", "title": "a", "copy": "x",
+                         "asset_path": "missing.png"}]})
+        self.assertEqual(missing.status, "failed", missing.output)
 
     def test_the_linter_reports_what_it_can_point_at(self):
         result = self.run_action("copy_check", {"copy": "Guaranteed profit! sk-abcdefghij",

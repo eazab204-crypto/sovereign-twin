@@ -16,7 +16,6 @@ from typing import Any, Dict, List, Mapping, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from core.agents.contract import AgentResult, ContractError, SubAgentManifest
-from core.agents.sandbox import PermissionDenied
 from core.agents.teams._common import (
     make_operation_resolver,
     parse_decimal,
@@ -402,7 +401,8 @@ class MarketingHandoffAgent:
             for field in HANDOFF_REQUIRED[operation]:
                 if not str(payload.get(field) or "").strip():
                     raise ContractError(f"{operation!r} needs payload[{field!r}]")
-        except (ContractError, PermissionDenied) as exc:
+        # PermissionDenied is a ContractError, so one clause covers both.
+        except ContractError as exc:
             return AgentResult(ok=False, agent=HANDOFF.name, team=HANDOFF.team,
                                status="failed", output={}, error=str(exc))
         except Exception as exc:  # noqa: BLE001 - a missing root is a result
