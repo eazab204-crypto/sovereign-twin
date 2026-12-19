@@ -279,5 +279,94 @@ class TestTheEducationTeam(unittest.TestCase):
         self.assertIn("study_plan", result.error)
 
 
+class TestTheOfficeTeam(unittest.TestCase):
+    def setUp(self) -> None:
+        from core.agents.teams.office import OfficeAgent
+
+        self.root = Path(tempfile.mkdtemp(prefix="5b-office-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+        self.agent = OfficeAgent()
+        (self.root / "notes.md").write_text("# Title\n\nbody text here\n", encoding="utf-8")
+        (self.root / "rows.csv").write_text("name,amount\na,1\nb,2\n", encoding="utf-8")
+        (self.root / "blob.bin").write_bytes(b"\x00\x01")
+
+    def ctx(self, capability: str) -> Any:
+        return AgentContext(self.agent.manifest, redactor=SecretRedactor({}),
+                            extra_roots={"office": self.root}, capability=capability)
+
+    def run_action(self, action: str, inputs: Dict[str, Any]) -> Any:
+        payload = dict(inputs)
+        payload["action"] = action
+        return self.agent.run(self.ctx(action), payload)
+
+    def test_an_inspect_reports_what_the_file_says(self):
+        result = self.run_action("doc_inspect", {"source_path": "notes.md"})
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.output["summary"]["headings"], ["Title"])
+        self.assertTrue(result.untrusted)
+        self.assertEqual(len(result.output["sha256"]), 64)
+
+    def test_a_binary_is_refused_rather_than_summarised(self):
+        result = self.run_action("doc_inspect", {"source_path": "blob.bin"})
+        self.assertEqual(result.status, "failed")
+
+    def test_a_draft_fails_closed_on_an_unresolved_placeholder(self):
+        ok = self.run_action("doc_draft", {"title": "T", "sections": [
+            {"heading": "H", "body": "hello {{name}}"}], "values": {"name": "world"}})
+        self.assertEqual(ok.status, "completed")
+        self.assertIn("hello world", ok.output["text"])
+        for body in ("hello {{name}}", "[TODO] write this"):
+            result = self.run_action("doc_draft", {
+                "title": "T", "sections": [{"heading": "H", "body": body}], "values": {}})
+            self.assertEqual(result.status, "failed", body)
+
+    def test_a_credential_key_in_template_values_is_refused(self):
+        result = self.run_action("doc_draft", {"title": "T",
+                                               "sections": [{"heading": "H", "body": "x"}],
+                                               "values": {"api_key": "sk-live"}})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("credential", result.error)
+
+    def test_a_table_transform_is_deterministic_and_neutralises_formulas(self):
+        (self.root / "formula.csv").write_text("name,note\na,=1+1\n", encoding="utf-8")
+        result = self.run_action("table_transform", {"source_path": "formula.csv",
+                                                     "output_path": "out.csv"})
+        self.assertEqual(result.status, "completed")
+        exported = (self.root / "out.csv").read_text(encoding="utf-8")
+        self.assertIn("'=1+1", exported)
+        sorted_rows = self.run_action("table_transform", {"source_path": "rows.csv",
+                                                          "sort_by": "amount",
+                                                          "reverse": True,
+                                                          "select_columns": ["name"]})
+        self.assertEqual([row["name"] for row in sorted_rows.output["rows"]], ["b", "a"])
+
+    def test_an_explicit_zero_row_limit_returns_no_rows(self):
+        result = self.run_action("table_transform", {"source_path": "rows.csv", "max_rows": 0})
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.output["rows"], [])
+
+    def test_a_column_that_is_not_there_is_refused(self):
+        result = self.run_action("table_transform", {"source_path": "rows.csv",
+                                                     "sort_by": "nope"})
+        self.assertEqual(result.status, "failed")
+
+    def test_a_conversion_is_unavailable_and_never_runs_a_binary(self):
+        import unittest.mock as mock
+
+        with mock.patch("shutil.which", return_value="/usr/bin/libreoffice") as which:
+            with mock.patch("subprocess.run") as run:
+                result = self.run_action("doc_convert", {"source_path": "notes.md",
+                                                         "target_format": "pdf"})
+        self.assertEqual(result.status, "unavailable")
+        self.assertIn("libreoffice", result.error)
+        self.assertTrue(which.called)
+        self.assertFalse(run.called, "a conversion ran a subprocess")
+
+    def test_the_plugin_refuses_a_dispatch_under_another_capability(self):
+        result = self.agent.run(self.ctx("doc_convert"), {"action": "doc_inspect",
+                                                          "source_path": "notes.md"})
+        self.assertEqual(result.status, "failed")
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
