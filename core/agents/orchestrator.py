@@ -171,13 +171,16 @@ class SubAgentBridge:
         binding = ActionBinding(operation=str(task_type),
                                 target=str(manifest.name),
                                 path=str(manifest.side_effects))
+        # The gate's own contract: ``consume(binding)`` spends a live approval for
+        # exactly this action. The owner's answer arrives as a token, and granting
+        # it is the gate's job - the bridge never holds a token of its own.
         if token:
-            return bool(self.gate.consume(binding, token))
-        live = getattr(self.gate, "live_token", None)
-        if callable(live):
-            found = live(binding)
-            if found and self.gate.consume(binding, found):
-                return True
+            grant = getattr(self.gate, "grant", None)
+            if callable(grant):
+                grant(str(token))
+        consume = getattr(self.gate, "consume", None)
+        if callable(consume) and bool(consume(binding)):
+            return True
         issue = getattr(self.gate, "issue", None)
         if callable(issue):
             issue(binding, workflow_id=workflow_id)

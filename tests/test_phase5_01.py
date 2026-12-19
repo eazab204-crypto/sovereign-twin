@@ -396,12 +396,19 @@ class FakeGate:
                 return entry["token"]
         return None
 
-    def consume(self, binding: Any, token: str) -> bool:
-        for entry in self.issued:
-            if entry["binding"].digest() == binding.digest() and entry["token"] == token:
-                self.consumed.append(token)
-                return True
-        return False
+    def grant(self, token: str) -> bool:
+        if token not in self.approved:
+            self.approved.append(token)
+        return True
+
+    def consume(self, binding: Any) -> bool:
+        """Spend one live approval for this action, the way the durable gate does."""
+        token = self.live_token(binding)
+        if token is None:
+            return False
+        self.consumed.append(token)
+        self.approved.remove(token)
+        return True
 
 
 def plugin(name: str = "research", team: str = "research",

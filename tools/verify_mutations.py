@@ -1171,6 +1171,13 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '        return 0',
         'tests.test_phase5_02.TestDiscoveryAndTheCLI.test_the_cli_exits_non_zero_when_a_plugin_is_unavailable',
     ),
+    (
+        'an approval from before the restart is not found again',
+        'core/agents/orchestrator.py',
+        '        if callable(consume) and bool(consume(binding)):',
+        '        if False:',
+        'tests.test_phase5_02.TestAnApprovalSurvivesARestart.test_a_gated_write_is_approved_after_a_restart',
+    ),
 ]
 
 

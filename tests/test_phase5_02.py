@@ -322,3 +322,81 @@ class _Args:
     def __init__(self, **kwargs: Any) -> None:
         self.stage_root = kwargs.get("stage_root")
         self.workspace_root = kwargs.get("workspace_root")
+
+
+class TestAnApprovalSurvivesARestart(unittest.TestCase):
+    """5-6: a gated sub-agent, approved after the process that asked is gone."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="5a-gate-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+        self.stage = self.root / "stage"
+        self.stage.mkdir()
+        self.db = self.root / "gate.db"
+
+    def registry(self) -> Any:
+        from core.agents.registry import SubAgentRegistry
+
+        class Github:
+            def post_github(self, target: str, **kwargs: Any) -> Dict[str, Any]:
+                return {"posted": target}
+
+            def list_issues(self, **kwargs: Any) -> Dict[str, Any]:
+                return {"issues": []}
+
+        registry = SubAgentRegistry()
+        registry.register(CommsAgent())
+        return registry
+
+    def bridge(self, gate: Any) -> Any:
+        from core.agents.orchestrator import SubAgentBridge
+
+        return SubAgentBridge(registry=self.registry(), gate=gate, redactor=SecretRedactor({}))
+
+    def test_a_gated_write_is_approved_after_a_restart(self):
+        from core.agents.orchestrator import SubAgentBridge
+        from core.approval import ActionBinding, DurableApprovalGate
+
+        class Github:
+            def post_github(self, target: str, **kwargs: Any) -> Dict[str, Any]:
+                return {"posted": target}
+
+        first = DurableApprovalGate(self.db)
+        result = self.bridge(first).run(
+            "post_github", {"operation": "post_github", "target": "acme/repo"},
+            agent="comms", adapters={"github": Github()})
+        self.assertEqual(result.status, "needs_approval")
+        first.close()
+
+        # A new process, the same gate file: the approval it issued is still there.
+        second = DurableApprovalGate(self.db)
+        self.addCleanup(second.close)
+        binding = ActionBinding(operation="post_github", target="comms", path="external_write")
+        token = second.pending_token(binding)
+        self.assertIsNotNone(token, "the approval the first process issued was lost")
+        self.assertTrue(second.grant(str(token)))
+        approved = self.bridge(second).run(
+            "post_github", {"operation": "post_github", "target": "acme/repo"},
+            agent="comms", adapters={"github": Github()})
+        self.assertEqual(approved.status, "completed")
+
+    def test_the_anchor_is_reconciled_on_open_while_a_gated_step_waits(self):
+        from core.master_agent import MasterAgent
+        from core.saga import SagaSpec, SagaStep
+
+        def execute(context: Dict[str, Any]) -> Dict[str, Any]:
+            return {"asked": True}
+
+        def undo(context: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
+            return {"undone": True}
+
+        spec = SagaSpec("wf", (SagaStep("ask", execute, undo),))
+        agent = MasterAgent.open(self.root / "state", specs={"wf": spec})
+        agent.runtime.anchor.advance(agent.runtime.audit.head_anchor())
+        agent.orchestrator.create("wf", spec, {})
+        agent.close()
+        reopened = MasterAgent.open(self.root / "state", specs={"wf": spec})
+        self.addCleanup(reopened.close)
+        report = reopened.verify_integrity()
+        self.assertEqual(report["anchor"]["seq"], report["head"]["seq"])
+        self.assertTrue(report["anchor_reconciliation"]["reconciled"])
