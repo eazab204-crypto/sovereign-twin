@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 4D, the master agent
 
-Branch `feat/phase4-web-operator`, on top of `fa082d4` (the last 4C-4 commit). This document covers the whole phase: 10 commits and this report, 1071 tests, 110 mutations, and the diff block below, which is `git diff --stat fa082d4..HEAD`. Every number here is read from the artefact it describes when this document is built, and the build stops if two of them disagree. `0c7d3cc..HEAD` is the phase in context, and its totals are not a claim about this one.
+Branch `feat/phase4-web-operator`, on top of `fa082d4` (the last 4C-4 commit). This document covers the whole phase: 11 commits and this report, 1071 tests, 110 mutations, and the diff block below, which is `git diff --stat fa082d4..HEAD`. Every number here is read from the artefact it describes when this document is built, and the build stops if two of them disagree. `0c7d3cc..HEAD` is the phase in context, and its totals are not a claim about this one.
 
 ## The commits
 
@@ -16,6 +16,7 @@ Branch `feat/phase4-web-operator`, on top of `fa082d4` (the last 4C-4 commit). T
 | `6d63ad8` | 4D-3a: the three canonical workflows | 1046 |
 | `bd43526` | 4D-3b: the workflow CLI, and a stage root that cannot default to the cwd | 1069 |
 | `0f98c1f` | 4D report: six commits, every number read from the artefact that owns it | 1069 |
+| `815e1bf` | 4D report: the numbers from the final tree, and a table that ends with this document | 1071 |
 | this document | the report, which adds no test | 1071 |
 
 The suite at this commit is **1071** tests, run as two invocations of one runner (a single command here is capped at 120 seconds) and cross-checked by a second runner over the same halves. Both are printed verbatim below.
@@ -23,11 +24,14 @@ The suite at this commit is **1071** tests, run as two invocations of one runner
 ## The two runners
 
 ```
-python3 -m unittest tests.test_phase4a tests.test_phase4b tests.test_phase4c_01 tests.test_stage1 tests.test_stage2 tests.test_stage3
+python3 -m unittest tests.test_phase4a tests.test_phase4b tests.test_phase4c_01 \
+    tests.test_stage1 tests.test_stage2 tests.test_stage3
 Ran 700 tests in 95.710s
 OK
 
-python3 -m unittest tests.test_phase4c_02_js tests.test_phase4c_03b tests.test_phase4c_04 tests.test_review_fixes tests.test_phase4d_01 tests.test_phase4d_02 tests.test_phase4d tests.test_phase4d_cli
+python3 -m unittest tests.test_phase4c_02_js tests.test_phase4c_03b \
+    tests.test_phase4c_04 tests.test_review_fixes tests.test_phase4d_01 \
+    tests.test_phase4d_02 tests.test_phase4d tests.test_phase4d_cli
 Ran 371 tests in 41.671s
 OK
 ```
@@ -55,6 +59,7 @@ python3 -m pytest tests/test_phase4c_02_js.py tests/test_phase4c_03b.py tests/te
 | `6d63ad8` | 4D-3a | 4D-3a: the three canonical workflows |
 | `bd43526` | 4D-3b | 4D-3b: the workflow CLI, and a stage root that cannot default to the cwd |
 | `0f98c1f` | 4D | 4D report: six commits, every number read from the artefact that owns it |
+| `815e1bf` | 4D | 4D report: the numbers from the final tree, and a table that ends with this document |
 
 ## The 4D test files
 
@@ -210,7 +215,7 @@ These are limits of the code in this phase, stated here so that the document doe
 
 ## The diff
 
-The block below is `git diff --stat fa082d4..HEAD`, taken from the working tree at the commit that contains this document. The whole phase in context is `0c7d3cc..HEAD`: 37 files changed, 12429 insertions(+), 561 deletions(-).
+The block below is `git diff --stat fa082d4..HEAD`, taken from the working tree at the commit that contains this document. The whole phase in context is `0c7d3cc..HEAD`: 37 files changed, 12436 insertions(+), 561 deletions(-).
 
 ```
 README.md                     |  10 +-
@@ -219,16 +224,16 @@ README.md                     |  10 +-
  core/workflows.py             | 286 ++++++++++++++++++
  main.py                       | 177 ++++++++++-
  sovereign-twin-4C-4-report.md |  14 +-
- sovereign-twin-4D-report.md   | 234 +++++++++++++++
+ sovereign-twin-4D-report.md   | 239 +++++++++++++++
  tests/test_phase4d.py         | 326 ++++++++++++++++++++
  tests/test_phase4d_01.py      | 657 +++++++++++++++++++++++++++++++++++++++++
  tests/test_phase4d_02.py      | 490 ++++++++++++++++++++++++++++++
  tests/test_phase4d_cli.py     | 298 +++++++++++++++++++
  tools/build_4c4_report.py     | 110 +++++--
- tools/build_4d_report.py      | 346 ++++++++++++++++++++++
+ tools/build_4d_report.py      | 362 +++++++++++++++++++++++
  tools/verify_4c4_report.py    |  44 ++-
  tools/verify_4d_report.py     | 118 ++++++++
  tools/verify_mutations.py     | 342 +++++++++++++++++++++
- 16 files changed, 4603 insertions(+), 36 deletions(-)
+ 16 files changed, 4624 insertions(+), 36 deletions(-)
 ```
 

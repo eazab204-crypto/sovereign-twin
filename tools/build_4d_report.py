@@ -204,13 +204,29 @@ def build() -> str:
 
     add("## The two runners\n")
     add("```")
-    add("python3 -m unittest tests.test_phase4a tests.test_phase4b tests.test_phase4c_01 "
-        "tests.test_stage1 tests.test_stage2 tests.test_stage3")
+    def command(modules: List[str]) -> List[str]:
+        """The exact invocation, wrapped so the page does not clip it."""
+        lines, current = [], "python3 -m unittest"
+        for module in modules:
+            candidate = f"{current} {module}"
+            if len(candidate) > 88:
+                lines.append(current + " \\")
+                current = "    " + module
+            else:
+                current = candidate
+        lines.append(current)
+        return lines
+
+    for line in command(["tests.test_phase4a", "tests.test_phase4b", "tests.test_phase4c_01",
+                         "tests.test_stage1", "tests.test_stage2", "tests.test_stage3"]):
+        add(line)
     add(unit)
     add("")
-    add("python3 -m unittest tests.test_phase4c_02_js tests.test_phase4c_03b "
-        "tests.test_phase4c_04 tests.test_review_fixes tests.test_phase4d_01 "
-        "tests.test_phase4d_02 tests.test_phase4d tests.test_phase4d_cli")
+    for line in command(["tests.test_phase4c_02_js", "tests.test_phase4c_03b",
+                         "tests.test_phase4c_04", "tests.test_review_fixes",
+                         "tests.test_phase4d_01", "tests.test_phase4d_02",
+                         "tests.test_phase4d", "tests.test_phase4d_cli"]):
+        add(line)
     add(second)
     add("```")
     add("The same halves under pytest:\n")
