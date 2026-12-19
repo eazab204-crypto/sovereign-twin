@@ -227,6 +227,11 @@ NOT_PROVEN: List[str] = [
     "lands. Phase 5A does not change that.",
     "**TLS is proven against a local self-signed certificate**, not a public chain, on both the "
     "connector transport and the browser launch pin. The suite makes no network calls.",
+    "**`timeout_s` is declared and checked but not enforced.** Every manifest has one, the "
+    "manifest refuses a value outside its range, and nothing in Phase 5A interrupts a plugin "
+    "that runs past it: the bridge calls `plugin.run()` synchronously. `allowed_domains` is "
+    "enforced, by the context and by the research team's own URL check; the timeout is not, "
+    "and this document says so rather than implying the cap runs.",
     "**`tools/smoke_live_connectors.py` has never made a live call in this repository.** It "
     "needs real keys and exits 2 when none are configured, so a run that did not happen cannot "
     "read as a pass.",

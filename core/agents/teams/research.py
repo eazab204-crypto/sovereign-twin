@@ -52,6 +52,18 @@ class ResearchAgent:
     manifest = MANIFEST
 
     def run(self, context: Any, inputs: Dict[str, Any]) -> AgentResult:
+        url = str(inputs["url"])
+        domains = tuple(getattr(context, "allowed_domains", ()) or ())
+        if domains:
+            from urllib.parse import urlparse
+
+            host = (urlparse(url).hostname or "").lower()
+            if not any(host == domain.lower() or host.endswith("." + domain.lower())
+                       for domain in domains):
+                return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                                   status="failed", output={}, untrusted=True,
+                                   error=f"{host or url!r} is not one of the domains this "
+                                         f"manifest allows: {list(domains)}")
         try:
             browser = context.adapter("browser")
         except Exception as exc:  # noqa: BLE001 - a missing adapter is reported, not raised
@@ -61,7 +73,6 @@ class ResearchAgent:
             return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
                                status="unavailable", output={}, untrusted=True,
                                error=f"no browser adapter here: {exc}")
-        url = str(inputs["url"])
         try:
             page = browser.fetch(url, workflow_id=str(getattr(context, "workflow_id", "") or ""))
         except Exception as exc:  # noqa: BLE001 - a failed fetch is a result, not a crash

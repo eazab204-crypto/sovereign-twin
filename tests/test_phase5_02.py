@@ -77,6 +77,28 @@ class TestTheResearchTeam(unittest.TestCase):
         self.assertIn("did not load", result.error)
 
 
+    def test_a_url_outside_the_declared_domains_is_refused_before_the_browser_is_asked(self):
+        from core.agents.sandbox import AgentContext
+
+        class Browser:
+            def __init__(self) -> None:
+                self.calls: List[str] = []
+
+            def fetch(self, url: str, workflow_id: str = "") -> Dict[str, Any]:
+                self.calls.append(url)
+                return {"result": {}}
+
+        browser = Browser()
+        allowed = _manifest(allowed_domains=("example.test",),
+                            allowed_adapters=("browser",))
+        result = ResearchAgent().run(
+            AgentContext(allowed, adapters={"browser": browser}),
+            {"url": "https://elsewhere.test/x"})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("example.test", result.error)
+        self.assertEqual(browser.calls, [], "the browser was asked for a domain the manifest denies")
+
+
 class TestTheEngineeringTeam(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="5a-workspace-"))

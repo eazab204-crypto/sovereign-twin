@@ -49,6 +49,10 @@ class AgentContext:
                  inputs: Optional[Mapping[str, Any]] = None,
                  workflow_id: str = "") -> None:
         self.manifest = manifest
+        # The manifest's declared domains travel with the context: a manifest that
+        # names them and a plugin that never sees them is a permission nobody
+        # enforces.
+        self.allowed_domains = tuple(getattr(manifest, "allowed_domains", ()) or ())
         self._tools = dict(tools or {})
         self._adapters = dict(adapters or {})
         self.redactor = redactor
