@@ -117,16 +117,16 @@ class AuditAnchorStore:
         if not isinstance(payload, dict) or "seq" not in payload or "entry_hash" not in payload:
             raise RuntimeIntegrityError(
                 f"the audit anchor at {self.path} is not a (seq, entry_hash) pair")
-        if isinstance(payload["seq"], bool):
-            # ``True`` is 1 to int(), so a boolean here is a corrupt pin rather
-            # than a sequence of one.
+        if type(payload["seq"]) is not int:
+            # Exactly an int: ``True`` is 1 and ``1.0`` is 1 to int(), and a
+            # sequence that came back as either is a corrupt pin, not a sequence.
             raise RuntimeIntegrityError(
-                f"the audit anchor at {self.path} has a boolean sequence")
-        try:
-            seq = int(payload["seq"])
-        except (TypeError, ValueError) as exc:
+                f"the audit anchor at {self.path} has a sequence that is not an integer:"
+                f" {payload['seq']!r}")
+        seq = payload["seq"]
+        if not isinstance(payload["entry_hash"], str):
             raise RuntimeIntegrityError(
-                f"the audit anchor at {self.path} has a non-numeric sequence") from exc
+                f"the audit anchor at {self.path} has a hash that is not a string")
         if seq < 0:
             raise RuntimeIntegrityError(
                 f"the audit anchor at {self.path} has a negative sequence: {seq}")
@@ -154,10 +154,27 @@ class AuditAnchorStore:
             raise RuntimeIntegrityError(
                 f"the audit log ends at {seq} but the anchor pins {pinned.seq}: entries were removed")
         if pinned.seq == 0:
-            if pinned.entry_hash != str(head_hash):
+            # A pin at genesis describes the genesis, not the head. Comparing it
+            # with the head bricked a healthy runtime: pin at (0, genesis), crash
+            # between the first audit commit and the pin write, reopen - and the
+            # log is refused for having grown. Growth is legitimate here, and it
+            # is verified the way a chain verifies anything: entry 1 must name the
+            # pinned hash as its predecessor.
+            if seq == 0:
+                if pinned.entry_hash != str(head_hash):
+                    raise RuntimeIntegrityError(
+                        f"the anchor pins the empty log at {pinned.entry_hash} and the head is"
+                        f" {head_hash}: the first entry was replaced")
+                return pinned
+            first = next((entry for entry in audit.entries() if int(entry["seq"]) == 1), None)
+            if first is None:
                 raise RuntimeIntegrityError(
-                    f"the anchor pins the empty log at {pinned.entry_hash} and the head is"
-                    f" {head_hash}: the first entry was replaced")
+                    f"the anchor pins the empty log at {pinned.entry_hash} and the log has no"
+                    " first entry: the log was truncated and renumbered")
+            if str(first["prev_hash"]) != pinned.entry_hash:
+                raise RuntimeIntegrityError(
+                    f"entry 1 chains from {first['prev_hash']} and the anchor pinned the empty"
+                    f" log at {pinned.entry_hash}: the log was rewritten")
             return pinned
         for entry in audit.entries():
             if int(entry["seq"]) != pinned.seq:
@@ -384,15 +401,15 @@ class MasterAgent:
             _register_vault_secrets(vault, clean)
         runtime = build_runtime(state_dir, clock=clock, redactor=clean,
                                 anchor_path=anchor_path)
-        agent = cls(runtime, registry=SpecRegistry(specs),
-                    approval_channel=approval_channel,
-                    recovery_after_s=recovery_after_s)
         try:
+            agent = cls(runtime, registry=SpecRegistry(specs),
+                        approval_channel=approval_channel,
+                        recovery_after_s=recovery_after_s)
             agent.verify_integrity()
         except BaseException:
             # A refused open must not leave three SQLite connections behind: the
             # next process would meet a locked file and read it as corruption.
-            agent.close()
+            runtime.close()
             raise
         return agent
 
@@ -536,8 +553,7 @@ class MasterAgent:
                     "the orchestrator handed out an approval token the gate does not hold")
             row = self.runtime.store.get(view["workflow_id"])
             step_row = row.step(step_index) if row is not None else None
-            token_ref = (step_row.approval_token_ref if step_row is not None
-                         and step_row.approval_token_ref else token_reference(raw_token))
+            token_ref = self._checked_token_ref(step_row, raw_token)
             self.approval_channel.deliver_request(
                 workflow_id=view["workflow_id"],
                 step_name=step.name if step is not None else "",
@@ -548,6 +564,23 @@ class MasterAgent:
         if include_token and raw_token is not None:
             view["approval_token"] = raw_token
         return view
+
+    @staticmethod
+    def _checked_token_ref(step_row: Any, raw_token: str) -> str:
+        """The reference the gate issued, and a refusal if the row disagrees.
+
+        The row's reference is what ``status()`` and the saga's own spend use, so
+        it is the one to deliver. It is also checked against the token itself: a
+        row that names one approval while the token is another would send a person
+        to approve an action nobody is waiting on, and that is worth a failure.
+        """
+        issued = token_reference(raw_token)
+        stored = getattr(step_row, "approval_token_ref", None) if step_row is not None else None
+        if stored and str(stored) != issued:
+            raise SagaError(
+                f"the step row references approval {stored} and the issued token is {issued}:"
+                " refusing to deliver a request that does not match the stored one")
+        return str(stored) if stored else issued
 
     @staticmethod
     def _binding_for(step: Any, context: Dict[str, Any], index: int) -> ActionBinding:

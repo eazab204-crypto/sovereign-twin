@@ -399,6 +399,16 @@ class TestTheDeliveredRequestMatchesTheStoredOne(AnchorCase):
         self.assertIsNotNone(channel.delivered[0]["expires_at"])
         self.assertEqual(channel.delivered[0]["expires_at"], row.expires_at)
 
+    def test_a_reference_that_disagrees_with_the_token_is_refused(self):
+        class Row:
+            approval_token_ref = "someone-elses-reference"
+        from core.approval import token_reference as reference
+        with self.assertRaises(SagaError) as caught:
+            MasterAgent._checked_token_ref(Row(), "the-real-token")
+        self.assertIn("does not match", str(caught.exception))
+        self.assertEqual(MasterAgent._checked_token_ref(None, "the-real-token"),
+                         reference("the-real-token"))
+
     def test_the_delivered_binding_is_the_action_the_saga_will_compare(self):
         channel = FakeChannel()
         agent = MasterAgent.open(self.dir / "state",
@@ -553,6 +563,24 @@ class TestTheSmallerBugs(AnchorCase):
 
 
 class TestTheAnchorRejectsCorruptPins(AnchorCase):
+    def test_a_float_sequence_is_refused(self):
+        (self.dir / ANCHOR_FILENAME).write_text(
+            json.dumps({"seq": 1.0, "entry_hash": "hash1"}), encoding="utf-8")
+        with self.assertRaises(RuntimeIntegrityError):
+            self.store().read()
+
+    def test_a_string_sequence_is_refused(self):
+        (self.dir / ANCHOR_FILENAME).write_text(
+            json.dumps({"seq": "1", "entry_hash": "hash1"}), encoding="utf-8")
+        with self.assertRaises(RuntimeIntegrityError):
+            self.store().read()
+
+    def test_a_non_string_hash_is_refused(self):
+        (self.dir / ANCHOR_FILENAME).write_text(
+            json.dumps({"seq": 1, "entry_hash": 5}), encoding="utf-8")
+        with self.assertRaises(RuntimeIntegrityError):
+            self.store().read()
+
     def test_a_boolean_sequence_is_refused(self):
         (self.dir / ANCHOR_FILENAME).write_text(
             json.dumps({"seq": True, "entry_hash": "hash1"}), encoding="utf-8")
@@ -574,9 +602,53 @@ class TestTheAnchorRejectsCorruptPins(AnchorCase):
     def test_a_pin_on_an_empty_log_must_match_the_head(self):
         store = self.store()
         store.advance((0, "genesis"))
-        with self.assertRaises(RuntimeIntegrityError):
-            store.check(FakeAudit([{"seq": 1, "entry_hash": "hash1"}]))
         self.assertIsNotNone(store.check(FakeAudit([]), (0, "genesis")))
+        with self.assertRaises(RuntimeIntegrityError):
+            store.check(FakeAudit([]), (0, "other"))
+
+    def test_a_genesis_pin_allows_the_first_entry_to_chain_from_it(self):
+        store = self.store()
+        store.advance((0, "genesis"))
+        grew = FakeAudit([{"seq": 1, "entry_hash": "hash1", "prev_hash": "genesis"}])
+        self.assertEqual(store.check(grew), AuditAnchor(seq=0, entry_hash="genesis"))
+
+    def test_a_genesis_pin_refuses_a_first_entry_that_chains_from_elsewhere(self):
+        store = self.store()
+        store.advance((0, "genesis"))
+        rewritten = FakeAudit([{"seq": 1, "entry_hash": "hash1", "prev_hash": "other"}])
+        with self.assertRaises(RuntimeIntegrityError) as caught:
+            store.check(rewritten)
+        self.assertIn("rewritten", str(caught.exception))
+
+    def test_a_genesis_pin_refuses_a_log_with_no_first_entry(self):
+        store = self.store()
+        store.advance((0, "genesis"))
+        with self.assertRaises(RuntimeIntegrityError) as caught:
+            store.check(FakeAudit([{"seq": 7, "entry_hash": "hash7", "prev_hash": "hash6"}]))
+        self.assertIn("truncated and renumbered", str(caught.exception))
+
+    def test_a_crash_between_the_first_audit_entry_and_the_pin_write_does_not_brick_the_runtime(self):
+        """The sequence that did brick it: pin at genesis, entry 1 committed, no advance, reopen."""
+        clock = Clock()
+        agent = MasterAgent.open(self.dir / "state", specs={"w": SagaSpec("w", (plain_step(),))},
+                                 clock=clock)
+        # Pin the empty log, exactly as a no-op call does, then write entry 1 and
+        # do not advance the pin: this is the crash window.
+        genesis = agent.runtime.audit.head_anchor()
+        self.assertEqual(genesis[0], 0)
+        agent.runtime.anchor.advance(genesis)
+        # Write entry 1 through the orchestrator, which is what a crash between
+        # the SQLite commit and the pin write leaves behind: the log has grown and
+        # the pin still describes the empty log.
+        agent.orchestrator.create("wf", SagaSpec("w", (plain_step(),)), {})
+        agent.close()
+        self.assertEqual(agent.runtime.anchor.read(), AuditAnchor(seq=0, entry_hash=genesis[1]))
+        reopened = MasterAgent.open(self.dir / "state", specs={"w": SagaSpec("w", (plain_step(),))},
+                                    clock=clock)
+        self.addCleanup(reopened.close)
+        report = reopened.verify_integrity()
+        self.assertEqual(report["anchor"]["seq"], 0)
+        self.assertGreater(report["head"]["seq"], 0)
 
     def test_advance_takes_a_file_lock_beside_the_pin(self):
         store = self.store()

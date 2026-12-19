@@ -513,8 +513,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a token reference is invented from the step name',
         'core/master_agent.py',
-        '            token_ref = (step_row.approval_token_ref if step_row is not None',
-        '            token_ref = (str(getattr(step, "name", "")) if step_row is not None',
+        '            token_ref = self._checked_token_ref(step_row, raw_token)',
+        '            token_ref = str(getattr(step, "name", ""))',
         'tests.test_phase4d_01.TestTheDeliveredRequestMatchesTheStoredOne.test_the_delivered_reference_is_the_stored_one',
     ),
     (
@@ -569,23 +569,43 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a refused open leaks its runtime',
         'core/master_agent.py',
-        '            agent.close()\n            raise',
+        '            runtime.close()\n            raise',
         '            pass\n            raise',
         'tests.test_phase4d_01.TestTheSmallerBugs.test_a_refused_open_closes_the_runtime',
     ),
     (
-        'a boolean anchor sequence is accepted',
-        'core/master_agent.py',
-        '        if isinstance(payload["seq"], bool):',
-        '        if False:',
-        'tests.test_phase4d_01.TestTheAnchorRejectsCorruptPins.test_a_boolean_sequence_is_refused',
-    ),
-    (
         'a pin on an empty log is not compared',
         'core/master_agent.py',
-        '            if pinned.entry_hash != str(head_hash):',
-        '            if False:',
+        '                if pinned.entry_hash != str(head_hash):',
+        '                if False:',
         'tests.test_phase4d_01.TestTheAnchorRejectsCorruptPins.test_a_pin_on_an_empty_log_must_match_the_head',
+    ),    (
+        'a first entry may chain from anywhere',
+        'core/master_agent.py',
+        '            if str(first["prev_hash"]) != pinned.entry_hash:',
+        '            if False:',
+        'tests.test_phase4d_01.TestTheAnchorRejectsCorruptPins.test_a_genesis_pin_refuses_a_first_entry_that_chains_from_elsewhere',
+    ),
+    (
+        'a log with no first entry is accepted',
+        'core/master_agent.py',
+        '            if first is None:',
+        '            if False:',
+        'tests.test_phase4d_01.TestTheAnchorRejectsCorruptPins.test_a_genesis_pin_refuses_a_log_with_no_first_entry',
+    ),
+    (
+        'a float anchor sequence is accepted',
+        'core/master_agent.py',
+        '        if type(payload["seq"]) is not int:',
+        '        if False:',
+        'tests.test_phase4d_01.TestTheAnchorRejectsCorruptPins.test_a_float_sequence_is_refused',
+    ),
+    (
+        'a mismatched token reference is accepted',
+        'core/master_agent.py',
+        '        if stored and str(stored) != issued:',
+        '        if False:',
+        'tests.test_phase4d_01.TestTheDeliveredRequestMatchesTheStoredOne.test_a_reference_that_disagrees_with_the_token_is_refused',
     ),
 ]
 
