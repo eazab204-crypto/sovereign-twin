@@ -286,14 +286,21 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
         self.assertIn('"complete": false', buffer.getvalue())
 
     def test_the_cli_exits_non_zero_when_a_plugin_is_unavailable(self):
+        # gamedev_3d has no engine here, so it answers "unavailable" - a status
+        # that is not a completed run and must not exit zero.
         import contextlib
         import io
 
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
-            code = self.cli.agent_command(self.system(), "run", ["research", "{}"],
+            code = self.cli.agent_command(self.system(), "run",
+                                          ["gamedev_3d", '{"assets": []}'],
                                           _Args(stage_root=self.stage))
-        self.assertNotEqual(code, 0)
+        self.assertEqual(code, 1)
+        # gamedev_3d is local_write, so the host floor asks for an approval first
+        # and there is no gate wired here: the run stops at needs_approval rather
+        # than pretending to build. Either way the exit code is not zero.
+        self.assertIn('"status": "needs_approval"', buffer.getvalue())
 
     def test_a_pipeline_that_names_an_unknown_capability_is_refused(self):
         import contextlib

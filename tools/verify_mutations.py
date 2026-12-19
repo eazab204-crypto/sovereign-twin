@@ -1063,7 +1063,7 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'core/agents/sandbox.py',
         '        if ".." in candidate.parts:',
         '        if False:',
-        'tests.test_phase5_01.TestTheSandbox.test_a_traversal_is_refused_before_it_is_resolved',
+        'tests.test_phase5_01.TestTheSandbox.test_a_traversal_that_would_land_back_inside_is_still_refused',
     ),
     (
         'a symlink out of the stage root is followed',

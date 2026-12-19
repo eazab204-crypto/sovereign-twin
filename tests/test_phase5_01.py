@@ -189,8 +189,13 @@ class TestTheContract(unittest.TestCase):
         self.assertEqual(sorted(found), ["items[0].deep.access_token", "outer.api_key"])
 
     def test_an_output_carrying_a_credential_key_is_refused(self):
-        with self.assertRaises(ContractError):
-            validate_output(manifest(), result(output={"summary": "s", "token": "t"}))
+        # The schema allows extra keys on purpose: otherwise the strict schema
+        # refuses the payload first and this would prove nothing about the
+        # credential check.
+        open_schema = manifest(output_schema={"type": "object"})
+        with self.assertRaises(ContractError) as caught:
+            validate_output(open_schema, result(output={"summary": "s", "token": "t"}))
+        self.assertIn("credential-shaped", str(caught.exception))
 
     def test_the_output_byte_cap_is_enforced(self):
         small = manifest(max_output_bytes=64,
@@ -315,6 +320,15 @@ class TestTheSandbox(unittest.TestCase):
 
         with self.assertRaises(PermissionDenied):
             self.context().path("../escape.txt")
+
+    def test_a_traversal_that_would_land_back_inside_is_still_refused(self):
+        # ``sub/../file.txt`` resolves inside the root, so containment alone lets
+        # it through: only the explicit ``..`` refusal catches it, which is why
+        # both checks exist.
+        from core.agents.contract import PermissionDenied
+
+        with self.assertRaises(PermissionDenied):
+            self.context().path("sub/../file.txt")
 
     def test_an_absolute_path_is_refused(self):
         from core.agents.contract import PermissionDenied

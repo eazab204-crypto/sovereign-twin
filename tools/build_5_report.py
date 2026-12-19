@@ -28,7 +28,7 @@ BASE = "4c232e0"
 #: report's own commits are not part of the range it describes, so the numbers do
 #: not move when the document is committed - the same reason the 4D and 4E documents pin
 #: their ranges.
-REPORT_HEAD = "09922ac"
+REPORT_HEAD = "4630769"
 
 def git(*args: str) -> str:
     done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
@@ -209,6 +209,8 @@ ITEMS: List[Tuple[str, str, str, str]] = [
      "a plugin appears only when its root or its client was given; list, run and validate"),
     ("5-6, an approval across a restart", "closed", "5-6:",
      "an approval asked before a restart is spent after it, and the anchor is reconciled on open"),
+    ("5-7, the report and its verifier", "closed", "5-7:",
+     "every number in this document is re-derived by a verifier that fails on the first disagreement"),
     ("education, office, marketing, business teams", "deferred", "",
      "deferred to Phase 5B rather than added as placeholders"),
 ]
