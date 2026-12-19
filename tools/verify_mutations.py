@@ -1655,6 +1655,16 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '.test_a_handoff_compares_enum_values_by_type_and_by_constraint',
     ),
 
+
+    (
+        'a refused receipt is not recorded',
+        'core/agents/orchestrator.py',
+        '                self._audit("subagent_gate_refused", critical=True, decision="deny",\n'
+        '                            subject=chosen.name, detail=self._redact(str(exc)))',
+        '                pass',
+        'tests.test_phase5_02.TestTheConsumedApproval.test_a_string_is_not_a_receipt',
+    ),
+
 ]
 
 

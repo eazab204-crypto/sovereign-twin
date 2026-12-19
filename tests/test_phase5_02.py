@@ -1505,12 +1505,16 @@ class TestTheConsumedApproval(unittest.TestCase):
         from core.agents.registry import SubAgentRegistry
 
         class Audit:
+            def __init__(self) -> None:
+                self.events: List[Dict[str, Any]] = []
+
             def append(self, event: str, **fields: Any) -> None:
-                return None
+                self.events.append({"event": event, **fields})
 
         class Runtime:
             audit = Audit()
 
+        self.audit = Runtime.audit
         registry = SubAgentRegistry()
         registry.register(CommsAgent())
         return SubAgentBridge(registry=registry, runtime=Runtime(),
@@ -1544,6 +1548,7 @@ class TestTheConsumedApproval(unittest.TestCase):
             self.bridge().run("post_github", self.inputs(), agent="comms",
                               approval_receipt="saga step one")  # type: ignore[arg-type]
         self.assertIn("receipt", str(caught.exception))
+        self.assertIn("subagent_gate_refused", [event["event"] for event in self.audit.events])
 
     def test_a_duck_typed_object_is_not_a_receipt(self):
         from core.agents.contract import ContractError
@@ -1558,6 +1563,7 @@ class TestTheConsumedApproval(unittest.TestCase):
         with self.assertRaises(ContractError):
             self.bridge().run("post_github", self.inputs(), agent="comms",
                               approval_receipt=Fake())  # type: ignore[arg-type]
+        self.assertIn("subagent_gate_refused", [event["event"] for event in self.audit.events])
 
     def test_a_receipt_for_this_binding_lets_the_dispatch_through(self):
         from core.agents.orchestrator import approval_binding, receipt_for

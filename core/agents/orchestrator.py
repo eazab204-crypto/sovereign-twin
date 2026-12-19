@@ -290,12 +290,19 @@ class SubAgentBridge:
         # binding it was spent for and it can be claimed once, so a caller cannot
         # talk its way past the gate and a receipt cannot be reused.
         if approval_receipt is not None:
-            if not isinstance(approval_receipt, ConsumedApproval):
-                raise ContractError(
-                    "an approval receipt has to be the one the saga issued for a spent "
-                    f"approval, not {type(approval_receipt).__name__}")
-            digest = approval_binding(chosen, task_type, inputs).digest()
-            approval_receipt.claim(digest)
+            try:
+                if not isinstance(approval_receipt, ConsumedApproval):
+                    raise ContractError(
+                        "an approval receipt has to be the one the saga issued for a spent "
+                        f"approval, not {type(approval_receipt).__name__}")
+                digest = approval_binding(chosen, task_type, inputs).digest()
+                approval_receipt.claim(digest)
+            except ContractError as exc:
+                # A receipt that does not hold is a refusal, and a refusal a gated
+                # action has to be able to point at afterwards.
+                self._audit("subagent_gate_refused", critical=True, decision="deny",
+                            subject=chosen.name, detail=self._redact(str(exc)))
+                raise
             self._audit("subagent_gate_cleared", critical=True, decision="allow",
                         subject=chosen.name,
                         detail=f"{approval_receipt.issuer}: {digest[:32]}")
