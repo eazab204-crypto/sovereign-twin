@@ -868,6 +868,41 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '            pin=None,',
         'tests.test_phase4c_01.TestExtraction.test_the_download_hands_the_allowlist_to_the_driver',
     ),
+    (
+        'the launch rules stop failing closed, so unlisted hosts resolve normally',
+        'core/browser/launch_pin.py',
+        '    if fail_closed:\n        parts.append(FAIL_CLOSED)',
+        '    if False:\n        parts.append(FAIL_CLOSED)',
+        'tests.test_phase4e_01.TestTheLaunchPinString.test_an_unlisted_host_resolves_to_nothing',
+    ),
+    (
+        'a wildcard domain is pinned as though it were concrete',
+        'core/browser/launch_pin.py',
+        '        if _is_wildcard(domain):',
+        '        if False:',
+        'tests.test_phase4e_01.TestTheLaunchPinString.test_a_wildcard_cannot_be_pinned',
+    ),
+    (
+        'the launch pin is built and then not passed to the browser',
+        'core/browser/driver.py',
+        '        if pin_args:',
+        '        if False:',
+        'tests.test_phase4e_01.TestTheLaunchPinInARealBrowser.test_the_mapped_name_reaches_the_server',
+    ),
+    (
+        'a proxy and a pin are combined, so the pin silently does nothing',
+        'core/browser/launch_pin.py',
+        '    if str(proxy or "").strip():',
+        '    if False:',
+        'tests.test_phase4e_01.TestTheLaunchPinString.test_a_proxy_and_a_pin_are_refused_together',
+    ),
+    (
+        'a host the guardrail refused is mapped anyway',
+        'core/browser/launch_pin.py',
+        '            mapping[domain] = resolve(f"https://{domain}/")',
+        '            mapping[domain] = "93.184.216.34"',
+        'tests.test_phase4e_01.TestTheLaunchPinString.test_a_private_answer_stops_the_launch_through_the_real_guardrail',
+    ),
 ]
 
 

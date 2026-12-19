@@ -155,6 +155,12 @@ class BrowserConfig:
     #: click critical too, which is what a cautious operator wants and what a
     #: canvas app cannot live with by default.
     strict_blind_clicks: bool = False
+    #: The domains this browser may visit, as the policy sees them. At launch
+    #: every one is resolved, validated and mapped with --host-resolver-rules,
+    #: and every other name fails to resolve. Empty means no pin: the operator's
+    #: URL guard stays the boundary, and a browser with no allowlist has nothing
+    #: to enumerate.
+    allowed_domains: Tuple[str, ...] = ()
 
     @classmethod
     def from_settings(cls, settings: Any) -> "BrowserConfig":
@@ -178,6 +184,8 @@ class BrowserConfig:
             download_dir=str(getattr(settings, "browser_download_dir", "") or ""),
             session_state_path=str(getattr(settings, "browser_session_state_path", "") or ""),
             strict_blind_clicks=bool(getattr(settings, "browser_strict_blind_clicks", False)),
+            allowed_domains=tuple(
+                str(domain) for domain in (getattr(settings, "browser_allowed_domains", []) or [])),
         )
 
 

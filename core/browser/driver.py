@@ -29,6 +29,7 @@ from typing import (
 from urllib.parse import urlsplit
 
 from core.browser.dialogs import DialogPrompt
+from core.browser import launch_pin
 from core.browser.stream_download import DownloadRefused, DownloadTooLarge, fetch_bounded
 from core.browser.transfers import check_download, install, sanitize_filename
 
@@ -773,6 +774,18 @@ class PlaywrightPageDriver:
         return list(await self._context.cookies([url]) or [])
 
 
+def _launch_resolver(config: Any) -> Any:
+    """The guardrail a launch pin resolves through, with this config's flags.
+
+    Imported here rather than at module scope: the operator imports this module,
+    so a module-level import of it would be circular.
+    """
+    from core.browser.operator import UrlGuardrail
+
+    return UrlGuardrail(
+        allow_local_test_urls=bool(getattr(config, "allow_local_test_urls", False)))
+
+
 class PlaywrightBrowserDriver:
     """One Chromium, one context, one page. Nothing more."""
 
@@ -802,6 +815,16 @@ class PlaywrightBrowserDriver:
         launch_kwargs: Dict[str, Any] = {"headless": bool(config.headless)}
         if getattr(config, "proxy", ""):
             launch_kwargs["proxy"] = {"server": str(config.proxy)}
+        # Pin the browser's own DNS at launch: every allowed domain is resolved
+        # once, validated, and mapped; every other name fails to resolve. This
+        # raises rather than launching a browser whose mapping points inside.
+        pin_args = launch_pin.launch_args(
+            tuple(getattr(config, "allowed_domains", ()) or ()),
+            _launch_resolver(config).resolve_address,
+            proxy=str(getattr(config, "proxy", "") or ""),
+        )
+        if pin_args:
+            launch_kwargs["args"] = pin_args
         try:
             browser = await playwright.chromium.launch(**launch_kwargs)
         except Exception as exc:  # noqa: BLE001 - a missing browser binary lands here

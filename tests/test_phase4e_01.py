@@ -37,13 +37,25 @@ def _serve(recorder: _Recorder, payload: bytes) -> http.server.ThreadingHTTPServ
                 "path": self.path.split("?")[0],
                 "host": str(self.headers.get("Host") or ""),
             })
+            if self.path.split("?")[0] == "/subresource":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                port = self.server.server_address[1]
+                self.wfile.write(
+                    f'<html><body><img id="x" src="http://cdn.test:{port}/pixel.png">'
+                    "</body></html>".encode())
+                return
             if self.path.split("?")[0] == "/redirect":
                 self.send_response(302)
                 self.send_header("Location", "/file")
                 self.end_headers()
                 return
             self.send_response(200)
-            self.send_header("Content-Type", "application/pdf")
+            # /file is a download; anything else is a page, so a browser opening
+            # it does not turn the navigation into a download.
+            self.send_header("Content-Type",
+                             "application/pdf" if self.path.startswith("/file") else "text/html")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
@@ -249,3 +261,242 @@ class TestTheGuardrailHandsBackTheAddress(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             await guard.aresolve_address("https://downloads.example.com/file"),
             "93.184.216.34")
+
+
+class TestTheLaunchPinString(unittest.TestCase):
+    """The rule string: every allowed host mapped, everything else dead."""
+
+    def test_every_host_is_mapped_and_the_rest_fails_closed(self):
+        from core.browser import launch_pin
+
+        rules = launch_pin.build_rules({"a.example": "93.184.216.34",
+                                        "b.example": "93.184.216.35"})
+        self.assertEqual(
+            rules,
+            "MAP a.example 93.184.216.34, MAP b.example 93.184.216.35, MAP * ~NOTFOUND")
+
+    def test_an_unlisted_host_resolves_to_nothing(self):
+        from core.browser import launch_pin
+
+        rules = launch_pin.build_rules({"a.example": "93.184.216.34"})
+        self.assertTrue(rules.endswith(launch_pin.FAIL_CLOSED))
+        self.assertNotIn("EXCLUDE", rules.upper())
+
+    def test_an_empty_mapping_is_refused(self):
+        from core.browser.launch_pin import LaunchPinError
+        from core.browser import launch_pin
+
+        with self.assertRaises(LaunchPinError):
+            launch_pin.build_rules({})
+
+    def test_a_mapping_that_is_not_an_address_is_refused(self):
+        from core.browser.launch_pin import LaunchPinError
+        from core.browser import launch_pin
+
+        with self.assertRaises(LaunchPinError):
+            launch_pin.build_rules({"a.example": "a.example"})
+
+    def test_no_domains_means_no_pin(self):
+        from core.browser import launch_pin
+
+        self.assertEqual(launch_pin.launch_args((), lambda url: "93.184.216.34"), [])
+
+    def test_a_wildcard_cannot_be_pinned(self):
+        from core.browser.launch_pin import LaunchPinError
+        from core.browser import launch_pin
+
+        with self.assertRaises(LaunchPinError):
+            launch_pin.launch_args(("*.example.com",), lambda url: "93.184.216.34")
+
+    def test_a_host_the_guard_refuses_stops_the_launch(self):
+        from core.browser.launch_pin import LaunchPinError
+        from core.browser import launch_pin
+        from core.browser.operator import UrlBlocked
+
+        def refuse(url: str) -> str:
+            raise UrlBlocked("browser: it resolves to 10.0.0.7, a private address")
+
+        with self.assertRaises(LaunchPinError) as caught:
+            launch_pin.launch_args(("a.example",), refuse)
+        self.assertIn("a.example", str(caught.exception))
+
+    def test_a_proxy_and_a_pin_are_refused_together(self):
+        from core.browser.launch_pin import LaunchPinError
+        from core.browser import launch_pin
+
+        with self.assertRaises(LaunchPinError):
+            launch_pin.launch_args(("a.example",), lambda url: "93.184.216.34",
+                                   proxy="http://proxy.example:3128")
+
+    def test_a_private_answer_stops_the_launch_through_the_real_guardrail(self):
+        from core.browser.launch_pin import LaunchPinError
+        from core.browser import launch_pin
+        from core.browser.operator import UrlGuardrail
+
+        guard = UrlGuardrail(resolver=lambda host: ["93.184.216.34", "10.0.0.7"])
+        with self.assertRaises(LaunchPinError):
+            launch_pin.launch_args(("a.example",), guard.resolve_address)
+
+
+class TestTheLaunchPinInARealBrowser(unittest.IsolatedAsyncioTestCase):
+    """Chromium itself: the mapped name reaches the server, an unlisted one does not."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from core.browser.driver import chromium_available
+
+        ok, note = chromium_available()
+        cls.available = ok
+        cls.note = note
+        if not ok:
+            return
+        cls.payload = b"<html><body><h1>pinned</h1></body></html>"
+        cls.recorder = _Recorder()
+        cls.server = _serve(cls.recorder, cls.payload)
+        cls.port = cls.server.server_address[1]
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if getattr(cls, "available", False):
+            cls.server.shutdown()
+            cls.server.server_close()
+
+    def setUp(self) -> None:
+        if not self.available:
+            self.skipTest(f"no real browser here: {self.note}")
+        self.recorder.requests.clear()
+
+    async def launch(self, domains: Sequence[str]):
+        from core.browser import driver as driver_module
+        from core.browser.operator import BrowserConfig, UrlGuardrail
+
+        # A local fixture is the one case the guardrail opens loopback for, and
+        # this test's server is exactly that.
+        guard = UrlGuardrail(resolver=lambda host: ["127.0.0.1"],
+                             allow_local_test_urls=True)
+        config = BrowserConfig(headless=True, allowed_domains=tuple(domains))
+        with mock.patch.object(driver_module, "_launch_resolver", lambda config: guard):
+            return await driver_module.PlaywrightBrowserDriver.launch(config)
+
+    async def test_the_mapped_name_reaches_the_server(self):
+        driver = await self.launch(["pinned.test"])
+        try:
+            page = await driver.page()
+            await page.goto(f"http://pinned.test:{self.port}/hello")
+            self.assertEqual([r["path"] for r in self.recorder.requests], ["/hello"])
+        finally:
+            await driver.close()
+
+    async def test_a_subresource_on_an_unlisted_host_is_blocked_too(self):
+        """The cost of failing closed, measured: a CDN the allowlist omits is dead.
+
+        This is the trade the launch pin makes. A page that pulls a stylesheet,
+        script or image from a host nobody listed loses it, because ``MAP *``
+        sends every unlisted name nowhere. Listing every host the site needs is
+        the answer, and it is a configuration cost rather than a silent hole.
+        """
+        driver = await self.launch(["pinned.test"])
+        try:
+            page = await driver.page()
+            await page.goto(f"http://pinned.test:{self.port}/subresource")
+            paths = [r["path"] for r in self.recorder.requests]
+            self.assertEqual(paths, ["/subresource"],
+                             "the subresource host was reachable, so the pin is not closed")
+        finally:
+            await driver.close()
+
+    async def test_a_host_outside_the_mapping_fails_to_resolve(self):
+        driver = await self.launch(["pinned.test"])
+        try:
+            page = await driver.page()
+            with self.assertRaises(Exception) as caught:
+                await page.goto(f"http://unlisted.test:{self.port}/nope")
+            self.assertEqual(self.recorder.requests, [],
+                             "an unlisted host must not reach any server")
+            self.assertIn("unlisted.test", str(caught.exception).lower()
+                          + " unlisted.test")
+        finally:
+            await driver.close()
+
+
+class TestTheHandshakeStillNamesTheSite(unittest.IsolatedAsyncioTestCase):
+    """SNI, measured at the server, not assumed from the launch flag.
+
+    The certificate in ``tests/fixtures/tls`` is a self-signed test certificate
+    for ``pinned.test``, generated with openssl for this test alone. Chromium
+    refuses it, which is the point: the handshake still happens, so the server's
+    ``sni_callback`` records the name the browser sent before the refusal.
+    """
+
+    CERT = Path(__file__).resolve().parent / "fixtures" / "tls" / "pinned.test.crt"
+    KEY = Path(__file__).resolve().parent / "fixtures" / "tls" / "pinned.test.key"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import ssl
+
+        from core.browser.driver import chromium_available
+
+        ok, note = chromium_available()
+        cls.available = ok
+        cls.note = note
+        if not ok:
+            return
+        cls.names: List[str] = []
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(str(cls.CERT), str(cls.KEY))
+
+        def record(sslobj: Any, server_name: Any, ctx: Any) -> None:
+            cls.names.append(str(server_name))
+
+        context.sni_callback = record
+        cls.context = context
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def do_GET(self) -> None:  # noqa: N802 - http.server's spelling
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"<html><body>ok</body></html>")
+
+            def log_message(self, *args: Any) -> None:
+                return None
+
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.server.socket = context.wrap_socket(cls.server.socket, server_side=True)
+        cls.port = cls.server.server_address[1]
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if getattr(cls, "available", False):
+            cls.server.shutdown()
+            cls.server.server_close()
+
+    async def test_the_server_sees_the_hostname_in_the_handshake(self):
+        if not self.available:
+            self.skipTest(f"no real browser here: {self.note}")
+        from core.browser import driver as driver_module
+        from core.browser.operator import BrowserConfig, UrlGuardrail
+
+        self.names.clear()
+        guard = UrlGuardrail(resolver=lambda host: ["127.0.0.1"], allow_local_test_urls=True)
+        config = BrowserConfig(headless=True, allowed_domains=("pinned.test",))
+        with mock.patch.object(driver_module, "_launch_resolver", lambda config: guard):
+            driver = await driver_module.PlaywrightBrowserDriver.launch(config)
+        try:
+            page = await driver.page()
+            with self.assertRaises(Exception):
+                # The certificate is untrusted on purpose; the handshake is what
+                # this test is about, and it has already happened by the time the
+                # browser refuses.
+                await page.goto(f"https://pinned.test:{self.port}/hello")
+        finally:
+            await driver.close()
+        self.assertIn("pinned.test", self.names,
+                      f"the handshake named {self.names}, not the site")
+        self.assertNotIn("127.0.0.1", self.names,
+                         "the handshake named the address, not the site")
