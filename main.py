@@ -836,10 +836,11 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--stage-root", help="the delivery root a workflow may write inside")
     parser.add_argument("--workspace-root",
                         help="the directory a sub-agent may inspect; never defaults to the cwd")
+    # One flag, shared: the workflow approve command and a gated sub-agent run both
+    # read a token from stdin, and a second definition of it made argparse refuse
+    # to build the parser at all.
     parser.add_argument("--token-stdin", action="store_true",
-                        help="read an approval token from stdin for a gated sub-agent run")
-    parser.add_argument("--token-stdin", action="store_true",
-                        help="read the approval token from stdin")
+                        help="read an approval token from stdin")
     parser.add_argument("--reason", default="", help="why an approval was denied")
     parser.add_argument("--note", default="", help="an operator note for resolve")
 
