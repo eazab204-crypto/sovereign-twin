@@ -8,7 +8,7 @@ approval.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Mapping
 
 from core.agents.contract import AgentResult, SubAgentManifest
 
@@ -103,10 +103,18 @@ class CommsAgent:
                                status="failed",
                                output={"operation": operation, "read_only": read_only},
                                error=f"{type(exc).__name__}: {exc}")
+        # A connector that answers with a list is answering; the old code turned
+        # anything that was not a dict into {}, which reported an empty result as
+        # if the service had said nothing.
+        if isinstance(answer, Mapping):
+            shaped = dict(answer)
+        elif isinstance(answer, (list, tuple)):
+            shaped = {"items": list(answer)}
+        else:
+            shaped = {"value": answer}
         return AgentResult(
             ok=True, agent=MANIFEST.name, team=MANIFEST.team, status="completed",
-            output={"operation": operation, "read_only": read_only,
-                    "result": dict(answer or {}) if isinstance(answer, dict) else {}},
+            output={"operation": operation, "read_only": read_only, "result": shaped},
             # A read from somebody else's service is somebody else's text: it is
             # untrusted, which is what stops it choosing the next tool. A write
             # answer is this plugin's own record of what it did, and is not.

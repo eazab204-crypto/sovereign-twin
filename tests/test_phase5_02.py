@@ -93,6 +93,13 @@ class TestTheEngineeringTeam(unittest.TestCase):
                                         {"action": "tree"})
         self.assertIn("pkg/module.py", result.output["entries"])
 
+    def test_an_explicit_zero_budget_lists_nothing(self):
+        # ``or DEFAULT_ENTRIES`` turned 0 into 200: a caller who asked for no
+        # entries got a listing anyway.
+        result = EngineeringAgent().run(context(EngineeringAgent(), workspace_root=self.root),
+                                        {"action": "tree", "max_entries": 0})
+        self.assertEqual(result.output["entries"], [])
+
     def test_a_read_inside_the_root_works(self):
         result = EngineeringAgent().run(context(EngineeringAgent(), workspace_root=self.root),
                                         {"action": "read", "path": "pkg/module.py"})
@@ -158,6 +165,28 @@ class TestTheMediaTeam(unittest.TestCase):
         self.assertEqual(len(result.output["sha256"]), 64)
         self.assertTrue(result.untrusted)
 
+    def test_an_explicit_zero_byte_cap_refuses_the_file(self):
+        result = MediaAgent().run(context(MediaAgent(), stage_root=self.root),
+                                  {"path": "report.pdf", "max_bytes": 0})
+        self.assertEqual(result.status, "failed")
+
+    def test_a_file_is_only_staged_when_staging_was_asked_for(self):
+        class Delivery:
+            def __init__(self) -> None:
+                self.staged: List[str] = []
+
+            def stage(self, path: str) -> Dict[str, Any]:
+                self.staged.append(path)
+                return {"path": "/delivered/report.pdf"}
+
+        delivery = Delivery()
+        result = MediaAgent().run(
+            context(MediaAgent(), stage_root=self.root, adapters={"delivery": delivery}),
+            {"path": "report.pdf"})
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(delivery.staged, [],
+                         "the file was written into the delivery root without being asked")
+
     def test_a_missing_file_is_a_failure(self):
         result = MediaAgent().run(context(MediaAgent(), stage_root=self.root),
                                   {"path": "nope.pdf"})
@@ -202,6 +231,17 @@ class TestTheCommsTeam(unittest.TestCase):
                                   {"operation": "post_github", "target": "acme/repo"})
         self.assertFalse(result.output["read_only"])
         self.assertTrue(result.warnings)
+
+    def test_a_list_answer_is_a_result_not_an_empty_object(self):
+        class Github:
+            def list_issues(self, **kwargs: Any) -> Any:
+                return [{"number": 1, "title": "an issue"}]
+
+        result = CommsAgent().run(context(CommsAgent(), adapters={"github": Github()}),
+                                  {"operation": "list_issues"})
+        # The old code turned anything that was not a dict into {}, which reported
+        # an empty answer as if the service had said nothing.
+        self.assertEqual(result.output["result"], {"items": [{"number": 1, "title": "an issue"}]})
 
     def test_a_missing_adapter_is_unavailable(self):
         result = CommsAgent().run(context(CommsAgent(), adapters={}),
@@ -282,7 +322,8 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
         with contextlib.redirect_stdout(buffer):
             code = self.cli.agent_command(self.system(browser=Browser()), "run",
                                           ["research", '{"url": "https://a.test"}'],
-                                          _Args(stage_root=self.stage))
+                                          _Args(stage_root=self.stage,
+                                                capability="web_research"))
         self.assertEqual(code, 0)
         self.assertIn('"complete": false', buffer.getvalue())
 
@@ -297,7 +338,7 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
         from core.agents.orchestrator import approval_binding
 
         state = self.stage / "state"
-        args = _Args(stage_root=self.stage, state_dir=state)
+        args = _Args(stage_root=self.stage, state_dir=state, capability="asset_validate")
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             first = self.cli.agent_command(self.system(), "run",
                                            ["gamedev_3d", '{"assets": []}'], args)
@@ -321,11 +362,61 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
                 code = self.cli.agent_command(self.system(), "run",
                                               ["gamedev_3d", '{"assets": []}'],
                                               _Args(stage_root=self.stage, state_dir=state,
-                                                    token_stdin=True))
+                                                    token_stdin=True,
+                                                    capability="asset_validate"))
         finally:
             _sys.stdin = original
         self.assertEqual(code, 1)
         self.assertIn('"status": "unavailable"', buffer.getvalue())
+
+    def test_a_run_without_a_capability_says_which_ones_it_could_be(self):
+        import contextlib
+        import io
+
+        # research declares two capabilities, so the run has to say which one it
+        # is. The old code took the alphabetically first and audited and bound the
+        # dispatch under it, which for comms meant a GitHub post was recorded as
+        # "comms_read".
+        errors = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+            code = self.cli.agent_command(self.system(), "run",
+                                          ["research", '{"url": "https://a.test"}'],
+                                          _Args(stage_root=self.stage))
+        self.assertEqual(code, 1)
+        self.assertIn("fetch_page", errors.getvalue())
+        self.assertIn("web_research", errors.getvalue())
+
+    def test_a_capability_the_plugin_does_not_declare_is_refused(self):
+        import contextlib
+        import io
+
+        errors = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+            code = self.cli.agent_command(self.system(), "run",
+                                          ["research", '{"url": "https://a.test"}'],
+                                          _Args(stage_root=self.stage, capability="post_github"))
+        self.assertEqual(code, 1)
+        self.assertIn("does not declare", errors.getvalue())
+
+    def test_the_cli_audit_log_is_the_hash_chained_one(self):
+        import contextlib
+        import io
+
+        from core.approval import AuditLog
+
+        state = self.stage / "state-audit"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.cli.agent_command(self.system(), "run",
+                                   ["research", '{"url": "https://a.test"}'],
+                                   _Args(stage_root=self.stage, state_dir=state,
+                                         capability="web_research"))
+        # The dispatch lands in the same chain the rest of the runtime writes, not
+        # in a second JSONL file nothing verifies.
+        log = AuditLog(state / "agents-audit.db")
+        self.addCleanup(log.close)
+        ok, reason = log.verify_chain()
+        self.assertTrue(ok, reason)
+        self.assertIn("subagent_dispatch", [row["event"] for row in log.entries()])
 
     def test_an_unknown_agent_exits_one_instead_of_raising(self):
         import contextlib
@@ -384,6 +475,7 @@ class _Args:
         self.workspace_root = kwargs.get("workspace_root")
         self.state_dir = kwargs.get("state_dir")
         self.token_stdin = bool(kwargs.get("token_stdin", False))
+        self.capability = kwargs.get("capability")
 
 
 class TestAnApprovalSurvivesARestart(unittest.TestCase):

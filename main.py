@@ -529,16 +529,54 @@ class _CliAudit:
 
 
 class _CliRuntime:
-    """The two things a sub-agent bridge needs: an audit log and a state lock."""
+    """The two things a sub-agent bridge needs: an audit log and a state lock.
+
+    With ``--state-dir`` the log is the Phase 4 hash-chained ``AuditLog``, the
+    same one the rest of the runtime writes, so a CLI dispatch lands in the record
+    whose chain is verified rather than in a second file nothing checks. Without a
+    state dir there is nowhere durable to write, and ``_CliAudit`` keeps the
+    entries in memory for the length of one command - which is said out loud here
+    because a gated action is only allowed when its record can be written.
+    """
 
     def __init__(self, state_dir: Any = None) -> None:
         self.state_dir = Path(state_dir) if state_dir else None
-        self.audit = _CliAudit(self.state_dir / "agents-audit.jsonl" if self.state_dir else None)
-        self.state_lock = None
+        self.audit = _CliAudit(None)
         if self.state_dir is not None:
+            from core.approval import AuditLog
             from core.state_lock import StateLock
 
+            self.audit = AuditLog(self.state_dir / "agents-audit.db")
             self.state_lock = StateLock(self.state_dir)
+        else:
+            self.state_lock = None
+
+
+def _capability_for(manifest: Any, payload: dict, requested: Any) -> str:
+    """Which of the plugin's capabilities this run is for.
+
+    The capability is what the dispatch is audited under and what an approval is
+    issued for, so it is not cosmetic: taking the alphabetically first one
+    recorded a GitHub post as ``comms_read``. ``--capability`` says it outright;
+    otherwise the payload's own ``operation`` decides when it names one of them,
+    and a plugin with a single capability needs no help.
+    """
+    from core.agents.contract import ContractError
+
+    declared = tuple(sorted(manifest.capabilities))
+    if requested:
+        if str(requested) not in declared:
+            raise ContractError(
+                f"{manifest.name} does not declare {requested!r}; it declares {list(declared)}")
+        return str(requested)
+    operation = str((payload or {}).get("operation") or "")
+    if operation in declared:
+        return operation
+    if len(declared) == 1:
+        return declared[0]
+    raise ContractError(
+        f"{manifest.name} declares {list(declared)}; pass --capability to say which one this "
+        "run is for")
 
 
 def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
@@ -586,7 +624,8 @@ def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
             token = sys.stdin.readline().strip() or None
         try:
             manifest = registry.get(name).manifest
-            capability = sorted(manifest.capabilities)[0]
+            capability = _capability_for(manifest, payload,
+                                         getattr(args, "capability", None))
             result = bridge.run(capability, payload, agent=name, approval_token=token,
                                 adapters={key: value for key, value in tools.items()
                                           if key in manifest.allowed_adapters},
@@ -841,6 +880,8 @@ def main(argv: Optional[list] = None) -> int:
     # to build the parser at all.
     parser.add_argument("--token-stdin", action="store_true",
                         help="read an approval token from stdin")
+    parser.add_argument("--capability",
+                        help="which of the plugin's capabilities this run is for")
     parser.add_argument("--reason", default="", help="why an approval was denied")
     parser.add_argument("--note", default="", help="an operator note for resolve")
 
