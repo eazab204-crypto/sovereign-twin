@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 4D, the master agent
 
-Branch `feat/phase4-web-operator`, on top of `fa082d4` (the last 4C-4 commit). This document covers the whole phase: 17 commits and this report, 1071 tests, 110 mutations, and the diff block below, which is `git diff --stat fa082d4..c72b7e4`. Every number here is read from the artefact it describes when this document is built, and the build stops if two of them disagree. `0c7d3cc..c72b7e4` is the phase in context, and its totals are not a claim about this one.
+Branch `feat/phase4-web-operator`, on top of `fa082d4` (the last 4C-4 commit). This document covers the whole phase: 17 commits, the last of which carries this report, 1071 tests, 110 mutations, and the diff block below, which is `git diff --stat fa082d4..c72b7e4`. Every number here is read from the artefact it describes when this document is built, and the build stops if two of them disagree. `0c7d3cc..c72b7e4` is the phase in context, and its totals are not a claim about this one.
 
 ## Errata
 
