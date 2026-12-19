@@ -52,14 +52,26 @@ class TestTheTwoSmallContractHoles(unittest.TestCase):
         self.assertIn("team", str(caught.exception))
 
     def test_a_value_json_cannot_carry_is_refused_before_serialising(self):
-        from core.agents.contract import _check_json_value
+        from core.secrets import SecretRedactor
 
+        open_schema = manifest(output_schema={"type": "object", "properties": {}})
         # serialized() would raise TypeError from inside json.dumps, which is not a
         # refusal and never reaches the audit log. The schema cannot catch this one:
         # a value it declares as an object can still hold something JSON cannot.
         with self.assertRaises(ContractError) as caught:
-            _check_json_value({"summary": b"bytes"}, "output")
+            validate_output(open_schema,
+                            AgentResult(ok=True, agent="research", team="research",
+                                        status="completed", output={"summary": b"bytes"}))
         self.assertIn("bytes", str(caught.exception))
+
+        # And a non-string key is refused before redaction stringifies it.
+        redactor = SecretRedactor({})
+        with self.assertRaises(ContractError) as caught:
+            validate_output(open_schema,
+                            AgentResult(ok=False, agent="research", team="research",
+                                        status="failed", output={123: "x"}),
+                            redactor=redactor)
+        self.assertIn("key", str(caught.exception))
 
     def test_a_secret_in_a_key_is_redacted_too(self):
         from core.secrets import SecretRedactor

@@ -100,8 +100,15 @@ class EngineeringAgent:
                                error=f"{inputs.get('path')!r} is not a file in the workspace")
         # Read what is going to be returned, not the whole file and then a slice
         # of it: a 2 GB log would be read into memory to hand back 100 KB.
+        import codecs
+
         with target.open("rb") as handle:
-            text = handle.read(200_000).decode("utf-8", errors="replace")
+            chunk = handle.read(200_000)
+        # final=... only when the read was not truncated, so a multi-byte
+        # character cut in half at the cap becomes one replacement character
+        # instead of a decode error or a wrong character.
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        text = decoder.decode(chunk, final=len(chunk) < 200_000)
         return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team, status="completed",
                            output={"action": "read", "content": text[:100_000]},
                            untrusted=False)

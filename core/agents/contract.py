@@ -403,11 +403,13 @@ def validate_output(manifest: SubAgentManifest, result: AgentResult, *,
         raise ContractError(
             f"the output carries credential-shaped keys {sorted(set(offending))}; a sub-agent "
             "never puts a secret in its answer")
+    # Before redaction: redaction walks a mapping and stringifies its keys, so a
+    # non-string key would be coerced to "123" and then pass every later check.
+    _check_json_value(result.output, "output")
     result.output = redact_payload(dict(result.output), redactor)
     result.warnings = [str(redact_payload(warning, redactor)) for warning in result.warnings]
     result.error = str(redact_payload(result.error, redactor))
     result.artifacts = _check_artifacts(result.artifacts, artifact_root)
-    _check_json_value(result.output, "output")
     payload = result.serialized()
     if len(payload.encode("utf-8")) > int(manifest.max_output_bytes):
         raise ContractError(

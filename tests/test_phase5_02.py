@@ -211,6 +211,11 @@ class TestThe3DTeam(unittest.TestCase):
         self.assertEqual(len(result.output["assets"][0]["sha256"]), 64)
 
 
+    def test_a_negative_triangle_budget_is_refused(self):
+        result = GameDev3DAgent().run(context(GameDev3DAgent()),
+                                      {"assets": [], "max_triangles": -1})
+        self.assertEqual(result.status, "failed")
+
     def test_a_boolean_triangle_count_is_not_written_as_one(self):
         result = GameDev3DAgent().run(context(GameDev3DAgent()),
                                       {"assets": [{"name": "a.glb", "triangles": True}]})
@@ -420,6 +425,32 @@ class TestTheCommsTeam(unittest.TestCase):
                  "payload": {"method": method, "path": "/repos/acme/repo/issues/1"}})
             self.assertEqual(result.status, "failed", f"{operation} accepted {method}")
             self.assertEqual(github.calls, [], f"{operation} sent {method} to the adapter")
+
+    def test_a_credential_shaped_input_is_refused_before_the_plugin_runs(self):
+        from core.agents.orchestrator import SubAgentBridge
+        from core.agents.registry import SubAgentRegistry
+
+        class Audit:
+            def __init__(self) -> None:
+                self.events: List[Dict[str, Any]] = []
+
+            def append(self, event: str, **fields: Any) -> None:
+                self.events.append({"event": event, **fields})
+
+        class Runtime:
+            audit = Audit()
+
+        registry = SubAgentRegistry()
+        registry.register(CommsAgent())
+        bridge = SubAgentBridge(registry=registry, runtime=Runtime(),
+                                redactor=SecretRedactor({}))
+        with self.assertRaises(Exception) as caught:
+            bridge.run("comms_read", {"operation": "list_issues", "api_key": "sk-live",
+                                      "payload": {"path": "/repos/acme/repo/issues"}},
+                       agent="comms", adapters={"github": object()})
+        self.assertIn("credential", str(caught.exception))
+        self.assertIn("subagent_contract_refused",
+                      [event["event"] for event in Runtime.audit.events])
 
     def test_a_list_answer_is_a_result_not_an_empty_object(self):
         class Github:

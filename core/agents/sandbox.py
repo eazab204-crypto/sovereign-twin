@@ -183,6 +183,8 @@ class AgentContext:
             "team": self.manifest.team,
             "tools": sorted(self.manifest.allowed_tools),
             "adapters": sorted(self.manifest.allowed_adapters),
+            "allowed_domains": sorted(self.allowed_domains),
+            "capability": self.capability,
             "stage_root": clean(str(self.stage_root)) if self.stage_root else None,
             "workspace_root": clean(str(self.workspace_root)) if self.workspace_root else None,
             "untrusted": bool(self.untrusted),

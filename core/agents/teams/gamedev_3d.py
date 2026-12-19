@@ -70,6 +70,10 @@ class GameDev3DAgent:
         max_triangles = int(inputs["max_triangles"]) if inputs.get("max_triangles") is not None \
             else 250_000
         max_lod = int(inputs["max_lod"]) if inputs.get("max_lod") is not None else 4
+        if max_triangles < 0:
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed", output={"action": "build_manifest"},
+                               error=f"max_triangles cannot be negative, not {max_triangles}")
         problems: List[str] = []
         checked: List[Dict[str, Any]] = []
         for index, asset in enumerate(assets):
@@ -107,7 +111,11 @@ class GameDev3DAgent:
                 if not resolved.is_file():
                     problems.append(f"{name or index}: {path} is not in the stage root")
                 else:
-                    entry["sha256"] = hashlib.sha256(resolved.read_bytes()).hexdigest()
+                    digest = hashlib.sha256()
+                    with resolved.open("rb") as handle:
+                        for block in iter(lambda: handle.read(65536), b""):
+                            digest.update(block)
+                    entry["sha256"] = digest.hexdigest()
                     entry["byte_size"] = resolved.stat().st_size
             checked.append(entry)
         engine = _engine()

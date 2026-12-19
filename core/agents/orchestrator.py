@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from core.agents.contract import (
+    credential_keys,
     AgentResult,
     ContractError,
     SubAgentManifest,
@@ -269,6 +270,13 @@ class SubAgentBridge:
         # approval is not spent finding that out afterwards.
         self._audit("subagent_dispatch", critical=chosen.needs_approval, decision="allow",
                     subject=chosen.name, detail=f"{task_type} on team {chosen.team}")
+        offending = credential_keys(dict(inputs))
+        if offending:
+            self._audit("subagent_contract_refused", decision="deny", subject=chosen.name,
+                        detail=f"credential-shaped input keys {sorted(set(offending))}")
+            raise ContractError(
+                f"the input carries credential-shaped keys {sorted(set(offending))}; a "
+                "sub-agent is not handed a secret")
         try:
             validate_payload(chosen.input_schema, dict(inputs), path="input")
         except ContractError as exc:

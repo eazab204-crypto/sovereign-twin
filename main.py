@@ -526,19 +526,11 @@ class _CliAudit:
     instead, in ``agents-audit.db``, which is the record that gets verified.
     """
 
-    def __init__(self, path: Any = None) -> None:
-        self.path = Path(path) if path else None
+    def __init__(self) -> None:
         self.events: list = []
 
     def append(self, event: str, **fields: Any) -> None:
-        entry = {"event": event, **fields}
-        self.events.append(entry)
-        if self.path is not None:
-            import json as _json
-
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as handle:
-                handle.write(_json.dumps(entry, sort_keys=True) + "\n")
+        self.events.append({"event": event, **fields})
 
 
 class _CliRuntime:
@@ -554,7 +546,7 @@ class _CliRuntime:
 
     def __init__(self, state_dir: Any = None) -> None:
         self.state_dir = Path(state_dir) if state_dir else None
-        self.audit = _CliAudit(None)
+        self.audit = _CliAudit()
         if self.state_dir is not None:
             from core.approval import AuditLog
             from core.state_lock import StateLock
@@ -642,16 +634,19 @@ def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
         state_dir = getattr(args, "state_dir", None)
         runtime = _CliRuntime(state_dir)
         gate = None
-        if state_dir:
-            from core.approval import DurableApprovalGate
-
-            gate = DurableApprovalGate(Path(state_dir) / "approvals.db")
-        bridge = SubAgentBridge(registry=registry, runtime=runtime, gate=gate,
-                                redactor=system.get("redactor"))
+        bridge = None
         token = None
         if getattr(args, "token_stdin", False):
             token = sys.stdin.readline().strip() or None
+        # The gate and the bridge are opened inside the try, so the finally that
+        # closes them runs whatever happens while they are being built.
         try:
+            if state_dir:
+                from core.approval import DurableApprovalGate
+
+                gate = DurableApprovalGate(Path(state_dir) / "approvals.db")
+            bridge = SubAgentBridge(registry=registry, runtime=runtime, gate=gate,
+                                    redactor=system.get("redactor"))
             manifest = registry.get(name).manifest
             capability = _capability_for(manifest, payload,
                                          getattr(args, "capability", None))
