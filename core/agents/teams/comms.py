@@ -46,21 +46,64 @@ MANIFEST = SubAgentManifest(
     },
 )
 
-#: Every operation this plugin will perform, and exactly what it maps to:
-#: the adapter, the method called on it, and whether it only reads. An operation
-#: that is not in this table is refused - the previous version guessed the adapter
-#: from the operation's spelling and fell back to Telegram, which sent
-#: ``send_email`` to the wrong service and would have called any method the
-#: adapter happened to have.
-OPERATIONS = {
-    "send_email": ("gmail", "send_email", False),
-    "list_messages": ("gmail", "list_messages", True),
-    "get_message": ("gmail", "get_message", True),
-    "post_github": ("github", "post_github", False),
-    "list_issues": ("github", "list_issues", True),
-    "get_issue": ("github", "get_issue", True),
-    "send_telegram": ("telegram", "send_message", False),
-    "get_me": ("telegram", "get_me", True),
+#: Every operation this plugin performs: the adapter, whether it only reads, the
+#: attribute the adapter must have, and the call itself. The Phase 4 adapters do
+#: not share a signature - GitHub is ``request(method, path, payload)``, Gmail is
+#: ``create_draft(raw)`` / ``send_draft(raw, thread_id)`` / ``delete_draft(id)``,
+#: Telegram is ``send_message(chat_id, text)`` - so each operation names its own
+#: call rather than a method name that may not exist on the object it is given.
+#: An operation that is not in this table is refused: the previous version guessed
+#: the adapter from the operation's spelling and fell back to Telegram, which sent
+#: ``send_email`` to the wrong service.
+def _github(default_method: str) -> Any:
+    """A GitHub call: ``request(method, path, payload)``, the adapter's own shape."""
+
+    def call(adapter: Any, target: str, payload: Dict[str, Any]) -> Any:
+        method = str(payload.get("method") or default_method).upper()
+        path = str(payload.get("path") or "")
+        if not path:
+            raise ValueError("a github operation needs payload['path']; the adapter is called "
+                             "request(method, path, payload)")
+        return adapter.request(method, path, payload=payload.get("payload"))
+
+    return call
+
+
+def _gmail_send(adapter: Any, target: str, payload: Dict[str, Any]) -> Any:
+    raw = str(payload.get("raw") or "")
+    if not raw:
+        raise ValueError("send_email needs payload['raw']: the RFC 822 message to send")
+    return adapter.send_draft(raw, thread_id=str(payload.get("thread_id") or ""))
+
+
+def _gmail_create(adapter: Any, target: str, payload: Dict[str, Any]) -> Any:
+    raw = str(payload.get("raw") or "")
+    if not raw:
+        raise ValueError("create_draft needs payload['raw']")
+    return adapter.create_draft(raw)
+
+
+def _gmail_delete(adapter: Any, target: str, payload: Dict[str, Any]) -> Any:
+    draft_id = str(payload.get("draft_id") or target)
+    if not draft_id:
+        raise ValueError("delete_draft needs payload['draft_id']")
+    return adapter.delete_draft(draft_id)
+
+
+def _telegram(adapter: Any, target: str, payload: Dict[str, Any]) -> Any:
+    text = str(payload.get("text") or "")
+    if not text:
+        raise ValueError("send_telegram needs payload['text']")
+    return adapter.send_message(target, text)
+
+
+OPERATIONS: Dict[str, Any] = {
+    "send_email": ("gmail", False, "send_draft", _gmail_send),
+    "create_draft": ("gmail", False, "create_draft", _gmail_create),
+    "delete_draft": ("gmail", False, "delete_draft", _gmail_delete),
+    "post_github": ("github", False, "request", _github("POST")),
+    "list_issues": ("github", True, "request", _github("GET")),
+    "send_telegram": ("telegram", False, "send_message", _telegram),
 }
 
 
@@ -80,7 +123,7 @@ class CommsAgent:
                 output={"operation": operation, "read_only": False},
                 error=f"{operation!r} is not an operation this agent performs; it performs "
                       f"{sorted(OPERATIONS)}")
-        adapter_name, method_name, read_only = chosen
+        adapter_name, read_only, attribute, call = chosen
         target = str(inputs.get("target") or "")
         payload = dict(inputs.get("payload") or {})
         try:
@@ -90,14 +133,21 @@ class CommsAgent:
                                status="unavailable",
                                output={"operation": operation, "read_only": read_only},
                                error=f"no {adapter_name} adapter here: {exc}")
-        call = getattr(adapter, method_name, None)
-        if not callable(call):
+        if not callable(getattr(adapter, attribute, None)):
             return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
                                status="unavailable",
                                output={"operation": operation, "read_only": read_only},
-                               error=f"{adapter_name} has no {method_name!r}")
+                               error=f"{adapter_name} has no {attribute!r}, which "
+                                     f"{operation!r} is performed with")
         try:
-            answer = call(target, **payload) if target else call(**payload)
+            answer = call(adapter, target, payload)
+        except ValueError as exc:
+            # The operation was named and its payload is missing what the adapter
+            # needs. That is a refusal, and it says what was missing.
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed",
+                               output={"operation": operation, "read_only": read_only},
+                               error=str(exc))
         except Exception as exc:  # noqa: BLE001 - a connector failure is a result
             return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
                                status="failed",

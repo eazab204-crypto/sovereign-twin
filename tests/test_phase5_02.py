@@ -259,8 +259,10 @@ class TestTheMediaTeam(unittest.TestCase):
             def append(self, event: str, **fields: Any) -> None:
                 self.events.append({"event": event, **fields})
 
+        root = Path(tempfile.mkdtemp(prefix="5a-abs-"))
+        self.addCleanup(shutil.rmtree, str(root), True)
         audit = Audit()
-        ctx = AgentContext(MediaAgent().manifest, stage_root=self.root, audit=audit)
+        ctx = AgentContext(MediaAgent().manifest, stage_root=root, audit=audit)
         with self.assertRaises(Exception):
             ctx.path("/etc/passwd", root="stage")
         self.assertIn("subagent_path_denied", [e["event"] for e in audit.events])
@@ -268,54 +270,65 @@ class TestTheMediaTeam(unittest.TestCase):
 
 class TestTheCommsTeam(unittest.TestCase):
     class Github:
+        """The shape GitHubAdapter actually has: request(method, path, payload)."""
+
         def __init__(self) -> None:
-            self.calls: List[str] = []
+            self.calls: List[Any] = []
 
-        def list_issues(self, **kwargs: Any) -> Dict[str, Any]:
-            self.calls.append("list_issues")
-            return {"issues": []}
-
-        def post_github(self, target: str, **kwargs: Any) -> Dict[str, Any]:
-            self.calls.append("post_github")
-            return {"posted": target}
+        def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
+            self.calls.append((method, path, payload))
+            return {"ok": True}
 
     def test_a_read_runs_and_is_marked_read_only(self):
         github = self.Github()
         result = CommsAgent().run(context(CommsAgent(), adapters={"github": github}),
-                                  {"operation": "list_issues"})
+                                  {"operation": "list_issues",
+                                   "payload": {"path": "/repos/acme/repo/issues"}})
         self.assertTrue(result.output["read_only"])
-        self.assertEqual(github.calls, ["list_issues"])
+        self.assertEqual(github.calls, [("GET", "/repos/acme/repo/issues", None)])
 
     def test_a_write_is_marked_as_one(self):
         github = self.Github()
         result = CommsAgent().run(context(CommsAgent(), adapters={"github": github}),
-                                  {"operation": "post_github", "target": "acme/repo"})
+                                  {"operation": "post_github", "target": "acme/repo",
+                                   "payload": {"path": "/repos/acme/repo/issues",
+                                               "payload": {"title": "hi"}}})
         self.assertFalse(result.output["read_only"])
         self.assertTrue(result.warnings)
+        self.assertEqual(github.calls, [("POST", "/repos/acme/repo/issues", {"title": "hi"})])
+
+    def test_a_write_without_the_path_the_adapter_needs_is_refused(self):
+        result = CommsAgent().run(context(CommsAgent(), adapters={"github": self.Github()}),
+                                  {"operation": "post_github", "target": "acme/repo"})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("path", result.error)
 
     def test_a_list_answer_is_a_result_not_an_empty_object(self):
         class Github:
-            def list_issues(self, **kwargs: Any) -> Any:
+            def request(self, method: str, path: str, payload: Any = None) -> Any:
                 return [{"number": 1, "title": "an issue"}]
 
         result = CommsAgent().run(context(CommsAgent(), adapters={"github": Github()}),
-                                  {"operation": "list_issues"})
+                                  {"operation": "list_issues",
+                                   "payload": {"path": "/repos/acme/repo/issues"}})
         # The old code turned anything that was not a dict into {}, which reported
         # an empty answer as if the service had said nothing.
         self.assertEqual(result.output["result"], {"items": [{"number": 1, "title": "an issue"}]})
 
     def test_a_missing_adapter_is_unavailable(self):
         result = CommsAgent().run(context(CommsAgent(), adapters={}),
-                                  {"operation": "list_issues"})
+                                  {"operation": "list_issues",
+                                   "payload": {"path": "/repos/acme/repo/issues"}})
         self.assertEqual(result.status, "unavailable")
 
     def test_a_connector_that_raises_is_a_failed_result(self):
         class Broken:
-            def list_issues(self, **kwargs: Any) -> Dict[str, Any]:
+            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
                 raise RuntimeError("the API said no")
 
         result = CommsAgent().run(context(CommsAgent(), adapters={"github": Broken()}),
-                                  {"operation": "list_issues"})
+                                  {"operation": "list_issues",
+                                   "payload": {"path": "/repos/acme/repo/issues"}})
         self.assertEqual(result.status, "failed")
 
 
@@ -595,11 +608,8 @@ class TestAnApprovalSurvivesARestart(unittest.TestCase):
         from core.agents.registry import SubAgentRegistry
 
         class Github:
-            def post_github(self, target: str, **kwargs: Any) -> Dict[str, Any]:
-                return {"posted": target}
-
-            def list_issues(self, **kwargs: Any) -> Dict[str, Any]:
-                return {"issues": []}
+            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
+                return {"ok": True, "method": method, "path": path}
 
         registry = SubAgentRegistry()
         registry.register(CommsAgent())
@@ -646,9 +656,9 @@ class TestAnApprovalSurvivesARestart(unittest.TestCase):
             def __init__(self) -> None:
                 self.calls: List[Any] = []
 
-            def post_github(self, target: str, **payload: Any) -> Dict[str, Any]:
-                self.calls.append((target, payload))
-                return {"posted": target}
+            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
+                self.calls.append((method, path, payload))
+                return {"ok": True}
 
         spy = Spy()
         bridge = SubAgentBridge(registry=self.registry(), gate=gate,
@@ -694,12 +704,13 @@ class TestAnApprovalSurvivesARestart(unittest.TestCase):
         from core.approval import ActionBinding, DurableApprovalGate
 
         class Github:
-            def post_github(self, target: str, **kwargs: Any) -> Dict[str, Any]:
-                return {"posted": target}
+            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
+                return {"ok": True}
 
         first = DurableApprovalGate(self.db)
         result = self.bridge(first).run(
-            "post_github", {"operation": "post_github", "target": "acme/repo"},
+            "post_github", {"operation": "post_github", "target": "acme/repo",
+                            "payload": {"path": "/repos/acme/repo/issues"}},
             agent="comms", adapters={"github": Github()})
         self.assertEqual(result.status, "needs_approval")
         first.close()
@@ -713,12 +724,14 @@ class TestAnApprovalSurvivesARestart(unittest.TestCase):
 
         manifest = self.registry().get("comms").manifest
         binding = approval_binding(manifest, "post_github",
-                                   {"operation": "post_github", "target": "acme/repo"})
+                                   {"operation": "post_github", "target": "acme/repo",
+                                    "payload": {"path": "/repos/acme/repo/issues"}})
         token = second.pending_token(binding)
         self.assertIsNotNone(token, "the approval the first process issued was lost")
         self.assertTrue(second.grant(str(token)))
         approved = self.bridge(second).run(
-            "post_github", {"operation": "post_github", "target": "acme/repo"},
+            "post_github", {"operation": "post_github", "target": "acme/repo",
+                            "payload": {"path": "/repos/acme/repo/issues"}},
             agent="comms", adapters={"github": Github()})
         self.assertEqual(approved.status, "completed")
 
@@ -726,8 +739,8 @@ class TestAnApprovalSurvivesARestart(unittest.TestCase):
         from core.agents.orchestrator import approval_binding
 
         class Github:
-            def post_github(self, target: str, **kwargs: Any) -> Dict[str, Any]:
-                return {"posted": target}
+            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
+                return {"ok": True}
 
         from core.approval import DurableApprovalGate
 
@@ -741,7 +754,8 @@ class TestAnApprovalSurvivesARestart(unittest.TestCase):
         # The same plugin and capability, a different target: not the action the
         # owner approved, so it must not spend that approval.
         other = self.bridge(gate).run(
-            "post_github", {"operation": "post_github", "target": "acme/other"},
+            "post_github", {"operation": "post_github", "target": "acme/other",
+                            "payload": {"path": "/repos/acme/other/issues"}},
             agent="comms", adapters={"github": Github()})
         self.assertEqual(other.status, "needs_approval")
 
@@ -803,7 +817,7 @@ class TestTheFixesFromReview(unittest.TestCase):
         calls: List[str] = []
 
         class Gmail:
-            def send_email(self, target: str = "", **kwargs: Any) -> Dict[str, Any]:
+            def send_draft(self, raw: str, thread_id: str = "") -> Dict[str, Any]:
                 calls.append("gmail")
                 return {"sent": True}
 
@@ -814,7 +828,8 @@ class TestTheFixesFromReview(unittest.TestCase):
 
         result = CommsAgent().run(
             context(CommsAgent(), adapters={"gmail": Gmail(), "telegram": Telegram()}),
-            {"operation": "send_email", "target": "owner@example.test"})
+            {"operation": "send_email", "target": "owner@example.test",
+             "payload": {"raw": "From: a\n\nhello"}})
         self.assertEqual(calls, ["gmail"], "send_email was routed to the wrong service")
         self.assertEqual(result.status, "completed")
 
@@ -830,16 +845,15 @@ class TestTheFixesFromReview(unittest.TestCase):
 
     def test_an_external_read_is_untrusted_and_a_write_is_not(self):
         class Github:
-            def list_issues(self, **kwargs: Any) -> Dict[str, Any]:
-                return {"issues": []}
-
-            def post_github(self, target: str, **kwargs: Any) -> Dict[str, Any]:
-                return {"posted": target}
+            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
+                return {"ok": True}
 
         read = CommsAgent().run(context(CommsAgent(), adapters={"github": Github()}),
-                                {"operation": "list_issues"})
+                                {"operation": "list_issues",
+                                 "payload": {"path": "/repos/acme/repo/issues"}})
         write = CommsAgent().run(context(CommsAgent(), adapters={"github": Github()}),
-                                 {"operation": "post_github", "target": "acme/repo"})
+                                 {"operation": "post_github", "target": "acme/repo",
+                                  "payload": {"path": "/repos/acme/repo/issues"}})
         self.assertTrue(read.untrusted, "text from someone else's service is not trusted")
         self.assertFalse(write.untrusted)
 
@@ -1015,22 +1029,23 @@ class TestTheHandoffIsTyped(unittest.TestCase):
             def __init__(self) -> None:
                 self.calls: List[str] = []
 
-            def post_github(self, target: str, **payload: Any) -> Dict[str, Any]:
-                self.calls.append(target)
-                return {"posted": target}
+            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
+                self.calls.append(path)
+                return {"ok": True}
 
         self.registry.register(CommsAgent())
         github = Github()
         spec = build_handoff_spec(
             "pipeline", [{"task_type": "post_github",
-                          "inputs": {"operation": "post_github", "target": "acme/repo"}}],
+                          "inputs": {"operation": "post_github", "target": "acme/repo",
+                                     "payload": {"path": "/repos/acme/repo/issues"}}}],
             bridge=self.bridge(), adapters={"github": github})
         self.assertTrue(spec.steps[0].requires_approval)
         # The saga asked for this approval and spent it before calling the step.
         # The step used to call the bridge with no token, so the bridge asked a
         # second time and the whole pipeline died on needs_approval.
         result = spec.steps[0].execute({"workflow_id": "wf"})
-        self.assertEqual(github.calls, ["acme/repo"])
+        self.assertEqual(github.calls, ["/repos/acme/repo/issues"])
         self.assertEqual(result["__handoff__"]["operation"], "post_github")
 
     def test_a_gated_dispatch_nobody_claims_still_asks(self):
@@ -1222,6 +1237,77 @@ class TestAgainstTheRealAdapters(unittest.TestCase):
         self.assertEqual(result.status, "completed")
         self.assertTrue(result.output["complete"])
         self.assertTrue(result.untrusted)
+
+    def test_comms_through_the_real_github_adapter(self):
+        from core.agents.teams.comms import CommsAgent
+        from core.connectors import GitHubAdapter
+
+        class Client:
+            timeout = 30.0
+
+            def __init__(self) -> None:
+                self.calls: List[Any] = []
+
+            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
+                self.calls.append((method, path, payload))
+                return {"ok": True, "number": 7}
+
+        client = Client()
+        result = self.bridge(CommsAgent()).run(
+            "post_github",
+            {"operation": "post_github", "target": "acme/repo",
+             "payload": {"path": "/repos/acme/repo/issues", "payload": {"title": "hi"}}},
+            agent="comms", adapters={"github": GitHubAdapter(client)},
+            gate_cleared_by="test: the adapter wiring")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(client.calls,
+                         [("POST", "/repos/acme/repo/issues", {"title": "hi"})])
+
+    def test_comms_through_the_real_gmail_adapter(self):
+        from core.agents.teams.comms import CommsAgent
+        from core.connectors import GmailAdapter
+
+        class Client:
+            def __init__(self) -> None:
+                self.calls: List[Any] = []
+
+            def api(self, method: str, path: str, payload: Any = None, **kwargs: Any) -> Any:
+                self.calls.append((method, path, payload, kwargs))
+                return {"id": "msg-1"}
+
+        client = Client()
+        result = self.bridge(CommsAgent()).run(
+            "send_email",
+            {"operation": "send_email", "target": "owner@example.test",
+             "payload": {"raw": "From: a\n\nhello"}},
+            agent="comms", adapters={"gmail": GmailAdapter(client)},
+            gate_cleared_by="test: the adapter wiring")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(client.calls[0][0:2], ("POST", "/gmail/v1/users/me/messages/send"))
+        self.assertEqual(client.calls[0][2], {"raw": "From: a\n\nhello"})
+
+    def test_comms_through_the_real_telegram_adapter(self):
+        from core.agents.teams.comms import CommsAgent
+        from core.connectors import TelegramAdapter
+
+        class Client:
+            token = "123:test"
+
+            def __init__(self) -> None:
+                self.calls: List[Any] = []
+
+            def send_message(self, chat_id: Any, text: str) -> Dict[str, Any]:
+                self.calls.append((chat_id, text))
+                return {"ok": True}
+
+        client = Client()
+        result = self.bridge(CommsAgent()).run(
+            "send_telegram",
+            {"operation": "send_telegram", "target": "chat-1", "payload": {"text": "hello"}},
+            agent="comms", adapters={"telegram": TelegramAdapter(client)},
+            gate_cleared_by="test: the adapter wiring")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(client.calls, [("chat-1", "hello")])
 
     def test_media_through_the_real_delivery_adapter(self):
         from core.connectors import FileDeliveryAdapter
