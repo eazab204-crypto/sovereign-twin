@@ -626,3 +626,121 @@ class TestTheLiveSmokeScript(unittest.TestCase):
         hits = [line for line in done.stdout.splitlines() if line.strip()]
         self.assertEqual(hits, ["tests/test_phase4e_01.py"],
                          f"another test module mentions the smoke script: {hits}")
+
+
+class TestTheStateLock(unittest.TestCase):
+    """Item 8: one writer per state directory, and a seam a test can see through."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="4e-lock-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+
+    def test_the_seam_takes_the_lock_and_gives_it_back(self):
+        from core.state_lock import StateLock
+
+        class Backend:
+            shared_across_processes = True
+
+            def __init__(self) -> None:
+                self.calls: List[str] = []
+
+            def acquire(self, handle: Any, *, blocking: bool) -> bool:
+                self.calls.append("acquire")
+                return True
+
+            def release(self, handle: Any) -> None:
+                self.calls.append("release")
+
+        backend = Backend()
+        with StateLock(self.root, backend=backend) as lock:
+            self.assertTrue(lock.held)
+        self.assertEqual(backend.calls, ["acquire", "release"])
+        self.assertFalse(lock.held)
+
+    def test_a_backend_that_refuses_is_a_named_error(self):
+        from core.state_lock import StateLock, StateLockError
+
+        class Refuses:
+            shared_across_processes = True
+
+            def acquire(self, handle: Any, *, blocking: bool) -> bool:
+                return False
+
+            def release(self, handle: Any) -> None:
+                return None
+
+        with self.assertRaises(StateLockError) as caught:
+            StateLock(self.root, timeout=0.1, poll=0.01, backend=Refuses()).acquire()
+        self.assertIn(str(self.root), str(caught.exception))
+
+    def test_a_second_process_cannot_take_it(self):
+        import subprocess
+        import sys
+
+        from core.state_lock import StateLock
+
+        script = (
+            "import sys; sys.path.insert(0, %r)\n"
+            "from core.state_lock import StateLock, StateLockError\n"
+            "try:\n"
+            "    StateLock(%r, timeout=0.3, poll=0.01).acquire()\n"
+            "except StateLockError:\n"
+            "    raise SystemExit(3)\n"
+            "raise SystemExit(0)\n"
+        ) % (str(Path(__file__).resolve().parent.parent), str(self.root))
+        with StateLock(self.root):
+            done = subprocess.run([sys.executable, "-c", script],
+                                  capture_output=True, text=True)
+            self.assertEqual(done.returncode, 3,
+                             f"a second process took the lock: {done.stdout}{done.stderr}")
+        after = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+        self.assertEqual(after.returncode, 0,
+                         "the lock was not released, so the next process cannot open the state")
+
+    def test_the_in_process_fallback_does_not_claim_to_be_shared(self):
+        from core.state_lock import InProcessBackend, StateLock
+
+        lock = StateLock(self.root, backend=InProcessBackend())
+        self.assertFalse(lock.shared_across_processes,
+                         "a lock that is not cross-process must say so")
+
+
+class TestOneWriterPerStateDirectory(unittest.TestCase):
+    """The seam is wired, not just built: a second agent on the same state is refused."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="4e-state-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+
+    def specs(self) -> Dict[str, Any]:
+        from core.workflows import browser_research_and_deliver
+
+        class Browser:
+            def fetch(self, url: str, *, workflow_id: str = "") -> Dict[str, Any]:
+                return {"ok": True, "result": {"pagination_status": "no_next",
+                                               "summary": "", "artifact_path": ""}}
+
+        class Delivery:
+            def stage(self, path: str) -> Dict[str, Any]:
+                return {"ok": True, "path": path}
+
+        class Telegram:
+            def send(self, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+                return {"ok": True}
+
+        return {"browser_research_and_deliver": browser_research_and_deliver(
+            browser=Browser(), delivery=Delivery(), telegram=Telegram(),
+            stage_root=str(self.root))}
+
+    def test_a_second_agent_cannot_open_the_same_state(self):
+        from core.master_agent import MasterAgent
+        from core.state_lock import StateLockError
+
+        first = MasterAgent.open(self.root, specs=self.specs())
+        try:
+            with self.assertRaises(StateLockError):
+                MasterAgent.open(self.root, specs=self.specs())
+        finally:
+            first.close()
+        second = MasterAgent.open(self.root, specs=self.specs())
+        second.close()

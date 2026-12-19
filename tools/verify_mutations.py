@@ -952,6 +952,13 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '        return 0\n    print(f"\\n{configured} connector(s) answered")',
         'tests.test_phase4e_01.TestTheLiveSmokeScript.test_with_no_credentials_it_exits_two_and_says_so',
     ),
+    (
+        'the state directory is opened without taking the lock',
+        'core/master_agent.py',
+        '        lock = StateLock(Path(state_dir))\n        lock.acquire()',
+        '        lock = StateLock(Path(state_dir))',
+        'tests.test_phase4e_01.TestOneWriterPerStateDirectory.test_a_second_agent_cannot_open_the_same_state',
+    ),
 ]
 
 

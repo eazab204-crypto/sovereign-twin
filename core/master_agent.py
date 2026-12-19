@@ -37,6 +37,7 @@ from core.approval import (
     DurableApprovalGate,
     token_reference,
 )
+from core.state_lock import StateLock
 from core.saga import (
     SagaError,
     SagaOrchestrator,
@@ -400,22 +401,39 @@ class MasterAgent:
         clean = redactor if redactor is not None else SecretRedactor({})
         if vault is not None:
             _register_vault_secrets(vault, clean)
-        runtime = build_runtime(state_dir, clock=clock, redactor=clean,
-                                anchor_path=anchor_path)
+        # One writer per state directory: two processes on the same state can each
+        # read a saga and each write it, leaving the second write describing a
+        # state the first never saw. The lock is taken before the store is opened
+        # and released by close(), and a caller that cannot take it is refused
+        # rather than allowed to race.
+        lock = StateLock(Path(state_dir))
+        lock.acquire()
+        try:
+            runtime = build_runtime(state_dir, clock=clock, redactor=clean,
+                                    anchor_path=anchor_path)
+        except BaseException:
+            lock.release()
+            raise
         try:
             agent = cls(runtime, registry=SpecRegistry(specs),
                         approval_channel=approval_channel,
                         recovery_after_s=recovery_after_s)
+            agent.state_lock = lock
             agent.verify_integrity()
         except BaseException:
             # A refused open must not leave three SQLite connections behind: the
             # next process would meet a locked file and read it as corruption.
             runtime.close()
+            lock.release()
             raise
         return agent
 
     def close(self) -> None:
         self.runtime.close()
+        lock = getattr(self, "state_lock", None)
+        if lock is not None:
+            lock.release()
+            self.state_lock = None
 
     def __enter__(self) -> "MasterAgent":
         return self
