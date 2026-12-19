@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 5A, specialized sub-agent plugins
 
-Branch `feat/phase4-web-operator`, on top of `4c232e0` (the Phase 4 promotion to main). This document covers 9 commits and this report, 1223 tests, 163 mutations, and the diff block below, which is `git diff --stat 4c232e0..febd726`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase5-sub-agents`, on top of `4c232e0` (the Phase 4 promotion to main). This document covers 9 commits and this report, 1223 tests, 163 mutations, and the diff block below, which is `git diff --stat 4c232e0..febd726`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
 
 ## What this phase was for
 

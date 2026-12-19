@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import List
+from typing import List, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 REPORT = ROOT / "sovereign-twin-4E-report.md"
@@ -33,6 +33,15 @@ def check(name: str, ok: bool, detail: object = "") -> None:
     print(f"{'OK    ' if ok else 'FAILED'}  {name}" + (f": {detail}" if detail != "" else ""))
     if not ok:
         FAILED.append(name)
+
+
+def _present_at(entry: Tuple[str, str, str, str, str], head: str) -> bool:
+    """Whether this mutation's guard text exists at ``head``."""
+    _name, path, old_text, _new, _test = entry
+    try:
+        return old_text in git("show", f"{head}:{path}")
+    except SystemExit:
+        return False
 
 
 def first_commit_for(tag: str) -> str:
@@ -94,7 +103,11 @@ def main(argv: List[str] | None = None) -> int:
 
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
-    from tools.verify_mutations import MUTATIONS
+    from tools.verify_mutations import MUTATIONS as MUTATIONS_TODAY
+    # The list grows with every phase; this document describes the entries that
+    # existed on its range, and an entry whose guard text is not in that tree is
+    # not one of them.
+    MUTATIONS = [entry for entry in MUTATIONS_TODAY if _present_at(entry, head)]
     block = text.split("## The mutation check")[1].split("\n## ")[0]
     lines = re.findall(r"^OK\s+.*$", block, re.M)
     check("the mutation block holds one line per entry",

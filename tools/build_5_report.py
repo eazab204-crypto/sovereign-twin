@@ -110,7 +110,7 @@ def build() -> str:
     out: List[str] = []
     add = out.append
     add("# sovereign-twin: Phase 5A, specialized sub-agent plugins\n")
-    add(f"Branch `feat/phase4-web-operator`, on top of `{start}` (the Phase 4 promotion to main). "
+    add(f"Branch `feat/phase5-sub-agents`, on top of `{start}` (the Phase 4 promotion to main). "
         f"This document covers {len(shas)} commits and this report, {total} tests, "
         f"{mutation_count} mutations, and the diff block below, which is "
         f"`git diff --stat {start}..{end}`. Every number is read from the artefact it "
