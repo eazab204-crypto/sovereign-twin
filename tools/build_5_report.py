@@ -28,7 +28,7 @@ BASE = "4c232e0"
 #: report's own commits are not part of the range it describes, so the numbers do
 #: not move when the document is committed - the same reason the 4D and 4E documents pin
 #: their ranges.
-REPORT_HEAD = "c5291aa"
+REPORT_HEAD = "3f32134"
 
 def git(*args: str) -> str:
     done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
