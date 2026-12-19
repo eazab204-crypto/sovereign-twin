@@ -4282,21 +4282,49 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
                 {"x-record-selector": ".c", "properties": {"a": {"x-selector": "a", "x-attr": "onclick"}}}
             )
 
-    async def test_pagination_collects_two_pages_and_stops_at_no_next(self):
+    async def test_pagination_collects_two_pages_and_calls_a_missing_control_unproven(self):
+        # 4E Gap 1: this used to assert "completed" for a second page whose next
+        # control simply did not match, which is the same evidence a selector that
+        # stopped working gives. The walk still collects both pages; what changed
+        # is that it no longer calls that a finished list.
         page = self.page_with()
         self.scripted(
             page,
             {"records": [{"title": "One", "price": 1}], "truncated": False, "visited": 1,
-             "next_href": "https://example.com/list?page=2", "next_text": "Next"},
+             "next_href": "https://example.com/list?page=2", "next_text": "Next",
+             "next_present": True},
             {"records": [{"title": "Two", "price": 2}], "truncated": False, "visited": 1,
-             "next_href": None, "next_text": ""},
+             "next_href": None, "next_text": "", "next_present": False},
+        )
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        result = await operator.extract_records_paginated(self.SCHEMA, max_pages=5)
+        self.assertEqual([r["title"] for r in result["records"]], ["One", "Two"])
+        self.assertEqual(result["stop_reason"], "next_selector_missing")
+        self.assertFalse(result["complete"], "a missing control is not proof of the end")
+        self.assertEqual(result["pages"], 2)
+
+    async def test_a_disabled_control_is_the_site_saying_the_list_ended(self):
+        # The one evidence that makes completion a fact: the control is there and
+        # says it is done. Its href is still present, which is why the old code
+        # followed it and lost the walk.
+        page = self.page_with()
+        self.scripted(
+            page,
+            {"records": [{"title": "One", "price": 1}], "truncated": False, "visited": 1,
+             "next_href": "https://example.com/list?page=2", "next_text": "Next",
+             "next_present": True},
+            {"records": [{"title": "Two", "price": 2}], "truncated": False, "visited": 1,
+             "next_href": "https://example.com/list?page=3", "next_text": "Next",
+             "next_present": True, "next_disabled": True},
         )
         operator = self.operator_with(page, allowed_domains=["example.com"])
         await operator.observe(include_screenshot=False)
         result = await operator.extract_records_paginated(self.SCHEMA, max_pages=5)
         self.assertEqual([r["title"] for r in result["records"]], ["One", "Two"])
         self.assertEqual(result["stop_reason"], "completed")
-        self.assertEqual(result["pages"], 2)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["pages"], 2, "a disabled control must not be followed")
 
     async def test_a_repeated_page_is_a_loop(self):
         page = self.page_with()

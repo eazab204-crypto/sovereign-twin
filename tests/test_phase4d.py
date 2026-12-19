@@ -34,17 +34,21 @@ class Clock:
 
 
 class FakeBrowser:
-    def __init__(self, *, fail: Optional[BaseException] = None) -> None:
+    def __init__(self, *, fail: Optional[BaseException] = None,
+                 result: Optional[Dict[str, Any]] = None) -> None:
         self.fail = fail
         self.calls: List[str] = []
+        self.result = result
 
     def fetch(self, url: str, *, workflow_id: str = "") -> Dict[str, Any]:
         self.calls.append(url)
         if self.fail is not None:
             raise self.fail
-        return {"ok": True, "action": "fetch", "result": {
+        payload = {
             "redirect_chain": [url], "pagination_status": "no_next",
-            "summary": "a page", "artifact_path": ""}}
+            "summary": "a page", "artifact_path": ""}
+        payload.update(self.result or {})
+        return {"ok": True, "action": "fetch", "result": payload}
 
 
 class FakeDelivery:
@@ -243,6 +247,21 @@ class TestTheBrowserWorkflow(WorkflowCase):
         step = agent.orchestrator.snapshot("wf")["steps"][0]
         self.assertEqual(step["result"]["pagination_status"], "no_next")
         self.assertNotEqual(step["result"]["pagination_status"], "complete")
+        # 4E Gap 1: the operator's own verdict is carried too, so a caller has a
+        # boolean to check instead of a string to interpret.
+        self.assertFalse(step["result"]["complete"])
+
+    def test_the_workflow_carries_a_proven_completion(self):
+        browser = FakeBrowser(result={"complete": True, "pagination_status": "completed"})
+        spec = browser_research_and_deliver(browser=browser, delivery=FakeDelivery(),
+                                            telegram=FakeTelegram(), stage_root=self.root)
+        agent = self.agent({spec.name: spec})
+        agent.submit(spec.name, "wf", {"url": "https://example.com/a", "chat_id": 7,
+                                       "workflow_id": "wf", "stage_root": str(self.root)})
+        agent.run_or_resume("wf", include_token=True)
+        step = agent.orchestrator.snapshot("wf")["steps"][0]
+        self.assertTrue(step["result"]["complete"],
+                        "a completion the operator proved must survive into the step")
 
     def test_a_permanent_error_is_not_retried(self):
         browser = FakeBrowser(fail=ConnectorPermanentError("nope"))

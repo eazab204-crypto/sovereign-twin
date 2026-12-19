@@ -355,9 +355,23 @@ EXTRACT_JS = r"""
   }
 
   const nextText = nextEl ? text(nextEl) : '';
+  // Whether a next control exists at all, and whether it says the list has ended.
+  // "No control matched" and "the control is disabled" are different evidence:
+  // the first can be a selector that stopped matching, the second is the site
+  // saying there is no more.
+  const nextPresent = Boolean(nextEl);
+  let nextDisabled = false;
+  if (nextEl) {
+    try {
+      nextDisabled = nextEl.disabled === true
+        || nextEl.hasAttribute('disabled')
+        || String(nextEl.getAttribute('aria-disabled') || '').toLowerCase() === 'true';
+    } catch (err) { nextDisabled = false; }
+  }
   return {records: records, truncated: truncated, visited: visited,
           next_href: nextHref, next_text: nextText,
-          next_selector: nextSelector, next_shadow_path: nextShadowPath};
+          next_selector: nextSelector, next_shadow_path: nextShadowPath,
+          next_present: nextPresent, next_disabled: nextDisabled};
 })()
 """
 

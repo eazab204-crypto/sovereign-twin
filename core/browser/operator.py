@@ -2088,6 +2088,8 @@ class BrowserOperator:
             "next_href": next_href,
             "next_text": next_text,
             "next_selector": payload.get("next_selector"),
+            "next_present": bool(payload.get("next_present")),
+            "next_disabled": bool(payload.get("next_disabled")),
             "next_shadow_path": list(payload.get("next_shadow_path") or []),
             "untrusted": True,
             "recovery": recovery,
@@ -2228,6 +2230,13 @@ class BrowserOperator:
                     break
             else:
                 href = str(result.get("next_href") or "")
+                if result.get("next_disabled"):
+                    # The site's own control says the list has ended: that is the
+                    # one piece of evidence that makes "completed" a fact rather
+                    # than a guess, and pressing a disabled control would only
+                    # produce the same page again.
+                    stop_reason = "completed"
+                    break
                 if not href and result.get("next_selector"):
                     # A pagination control that is a button has no href: press it,
                     # through the normal click and its policy, with its host path.
@@ -2243,9 +2252,18 @@ class BrowserOperator:
                     hops += 1
                     continue
                 if not href:
-                    # A first page with no next link is nothing to paginate; a
-                    # last page with none is a walk that finished.
-                    stop_reason = "no_next" if hops == 0 else "completed"
+                    # Gap 1: a control that did not match is not proof the list
+                    # ended. It used to be called "completed" after the first
+                    # page, which is the same evidence a selector that stopped
+                    # matching gives - so a walk that silently lost its pagination
+                    # reported a finished one. Only a control that exists and says
+                    # it is done (above) is completion; a missing control is
+                    # reported as exactly that, and the caller is told the result
+                    # is not proven complete.
+                    if result.get("next_present"):
+                        stop_reason = "next_unusable"
+                    else:
+                        stop_reason = "no_next" if hops == 0 else "next_selector_missing"
                     break
                 if looks_destructive(result.get("next_text") or ""):
                     stop_reason = "policy_blocked"
@@ -2298,6 +2316,9 @@ class BrowserOperator:
             "count": len(records),
             "pages": hops + 1,
             "stop_reason": stop_reason,
+            # The one claim a caller is allowed to build on. Only a stop the site
+            # itself signalled counts; every other reason says "not proven".
+            "complete": stop_reason == "completed",
             "blocked_reason": blocked,
             "bytes": bytes_used,
             "untrusted": True,

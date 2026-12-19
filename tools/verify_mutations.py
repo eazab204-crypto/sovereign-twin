@@ -903,6 +903,27 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '            mapping[domain] = "93.184.216.34"',
         'tests.test_phase4e_01.TestTheLaunchPinString.test_a_private_answer_stops_the_launch_through_the_real_guardrail',
     ),
+    (
+        'a missing next control is reported as a completed walk again',
+        'core/browser/operator.py',
+        '                        stop_reason = "no_next" if hops == 0 else "next_selector_missing"',
+        '                        stop_reason = "no_next" if hops == 0 else "completed"',
+        'tests.test_phase4c_01.TestExtraction.test_pagination_collects_two_pages_and_calls_a_missing_control_unproven',
+    ),
+    (
+        'a disabled next control is followed instead of read as the end',
+        'core/browser/operator.py',
+        '                if result.get("next_disabled"):',
+        '                if False:',
+        'tests.test_phase4c_01.TestExtraction.test_a_disabled_control_is_the_site_saying_the_list_ended',
+    ),
+    (
+        'the workflow reports every walk as complete',
+        'core/workflows.py',
+        '            "complete": bool(payload.get("complete")),',
+        '            "complete": True,',
+        'tests.test_phase4d.TestTheBrowserWorkflow.test_the_pagination_status_is_carried_and_never_says_complete_for_no_next',
+    ),
 ]
 
 

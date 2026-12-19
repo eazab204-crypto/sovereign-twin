@@ -124,6 +124,10 @@ def browser_research_and_deliver(*, browser: Any, delivery: Any, telegram: Any,
             # "no_next" is not "complete": the field exists so a caller can never
             # mistake a selector that stopped for a page that ended.
             "pagination_status": str(payload.get("pagination_status") or "unknown"),
+            # The operator's own verdict, carried rather than re-derived: only a
+            # stop the site signalled is completion, and a caller that needs the
+            # whole list has to check this rather than the status string.
+            "complete": bool(payload.get("complete")),
             "summary": str(payload.get("summary") or ""),
             "artifact_path": artifact,
             "artifact_sha256": hashlib.sha256(data).hexdigest() if data else "",
