@@ -388,6 +388,18 @@ class AuditLog:
             entries = entries[-wanted:]
         return entries
 
+    def head_anchor(self) -> Tuple[int, str]:
+        """``(seq, entry_hash)`` of the last entry, so a caller can pin it.
+
+        ``head()`` answers "what is the head hash"; a caller that wants to anchor
+        the chain afterwards also needs the sequence number, so both come back
+        here. Read-only, and the pair is what the saga's snapshot exposes.
+        """
+        with self._lock:
+            row = self._db.execute(
+                "SELECT seq, entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1").fetchone()
+        return (0, GENESIS) if row is None else (int(row[0]), str(row[1]))
+
     def head(self) -> str:
         with self._lock:
             row = self._db.execute(
@@ -680,6 +692,32 @@ class DurableApprovalGate(ApprovalGate):
             operation=str(request.key_name), target=str(request.purpose), path=""))
 
     # ------------------------------------------------------------------- read
+    def describe(self, binding: ActionBinding) -> str:
+        """The state of the newest approval for this action, read-only.
+
+        One of ``pending``, ``granted``, ``expired``, ``spent_or_revoked`` or
+        ``missing``. Spending and revoking share ``consumed_at`` - the schema is
+        fixed for 4C-4 - so the two cannot be told apart here, and the name says
+        so rather than guessing. A caller that then spends the approval still
+        goes through ``consume()``, which re-checks every condition atomically.
+        """
+        if not isinstance(binding, ActionBinding):
+            raise TypeError("describe() takes an ActionBinding")
+        digest = binding.digest()
+        now = float(self.clock())
+        with self._lock:
+            row = self._db.execute(
+                "SELECT approved_at, expires_at, consumed_at FROM approvals"
+                " WHERE digest = ? ORDER BY issued_at DESC LIMIT 1", (digest,)).fetchone()
+        if row is None:
+            return "missing"
+        approved_at, expires_at, consumed_at = row
+        if consumed_at is not None:
+            return "spent_or_revoked"
+        if approved_at is None:
+            return "expired" if float(expires_at) <= now else "pending"
+        return "expired" if float(expires_at) <= now else "granted"
+
     def get(self, token: str) -> Optional[DurableApproval]:
         """Read one approval. The connection is shared, so the read is under the lock."""
         with self._lock:

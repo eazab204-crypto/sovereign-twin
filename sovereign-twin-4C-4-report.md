@@ -1,0 +1,206 @@
+# sovereign-twin: Phase 4C-4, the durable saga orchestrator
+
+Branch `feat/phase4-web-operator`, on top of `73b7798`. This document is the last commit in the range it describes: the footer names that commit, and the diff block names the range as `73b7798..HEAD`, which is the range it was taken over and the range of the diff handed over with it. `0c7d3cc..HEAD`, the whole phase, is context in the table beneath that block and is not a claim about it. This pass is one commit on top of `73b7798`; 46 tests in the new file; 56 mutations in the check; and a suite of 917 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
+
+## The commits
+
+| Commit | What it did | Collected | Passed | Skipped |
+| --- | --- | --- | --- | --- |
+| `73b7798` | the commit 4C-4 starts from: the fifth review's five items | 871 | 871 | 0 |
+| this commit | this document, the last commit in the range | 917 | 917 | 0 |
+
+## The two runners on this tree
+
+Each runner was invoked twice on the same tree with the same flags, because one invocation of the whole suite no longer fits the command window on this machine: the first covers `test_stage1`, `test_stage2`, `test_stage3`, `test_phase4a`, `test_review_fixes`, `test_phase4b` and `test_phase4c_02_js`, the second covers `test_phase4c_01`, `test_phase4c_03b` and `test_phase4c_04`. The two lines per runner are its own summaries, and they add to the suite total above.
+
+```
+python3 -m unittest <seven modules>
+python3 -m unittest tests.test_phase4c_01 tests.test_phase4c_03b tests.test_phase4c_04
+Ran 497 tests in 89.941s
+OK
+
+Ran 420 tests in 37.012s
+OK
+
+python3 -m pytest -q <the same two halves>
+497 passed, 1 warning, 22 subtests passed in 91.48s (0:01:31)
+
+420 passed, 109 subtests passed in 38.42s
+```
+
+## What this adds
+
+The gate in `core/approval.py` answers one question - may this action happen - and remembers the answer across a restart. A saga is the layer above it: several steps that run in order, where a failure after a step has succeeded means the earlier work has to be undone, and where the process can die between any two lines. `core/saga.py` is new; `core/approval.py` gains two read-only helpers and nothing else - `AuditLog.head_anchor()` returning `(seq, entry_hash)` so a caller can pin the chain, and `DurableApprovalGate.describe(binding)` returning the state of the newest approval for an action. **Neither changes a schema**: the `approvals` and `audit_log` tables are exactly as 4C-3b left them, and the saga writes only its own two tables, `sagas` and `saga_steps`, populating the `workflow_id` and `step_index` columns those tables already had.
+
+Four rules shape it. **Write-ahead intent**: a step is persisted as `RUNNING` before `execute()` is called, so a crash leaves evidence that the side effect may have happened, and recovery never guesses. **Fail closed**: `idempotent` defaults to `False`, `retryable` to never, `max_retries` to `0`, and an unknown state is refused rather than treated as a known one. **One runner**: every claim is an `UPDATE ... WHERE workflow_id = ? AND status = ? AND version = ?` whose rowcount has to be 1. **The state is the record**: context, results and errors are redacted before they are written and before they are hashed, an approval is stored only as `token_reference(token)`, and when the saga, the gate and the log share one file the transition, the spend and the audit entry commit in one transaction.
+
+## The state machine
+
+| Saga state | Meaning |
+| --- | --- |
+| `PENDING` | created, nothing run |
+| `RUNNING` | a step is being run, or the next one is about to be |
+| `AWAITING_APPROVAL` | a step needs a person, and the approval is live |
+| `COMPENSATING` | undoing, in descending step order |
+| `COMPLETED` | every step succeeded |
+| `COMPENSATED` | a step failed and every step that had succeeded was undone |
+| `COMPENSATION_FAILED` | at least one compensator failed; it outranks a pivot |
+| `FAILED_AFTER_PIVOT` | a pivot succeeded and a later step failed: the undo is partial and says so |
+| `NEEDS_MANUAL_REVIEW` | a non-idempotent step was left running; only a person can say what happened |
+
+Steps have their own states (`PENDING`, `AWAITING_APPROVAL`, `RUNNING`, `SUCCEEDED`, `FAILED`, `SKIPPED`, `COMPENSATING`, `COMPENSATED`, `COMPENSATION_FAILED`, `NEEDS_MANUAL_REVIEW`) and nothing outside those sets is ever written to a status column: `transition()` refuses an unknown saga state and the store refuses unknown column names, so a typo fails the call rather than writing a state no reader knows.
+
+## Approval, recovery and compensation
+
+An approval-gated step issues its approval, stores only the digest of the token, and hands the token back to the caller in the paused snapshot - never into the database. On resume the gate is asked what state the approval is in: `pending` is a no-op, `granted` is spent on the saga's own connection inside the transition, and `expired`, `spent_or_revoked` or a digest that no longer matches the stored action fail the step and start compensation. The spend repeats every condition the gate's own `consume()` uses, so a failure later in the transaction leaves the approval unspent.
+
+Recovery is decided by one fact the code can see: how old the `RUNNING` row is. Younger than the lease, another runner is assumed to hold it and this call leaves it alone; older, the process that held it is gone. A non-idempotent step then halts in `NEEDS_MANUAL_REVIEW` - it is neither run again nor skipped - and an idempotent one is run again if it has retries left. `resolve_manual()` takes `succeeded` or `failed` from a person, refuses anything else, redacts the note, and continues into the normal path.
+
+Compensation drains `SUCCEEDED` steps in descending order, skipping the ones that never ran. A compensator that raises is recorded as `COMPENSATION_FAILED` and the drain continues to the steps before it, so one bad undo does not leave the rest dangling; the saga then ends `COMPENSATION_FAILED` even if a pivot had already succeeded, because a failed undo is a stronger fact than a point of no return, and `pivot_passed` is still recorded. `retry_compensation()` re-runs only the undo - never a forward step - and only for a saga whose compensation failed.
+
+## Every test 4C-4 adds
+
+| Test | Label | What it proves |
+| --- | --- | --- |
+| `test_an_empty_step_list_is_refused` | contract pin | a saga with no steps is refused at construction |
+| `test_a_duplicate_step_name_is_refused` | contract pin | two steps with one name are refused, and the message names both positions |
+| `test_a_step_without_execute_is_refused` | contract pin | a step with nothing to run is refused |
+| `test_a_step_that_needs_approval_without_a_binding_is_refused` | contract pin | a step that needs approval without `binding_for` is refused: it could never build the action it asks about |
+| `test_bad_ttl_values_are_refused` | guard-proving | mutation 56 swallows the TTL error; `True`, `nan`, `inf`, `0`, `-1` and a string are all refused |
+| `test_a_negative_or_boolean_retry_count_is_refused` | contract pin | `-1`, `True`, a string and a float are refused as retry counts |
+| `test_a_step_that_is_not_idempotent_cannot_ask_for_retries` | contract pin | a step that is not idempotent cannot ask for retries, because the engine would never give it one |
+| `test_a_non_boolean_idempotent_flag_is_refused` | contract pin | `idempotent=1` is refused: the flag decides whether a crash may be retried, so it has to be a bool |
+| `test_nan_and_infinity_in_the_initial_context_are_refused` | guard-proving | mutation 55 writes NaN and infinity; the encoder refuses both |
+| `test_an_oversized_context_is_refused` | new-code guard | a context over the UTF-8 byte cap is refused before it is written |
+| `test_a_duplicate_workflow_id_is_refused_without_overwriting` | new-code guard | a second `create()` on the same workflow id is refused and the first context survives |
+| `test_a_different_spec_cannot_resume_a_saga` | new-code guard | a spec whose steps are not the ones the saga was created with is refused |
+| `test_resuming_a_saga_with_no_spec_at_all_is_refused` | new-code guard | a fresh process with no spec refuses rather than guessing |
+| `test_a_three_step_saga_completes_and_the_chain_verifies` | new-code guard | three steps run in order, the saga completes, and the audit chain verifies |
+| `test_every_step_event_carries_its_workflow_and_its_step_index` | new-code guard | every step event carries the exact workflow id and step index - no nulls, no defaults |
+| `test_a_saga_completes_across_a_restart` | new-code guard | the process that created the saga is gone before any step runs, and a fresh one completes it |
+| `test_the_snapshot_carries_the_audit_head` | new-code guard | the snapshot carries `(seq, entry_hash)`, the anchor a caller can pin |
+| `test_compensation_runs_in_reverse_order_and_skips_what_never_ran` | guard-proving | mutation 47 flips the order to ascending; compensation runs descending and skips what never ran |
+| `test_a_step_that_never_ran_is_not_compensated` | new-code guard | a step that failed first leaves nothing to undo |
+| `test_a_failure_after_a_pivot_is_never_reported_as_compensated` | guard-proving | mutation 48 reports `COMPENSATED`; a failure after a pivot lands in `FAILED_AFTER_PIVOT` |
+| `test_a_pivot_that_fails_itself_compensates_the_steps_before_it` | new-code guard | a pivot that fails itself is not past the point of no return: the steps before it are undone |
+| `test_a_failed_compensator_drains_the_earlier_steps_and_reports_it` | guard-proving | mutation 49 masks the failure as success; the drain continues past the compensator that failed and the saga reports `COMPENSATION_FAILED` |
+| `test_a_failed_compensator_outranks_a_pivot_in_the_final_state` | contract pin | a failed compensator outranks a pivot in the final state, and the pivot is still recorded |
+| `test_retry_compensation_retries_only_what_is_not_undone` | new-code guard | `retry_compensation()` retries only the undo, never a forward step, and the saga reaches `COMPENSATED` |
+| `test_retry_compensation_refuses_a_saga_that_did_not_fail` | guard-proving | mutation 54 lets it run anyway; a saga whose compensation did not fail is refused |
+| `test_a_non_idempotent_step_left_running_halts_for_a_person` | guard-proving | mutation 50 re-executes it; a step left `RUNNING` by a dead process halts in `NEEDS_MANUAL_REVIEW` without running |
+| `test_an_idempotent_step_left_running_is_run_again` | new-code guard | an idempotent step with retries left is run again, and the attempt count says so |
+| `test_an_idempotent_step_that_used_its_retries_fails_instead_of_running` | new-code guard | an idempotent step that is out of retries fails instead of running |
+| `test_a_running_step_younger_than_the_lease_is_not_a_crash` | new-code guard | a `RUNNING` step younger than the lease is left alone: another runner is assumed to hold it |
+| `test_resolve_manual_succeeded_continues_forward` | new-code guard | a person saying the step succeeded continues forward, and the note reaches the audit log |
+| `test_resolve_manual_failed_compensates` | new-code guard | a person saying the step failed compensates |
+| `test_resolve_manual_refuses_an_outcome_it_does_not_know` | new-code guard | `maybe`, the empty string, `SUCCEEDED` and `None` are refused as outcomes |
+| `test_a_step_that_needs_approval_pauses_and_hands_back_the_token` | new-code guard | the saga pauses in `AWAITING_APPROVAL`, the step does not run, and the token comes back to the caller rather than into the store |
+| `test_a_pending_approval_is_a_no_op` | new-code guard | a still-pending approval neither runs the step nor compensates it, and the token is handed out once |
+| `test_a_granted_approval_is_spent_and_the_step_runs` | new-code guard | a granted approval is spent and the step runs, and the gate reports it spent |
+| `test_a_context_that_changed_under_the_approval_is_refused` | guard-proving | mutation 52 ignores the digest; an approval granted for one action cannot be spent after the action changes |
+| `test_a_denied_approval_compensates_with_the_reason` | new-code guard | a denied approval compensates and the reason reaches the step's error |
+| `test_an_expired_approval_compensates_with_the_reason` | new-code guard | an expired grant compensates and says `expired` |
+| `test_the_token_and_the_nonce_never_reach_the_database` | new-code guard | the raw token and the nonce are in neither the saga rows, the audit log, nor the `-wal` or `-shm` beside them |
+| `test_a_failed_audit_write_rolls_back_the_saga_and_the_spend` | guard-proving | mutation 51 commits the audit entry outside the transition; a failed audit write rolls back both the saga transition and the approval spend |
+| `test_a_transition_on_a_stale_version_is_refused` | guard-proving | mutation 46 drops the rowcount check; a runner that read version 1 cannot act on version 2 |
+| `test_two_orchestrators_racing_resume_run_each_step_once` | new-code guard | eight threads over two orchestrators on one file run each step once, and the chain verifies |
+| `test_parallel_creates_of_one_workflow_id_leave_one_saga` | new-code guard | eight parallel creates of one workflow id leave exactly one saga |
+| `test_a_secret_in_the_context_a_result_and_an_error_never_reaches_the_disk` | guard-proving | mutation 53 stores what it was given; a secret in the context, a result and an error is on none of the three files, live or after close |
+| `test_a_transient_failure_on_an_idempotent_step_is_retried` | new-code guard | a transient failure on an idempotent step is retried within its budget, through the injected sleep |
+| `test_a_non_idempotent_step_is_not_retried_even_when_retryable_says_yes` | new-code guard | a step that is not idempotent runs once even when its predicate says retry - proven by the test, not by a mutation; see the mutation section |
+
+## The mutation check
+
+All 56 entries. Each one runs its test on a clean copy first - it has to exist and pass, which is the proof the id resolves - and only then applies the break, so a non-zero exit code alone is never accepted as a kill:
+
+```
+OK       the origin guard reads the live page instead of the initial URL: ran 1, passes clean, fails when the guard is broken
+OK       a pattern the linear engine refuses is compiled anyway: ran 1, passes clean, fails when the guard is broken
+OK       the pattern byte cap is dropped: ran 1, passes clean, fails when the guard is broken
+OK       the subject byte cap is dropped: ran 1, passes clean, fails when the guard is broken
+OK       a missing engine falls back to the backtracking one: ran 1, passes clean, fails when the guard is broken
+OK       the stream stops counting bytes: ran 1, passes clean, fails when the guard is broken
+OK       the consent climb stops at the shadow boundary: ran 1, passes clean, fails when the guard is broken
+OK       the click resolves the label in the top document: ran 1, passes clean, fails when the guard is broken
+OK       the download stops forwarding the allowlist: ran 1, passes clean, fails when the guard is broken
+OK       the stored-hint path skips the destructive label check: ran 1, passes clean, fails when the guard is broken
+OK       the session restore forgets the guardrail: ran 1, passes clean, fails when the guard is broken
+OK       a stored pagination hint is never consulted: ran 1, passes clean, fails when the guard is broken
+OK       a Mach-O claim over unknown bytes is accepted: ran 1, passes clean, fails when the guard is broken
+OK       the extension check forgets webp: ran 1, passes clean, fails when the guard is broken
+OK       pagination accepts an https to http downgrade: ran 1, passes clean, fails when the guard is broken
+OK       the driver stops passing the declared Content-Type: ran 1, passes clean, fails when the guard is broken
+OK       the deep DOM truncation is not reported: ran 1, passes clean, fails when the guard is broken
+OK       the consent negation loses the English forms: ran 1, passes clean, fails when the guard is broken
+OK       a store from another schema is opened anyway: ran 1, passes clean, fails when the guard is broken
+OK       the download's method is assumed to be GET: ran 1, passes clean, fails when the guard is broken
+OK       the hop check compares every hop with the page, not with the hop before it: ran 1, passes clean, fails when the guard is broken
+OK       an empty allowlist widens the configured one back to the denylist: ran 1, passes clean, fails when the guard is broken
+OK       a success lifts a quarantine: ran 1, passes clean, fails when the guard is broken
+OK       the redirect chain is not kept on the result: ran 1, passes clean, fails when the guard is broken
+OK       an approval is not bound to the action it was granted for: ran 1, passes clean, fails when the guard is broken
+OK       a spent approval can be spent again: ran 1, passes clean, fails when the guard is broken
+OK       an expired approval is accepted: ran 1, passes clean, fails when the guard is broken
+OK       the audit hash does not cover the entry before it: ran 1, passes clean, fails when the guard is broken
+OK       the approval row is stored before it is redacted: ran 1, passes clean, fails when the guard is broken
+OK       the chain verifier accepts what it is shown: ran 1, passes clean, fails when the guard is broken
+OK       a directly appended entry is stored unredacted: ran 1, passes clean, fails when the guard is broken
+OK       the audit append takes no write lock: ran 1, passes clean, fails when the guard is broken
+OK       the approval and its audit entry commit separately: ran 1, passes clean, fails when the guard is broken
+OK       a redirect to a scheme other than http is followed: ran 1, passes clean, fails when the guard is broken
+OK       one URL asked for with two methods is replayed as one of them: ran 1, passes clean, fails when the guard is broken
+OK       the pagination hint is looked up under a dotted host: ran 1, passes clean, fails when the guard is broken
+OK       the denial reason skips the gate's redactor: ran 1, passes clean, fails when the guard is broken
+OK       an expired grant is reported as never granted: ran 1, passes clean, fails when the guard is broken
+OK       a stat block's rows do not have to add up: ran 1, passes clean, fails when the guard is broken
+OK       a diff counts a content line that begins with three marks as a header: ran 1, passes clean, fails when the guard is broken
+OK       a git that fails is treated as an empty expectation: ran 1, passes clean, fails when the guard is broken
+OK       the per-file numbers in a block are not compared with the diff: ran 1, passes clean, fails when the guard is broken
+OK       a request with no method is treated as a known one: ran 1, passes clean, fails when the guard is broken
+OK       a URL with no scheme is judged by its first fragment: ran 1, passes clean, fails when the guard is broken
+OK       a second denial claims the approval was spent: ran 1, passes clean, fails when the guard is broken
+OK       the claim is not checked against the version it read: ran 1, passes clean, fails when the guard is broken
+OK       compensation runs in ascending order: ran 1, passes clean, fails when the guard is broken
+OK       a saga past a pivot is reported as compensated: ran 1, passes clean, fails when the guard is broken
+OK       a failed compensator is reported as compensated: ran 1, passes clean, fails when the guard is broken
+OK       a non-idempotent step left running is run again: ran 1, passes clean, fails when the guard is broken
+OK       the audit entry commits outside the transition: ran 1, passes clean, fails when the guard is broken
+OK       a changed action can spend an approval granted for another: ran 1, passes clean, fails when the guard is broken
+OK       the saga stores what it was given without redacting it: ran 1, passes clean, fails when the guard is broken
+OK       retry_compensation runs on a saga that never failed: ran 1, passes clean, fails when the guard is broken
+OK       NaN and infinity are written to the store: ran 1, passes clean, fails when the guard is broken
+OK       a bad TTL is accepted: ran 1, passes clean, fails when the guard is broken
+```
+
+One guard the spec asked for has no mutation, and it is stated here rather than counted: "a step that is not idempotent is auto-retried on a transient error". That behaviour is guarded twice - by `step.idempotent` and by `attempt_count <= max_retries`, and a spec with `max_retries > 0` is refused unless the step is idempotent, so removing either half alone leaves the test passing and removing both makes the retry loop run for ever rather than fail. It is proven by `test_a_non_idempotent_step_is_not_retried_even_when_retryable_says_yes`, and it is not mutation-proven. The count above is the number of entries that exist, not the number the spec asked for.
+
+## What is not proven
+
+The saga is one SQLite file. Two threads and two processes on that file are coordinated by the CAS and the busy timeout; two hosts are not coordinated at all, and nothing here claims a distributed lock. When the saga store, the gate and the audit log are configured on different files their writes are separate transactions: a crash between them can leave the saga advanced without its audit entry, and that is a stated limit rather than a guarded case - the shared-file case is the one that is atomic and the one the tests drive. `resolve_manual()` is a seam, not a policy: it records what a person says and does not verify it. And the audit head in the snapshot is an anchor a caller can pin; it is not notarisation, and it cannot prove the file was never replaced wholesale.
+
+## The four 4C-3 gaps, still open
+
+Nothing in this pass touches them, and this document does not imply otherwise: `"no_next"` still counts as a settled success, so a stored selector that stops matching anything is never quarantined for being broken; the chunked-download test still proves a close-delimited body is counted rather than that chunk framing is decoded; the hop check still resolves a host that httpx resolves again, which is a DNS rebinding window for the network layer to close; and `download.cancel()` still cannot guarantee the removal of a Playwright temporary file when a small download finished before the cancel arrived.
+
+## The diff
+
+The block below is `git diff --stat 73b7798..HEAD`: this pass, taken at the commit that contains this document. Every number in it can be checked against that file without the repository. The whole phase is in the table beneath the block as context, labelled as context, and its totals are not a claim about the diff. The Markdown was committed first and the PDF is rendered from the committed Markdown, which is not itself a commit.
+
+| Diff | Range | Files | Insertions | Deletions |
+| --- | --- | --- | --- | --- |
+| the diff handed over, and the block below | `73b7798..HEAD` | 9 | 2666 | 3 |
+| the whole phase, for context | `0c7d3cc..HEAD` | 26 | 7466 | 560 |
+
+```
+README.md                     |   7 +-
+ core/approval.py              |  38 ++
+ core/saga.py                  | 948 ++++++++++++++++++++++++++++++++++++++++++
+ sovereign-twin-4C-4-report.md | 206 +++++++++
+ tests/test_phase4c_04.py      | 721 ++++++++++++++++++++++++++++++++
+ tools/build_4c4_report.py     | 364 ++++++++++++++++
+ tools/render_report_pdf.py    | 183 ++++++++
+ tools/verify_4c4_report.py    | 125 ++++++
+ tools/verify_mutations.py     |  77 ++++
+ 9 files changed, 2666 insertions(+), 3 deletions(-)
+```
+
