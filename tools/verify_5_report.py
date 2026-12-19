@@ -35,8 +35,8 @@ def check(name: str, ok: bool, detail: object = "") -> None:
         FAILED.append(name)
 
 
-def first_commit_for(tag: str) -> str:
-    rows = git("log", "--format=%h %s", f"{BASE}..{REPORT_HEAD}").strip().splitlines()
+def first_commit_for(tag: str, head: str = REPORT_HEAD) -> str:
+    rows = git("log", "--format=%h %s", f"{BASE}..{head}").strip().splitlines()
     matches = [row.split(" ", 1)[0] for row in rows if row.split(" ", 1)[1].startswith(tag)]
     return matches[-1] if matches else ""
 
@@ -108,7 +108,7 @@ def main(argv: List[str] | None = None) -> int:
     items = text.split("## The items")[1].split("\n## ")[0]
     for label, state, tag, _meaning in _items():
         if tag:
-            sha = first_commit_for(tag) if tag else ""
+            sha = first_commit_for(tag, head) if tag else ""
             check(f"the item '{label}' names the {tag[:-1]} commit, and git has it",
                   bool(sha) and f"`{sha}`" in items, sha or "no such commit")
         check(f"the item '{label}' is listed as {state}", label in items and state in items, "")

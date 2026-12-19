@@ -1260,6 +1260,21 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '        if value not in list(enum):',
         'tests.test_phase5_02.TestTheContractCleanups.test_a_boolean_does_not_match_a_numeric_enum',
     ),
+    (
+        'a handoff step is not marked as an approval-gated pivot',
+        'core/agents/orchestrator.py',
+        '                        requires_approval=manifest.needs_approval)',
+        '                        requires_approval=False)',
+        'tests.test_phase5_02.TestTheHandoffIsTyped.test_a_compatible_pipeline_is_built',
+    ),
+    (
+        'a refused output is not audited',
+        'core/agents/orchestrator.py',
+        '            self._audit("subagent_output_refused", decision="deny", subject=chosen.name,\n'
+        '                        detail=str(exc))',
+        '            pass',
+        'tests.test_phase5_02.TestTheFixesFromReview.test_a_refused_output_is_audited',
+    ),
 ]
 
 

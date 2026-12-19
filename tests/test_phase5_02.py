@@ -788,3 +788,80 @@ class TestTheContractCleanups(unittest.TestCase):
                                {"path": "report.pdf", "stage": True})
         self.assertEqual(out.status, "unavailable")
         self.assertFalse(out.ok)
+
+
+class TestAgainstTheRealAdapters(unittest.TestCase):
+    """Finding 6: the plugins driven through the Phase 4 adapters, not stand-ins."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="5afix-real-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+
+    def bridge(self, *agents: Any) -> Any:
+        from core.agents.orchestrator import SubAgentBridge
+        from core.agents.registry import SubAgentRegistry
+
+        class Audit:
+            def append(self, event: str, **fields: Any) -> None:
+                return None
+
+        class Runtime:
+            audit = Audit()
+
+        registry = SubAgentRegistry()
+        for agent in agents:
+            registry.register(agent)
+        return SubAgentBridge(registry=registry, runtime=Runtime(),
+                              redactor=SecretRedactor({}))
+
+    def test_research_through_the_real_browser_adapter(self):
+        from core.connectors import BrowserAdapter
+        from core.agents.teams.research import ResearchAgent
+
+        class Client:
+            def navigate(self, url: str, workflow_id: str = "") -> Dict[str, Any]:
+                return {"pagination_status": "completed", "complete": True,
+                        "summary": "a page", "redirect_chain": [url]}
+
+        adapter = BrowserAdapter(Client(), allowed_domains=["example.test"])
+        result = self.bridge(ResearchAgent()).run(
+            "web_research", {"url": "https://example.test/a"},
+            adapters={"browser": adapter})
+        self.assertEqual(result.status, "completed")
+        self.assertTrue(result.output["complete"])
+        self.assertTrue(result.untrusted)
+
+    def test_media_through_the_real_delivery_adapter(self):
+        from core.connectors import FileDeliveryAdapter
+        from core.agents.teams.media import MediaAgent
+
+        target = self.root / "report.pdf"
+        target.write_bytes(b"%PDF-1.4 x")
+
+        class Delivery:
+            def resolve_within(self, path: str) -> Path:
+                resolved = Path(path).resolve()
+                if self_root not in resolved.parents:
+                    raise RuntimeError("outside the root")
+                return resolved
+
+        self_root = self.root.resolve()
+        adapter = FileDeliveryAdapter(Delivery())
+        from core.approval import DurableApprovalGate
+        from core.agents.orchestrator import approval_binding
+        from core.agents.teams.media import MANIFEST as MEDIA
+
+        # media is local_write, so the host floor gates it: approve the exact
+        # payload, then run it for real.
+        gate = DurableApprovalGate(self.root / "gate.db")
+        self.addCleanup(gate.close)
+        inputs = {"path": "report.pdf", "stage": True}
+        token = str(gate.issue(approval_binding(MEDIA, "deliver_artifact", inputs)).token)
+        self.assertTrue(gate.grant(token))
+        bridge = self.bridge(MediaAgent())
+        bridge.gate = gate
+        result = bridge.run(
+            "deliver_artifact", inputs,
+            adapters={"delivery": adapter}, stage_root=self.root)
+        self.assertEqual(result.status, "completed")
+        self.assertTrue(result.output["staged"])
