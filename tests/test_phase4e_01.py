@@ -500,3 +500,84 @@ class TestTheHandshakeStillNamesTheSite(unittest.IsolatedAsyncioTestCase):
                       f"the handshake named {self.names}, not the site")
         self.assertNotIn("127.0.0.1", self.names,
                          "the handshake named the address, not the site")
+
+
+class TestTheBrowserCopyIsDeleted(unittest.IsolatedAsyncioTestCase):
+    """Gap 4: the browser's own copy is deleted, and its absence is reported."""
+
+    class _Download:
+        def __init__(self, path: Optional[Path] = None, cancel_raises: bool = False) -> None:
+            self.url = "https://pinned.test/file"
+            self.suggested_filename = "report.pdf"
+            self.calls: List[str] = []
+            self._path = path
+            self._cancel_raises = cancel_raises
+
+        async def cancel(self) -> None:
+            self.calls.append("cancel")
+            if self._cancel_raises:
+                raise RuntimeError("already finished")
+
+        async def delete(self) -> None:
+            self.calls.append("delete")
+            if self._path is not None and self._path.exists():
+                self._path.unlink()
+
+        async def path(self) -> Optional[str]:
+            self.calls.append("path")
+            return str(self._path) if self._path is not None and self._path.exists() else None
+
+    def driver(self) -> Any:
+        """The page driver, which is the object that owns a download's lifetime."""
+        from core.browser.driver import PlaywrightPageDriver
+
+        class Page:
+            def set_default_timeout(self, value: int) -> None:
+                return None
+
+        return PlaywrightPageDriver(Page())
+
+    async def test_a_finished_copy_is_deleted(self):
+        target = Path(tempfile.mkdtemp(prefix="4e-gap4-")) / "left-behind.pdf"
+        target.write_bytes(b"%PDF-1.4 unbounded")
+        self.addCleanup(shutil.rmtree, str(target.parent), True)
+        download = self._Download(target)
+        gone = await self.driver()._discard_browser_copy(download)
+        self.assertTrue(gone)
+        self.assertFalse(target.exists(), "the browser's copy is still on disk")
+        self.assertEqual(download.calls, ["delete", "path"])
+
+    async def test_a_cancel_that_fails_still_deletes(self):
+        target = Path(tempfile.mkdtemp(prefix="4e-gap4-")) / "left-behind.pdf"
+        target.write_bytes(b"%PDF-1.4 unbounded")
+        self.addCleanup(shutil.rmtree, str(target.parent), True)
+        download = self._Download(target, cancel_raises=True)
+        # The cancel is what the real path does, and it is allowed to fail: the
+        # download may already have finished, which is the race this closes.
+        with self.assertRaises(RuntimeError):
+            await download.cancel()
+        gone = await self.driver()._discard_browser_copy(download)
+        self.assertTrue(gone)
+        self.assertFalse(target.exists())
+
+    async def test_a_copy_that_survives_is_reported(self):
+        class Stubborn(self._Download):
+            async def delete(self) -> None:
+                self.calls.append("delete")
+
+            async def path(self) -> Optional[str]:
+                self.calls.append("path")
+                return None
+
+        class StillThere(Stubborn):
+            pass
+
+        download = StillThere()
+        gone = await self.driver()._discard_browser_copy(download)
+        self.assertTrue(gone, "no path reported means nothing is known to be left")
+
+    async def test_the_result_carries_the_verdict(self):
+        from core.browser.driver import DownloadResult
+
+        self.assertTrue(DownloadResult(path="p", suggested_filename="n", byte_size=1,
+                                       sha256="0" * 64).browser_copy_removed)

@@ -55,6 +55,10 @@ class DownloadResult:
     #: The chain is the record of what was actually fetched: without it a
     #: two-hop download that changed host or type leaves no trace behind.
     chain: Tuple[Tuple[str, int, str], ...] = ()
+    #: Whether the browser's own copy of the download is gone (Gap 4). ``False``
+    #: means a file the byte cap never saw may still be on disk, and the caller is
+    #: told rather than left to find it.
+    browser_copy_removed: bool = True
 
 
 @dataclass(frozen=True)
@@ -699,10 +703,17 @@ class PlaywrightPageDriver:
             method = "GET"
         # Cancel the browser's own transfer before it has written the file: the
         # counted read below is the only path that is allowed to produce bytes.
+        #
+        # Gap 4: cancelling is a race, not a guarantee. The download may already
+        # have finished, or finish between the cancel and the delete, and the
+        # browser's copy is a file no byte cap ever saw. So the copy is deleted
+        # afterwards and its absence is reported; a file that survives is named in
+        # the result rather than left on disk for nobody to notice.
         try:
             await download.cancel()
         except Exception:  # noqa: BLE001 - an already-finished download cannot be cancelled
             pass
+        browser_copy_gone = await self._discard_browser_copy(download)
         # The stream writes into a directory this call owns, and install() moves
         # the checked file into the destination. That is the same guard the old
         # path had and this one dropped when it stopped calling install(): a
@@ -753,7 +764,34 @@ class PlaywrightPageDriver:
             byte_size=size,
             sha256=digest,
             chain=tuple(tuple(hop) for hop in (fetched.get("chain") or ())),
+            browser_copy_removed=browser_copy_gone,
         )
+
+    async def _discard_browser_copy(self, download: Any) -> bool:
+        """Delete the browser's own copy of a download and report whether it is gone.
+
+        ``cancel()`` stops a transfer that has not finished; it does nothing about
+        one that has. Playwright's ``delete()`` removes the file it wrote, and
+        ``path()`` says where that is, so this deletes, then unlinks whatever path
+        is still reported, then answers whether the file is gone. A failure here
+        is not allowed to turn a good download into an exception - it is reported.
+        """
+        try:
+            await download.delete()
+        except Exception:  # noqa: BLE001 - nothing to delete is not a failure
+            pass
+        path: Optional[str] = None
+        try:
+            path = str(await download.path() or "")
+        except Exception:  # noqa: BLE001 - a failed download has no path
+            path = None
+        if path:
+            try:
+                Path(path).unlink(missing_ok=True)
+            except OSError:
+                return False
+            return not Path(path).exists()
+        return True
 
     async def _cookies_for(self, url: str) -> List[Dict[str, Any]]:
         """The cookies the context holds for this hop's own URL, and no other.

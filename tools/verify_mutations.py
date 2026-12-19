@@ -931,6 +931,13 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '                            if False:',
         'tests.test_phase4c_01.TestBoundedDownload.test_a_really_chunked_response_is_cut_off_mid_stream',
     ),
+    (
+        'the browser copy is never deleted, so an uncounted file stays on disk',
+        'core/browser/driver.py',
+        '        try:\n            await download.delete()',
+        '        try:\n            pass',
+        'tests.test_phase4e_01.TestTheBrowserCopyIsDeleted.test_a_finished_copy_is_deleted',
+    ),
 ]
 
 
