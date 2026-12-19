@@ -25,12 +25,18 @@ import os
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Protocol, Tuple
 
-from core.approval import ActionBinding, AuditLog, DurableApprovalGate
+from core.approval import (
+    ActionBinding,
+    AuditLog,
+    DurableApprovalGate,
+    token_reference,
+)
 from core.saga import (
     SagaError,
     SagaOrchestrator,
@@ -111,12 +117,24 @@ class AuditAnchorStore:
         if not isinstance(payload, dict) or "seq" not in payload or "entry_hash" not in payload:
             raise RuntimeIntegrityError(
                 f"the audit anchor at {self.path} is not a (seq, entry_hash) pair")
+        if isinstance(payload["seq"], bool):
+            # ``True`` is 1 to int(), so a boolean here is a corrupt pin rather
+            # than a sequence of one.
+            raise RuntimeIntegrityError(
+                f"the audit anchor at {self.path} has a boolean sequence")
         try:
             seq = int(payload["seq"])
         except (TypeError, ValueError) as exc:
             raise RuntimeIntegrityError(
                 f"the audit anchor at {self.path} has a non-numeric sequence") from exc
-        return AuditAnchor(seq=seq, entry_hash=str(payload["entry_hash"]))
+        if seq < 0:
+            raise RuntimeIntegrityError(
+                f"the audit anchor at {self.path} has a negative sequence: {seq}")
+        entry_hash = str(payload["entry_hash"]).strip()
+        if not entry_hash:
+            raise RuntimeIntegrityError(
+                f"the audit anchor at {self.path} pins no hash, so it verifies nothing")
+        return AuditAnchor(seq=seq, entry_hash=entry_hash)
 
     # ----------------------------------------------------------------- check
     def check(self, audit: AuditLog, head: Optional[Tuple[int, str]] = None) -> Optional[AuditAnchor]:
@@ -136,6 +154,10 @@ class AuditAnchorStore:
             raise RuntimeIntegrityError(
                 f"the audit log ends at {seq} but the anchor pins {pinned.seq}: entries were removed")
         if pinned.seq == 0:
+            if pinned.entry_hash != str(head_hash):
+                raise RuntimeIntegrityError(
+                    f"the anchor pins the empty log at {pinned.entry_hash} and the head is"
+                    f" {head_hash}: the first entry was replaced")
             return pinned
         for entry in audit.entries():
             if int(entry["seq"]) != pinned.seq:
@@ -152,7 +174,7 @@ class AuditAnchorStore:
     def advance(self, head: Tuple[int, str]) -> AuditAnchor:
         """Move the pin forward to ``head``. Never backwards."""
         seq, entry_hash = int(head[0]), str(head[1])
-        with self._lock:
+        with self._lock, self._exclusive():
             current = self.read()
             if current is not None and seq < current.seq:
                 raise RuntimeIntegrityError(
@@ -166,6 +188,33 @@ class AuditAnchorStore:
             anchor = AuditAnchor(seq=seq, entry_hash=entry_hash)
             self._write(anchor)
             return anchor
+
+    @contextmanager
+    def _exclusive(self):
+        """One writer at a time across processes, where the platform allows it.
+
+        Two processes - a CLI and the daemon - both advancing the pin could
+        otherwise read the same value and let the lower one win. ``flock`` on a
+        lock file beside the pin serialises them on POSIX. On a platform without
+        ``fcntl`` this degrades to the in-process lock only, which is stated in
+        the report rather than silently assumed away.
+        """
+        try:
+            import fcntl
+        except ImportError:  # pragma: no cover - Windows
+            yield
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self.path.with_suffix(self.path.suffix + ".lock")
+        handle = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+            finally:
+                os.close(handle)
 
     def _write(self, anchor: AuditAnchor) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -338,7 +387,13 @@ class MasterAgent:
         agent = cls(runtime, registry=SpecRegistry(specs),
                     approval_channel=approval_channel,
                     recovery_after_s=recovery_after_s)
-        agent.verify_integrity()
+        try:
+            agent.verify_integrity()
+        except BaseException:
+            # A refused open must not leave three SQLite connections behind: the
+            # next process would meet a locked file and read it as corruption.
+            agent.close()
+            raise
         return agent
 
     def close(self) -> None:
@@ -421,7 +476,10 @@ class MasterAgent:
         snapshot = self.orchestrator.snapshot(workflow_id)
         view = self._public(snapshot)
         view["approval"] = self._live_approval(workflow_id)
-        return view
+        # Redact the whole view again, now that the approval is in it: its
+        # binding and any reason string come from a step's own code and must not
+        # be the one corner of the document the redactor never saw.
+        return self.runtime.redactor.redact_obj(view)
 
     def _live_approval(self, workflow_id: str) -> Dict[str, Any]:
         row = self.runtime.store.get(workflow_id)
@@ -466,36 +524,86 @@ class MasterAgent:
         raw_token = snapshot.get("approval_token")
         step_index = int(snapshot.get("current_step_index", 0))
         step = spec.steps[step_index] if step_index < len(spec.steps) else None
+        # The binding is built from the context the orchestrator itself uses - the
+        # stored one, before redaction - so the digest a person is asked about is
+        # the digest the saga will compare against.
+        context = dict(snapshot.get("context") or {})
         view = self._public(snapshot)
         if raw_token is not None and self.approval_channel is not None:
-            binding = None
-            if step is not None and step.binding_for is not None:
-                binding = step.binding_for(view.get("context", {}))
+            approval = self.runtime.gate.get(raw_token)
+            if approval is None:
+                raise SagaError(
+                    "the orchestrator handed out an approval token the gate does not hold")
+            row = self.runtime.store.get(view["workflow_id"])
+            step_row = row.step(step_index) if row is not None else None
+            token_ref = (step_row.approval_token_ref if step_row is not None
+                         and step_row.approval_token_ref else token_reference(raw_token))
             self.approval_channel.deliver_request(
                 workflow_id=view["workflow_id"],
                 step_name=step.name if step is not None else "",
-                binding=binding if binding is not None else ActionBinding(operation="unknown"),
-                expires_at=None,
-                token_ref=str(getattr(step, "name", "")),
+                binding=self._binding_for(step, context, step_index),
+                expires_at=approval.expires_at,
+                token_ref=token_ref,
                 raw_token=raw_token)
         if include_token and raw_token is not None:
             view["approval_token"] = raw_token
         return view
 
+    @staticmethod
+    def _binding_for(step: Any, context: Dict[str, Any], index: int) -> ActionBinding:
+        """The action a step's approval is for, or a refusal.
+
+        There used to be a fallback here: an anonymous ``operation="unknown"``
+        binding when a step had no ``binding_for``. A channel that shows a person
+        "unknown" and then spends an approval for something else is worse than a
+        failure, so a step that needs an approval and cannot name its action now
+        refuses to be delivered at all.
+        """
+        if step is None:
+            raise SagaError(f"step {index} is not in the spec, so its approval cannot be named")
+        if step.binding_for is None:
+            raise SagaError(
+                f"step {step.name!r} requires an approval and has no binding_for:"
+                " refusing to deliver a request for an action that cannot be named")
+        binding = step.binding_for(context)
+        if not isinstance(binding, ActionBinding):
+            raise SagaError(
+                f"step {step.name!r} built {type(binding).__name__}, not an ActionBinding")
+        return binding
+
+
+def _credential_keys(value: Any, path: str = "", found: Optional[List[str]] = None) -> List[str]:
+    """Every credential-shaped key anywhere in a context, with where it sits.
+
+    Recursive, because a token nested in a list of tool arguments is the same
+    mistake as one at the top level - and the first version of this check only
+    looked at the top level, which is the shape of every allowlist that gets
+    walked around. Hyphens are normalised to underscores, so ``api-key`` and
+    ``api_key`` are one name rather than two.
+    """
+    found = [] if found is None else found
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            name = str(key).strip().lower().replace("-", "_")
+            here = f"{path}.{key}" if path else str(key)
+            for forbidden in FORBIDDEN_CONTEXT_KEYS:
+                if name == forbidden or name.endswith("_" + forbidden):
+                    found.append(here)
+                    break
+            _credential_keys(item, here, found)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        for position, item in enumerate(value):
+            _credential_keys(item, f"{path}[{position}]", found)
+    return found
+
 
 def _refuse_credentials(context: Any) -> None:
-    """Refuse a context whose keys ask for a raw credential."""
+    """Refuse a context whose keys ask for a raw credential, at any depth."""
     if context is None:
         return
     if not isinstance(context, Mapping):
         raise CredentialInContext("the initial context must be a mapping")
-    offending: List[str] = []
-    for key in context:
-        lowered = str(key).strip().lower()
-        for forbidden in FORBIDDEN_CONTEXT_KEYS:
-            if lowered == forbidden or lowered.endswith("_" + forbidden):
-                offending.append(str(key))
-                break
+    offending = _credential_keys(context)
     if offending:
         raise CredentialInContext(
             "the initial context carries credential-shaped keys"
@@ -503,23 +611,26 @@ def _refuse_credentials(context: Any) -> None:
             " with the redactor instead of putting them in the saga")
 
 
-def _register_vault_secrets(vault: Any, redactor: SecretRedactor) -> int:
-    """Load the vault and register every stored value with the redactor.
+def _register_vault_secrets(vault: Any, redactor: SecretRedactor) -> None:
+    """Load the vault so every stored value reaches this runtime's redactor.
 
-    The vault registers what it loads when it was built with this redactor; this
-    also covers a vault built without one, and it never prints a value.
+    ``EncryptedCredentialVault`` (``core/vault.py:196``) registers each decrypted
+    value with the redactor it was built with, on the only path that holds the
+    plaintext: ``load()`` -> ``_register_with_redactor()`` (``core/vault.py:243``),
+    reached through ``ensure_loaded()`` (``core/vault.py:340``). It never returns a
+    value here, and ``get()`` is not used: that one requires an approval gate.
+
+    This is a contract, not a guess. A vault with no ``ensure_loaded()``, or one
+    built with a different redactor, is refused rather than accepted as a hook
+    that registers nothing - which is what the previous duck-typed version did.
     """
-    if hasattr(vault, "ensure_loaded"):
-        vault.ensure_loaded()
-    elif hasattr(vault, "load"):
-        vault.load()
-    registered = 0
-    for entry in vault.list_entries() if hasattr(vault, "list_entries") else []:
-        name = entry.get("name") if isinstance(entry, Mapping) else getattr(entry, "name", None)
-        if not name:
-            continue
-        item = vault.get(name) if hasattr(vault, "get") else None
-        value = item.get("value") if isinstance(item, Mapping) else item
-        if isinstance(value, str) and redactor.add(value, str(name)):
-            registered += 1
-    return registered
+    ensure = getattr(vault, "ensure_loaded", None)
+    if not callable(ensure):
+        raise SagaValidationError(
+            "the injected vault has no ensure_loaded(): pass the repo's"
+            " EncryptedCredentialVault (core/vault.py) or no vault at all")
+    if getattr(vault, "redactor", None) is not redactor:
+        raise SagaValidationError(
+            "the vault was built with another redactor, so its values would never be"
+            " scrubbed: build it with this runtime's redactor")
+    ensure()

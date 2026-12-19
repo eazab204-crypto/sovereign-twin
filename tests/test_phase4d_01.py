@@ -26,7 +26,7 @@ from core.master_agent import (
     SpecRegistry,
     build_runtime,
 )
-from core.saga import SAGA_COMPLETED, SagaSpec, SagaStep, SagaValidationError
+from core.saga import SAGA_COMPLETED, SagaError, SagaSpec, SagaStep, SagaValidationError
 from core.secrets import SecretRedactor
 
 
@@ -370,3 +370,216 @@ class TestTheRedactorIsWired(AnchorCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class TestTheDeliveredRequestMatchesTheStoredOne(AnchorCase):
+    def test_the_delivered_reference_is_the_stored_one(self):
+        channel = FakeChannel()
+        agent = MasterAgent.open(self.dir / "state",
+                                 specs={"w": SagaSpec("w", (approval_step(),))},
+                                 clock=Clock(), approval_channel=channel)
+        self.addCleanup(agent.close)
+        agent.submit("w", "wf", {})
+        agent.run_or_resume("wf", include_token=True)
+        status = agent.status("wf")
+        self.assertEqual(channel.delivered[0]["token_ref"], status["approval"]["token_ref"])
+        self.assertNotEqual(channel.delivered[0]["token_ref"], "send",
+                            "the reference is the step name, not what the gate issued")
+
+    def test_the_delivered_expiry_is_the_gate_rows_expiry(self):
+        channel = FakeChannel()
+        agent = MasterAgent.open(self.dir / "state",
+                                 specs={"w": SagaSpec("w", (approval_step(),))},
+                                 clock=Clock(), approval_channel=channel)
+        self.addCleanup(agent.close)
+        agent.submit("w", "wf", {})
+        snapshot = agent.run_or_resume("wf", include_token=True)
+        row = agent.runtime.gate.get(snapshot["approval_token"])
+        self.assertIsNotNone(row)
+        self.assertIsNotNone(channel.delivered[0]["expires_at"])
+        self.assertEqual(channel.delivered[0]["expires_at"], row.expires_at)
+
+    def test_the_delivered_binding_is_the_action_the_saga_will_compare(self):
+        channel = FakeChannel()
+        agent = MasterAgent.open(self.dir / "state",
+                                 specs={"w": SagaSpec("w", (approval_step(),))},
+                                 clock=Clock(), approval_channel=channel)
+        self.addCleanup(agent.close)
+        agent.submit("w", "wf", {})
+        agent.run_or_resume("wf", include_token=True)
+        row = agent.runtime.store.get("wf")
+        stored = row.step(0).input_digest
+        self.assertEqual(channel.delivered[0]["binding"].digest(), stored,
+                         "the person was asked about a different action than the saga checks")
+
+    def test_a_step_with_no_binding_is_never_delivered_as_unknown(self):
+        with self.assertRaises(SagaError) as caught:
+            MasterAgent._binding_for(None, {}, 0)
+        self.assertIn("cannot be named", str(caught.exception))
+        # SagaStep.validate() refuses this at construction, so the guard is only
+        # reachable through a step that lost its binding afterwards. That is
+        # exactly the shape a guard is for, and it is tested rather than assumed.
+        nameless = SagaStep(name="nameless", execute=lambda context: {},
+                            requires_approval=True,
+                            binding_for=lambda context: ActionBinding(operation="send"))
+        object.__setattr__(nameless, "binding_for", None)
+        with self.assertRaises(SagaError):
+            MasterAgent._binding_for(nameless, {}, 0)
+
+    def test_a_binding_that_is_not_an_action_binding_is_refused(self):
+        wrong = SagaStep(name="wrong", execute=lambda context: {},
+                         requires_approval=True, binding_for=lambda context: "send")
+        with self.assertRaises(SagaError):
+            MasterAgent._binding_for(wrong, {}, 0)
+
+    def test_the_binding_sees_the_context_the_saga_stored(self):
+        seen: List[Dict[str, Any]] = []
+
+        def binding_for(context: Dict[str, Any]) -> ActionBinding:
+            seen.append(dict(context))
+            return ActionBinding(operation="send", target=str(context.get("who")))
+
+        step = SagaStep(name="send", execute=lambda context: {"sent": True},
+                        requires_approval=True, binding_for=binding_for)
+        agent = MasterAgent.open(self.dir / "state", specs={"w": SagaSpec("w", (step,))},
+                                 clock=Clock(), approval_channel=FakeChannel())
+        self.addCleanup(agent.close)
+        agent.submit("w", "wf", {"who": "owner", "note": "hello"})
+        agent.run_or_resume("wf", include_token=True)
+        self.assertEqual(seen[0], agent.runtime.store.get("wf").context())
+
+
+class TestTheVaultIsWiredToTheRedactor(AnchorCase):
+    def vault(self, redactor, *, key: str = "vault-key-123456"):
+        from core.vault import EncryptedCredentialVault
+        vault = EncryptedCredentialVault(self.dir / "vault.json", master_key=key,
+                                        redactor=redactor)
+        vault.put("github_token", "ghp-abcdefghijklmnopqrstuvwxyz0123456789")
+        return vault
+
+    def test_a_secret_in_the_vault_is_scrubbed_from_the_saga(self):
+        redactor = SecretRedactor({})
+        vault = self.vault(redactor)
+        secret = "ghp-abcdefghijklmnopqrstuvwxyz0123456789"
+        agent = MasterAgent.open(self.dir / "state", specs={"w": SagaSpec("w", (plain_step(),))},
+                                 clock=Clock(), redactor=redactor, vault=vault)
+        self.addCleanup(agent.close)
+        snapshot = agent.submit("w", "wf", {"note": f"key {secret}"})
+        self.assertNotIn(secret, json.dumps(snapshot))
+        stored = agent.runtime.store.get("wf").context()
+        self.assertNotIn(secret, json.dumps(stored), "the secret reached the saga's own tables")
+
+    def test_a_vault_built_with_another_redactor_is_refused(self):
+        redactor = SecretRedactor({})
+        vault = self.vault(SecretRedactor({}))
+        with self.assertRaises(SagaValidationError):
+            MasterAgent.open(self.dir / "state", specs={"w": SagaSpec("w", (plain_step(),))},
+                             clock=Clock(), redactor=redactor, vault=vault)
+
+    def test_something_that_is_not_a_vault_is_refused(self):
+        class NotAVault:
+            """The right redactor, no loader: only the loader guard can refuse this."""
+            def __init__(self, redactor: SecretRedactor) -> None:
+                self.redactor = redactor
+        redactor = SecretRedactor({})
+        with self.assertRaises(SagaValidationError):
+            MasterAgent.open(self.dir / "state", specs={"w": SagaSpec("w", (plain_step(),))},
+                             clock=Clock(), redactor=redactor, vault=NotAVault(redactor))
+
+
+class TestTheSmallerBugs(AnchorCase):
+    def agent(self, *, specs=None, channel=None):
+        agent = MasterAgent.open(self.dir / "state",
+                                 specs=specs or {"w": SagaSpec("w", (plain_step(),))},
+                                 clock=Clock(), approval_channel=channel)
+        self.addCleanup(agent.close)
+        return agent
+
+    def test_a_credential_key_nested_in_a_list_is_refused(self):
+        agent = self.agent()
+        with self.assertRaises(CredentialInContext) as caught:
+            agent.submit("w", "wf", {"args": [{"api-key": "x"}]})
+        self.assertIn("args[0].api-key", str(caught.exception))
+        self.assertIsNone(agent.runtime.store.get("wf"))
+
+    def test_a_credential_key_nested_in_a_mapping_is_refused(self):
+        agent = self.agent()
+        with self.assertRaises(CredentialInContext) as caught:
+            agent.submit("w", "wf", {"payload": {"outer": {"access-token": "x"}}})
+        self.assertIn("payload.outer.access-token", str(caught.exception))
+
+    def test_a_hyphenated_credential_key_is_one_name(self):
+        agent = self.agent()
+        for key in ("api-key", "api_key", "API-KEY"):
+            with self.assertRaises(CredentialInContext, msg=key):
+                agent.submit("w", f"wf-{key}", {key: "x"})
+
+    def test_status_redacts_the_approval_it_attaches(self):
+        secret = "ghp-abcdefghijklmnopqrstuvwxyz0123456789"
+        step = SagaStep(name="send", execute=lambda context: {"sent": True},
+                        requires_approval=True,
+                        binding_for=lambda context: ActionBinding(operation="send",
+                                                                  target=secret))
+        redactor = SecretRedactor({})
+        redactor.add(secret, "github_token")
+        agent = MasterAgent.open(self.dir / "state", specs={"w": SagaSpec("w", (step,))},
+                                 clock=Clock(), redactor=redactor)
+        self.addCleanup(agent.close)
+        agent.submit("w", "wf", {})
+        agent.run_or_resume("wf", include_token=True)
+        view = agent.status("wf")
+        self.assertNotIn(secret, json.dumps(view))
+        self.assertIn("redacted", json.dumps(view).lower())
+
+    def test_a_refused_open_closes_the_runtime(self):
+        from unittest import mock
+        import core.master_agent as module
+        runtime = build_runtime(self.dir / "state", clock=Clock())
+        closed: List[bool] = []
+        real_close = runtime.close
+
+        def close() -> None:
+            closed.append(True)
+            real_close()
+
+        runtime.close = close  # type: ignore[assignment]
+        with mock.patch.object(module, "build_runtime", return_value=runtime):
+            with mock.patch.object(module.MasterAgent, "verify_integrity",
+                                   side_effect=RuntimeIntegrityError("broken")):
+                with self.assertRaises(RuntimeIntegrityError):
+                    MasterAgent.open(self.dir / "state",
+                                     specs={"w": SagaSpec("w", (plain_step(),))}, clock=Clock())
+        self.assertEqual(closed, [True], "a refused open left its connections open")
+
+
+class TestTheAnchorRejectsCorruptPins(AnchorCase):
+    def test_a_boolean_sequence_is_refused(self):
+        (self.dir / ANCHOR_FILENAME).write_text(
+            json.dumps({"seq": True, "entry_hash": "hash1"}), encoding="utf-8")
+        with self.assertRaises(RuntimeIntegrityError):
+            self.store().read()
+
+    def test_a_negative_sequence_is_refused(self):
+        (self.dir / ANCHOR_FILENAME).write_text(
+            json.dumps({"seq": -3, "entry_hash": "hash1"}), encoding="utf-8")
+        with self.assertRaises(RuntimeIntegrityError):
+            self.store().read()
+
+    def test_an_empty_hash_is_refused(self):
+        (self.dir / ANCHOR_FILENAME).write_text(
+            json.dumps({"seq": 4, "entry_hash": "  "}), encoding="utf-8")
+        with self.assertRaises(RuntimeIntegrityError):
+            self.store().read()
+
+    def test_a_pin_on_an_empty_log_must_match_the_head(self):
+        store = self.store()
+        store.advance((0, "genesis"))
+        with self.assertRaises(RuntimeIntegrityError):
+            store.check(FakeAudit([{"seq": 1, "entry_hash": "hash1"}]))
+        self.assertIsNotNone(store.check(FakeAudit([]), (0, "genesis")))
+
+    def test_advance_takes_a_file_lock_beside_the_pin(self):
+        store = self.store()
+        store.advance((1, "hash1"))
+        self.assertTrue((self.dir / (ANCHOR_FILENAME + ".lock")).exists(),
+                        "no lock file, so two processes could race the pin")
