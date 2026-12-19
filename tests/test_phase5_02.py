@@ -442,8 +442,12 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
         self.assertEqual(registry.names(), [])
 
     def test_a_stage_root_registers_the_three_that_need_one(self):
-        registry = self.cli.discover_agents(self.system(), stage_root=self.stage)
-        self.assertEqual(registry.names(), ["gamedev_3d", "media", "research"])
+        # A root alone is not enough for research: it needs a browser client too.
+        alone = self.cli.discover_agents(self.system(), stage_root=self.stage)
+        self.assertEqual(alone.names(), ["gamedev_3d", "media"])
+        with_browser = self.cli.discover_agents(self.system(browser=object()),
+                                                stage_root=self.stage)
+        self.assertEqual(with_browser.names(), ["gamedev_3d", "media", "research"])
 
     def test_a_workspace_root_registers_engineering(self):
         registry = self.cli.discover_agents(self.system(), workspace_root=self.workspace)
@@ -463,7 +467,8 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
 
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
-            code = self.cli.agent_command(self.system(), "list", [], _Args(stage_root=self.stage))
+            code = self.cli.agent_command(self.system(browser=object()), "list", [],
+                                           _Args(stage_root=self.stage))
         self.assertEqual(code, 0)
         self.assertIn("research", buffer.getvalue())
         self.assertIn("approval=", buffer.getvalue())
@@ -539,7 +544,7 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
         # "comms_read".
         errors = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
-            code = self.cli.agent_command(self.system(), "run",
+            code = self.cli.agent_command(self.system(browser=object()), "run",
                                           ["research", '{"url": "https://a.test"}'],
                                           _Args(stage_root=self.stage))
         self.assertEqual(code, 1)
@@ -552,7 +557,7 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
 
         errors = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
-            code = self.cli.agent_command(self.system(), "run",
+            code = self.cli.agent_command(self.system(browser=object()), "run",
                                           ["research", '{"url": "https://a.test"}'],
                                           _Args(stage_root=self.stage, capability="post_github"))
         self.assertEqual(code, 1)
@@ -566,15 +571,20 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
         # which is how a str-only bug in the runtime survived: this one passes the
         # str, and the run has to reach the plugin and report it as unavailable
         # rather than crash on str / str.
+        class Browser:
+            def fetch(self, url: str, workflow_id: str = "") -> Dict[str, Any]:
+                return {"result": {"summary": "a page", "pagination_status": "completed",
+                                   "complete": True}}
+
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
-            code = self.cli.agent_command(self.system(), "run",
+            code = self.cli.agent_command(self.system(browser=Browser()), "run",
                                           ["research", '{"url": "https://a.test"}'],
                                           _Args(stage_root=str(self.stage),
                                                 state_dir=str(self.stage / "state-str"),
                                                 capability="web_research"))
-        self.assertEqual(code, 1)
-        self.assertIn('"status": "unavailable"', buffer.getvalue())
+        self.assertEqual(code, 0, buffer.getvalue())
+        self.assertIn('"status": "completed"', buffer.getvalue())
         self.assertTrue((self.stage / "state-str" / "agents-audit.db").exists())
 
     def test_a_missing_browser_adapter_is_unavailable_not_failed(self):
@@ -592,7 +602,7 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
 
         state = self.stage / "state-audit"
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.cli.agent_command(self.system(), "run",
+            self.cli.agent_command(self.system(browser=object()), "run",
                                    ["research", '{"url": "https://a.test"}'],
                                    _Args(stage_root=self.stage, state_dir=state,
                                          capability="web_research"))
@@ -704,7 +714,7 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
             code = self.cli.agent_command(
-                self.system(), "validate",
+                self.system(browser=object()), "validate",
                 ['{"steps": [{"task_type": "web_research"}]}'], _Args(stage_root=self.stage))
         self.assertEqual(code, 0)
         self.assertIn("validated", buffer.getvalue())

@@ -471,9 +471,12 @@ def discover_agents(system: dict, *, stage_root: Any = None,
     registry = SubAgentRegistry()
     tools = system.get("tools") or {}
     if stage_root is not None:
-        registry.register(ResearchAgent())
         registry.register(MediaAgent())
         registry.register(GameDev3DAgent())
+        # Research needs a browser client as well as a root: registering it without
+        # one advertised a plugin whose every run was "no browser adapter here".
+        if isinstance(tools, dict) and tools.get("browser") is not None:
+            registry.register(ResearchAgent())
     if workspace_root is not None:
         registry.register(EngineeringAgent())
     present = tuple(name for name in ("github", "gmail", "telegram")
