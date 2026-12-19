@@ -20,18 +20,21 @@ Three things this deliberately does not do:
   made from a `blob:` or `data:` URL, is refused by name: re-sending a POST could
   submit a form twice, and a blob exists only inside the page.
 
-One window this does not close, stated rather than left to be discovered: the
-caller's hop check resolves the hop's host, and httpx resolves it again when it
-connects. A name that answers one address for the check and another for the
-connection can therefore point the fetch somewhere the check refused. Closing
-that needs a resolver shared by both - the network layer's job, not this
-function's - so it is recorded here as a known gap rather than claimed closed.
+The window this used to leave open, and no longer does: the hop check resolved
+the hop's host, and httpx resolved it again when it connected, so a name that
+answered one address for the check and another for the connection could point
+the fetch somewhere the check refused. With ``pin`` supplied, the address the
+caller validated is the address the request is sent to - the request URL carries
+that address, the ``Host`` header carries the name, and httpcore's
+``sni_hostname`` extension carries the name into the TLS handshake, so the
+certificate is still verified against the hostname rather than the address. A
+hop that cannot be pinned is refused, not fetched unpinned.
 """
 from __future__ import annotations
 
 import secrets
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 import httpx
@@ -62,6 +65,27 @@ def _cookie_header(cookies: Sequence[Dict[str, Any]]) -> str:
     return "; ".join(pairs)
 
 
+def _pinned_url(url: str, address: str) -> Tuple[str, str]:
+    """The URL to send to ``address``, and the ``Host`` header that names the site.
+
+    The name is kept for the header, for SNI and for the certificate; only the
+    address the socket connects to changes.
+    """
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if not host:
+        raise DownloadRefused("a download URL with no host cannot be pinned")
+    port = parts.port
+    default_port = 443 if parts.scheme == "https" else 80
+    literal = address
+    if ":" in address and not address.startswith("["):
+        literal = f"[{address}]"
+    netloc = literal if port in (None, default_port) else f"{literal}:{port}"
+    dial = urlunsplit((parts.scheme, netloc, parts.path or "/", parts.query, ""))
+    host_header = host if port in (None, default_port) else f"{host}:{port}"
+    return dial, host_header
+
+
 async def fetch_bounded(
     url: str,
     *,
@@ -70,7 +94,8 @@ async def fetch_bounded(
     name: Optional[str],
     method: str = "GET",
     cookies_for: Optional[Callable[[str], Awaitable[Sequence[Dict[str, Any]]]]] = None,
-    hop_check: Optional[Callable[[str], Awaitable[None]]] = None,
+    hop_check: Optional[Callable[[str], Awaitable[Any]]] = None,
+    pin: Optional[Callable[[str], Awaitable[Optional[str]]]] = None,
     client_factory: Optional[Callable[..., Any]] = None,
 ) -> Dict[str, Any]:
     """Fetch one download into ``destination``, counting every byte first."""
@@ -111,8 +136,17 @@ async def fetch_bounded(
             raise DownloadRefused(
                 f"a {hop_scheme}: URL is not a download this code can fetch"
                 + (" (a redirect led there)" if hop else ""))
+        judged: Any = None
         if hop_check is not None:
-            await hop_check(current)
+            judged = await hop_check(current)
+        address: Optional[str] = None
+        if pin is not None:
+            address = await pin(current)
+            if not address:
+                # Fail closed: an unpinned fetch is the window this exists to close.
+                raise DownloadRefused(
+                    "the hop could not be pinned to a checked address, so it is not "
+                    "fetched at all")
         headers = {"Accept-Encoding": "identity", "Accept": "*/*"}
         if cookies_for is not None:
             # Awaited, and asked for with the hop's own URL rather than a bare
@@ -122,8 +156,15 @@ async def fetch_bounded(
             jar = _cookie_header(await cookies_for(current))
             if jar:
                 headers["Cookie"] = jar
+        request_url = current
+        extensions: Dict[str, Any] = {}
+        if address:
+            request_url, host_header = _pinned_url(current, address)
+            headers["Host"] = host_header
+            extensions["sni_hostname"] = (urlsplit(current).hostname or "").lower()
         async with factory(follow_redirects=False, timeout=30.0) as client:
-            async with client.stream("GET", current, headers=headers) as response:
+            async with client.stream("GET", request_url, headers=headers,
+                                     extensions=extensions) as response:
                 content_type = str(response.headers.get("content-type") or "")
                 chain.append((current, int(response.status_code), content_type))
                 if response.status_code in REDIRECT_STATUSES:
@@ -163,6 +204,7 @@ async def fetch_bounded(
                     temp.unlink(missing_ok=True)
                     raise
                 return {
+                    "pinned_address": address,
                     "path": str(final),
                     "byte_size": total,
                     "chain": chain,

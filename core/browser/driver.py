@@ -252,7 +252,8 @@ class PageDriver(Protocol):
         frame_id: Optional[str] = None,
         shadow_path: Sequence[str] = (),
         allowed_extensions: Optional[Sequence[str]] = None,
-        hop_check: Optional[Callable[[str], Awaitable[None]]] = None,
+        hop_check: Optional[Callable[[str], Awaitable[Any]]] = None,
+        pin: Optional[Callable[[str], Awaitable[Optional[str]]]] = None,
     ) -> DownloadResult: ...
 
 
@@ -607,7 +608,8 @@ class PlaywrightPageDriver:
         frame_id: Optional[str] = None,
         shadow_path: Sequence[str] = (),
         allowed_extensions: Optional[Sequence[str]] = None,
-        hop_check: Optional[Callable[[str], Awaitable[None]]] = None,
+        hop_check: Optional[Callable[[str], Awaitable[Any]]] = None,
+        pin: Optional[Callable[[str], Awaitable[Optional[str]]]] = None,
     ) -> DownloadResult:
         """Click something that downloads, then fetch it here with a counted read.
 
@@ -715,6 +717,7 @@ class PlaywrightPageDriver:
                 method=method,
                 cookies_for=self._cookies_for,
                 hop_check=hop_check,
+                pin=pin,
             )
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)

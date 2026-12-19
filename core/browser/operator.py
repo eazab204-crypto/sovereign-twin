@@ -295,6 +295,22 @@ class UrlGuardrail:
         """
         return await asyncio.to_thread(self.check, url, resolve=resolve)
 
+    def resolve_address(self, url: str) -> str:
+        """The address this URL may be connected to, checked once and returned.
+
+        The point is the return value: a caller that resolves the name again at
+        connect time reopens the window between the check and the connection.
+        This resolves once, judges every answer, and hands back the one the
+        connection must use.
+        """
+        candidate = self.check(url, resolve=False)
+        host = (urlsplit(candidate).hostname or "").lower().rstrip(".")
+        return self._validated_addresses(host)[0]
+
+    async def aresolve_address(self, url: str) -> str:
+        """The same, off the event loop: a real pin resolves a real name."""
+        return await asyncio.to_thread(self.resolve_address, url)
+
     def _check_resolution(self, host: str) -> None:
         """Resolve ``host`` and refuse if any answer is internal.
 
@@ -306,6 +322,10 @@ class UrlGuardrail:
         the only thing allowing it buys is the case where resolution fails in the
         guard and succeeds in the browser, which is exactly the rebinding window.
         """
+        self._validated_addresses(host)
+
+    def _validated_addresses(self, host: str) -> List[str]:
+        """Every answer for ``host``, or a refusal naming the one that is internal."""
         try:
             answers = list(self.resolver(host) or [])
         except Exception as exc:  # noqa: BLE001 - every failure is a refusal
@@ -318,6 +338,7 @@ class UrlGuardrail:
                 f"browser: {host} resolved to no address; "
                 "a name the guardrail cannot check is not opened"
             )
+        validated: List[str] = []
         for answer in answers:
             try:
                 address = ipaddress.ip_address(str(answer).strip().strip("[]").split("%")[0])
@@ -343,6 +364,8 @@ class UrlGuardrail:
                     f"browser: {host} resolves to {address}, a private or loopback address; "
                     "set BROWSER_ALLOW_LOCAL_TEST_URLS=true only for a local fixture"
                 )
+            validated.append(str(address))
+        return validated
 
     @classmethod
     def _always_blocked_addresses(cls) -> frozenset:
@@ -2345,7 +2368,7 @@ class BrowserOperator:
         #: https hop in between is never seen.
         judged: List[str] = []
 
-        async def hop_check(url: str) -> None:
+        async def hop_check(url: str) -> str:
             """Judge one hop of the download before it is fetched.
 
             The stream fetches the file itself, so every redirect is judged here:
@@ -2355,6 +2378,7 @@ class BrowserOperator:
             one, and the page's URL before that.
             """
             resolved = await self.guardrail.acheck(url, resolve=True)
+            address = await self.guardrail.aresolve_address(url)
             reference = judged[-1] if judged else str(page.url)
             if not _same_host_or_upgrade(reference, resolved):
                 raise BrowserPolicyError(
@@ -2362,6 +2386,9 @@ class BrowserOperator:
                     "http to https upgrade")
             self._check_final_url(resolved)
             judged.append(str(resolved))
+            # Returned, not discarded: this is the address the fetch connects to,
+            # so the name is not resolved a second time by the HTTP client.
+            return address
 
         download: DownloadResult = await page.download(
             target.selector,
@@ -2371,6 +2398,7 @@ class BrowserOperator:
             shadow_path=target.shadow_path,
             allowed_extensions=allowlist,
             hop_check=hop_check,
+            pin=hop_check,
         )
         await self._record(page, "download", target.selector)
         result = self._result(

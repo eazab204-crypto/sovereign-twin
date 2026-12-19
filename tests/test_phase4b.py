@@ -227,6 +227,7 @@ class FakePage:
         self.evaluations: List[str] = []
         self.download_calls: List[str] = []
         self.download_allowlists: List[str] = []
+        self.download_pins: List[Any] = []
         self.download_result: Optional[DownloadResult] = None
 
     # ------------------------------------------------------------- basics
@@ -496,9 +497,11 @@ class FakePage:
         shadow_path: Sequence[str] = (),
         allowed_extensions: Optional[Sequence[str]] = None,
         hop_check: Optional[Callable[[str], Awaitable[None]]] = None,
+        pin: Optional[Callable[[str], Awaitable[Optional[str]]]] = None,
     ) -> DownloadResult:
         self.shadow_paths.append((selector, tuple(shadow_path)))
         self.download_allowlists.append(allowed_extensions)
+        self.download_pins.append(pin)
         self.download_calls.append(self._key(selector, frame_id))
         if self.download_result is None:
             raise DriverError("this fake page has no download configured")

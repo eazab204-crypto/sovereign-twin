@@ -833,6 +833,41 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '            if False:',
         'tests.test_phase4d_02.TestTheConnectionIsPinned.test_a_resolution_with_no_usable_answer_is_refused',
     ),
+    (
+        'the pinned address is computed and then not used',
+        'core/browser/stream_download.py',
+        '        if address:',
+        '        if False:',
+        'tests.test_phase4e_01.TestTheFetchIsPinned.test_the_request_is_sent_to_the_checked_address_not_the_name',
+    ),
+    (
+        'the SNI extension is not set, so the handshake names the address',
+        'core/browser/stream_download.py',
+        '            extensions["sni_hostname"] = (urlsplit(current).hostname or "").lower()',
+        '            extensions["sni_hostname"] = str(address)',
+        'tests.test_phase4e_01.TestTheNameSurvivesThePin.test_the_sni_extension_carries_the_name',
+    ),
+    (
+        'the Host header is not set, so the pinned request asks for the address',
+        'core/browser/stream_download.py',
+        '            headers["Host"] = host_header',
+        '            headers["X-Unused-Host"] = host_header',
+        'tests.test_phase4e_01.TestTheNameSurvivesThePin.test_the_host_header_carries_the_name',
+    ),
+    (
+        'a hop with no pin is fetched unpinned instead of being refused',
+        'core/browser/stream_download.py',
+        '            if not address:',
+        '            if False:',
+        'tests.test_phase4e_01.TestTheFetchIsPinned.test_a_hop_that_cannot_be_pinned_is_refused_before_any_request',
+    ),
+    (
+        'the operator judges each hop but does not pin the fetch to it',
+        'core/browser/operator.py',
+        '            pin=hop_check,',
+        '            pin=None,',
+        'tests.test_phase4c_01.TestExtraction.test_the_download_hands_the_allowlist_to_the_driver',
+    ),
 ]
 
 

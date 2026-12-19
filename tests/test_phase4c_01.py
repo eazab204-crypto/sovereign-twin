@@ -4423,6 +4423,10 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         operator._resolve_target = resolved  # type: ignore[assignment]
         await operator.download(mark_id=1, allowed_extensions=[".PDF"])
         self.assertEqual(page.download_allowlists[-1], (".pdf",))
+        # 4E-2: the same callable that judges a hop also pins it, so the address
+        # it validated is the address the fetch connects to.
+        self.assertIsNotNone(page.download_pins[-1],
+                             "the download must be handed the pin, not only the check")
         # With no allowlist anywhere, the driver gets None: the default denylist
         # plus the magic check, which is what it already did.
         await operator.download(mark_id=1)
