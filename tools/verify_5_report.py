@@ -156,7 +156,7 @@ def main(argv: List[str] | None = None) -> int:
 def _items():
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
-    from tools.build_4e_report import ITEMS
+    from tools.build_5_report import ITEMS
     return ITEMS
 
 

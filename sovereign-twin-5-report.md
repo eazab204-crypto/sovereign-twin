@@ -1,0 +1,297 @@
+# sovereign-twin: Phase 5A, specialized sub-agent plugins
+
+Branch `feat/phase4-web-operator`, on top of `4c232e0` (the Phase 4 promotion to main). This document covers 9 commits and this report, 1223 tests, 163 mutations, and the diff block below, which is `git diff --stat 4c232e0..febd726`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
+
+## What this phase was for
+
+Phase 4 gave this project a runtime that can be trusted with a browser, a delivery root and three service connectors. Phase 5A puts specialists on top of it: five plugins, each declaring exactly what it may do, running inside the same state lock, audit chain, approval gate and redactor rather than beside them. The item list below says what landed and what did not.
+
+## The items
+
+| Item | State | Commit | What the state means |
+| --- | --- | --- | --- |
+| 5-0, the dead list in the 4E builder | closed | `ce6de6c` | removed, with the 4E report and its verifier untouched |
+| 5-1, plugin contract and registry | closed | `df8dd38` | manifests, strict schemas, the host approval floor and a registry that refuses a downgrade |
+| 5-2, scoped sandbox and taint | closed | `58ab6ba` | only the declared tools and adapters, contained paths, and taint that never clears itself |
+| 5-3, routing and the bridge | closed | `3c9c734` | one claimant or a refusal, every dispatch audited, every gated action spent through the gate |
+| 5-4, the five first-wave teams | closed | `a0cf9a9` | research, engineering, gamedev_3d, media and comms, each wired to what the repository has |
+| 5-5, discovery and the agents CLI | closed | `e7d7759` | a plugin appears only when its root or its client was given; list, run and validate |
+| 5-6, an approval across a restart | closed | `09922ac` | an approval asked before a restart is spent after it, and the anchor is reconciled on open |
+| 5-7, the report and its verifier | closed | `4630769` | every number in this document is re-derived by a verifier that fails on the first disagreement |
+| education, office, marketing, business teams | deferred | `-` | deferred to Phase 5B rather than added as placeholders |
+
+## The commits
+
+| Commit | What it did | Suite at that commit |
+| --- | --- | --- |
+| `ce6de6c` | 5-0: drop the dead NOT_DONE_UNUSED list from the 4E builder | 1130 |
+| `df8dd38` | 5-1: the plugin contract and the registry that keeps it | 1163 |
+| `58ab6ba` | 5-2: a scoped context is the whole of a plugin's reach | 1176 |
+| `3c9c734` | 5-3: deterministic routing, and the bridge that runs a plugin inside the runtime | 1188 |
+| `a0cf9a9` | 5-4: the five first-wave teams, wired to what the repository already has | 1211 |
+| `e7d7759` | 5-5: discovery by explicit root, and an agents CLI | 1220 |
+| `09922ac` | 5-6: an approval asked before a restart is spent after it | 1222 |
+| `4630769` | 5-7: the Phase 5A report builder and verifier | 1222 |
+| `febd726` | 5-6: three tests that could not tell the guard from its neighbour | 1223 |
+| this document | the report as it ships, and no test | 1223 |
+
+## The two runners
+
+Both are the same halves of the same suite, run separately so one command never has to fit in a time limit, and their totals are compared.
+
+The first runner (unittest), both halves:
+
+```
+Ran 714 tests in 59.287s
+OK
+
+Ran 509 tests in 53.699s
+OK
+```
+
+The second runner (pytest), the same halves:
+
+```
+......................................................... [  7%]
+........................................................................ [ 18%]
+........................................................................ [ 28%]
+........................................................................ [ 38%]
+.................................................................... [ 47%]
+............................................................................ [ 58%]
+................................................................. [ 67%]
+.................................................................................................................... [ 83%]
+.................................................................... [ 93%]
+................................................                         [100%]
+714 passed, 126 subtests passed in 58.36s
+
+........................................................................ [ 14%]
+........................................................................ [ 28%]
+........................................................................ [ 42%]
+................................................................... [ 55%]
+........................................................................ [ 69%]
+........................................................................ [ 83%]
+........................................................................ [ 98%]
+..........                                                               [100%]
+=============================== warnings summary ===============================
+<frozen importlib._bootstrap>:283
+  <frozen importlib._bootstrap>:283: DeprecationWarning: the load_module() method is deprecated and slated for removal in Python 3.12; use exec_module() instead
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+509 passed, 1 warning, 5 subtests passed in 53.28s
+```
+
+## The mutation check
+
+163 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and fails with the guard broken, and when it actually ran.
+
+```
+OK       the origin guard reads the live page instead of the initial URL: ran 1, passes clean, fails when the guard is broken
+OK       a pattern the linear engine refuses is compiled anyway: ran 1, passes clean, fails when the guard is broken
+OK       the pattern byte cap is dropped: ran 1, passes clean, fails when the guard is broken
+OK       the subject byte cap is dropped: ran 1, passes clean, fails when the guard is broken
+OK       a missing engine falls back to the backtracking one: ran 1, passes clean, fails when the guard is broken
+OK       the stream stops counting bytes: ran 1, passes clean, fails when the guard is broken
+OK       the consent climb stops at the shadow boundary: ran 1, passes clean, fails when the guard is broken
+OK       the click resolves the label in the top document: ran 1, passes clean, fails when the guard is broken
+OK       the download stops forwarding the allowlist: ran 1, passes clean, fails when the guard is broken
+OK       the stored-hint path skips the destructive label check: ran 1, passes clean, fails when the guard is broken
+OK       the session restore forgets the guardrail: ran 1, passes clean, fails when the guard is broken
+OK       a stored pagination hint is never consulted: ran 1, passes clean, fails when the guard is broken
+OK       a Mach-O claim over unknown bytes is accepted: ran 1, passes clean, fails when the guard is broken
+OK       the extension check forgets webp: ran 1, passes clean, fails when the guard is broken
+OK       pagination accepts an https to http downgrade: ran 1, passes clean, fails when the guard is broken
+OK       the driver stops passing the declared Content-Type: ran 1, passes clean, fails when the guard is broken
+OK       the deep DOM truncation is not reported: ran 1, passes clean, fails when the guard is broken
+OK       the consent negation loses the English forms: ran 1, passes clean, fails when the guard is broken
+OK       a store from another schema is opened anyway: ran 1, passes clean, fails when the guard is broken
+OK       the download's method is assumed to be GET: ran 1, passes clean, fails when the guard is broken
+OK       the hop check compares every hop with the page, not with the hop before it: ran 1, passes clean, fails when the guard is broken
+OK       an empty allowlist widens the configured one back to the denylist: ran 1, passes clean, fails when the guard is broken
+OK       a success lifts a quarantine: ran 1, passes clean, fails when the guard is broken
+OK       the redirect chain is not kept on the result: ran 1, passes clean, fails when the guard is broken
+OK       an approval is not bound to the action it was granted for: ran 1, passes clean, fails when the guard is broken
+OK       a spent approval can be spent again: ran 1, passes clean, fails when the guard is broken
+OK       an expired approval is accepted: ran 1, passes clean, fails when the guard is broken
+OK       the audit hash does not cover the entry before it: ran 1, passes clean, fails when the guard is broken
+OK       the approval row is stored before it is redacted: ran 1, passes clean, fails when the guard is broken
+OK       the chain verifier accepts what it is shown: ran 1, passes clean, fails when the guard is broken
+OK       a directly appended entry is stored unredacted: ran 1, passes clean, fails when the guard is broken
+OK       the audit append takes no write lock: ran 1, passes clean, fails when the guard is broken
+OK       the approval and its audit entry commit separately: ran 1, passes clean, fails when the guard is broken
+OK       a redirect to a scheme other than http is followed: ran 1, passes clean, fails when the guard is broken
+OK       one URL asked for with two methods is replayed as one of them: ran 1, passes clean, fails when the guard is broken
+OK       the pagination hint is looked up under a dotted host: ran 1, passes clean, fails when the guard is broken
+OK       the denial reason skips the gate's redactor: ran 1, passes clean, fails when the guard is broken
+OK       an expired grant is reported as never granted: ran 1, passes clean, fails when the guard is broken
+OK       a stat block's rows do not have to add up: ran 1, passes clean, fails when the guard is broken
+OK       a diff counts a content line that begins with three marks as a header: ran 1, passes clean, fails when the guard is broken
+OK       a git that fails is treated as an empty expectation: ran 1, passes clean, fails when the guard is broken
+OK       the per-file numbers in a block are not compared with the diff: ran 1, passes clean, fails when the guard is broken
+OK       a request with no method is treated as a known one: ran 1, passes clean, fails when the guard is broken
+OK       a URL with no scheme is judged by its first fragment: ran 1, passes clean, fails when the guard is broken
+OK       a second denial claims the approval was spent: ran 1, passes clean, fails when the guard is broken
+OK       the claim is not checked against the version it read: ran 1, passes clean, fails when the guard is broken
+OK       compensation runs in ascending order: ran 1, passes clean, fails when the guard is broken
+OK       a saga past a pivot is reported as compensated: ran 1, passes clean, fails when the guard is broken
+OK       a failed compensator is reported as compensated: ran 1, passes clean, fails when the guard is broken
+OK       a non-idempotent step left running is run again: ran 1, passes clean, fails when the guard is broken
+OK       the audit entry commits outside the transition: ran 1, passes clean, fails when the guard is broken
+OK       a changed action can spend an approval granted for another: ran 1, passes clean, fails when the guard is broken
+OK       the saga stores what it was given without redacting it: ran 1, passes clean, fails when the guard is broken
+OK       retry_compensation runs on a saga that never failed: ran 1, passes clean, fails when the guard is broken
+OK       NaN and infinity are written to the store: ran 1, passes clean, fails when the guard is broken
+OK       a bad TTL is accepted: ran 1, passes clean, fails when the guard is broken
+OK       a crashed compensation is skipped: ran 1, passes clean, fails when the guard is broken
+OK       an approval is matched by digest alone: ran 1, passes clean, fails when the guard is broken
+OK       a gate on another file is accepted: ran 1, passes clean, fails when the guard is broken
+OK       a shutdown is recorded as a step failure: ran 1, passes clean, fails when the guard is broken
+OK       a shutdown is recorded as a failed compensator: ran 1, passes clean, fails when the guard is broken
+OK       an audit pin ahead of the head is accepted: ran 1, passes clean, fails when the guard is broken
+OK       a rewritten audit entry is accepted: ran 1, passes clean, fails when the guard is broken
+OK       the anchor pin may move backwards: ran 1, passes clean, fails when the guard is broken
+OK       a separate-file audit log is accepted: ran 1, passes clean, fails when the guard is broken
+OK       a credential-shaped context key is accepted: ran 1, passes clean, fails when the guard is broken
+OK       the approval token stays in the public view: ran 1, passes clean, fails when the guard is broken
+OK       a registry key may disagree with its spec name: ran 1, passes clean, fails when the guard is broken
+OK       a token reference is invented from the step name: ran 1, passes clean, fails when the guard is broken
+OK       the delivered expiry is dropped: ran 1, passes clean, fails when the guard is broken
+OK       an unnamed action is delivered as unknown: ran 1, passes clean, fails when the guard is broken
+OK       a vault built with another redactor is accepted: ran 1, passes clean, fails when the guard is broken
+OK       something that is not a vault is accepted: ran 1, passes clean, fails when the guard is broken
+OK       a credential key nested in a list is accepted: ran 1, passes clean, fails when the guard is broken
+OK       a credential key nested in a mapping is accepted: ran 1, passes clean, fails when the guard is broken
+OK       status does not re-redact the approval it attaches: ran 1, passes clean, fails when the guard is broken
+OK       a refused open leaks its runtime: ran 1, passes clean, fails when the guard is broken
+OK       a pin on an empty log is not compared: ran 1, passes clean, fails when the guard is broken
+OK       a first entry may chain from anywhere: ran 1, passes clean, fails when the guard is broken
+OK       a log with no first entry is accepted: ran 1, passes clean, fails when the guard is broken
+OK       a float anchor sequence is accepted: ran 1, passes clean, fails when the guard is broken
+OK       a mismatched token reference is accepted: ran 1, passes clean, fails when the guard is broken
+OK       a redirect is followed instead of refused: ran 1, passes clean, fails when the guard is broken
+OK       a plain-http URL is allowed: ran 1, passes clean, fails when the guard is broken
+OK       any host is allowed: ran 1, passes clean, fails when the guard is broken
+OK       a private address is allowed: ran 1, passes clean, fails when the guard is broken
+OK       the byte cap is not enforced: ran 1, passes clean, fails when the guard is broken
+OK       the guard runs after the request is sent: ran 1, passes clean, fails when the guard is broken
+OK       a write timeout is called transient: ran 1, passes clean, fails when the guard is broken
+OK       gmail retries its own write: ran 1, passes clean, fails when the guard is broken
+OK       the gmail preflight never refreshes: ran 1, passes clean, fails when the guard is broken
+OK       the telegram token is never registered: ran 1, passes clean, fails when the guard is broken
+OK       a foreign actor may approve: ran 1, passes clean, fails when the guard is broken
+OK       the token stays in memory after an answer: ran 1, passes clean, fails when the guard is broken
+OK       the cli summary prints an unredacted target: ran 1, passes clean, fails when the guard is broken
+OK       a transport error keeps the token in its message: ran 1, passes clean, fails when the guard is broken
+OK       the owner channel sends the raw target: ran 1, passes clean, fails when the guard is broken
+OK       a foreign callback actor is audited without an id: ran 1, passes clean, fails when the guard is broken
+OK       a permanent error is retried: ran 1, passes clean, fails when the guard is broken
+OK       the draft step may retry: ran 1, passes clean, fails when the guard is broken
+OK       a read step counts as a pivot: ran 1, passes clean, fails when the guard is broken
+OK       a workflow id may escape the stage root: ran 1, passes clean, fails when the guard is broken
+OK       an artifact outside the root is unlinked: ran 1, passes clean, fails when the guard is broken
+OK       the approval binding ignores the payload: ran 1, passes clean, fails when the guard is broken
+OK       a token may arrive as an argument: ran 1, passes clean, fails when the guard is broken
+OK       the token may be read without the stdin flag: ran 1, passes clean, fails when the guard is broken
+OK       the stage root may default to the working directory: ran 1, passes clean, fails when the guard is broken
+OK       a relative dot is a delivery root: ran 1, passes clean, fails when the guard is broken
+OK       a failed audit check exits zero: ran 1, passes clean, fails when the guard is broken
+OK       check is no longer dispatched: ran 1, passes clean, fails when the guard is broken
+OK       the pinned connection dials the name instead of the checked address: ran 1, passes clean, fails when the guard is broken
+OK       the transport resolves the name a second time at send: ran 1, passes clean, fails when the guard is broken
+OK       SNI carries the address instead of the name: ran 1, passes clean, fails when the guard is broken
+OK       a resolved address is used without being checked: ran 1, passes clean, fails when the guard is broken
+OK       the pinned address is computed and then not used: ran 1, passes clean, fails when the guard is broken
+OK       the SNI extension is not set, so the handshake names the address: ran 1, passes clean, fails when the guard is broken
+OK       the Host header is not set, so the pinned request asks for the address: ran 1, passes clean, fails when the guard is broken
+OK       a hop with no pin is fetched unpinned instead of being refused: ran 1, passes clean, fails when the guard is broken
+OK       the operator judges each hop but does not pin the fetch to it: ran 1, passes clean, fails when the guard is broken
+OK       the launch rules stop failing closed, so unlisted hosts resolve normally: ran 1, passes clean, fails when the guard is broken
+OK       a wildcard domain is pinned as though it were concrete: ran 1, passes clean, fails when the guard is broken
+OK       the launch pin is built and then not passed to the browser: ran 1, passes clean, fails when the guard is broken
+OK       a proxy and a pin are combined, so the pin silently does nothing: ran 1, passes clean, fails when the guard is broken
+OK       a host the guardrail refused is mapped anyway: ran 1, passes clean, fails when the guard is broken
+OK       a missing next control is reported as a completed walk again: ran 1, passes clean, fails when the guard is broken
+OK       a disabled next control is followed instead of read as the end: ran 1, passes clean, fails when the guard is broken
+OK       the workflow reports every walk as complete: ran 1, passes clean, fails when the guard is broken
+OK       the byte cap is not applied to a chunked body: ran 1, passes clean, fails when the guard is broken
+OK       the browser copy is never deleted, so an uncounted file stays on disk: ran 1, passes clean, fails when the guard is broken
+OK       the browser and delivery adapters are never discovered: ran 1, passes clean, fails when the guard is broken
+OK       the live smoke script reports a pass when it never ran: ran 1, passes clean, fails when the guard is broken
+OK       the state directory is opened without taking the lock: ran 1, passes clean, fails when the guard is broken
+OK       a lagging pin is left behind on open: ran 1, passes clean, fails when the guard is broken
+OK       a runtime with no pin never gets one: ran 1, passes clean, fails when the guard is broken
+OK       a restarted channel refuses the reference it asked about: ran 1, passes clean, fails when the guard is broken
+OK       the pending approval is remembered with its token in the file: ran 1, passes clean, fails when the guard is broken
+OK       the gate hands back a token for an approval nobody has answered: ran 1, passes clean, fails when the guard is broken
+OK       a wildcard permission is accepted in a manifest: ran 1, passes clean, fails when the guard is broken
+OK       a boolean is accepted where an integer is declared: ran 1, passes clean, fails when the guard is broken
+OK       a plugin registers under a key that is not its name: ran 1, passes clean, fails when the guard is broken
+OK       the host approval floor ignores the side-effect tier: ran 1, passes clean, fails when the guard is broken
+OK       the output byte cap is not applied: ran 1, passes clean, fails when the guard is broken
+OK       a NaN passes the contract as a number: ran 1, passes clean, fails when the guard is broken
+OK       an output carrying a credential-shaped key is accepted: ran 1, passes clean, fails when the guard is broken
+OK       the output is stored without being redacted: ran 1, passes clean, fails when the guard is broken
+OK       an undeclared tool is reachable from the sandbox: ran 1, passes clean, fails when the guard is broken
+OK       a traversal out of the stage root is allowed: ran 1, passes clean, fails when the guard is broken
+OK       a symlink out of the stage root is followed: ran 1, passes clean, fails when the guard is broken
+OK       a missing root silently becomes the working directory: ran 1, passes clean, fails when the guard is broken
+OK       taint is dropped when a result says it is clean: ran 1, passes clean, fails when the guard is broken
+OK       an ambiguous capability silently picks the first claimant: ran 1, passes clean, fails when the guard is broken
+OK       an unknown capability falls through to something: ran 1, passes clean, fails when the guard is broken
+OK       a gated plugin runs without an approval: ran 1, passes clean, fails when the guard is broken
+OK       the handoff drops the upstream taint: ran 1, passes clean, fails when the guard is broken
+OK       the research team reports an unproven walk as complete: ran 1, passes clean, fails when the guard is broken
+OK       the engineering team inspects a workspace it was never given: ran 1, passes clean, fails when the guard is broken
+OK       a missing 3D engine is reported as a successful build: ran 1, passes clean, fails when the guard is broken
+OK       media claims to render without an engine: ran 1, passes clean, fails when the guard is broken
+OK       a comms write is reported as a read: ran 1, passes clean, fails when the guard is broken
+OK       a plugin that needs a root is registered without one: ran 1, passes clean, fails when the guard is broken
+OK       comms declares adapters this runtime does not hold: ran 1, passes clean, fails when the guard is broken
+OK       the agents run command exits zero whatever the plugin returned: ran 1, passes clean, fails when the guard is broken
+OK       an approval from before the restart is not found again: ran 1, passes clean, fails when the guard is broken
+```
+
+## What is not done
+
+- **The `education`, `office`, `marketing` and `business` teams are deferred to Phase 5B.** They are not registered as placeholders: a team that answers a capability with nothing behind it is worse than a team that is absent, because the router would route to it.
+
+- **Phase 6 (self-learning) and Phase 7 (Docker) are not started.**
+
+## What is not proven
+
+- **No live model inference runs in this suite.** Every plugin here is deterministic code; nothing in Phase 5A calls an LLM, so "the agent decided" is not a claim this document makes about anything.
+
+- **The external binaries are looked for, never run.** `gamedev_3d` reports Blender or Unity as absent when they are absent and builds nothing either way; `media` reports the same for rendering. No CI machine has them, so the built-artefact path is not proven here.
+
+- **Gap 4 is still bounded.** The browser's own copy of a download is deleted after the cancel and its absence reported, but Chromium may still write the file before the cancel lands. Phase 5A does not change that.
+
+- **TLS is proven against a local self-signed certificate**, not a public chain, on both the connector transport and the browser launch pin. The suite makes no network calls.
+
+- **`tools/smoke_live_connectors.py` has never made a live call in this repository.** It needs real keys and exits 2 when none are configured, so a run that did not happen cannot read as a pass.
+
+## The diff
+
+The block below is `git diff --stat 4c232e0..febd726`, taken from git for that range, and it is the same range the diff handed over with this document covers: 19 files changed, 3132 insertions(+), 28 deletions(-). This document's own commits come after `febd726` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges.
+
+```
+ README.md                        |   8 +-
+ core/agents/__init__.py          |  20 ++
+ core/agents/contract.py          | 364 ++++++++++++++++++++++++
+ core/agents/orchestrator.py      | 237 ++++++++++++++++
+ core/agents/registry.py          |  78 ++++++
+ core/agents/sandbox.py           | 188 +++++++++++++
+ core/agents/teams/__init__.py    |   8 +
+ core/agents/teams/comms.py       |  97 +++++++
+ core/agents/teams/engineering.py |  98 +++++++
+ core/agents/teams/gamedev_3d.py  | 121 ++++++++
+ core/agents/teams/media.py       | 112 ++++++++
+ core/agents/teams/research.py    |  80 ++++++
+ main.py                          | 132 +++++++++
+ tests/test_phase5_01.py          | 581 +++++++++++++++++++++++++++++++++++++++
+ tests/test_phase5_02.py          | 409 +++++++++++++++++++++++++++
+ tools/build_4e_report.py         |  25 --
+ tools/build_5_report.py          | 255 +++++++++++++++++
+ tools/verify_5_report.py         | 164 +++++++++++
+ tools/verify_mutations.py        | 183 ++++++++++++
+ 19 files changed, 3132 insertions(+), 28 deletions(-)
+```
+
