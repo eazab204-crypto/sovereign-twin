@@ -415,6 +415,44 @@ def _types_agree(left: Any, right: Any) -> bool:
     return bool(left_set & right_set)
 
 
+def _schema_compatible(producer: Mapping[str, Any], consumer: Mapping[str, Any],
+                       path: str) -> str:
+    """The first reason these two schemas cannot carry the same value, or ""."""
+    if not isinstance(producer, Mapping) or not isinstance(consumer, Mapping):
+        return ""
+    if not _types_agree(producer.get("type"), consumer.get("type")):
+        return (f"{path}: the step before produces {producer.get('type')!r} and the next takes "
+                f"{consumer.get('type')!r}")
+    produced_enum = producer.get("enum")
+    accepted_enum = consumer.get("enum")
+    if accepted_enum is not None and produced_enum is not None:
+        extra = [value for value in produced_enum if value not in accepted_enum]
+        if extra:
+            return (f"{path}: the step before can produce {extra}, which the next step does "
+                    f"not accept ({list(accepted_enum)})")
+    if consumer.get("type") == "array" and producer.get("type") == "array":
+        inner = _schema_compatible(producer.get("items") or {}, consumer.get("items") or {},
+                                   f"{path}[]")
+        if inner:
+            return inner
+    if producer.get("type") == "object" and consumer.get("type") == "object":
+        produced = producer.get("properties") or {}
+        produced_required = set(producer.get("required") or ())
+        accepted = consumer.get("properties") or {}
+        for name in consumer.get("required") or ():
+            if name not in produced:
+                return (f"{path}.{name} is required by the next step and not declared by the "
+                        "one before it")
+            if name not in produced_required:
+                return (f"{path}.{name} is required by the next step and only optional in the "
+                        "one before it")
+            inner = _schema_compatible(produced[name], accepted.get(name) or {},
+                                       f"{path}.{name}")
+            if inner:
+                return inner
+    return ""
+
+
 def check_handoff(previous: SubAgentManifest, following: SubAgentManifest) -> None:
     """Refuse a handoff whose output cannot be the next step's input.
 
@@ -442,6 +480,9 @@ def check_handoff(previous: SubAgentManifest, following: SubAgentManifest) -> No
             raise ContractError(
                 f"{previous.name} produces {name!r} as {out_properties[name].get('type')!r} and "
                 f"{following.name} takes it as {(in_properties.get(name) or {}).get('type')!r}")
+        deeper = _schema_compatible(out_properties[name], in_properties.get(name) or {}, name)
+        if deeper:
+            raise ContractError(f"{previous.name} into {following.name}: {deeper}")
 
 
 def project_handoff(schema: Mapping[str, Any], payload: Mapping[str, Any]) -> Dict[str, Any]:

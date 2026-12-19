@@ -1194,6 +1194,41 @@ class TestTheHandoffIsTyped(unittest.TestCase):
             check_handoff(producer, consumer)
         self.assertIn("optional", str(caught.exception))
 
+    def test_a_handoff_checks_what_is_inside_the_property_too(self):
+        from core.agents.contract import ContractError
+        from core.agents.orchestrator import check_handoff
+
+        def pair(produced: Any, accepted: Any) -> Any:
+            producer = _manifest(
+                name="producer", capabilities=("produce",),
+                output_schema={"type": "object", "properties": {"value": produced},
+                               "required": ["value"]})
+            consumer = _manifest(
+                name="consumer", capabilities=("consume",),
+                input_schema={"type": "object", "properties": {"value": accepted},
+                              "required": ["value"], "additionalProperties": False})
+            return producer, consumer
+
+        producer, consumer = pair({"type": "string", "enum": ["a", "b"]},
+                                  {"type": "string", "enum": ["a"]})
+        with self.assertRaises(ContractError) as caught:
+            check_handoff(producer, consumer)
+        self.assertIn("'b'", str(caught.exception))
+
+        producer, consumer = pair({"type": "array", "items": {"type": "string"}},
+                                  {"type": "array", "items": {"type": "integer"}})
+        with self.assertRaises(ContractError):
+            check_handoff(producer, consumer)
+
+        producer, consumer = pair(
+            {"type": "object", "properties": {"inner": {"type": "string"}},
+             "required": []},
+            {"type": "object", "properties": {"inner": {"type": "string"}},
+             "required": ["inner"]})
+        with self.assertRaises(ContractError) as caught:
+            check_handoff(producer, consumer)
+        self.assertIn("inner", str(caught.exception))
+
     def test_the_second_step_runs_on_the_first_steps_output(self):
         from core.agents.orchestrator import build_handoff_spec
 
