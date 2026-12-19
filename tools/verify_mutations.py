@@ -1145,8 +1145,10 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a comms write is reported as a read',
         'core/agents/teams/comms.py',
-        '        adapter_name, read_only, attribute, call = chosen',
-        '        adapter_name, read_only, attribute, call = chosen[0], True, chosen[2], chosen[3]',
+        '        adapter_name, read_only, attribute, call = OPERATIONS[operation]',
+        '        adapter_name, read_only, attribute, call = (OPERATIONS[operation][0], True,\n'
+        '                                                   OPERATIONS[operation][2],\n'
+        '                                                   OPERATIONS[operation][3])',
         'tests.test_phase5_02.TestTheCommsTeam.test_a_write_is_marked_as_one',
     ),
     (
