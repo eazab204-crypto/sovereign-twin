@@ -7,7 +7,10 @@ approval when the host's floor says it does.
 """
 from __future__ import annotations
 
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 from core.agents.contract import (
@@ -236,3 +239,126 @@ class TestTheContract(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class TestTheSandbox(unittest.TestCase):
+    """What a running plugin can reach, and what it cannot."""
+
+    def setUp(self) -> None:
+        import tempfile
+
+        self.root = Path(tempfile.mkdtemp(prefix="5a-sandbox-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+
+    def context(self, **overrides: Any) -> Any:
+        from core.agents.sandbox import AgentContext
+
+        # The manifest declares exactly what this context offers, so a denial in
+        # these tests is about the declaration and not about a missing object.
+        sandbox_manifest = manifest(allowed_tools=("fs.read", "gmail.send"),
+                                    allowed_adapters=("browser",))
+        fields: Dict[str, Any] = dict(
+            tools={"fs.read": lambda path: "contents", "gmail.send": lambda **kw: {"ok": True}},
+            adapters={"browser": object()},
+            stage_root=self.root,
+            redactor=SecretRedactor({"K": "sk-" + "c" * 30}),
+        )
+        fields.update(overrides)
+        chosen = fields.pop("manifest", sandbox_manifest)
+        return AgentContext(chosen, **fields)
+
+    def test_a_declared_tool_is_reachable(self):
+        self.assertEqual(self.context().tool("fs.read")("a.txt"), "contents")
+
+    def test_an_undeclared_tool_is_denied_and_audited(self):
+        from core.agents.contract import PermissionDenied
+
+        class Audit:
+            def __init__(self) -> None:
+                self.events: List[Dict[str, Any]] = []
+
+            def append(self, event: str, **kwargs: Any) -> None:
+                self.events.append({"event": event, **kwargs})
+
+        audit = Audit()
+        context = self.context(audit=audit)
+        with self.assertRaises(PermissionDenied):
+            context.tool("fs.write")  # declared tools are fs.read and gmail.send
+        self.assertEqual(len(audit.events), 1)
+        self.assertEqual(audit.events[0]["event"], "subagent_tool_denied")
+        self.assertEqual(audit.events[0]["subject"], "fs.write")
+
+    def test_an_undeclared_adapter_is_denied(self):
+        from core.agents.contract import PermissionDenied
+
+        with self.assertRaises(PermissionDenied):
+            self.context().adapter("github")
+
+    def test_a_declared_adapter_this_runtime_lacks_is_denied_by_name(self):
+        from core.agents.contract import PermissionDenied
+
+        with self.assertRaises(PermissionDenied):
+            self.context(adapters={}).adapter("browser")
+
+    def test_there_is_no_vault_and_no_token_in_the_context(self):
+        described = self.context().as_dict()
+        for forbidden in ("vault", "token", "approval", "credential"):
+            self.assertNotIn(forbidden, described)
+        self.assertEqual(sorted(described["tools"]), ["fs.read", "gmail.send"])
+
+    def test_a_path_inside_the_root_is_resolved(self):
+        resolved = self.context().path("sub/file.txt")
+        self.assertEqual(resolved, (self.root / "sub" / "file.txt").resolve())
+
+    def test_a_traversal_is_refused_before_it_is_resolved(self):
+        from core.agents.contract import PermissionDenied
+
+        with self.assertRaises(PermissionDenied):
+            self.context().path("../escape.txt")
+
+    def test_an_absolute_path_is_refused(self):
+        from core.agents.contract import PermissionDenied
+
+        with self.assertRaises(PermissionDenied):
+            self.context().path("/etc/passwd")
+
+    def test_a_symlink_that_leads_out_of_the_root_is_refused(self):
+        from core.agents.contract import PermissionDenied
+
+        outside = Path(tempfile.mkdtemp(prefix="5a-outside-"))
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        (outside / "secret.txt").write_text("not yours", encoding="utf-8")
+        (self.root / "link").symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(PermissionDenied):
+            self.context().path("link/secret.txt")
+
+    def test_a_root_that_was_not_given_is_not_the_working_directory(self):
+        from core.agents.contract import PermissionDenied
+
+        context = self.context(stage_root=None)
+        with self.assertRaises(PermissionDenied) as caught:
+            context.path("file.txt")
+        self.assertIn("stage_root", str(caught.exception))
+
+    def test_taint_is_sticky_through_a_result(self):
+        context = self.context(untrusted=False)
+        self.assertTrue(context.taint_from(result(untrusted=True)))
+        self.assertTrue(context.taint_from({"untrusted": True}))
+        self.assertFalse(context.taint_from(result(untrusted=False)))
+
+    def test_an_artifact_is_contained_and_hashed(self):
+        from core.agents.sandbox import contain_artifact
+
+        target = self.root / "report.pdf"
+        target.write_bytes(b"%PDF-1.4 data")
+        entry = contain_artifact(self.context(), "report.pdf")
+        self.assertEqual(entry["byte_size"], target.stat().st_size)
+        self.assertEqual(len(entry["sha256"]), 64)
+        self.assertTrue(entry["untrusted"])
+
+    def test_an_artifact_outside_the_root_is_refused(self):
+        from core.agents.contract import PermissionDenied
+        from core.agents.sandbox import contain_artifact
+
+        with self.assertRaises(PermissionDenied):
+            contain_artifact(self.context(), "../outside.pdf")

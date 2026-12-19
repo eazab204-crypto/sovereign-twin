@@ -1051,6 +1051,41 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '    result.output = dict(result.output)',
         'tests.test_phase5_01.TestTheContract.test_the_output_is_redacted',
     ),
+    (
+        'an undeclared tool is reachable from the sandbox',
+        'core/agents/sandbox.py',
+        '        if name not in allowed:',
+        '        if False:',
+        'tests.test_phase5_01.TestTheSandbox.test_an_undeclared_tool_is_denied_and_audited',
+    ),
+    (
+        'a traversal out of the stage root is allowed',
+        'core/agents/sandbox.py',
+        '        if ".." in candidate.parts:',
+        '        if False:',
+        'tests.test_phase5_01.TestTheSandbox.test_a_traversal_is_refused_before_it_is_resolved',
+    ),
+    (
+        'a symlink out of the stage root is followed',
+        'core/agents/sandbox.py',
+        '        if resolved != base and base not in resolved.parents:',
+        '        if False:',
+        'tests.test_phase5_01.TestTheSandbox.test_a_symlink_that_leads_out_of_the_root_is_refused',
+    ),
+    (
+        'a missing root silently becomes the working directory',
+        'core/agents/sandbox.py',
+        '        if chosen is None:',
+        '        if False:',
+        'tests.test_phase5_01.TestTheSandbox.test_a_root_that_was_not_given_is_not_the_working_directory',
+    ),
+    (
+        'taint is dropped when a result says it is clean',
+        'core/agents/sandbox.py',
+        '            if isinstance(source, AgentResult) and source.untrusted:',
+        '            if False:',
+        'tests.test_phase5_01.TestTheSandbox.test_taint_is_sticky_through_a_result',
+    ),
 ]
 
 
