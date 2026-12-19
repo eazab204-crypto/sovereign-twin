@@ -1152,9 +1152,11 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a plugin that needs a root is registered without one',
         'main.py',
-        '    if stage_root is not None:\n        registry.register(ResearchAgent())',
-        '    if True:\n        registry.register(ResearchAgent())',
-        'tests.test_phase5_02.TestDiscoveryAndTheCLI.test_nothing_is_registered_without_a_root',
+        '        if isinstance(tools, dict) and tools.get("browser") is not None:\n'
+        '            registry.register(ResearchAgent())',
+        '        if True:\n            registry.register(ResearchAgent())',
+        'tests.test_phase5_02.TestDiscoveryAndTheCLI'
+        '.test_a_stage_root_registers_the_three_that_need_one',
     ),
     (
         'comms declares adapters this runtime does not hold',
@@ -1417,8 +1419,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '    if result.status == "completed":\n'
         '        validate_payload(manifest.output_schema, dict(result.output), path="output")',
         '    validate_payload(manifest.output_schema, dict(result.output), path="output")',
-        'tests.test_phase5_02.TestDiscoveryAndTheCLI'
-        '.test_a_state_dir_given_as_a_string_works',
+        'tests.test_phase5_01.TestTheTwoSmallContractHoles'
+        '.test_an_unavailable_answer_is_not_held_to_the_output_schema',
     ),
     (
         'a result from another team is accepted',
@@ -1498,6 +1500,121 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '        if False:',
         'tests.test_phase5_02.TestTheCommsTeam'
         '.test_a_write_without_the_path_the_adapter_needs_is_refused',
+    ),
+
+
+    # --- the 5A-fix4 pass.
+    (
+        'the cli builds its audit log from the raw state_dir string',
+        'main.py',
+        '            self.audit = AuditLog(self.state_dir / "agents-audit.db")',
+        '            self.audit = AuditLog(state_dir / "agents-audit.db")',
+        'tests.test_phase5_02.TestDiscoveryAndTheCLI.test_a_state_dir_given_as_a_string_works',
+    ),
+    (
+        'a receipt is not checked for reuse',
+        'core/agents/orchestrator.py',
+        '        if self._used:',
+        '        if False:',
+        'tests.test_phase5_02.TestTheConsumedApproval.test_a_receipt_is_spent_once',
+    ),
+    (
+        'a receipt is claimed for a binding it was not issued for',
+        'core/agents/orchestrator.py',
+        '        if str(expected_digest) != self.binding_digest:',
+        '        if False:',
+        'tests.test_phase5_02.TestTheConsumedApproval'
+        '.test_a_receipt_for_one_binding_does_not_claim_another',
+    ),
+    (
+        'a string is accepted where a receipt is required',
+        'core/agents/orchestrator.py',
+        '            if not isinstance(approval_receipt, ConsumedApproval):',
+        '            if False:',
+        'tests.test_phase5_02.TestTheConsumedApproval.test_a_string_is_not_a_receipt',
+    ),
+    (
+        'a comms operation is allowed under another capability',
+        'core/agents/teams/comms.py',
+        '    if requested is not None and str(requested) != required:',
+        '    if False:',
+        'tests.test_phase5_02.TestDiscoveryAndTheCLI'
+        '.test_a_comms_operation_is_refused_under_the_wrong_capability',
+    ),
+    (
+        'the plugin does not check the capability it is run under',
+        'core/agents/teams/comms.py',
+        '            resolve_comms_capability(operation,\n'
+        '                                     requested=getattr(context, "capability", "") or None,\n'
+        '                                     allowed=context.manifest.capabilities)',
+        '            pass',
+        'tests.test_phase5_02.TestTheCommsTeam'
+        '.test_a_plugin_run_under_the_wrong_capability_is_refused',
+    ),
+    (
+        'a github operation accepts any http method',
+        'core/agents/teams/comms.py',
+        '        if method not in allowed:',
+        '        if False:',
+        'tests.test_phase5_02.TestTheCommsTeam.test_a_github_read_cannot_be_sent_as_a_write',
+    ),
+    (
+        'research is registered without a browser client',
+        'main.py',
+        '        if isinstance(tools, dict) and tools.get("browser") is not None:\n'
+        '            registry.register(ResearchAgent())',
+        '        if True:\n            registry.register(ResearchAgent())',
+        'tests.test_phase5_02.TestDiscoveryAndTheCLI'
+        '.test_a_stage_root_registers_the_three_that_need_one',
+    ),
+    (
+        'a file url on an allowed host is fetched',
+        'core/agents/teams/research.py',
+        '    if parts.scheme.lower() not in ("http", "https"):',
+        '    if False:',
+        'tests.test_phase5_02.TestTheResearchTeam'
+        '.test_only_http_and_https_on_an_allowed_host_are_fetched',
+    ),
+    (
+        'a domain entry that is not a host is accepted',
+        'core/agents/contract.py',
+        '            if not stripped:',
+        '            if False:',
+        'tests.test_phase5_01.TestTheTwoSmallContractHoles'
+        '.test_a_domain_entry_that_is_not_a_host_is_refused',
+    ),
+    (
+        'the json check runs after redaction stringified the keys',
+        'core/agents/contract.py',
+        '    _check_json_value(result.output, "output")\n'
+        '    result.output = redact_payload(dict(result.output), redactor)',
+        '    result.output = redact_payload(dict(result.output), redactor)\n'
+        '    _check_json_value(result.output, "output")',
+        'tests.test_phase5_01.TestTheTwoSmallContractHoles'
+        '.test_a_value_json_cannot_carry_is_refused_before_serialising',
+    ),
+    (
+        'a credential-shaped input reaches the plugin',
+        'core/agents/orchestrator.py',
+        '        offending = credential_keys(dict(inputs))',
+        '        offending = []',
+        'tests.test_phase5_02.TestTheCommsTeam'
+        '.test_a_credential_shaped_input_is_refused_before_the_plugin_runs',
+    ),
+    (
+        'a handoff compares only the top level type',
+        'core/agents/orchestrator.py',
+        '        deeper = _schema_compatible(out_properties[name], in_properties.get(name) or {}, name)',
+        '        deeper = ""',
+        'tests.test_phase5_02.TestTheHandoffIsTyped'
+        '.test_a_handoff_checks_what_is_inside_the_property_too',
+    ),
+    (
+        'a negative triangle budget is accepted',
+        'core/agents/teams/gamedev_3d.py',
+        '        if max_triangles < 0:',
+        '        if False:',
+        'tests.test_phase5_02.TestThe3DTeam.test_a_negative_triangle_budget_is_refused',
     ),
 
 ]

@@ -153,8 +153,11 @@ def main(argv: List[str] | None = None) -> int:
         ("never made a live call", "the smoke script"),
         ("No live model inference", "no live inference"),
         ("looked for, never run", "the external binaries"),
+        ("timeout_s", "the un-enforced timeout"),
     ):
         check(f"what is not proven names {label}", needle in unproven, "")
+    check("what is not proven says the timeout is not enforced",
+          "not enforced" in unproven, "")
 
     section = text.split("## The diff")[1]
     blockstat = re.search(r"```\n(.*?)\n```", section, re.S)

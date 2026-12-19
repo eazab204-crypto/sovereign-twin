@@ -34,6 +34,16 @@ class TestTheTwoSmallContractHoles(unittest.TestCase):
         with self.assertRaises(ManifestError):
             manifest(approval_tools=("*",))
 
+    def test_an_unavailable_answer_is_not_held_to_the_output_schema(self):
+        # The schema describes the answer the plugin would have produced. Demanding
+        # it of a plugin that said "unavailable" turned the refusal into a complaint
+        # about a missing field.
+        result = AgentResult(ok=False, agent="research", team="research",
+                             status="unavailable", output={},
+                             error="no browser adapter here")
+        validated = validate_output(manifest(), result)
+        self.assertEqual(validated.status, "unavailable")
+
     def test_a_domain_entry_that_is_not_a_host_is_refused(self):
         for entry in (".", "  ", "https://example.test", "example.test/path", "exa mple.test"):
             with self.assertRaises(ManifestError) as caught:
