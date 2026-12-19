@@ -166,7 +166,7 @@ sovereign-twin/
 │   ├── test_phase4d_cli.py the workflow CLI: 27 unit tests
 │   ├── test_phase4e_01.py pinned connector transport, pinned download fetch, pinned browser launch, state lock, approval rehydration, 47 unit tests
 │   ├── test_phase5_01.py the plugin contract, the registry and the approval floor: 59 unit tests
-│   └── test_phase5_02.py the five first-wave teams, held to what they claim: 57 unit tests
+│   └── test_phase5_02.py the five first-wave teams, held to what they claim: 58 unit tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
 ├── main.py                  interactive console, vault CLI, --check
