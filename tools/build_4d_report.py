@@ -29,6 +29,25 @@ BASE = "fa082d4"
 #: The phase, for context only: everything since the durable-saga work began.
 PHASE_CONTEXT_BASE = "0c7d3cc"
 
+#: The commit this document describes. A report is about a range, so the range is
+#: pinned here rather than following HEAD: a later phase moving HEAD must not
+#: silently rewrite this document's numbers. The errata section below is how this
+#: document is corrected, and it names the commits that made the correction true.
+REPORT_HEAD = "c72b7e4"
+
+
+def _first_commit_for(tag: str, base: str) -> str:
+    """The commit that introduced ``tag``, by subject prefix.
+
+    ``git log --grep`` matches anywhere in the message, and a later commit that
+    mentions the item would be picked instead of the one that did it. The subject
+    prefix is the thing that names the work, so it is what this matches, and the
+    oldest match is the one that introduced it.
+    """
+    rows = git("log", "--format=%h %s", f"{base}..HEAD").strip().splitlines()
+    matches = [row.split(" ", 1)[0] for row in rows if row.split(" ", 1)[1].startswith(tag)]
+    return matches[-1] if matches else ""
+
 
 def git(*args: str) -> str:
     done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
@@ -82,7 +101,19 @@ def pytest_runs() -> Tuple[str, str]:
 def mutations() -> Tuple[str, int]:
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
-    from tools.verify_mutations import MUTATIONS
+    from tools.verify_mutations import MUTATIONS as MUTATIONS_TODAY
+
+    def present(entry: Tuple[str, str, str, str, str]) -> bool:
+        """Whether this entry's guard text exists at the commit described."""
+        _name, path, old_text, _new, _test = entry
+        try:
+            return old_text in git("show", f"{REPORT_HEAD}:{path}")
+        except SystemExit:
+            return False
+
+    # The list grows with every phase; this document describes the entries that
+    # existed on its range, and an entry whose text is not in that tree is not one.
+    MUTATIONS = [entry for entry in MUTATIONS_TODAY if present(entry)]
 
     cached = os.environ.get("MUTATIONS_CACHE")
     if cached and Path(cached).exists():
@@ -155,28 +186,39 @@ def build() -> str:
     mutation_text, mutation_count = mutations()
     rows = test_files()
     per_file_total = sum(row[1] for row in rows)
-    readme_total = working_total()
+    readme_total = commit_row(REPORT_HEAD)[0]
     if per_file_total > readme_total:
         raise SystemExit(
             f"the 4D files hold {per_file_total} tests and the README says {readme_total}")
 
-    commits = [sha for sha in git("log", "--format=%h", f"{BASE}..HEAD").strip().splitlines()]
+    commits = [sha for sha in git("log", "--format=%h", f"{BASE}..{REPORT_HEAD}").strip().splitlines()]
     commits.reverse()
     if not commits:
-        raise SystemExit(f"no commits in {BASE}..HEAD")
+        raise SystemExit(f"no commits in {BASE}..{REPORT_HEAD}")
 
-    # The block has to be the diff the commit will contain, so the builder can
-    # read the staged tree instead of the working tree: the report is a new file
-    # and an unstaged diff would leave it out of its own block.
-    if os.environ.get("STAGED"):
-        diffstat = git("diff", "--stat", "--cached", f"{BASE}").rstrip("\n")
-    else:
-        diffstat = git("diff", "--stat", f"{BASE}").rstrip("\n")
-    used = f"--cached {BASE}" if os.environ.get("STAGED") else f"{BASE}"
-    ok, why = check_diffstat(diffstat, named=f"{BASE}..HEAD", used=used)
+    # The block is the committed range this document describes, read from git, so
+    # it does not move when the working tree does.
+    diffstat = git("diff", "--stat", f"{BASE}..{REPORT_HEAD}").rstrip("\n")
+    used = f"{BASE}..{REPORT_HEAD}"
+    ok, why = check_diffstat(diffstat, named=f"{BASE}..{REPORT_HEAD}", used=used)
     if not ok:
         raise SystemExit("the diff block does not add up: " + why)
-    context = git("diff", "--shortstat", f"{PHASE_CONTEXT_BASE}..HEAD").strip()
+    context = git("diff", "--shortstat", f"{PHASE_CONTEXT_BASE}..{REPORT_HEAD}").strip()
+
+    errata_rows: List[Tuple[str, str]] = []
+    for tag, label in (
+        ("4E-1:", "the connector transport connects to the address the guard validated, "
+                  "with `Host`, SNI and the certificate check still on the name"),
+        ("4E-2:", "the download fetch sends each hop to the address it checked, with the "
+                  "name in `Host` and in httpcore's `sni_hostname` extension"),
+        ("4E-3:", "the browser's own DNS is pinned at launch with `--host-resolver-rules`, "
+                  "every allowed domain resolved and validated first, and `MAP * ~NOTFOUND` "
+                  "so an unlisted host fails closed"),
+    ):
+        found = _first_commit_for(tag, REPORT_HEAD)
+        if not found:
+            raise SystemExit(f"the errata names the commit for {tag} and git found none")
+        errata_rows.append((found, label))
 
     out: List[str] = []
     add = out.append
@@ -185,10 +227,34 @@ def build() -> str:
         f"This document covers the whole phase: {len(commits)} commits and this report, "
         f"{total} tests, "
         f"{mutation_count} mutations, and the diff block below, which is "
-        f"`git diff --stat {BASE}..HEAD`. Every number here is read from the artefact it "
+        f"`git diff --stat {BASE}..{REPORT_HEAD}`. Every number here is read from the artefact it "
         "describes when this document is built, and the build stops if two of them "
-        "disagree. `" + PHASE_CONTEXT_BASE + "..HEAD` is the phase in context, and its "
+        "disagree. `" + PHASE_CONTEXT_BASE + ".." + REPORT_HEAD + "` is the phase in context, and its "
         "totals are not a claim about this one.\n")
+
+    add("## Errata\n")
+    add("**Phase 4E corrected a claim this document made about pinning.** It is "
+        "recorded here rather than edited away: a corrected claim that reads as "
+        "though it was always right is worse than one that admits the correction.\n")
+    add("**What this document said.** In \"what is not proven\" it said the service "
+        "connectors \"check a fixed host allowlist and refuse loopback, private, "
+        "link-local and metadata addresses on the resolved URL, and they refuse "
+        "redirects\", and that the browser operator's hop check and the "
+        "connection's own resolution \"are two separate lookups\".\n")
+    add("**What was true on this range, and what the wording left out.** The "
+        "connectors did a fixed-host check and then handed the URL to "
+        "`urllib.request.urlopen`, which resolved the same name again at connect "
+        "time. They were not pinned. The download stream had the same shape: a "
+        "per-hop check, then httpx's own resolution. So the window named above "
+        "applied to the connector and download paths as well as to the browser "
+        "operator, which the sentence above does not say.\n")
+    add("**What closed it.** Phase 4E, on this branch:\n")
+    for tag, what in errata_rows:
+        add(f"- `{tag}` - {what}")
+    add("")
+    add("The \"Gap 3 is open\" sentence below is left exactly as it was written: this "
+        "document describes `" + BASE + ".." + REPORT_HEAD + "`, and on that range it "
+        "was accurate. It is not a statement about the branch today.\n")
 
     add("## The commits\n")
     add("| Commit | What it did | Suite at that commit |")
@@ -196,7 +262,8 @@ def build() -> str:
     for sha in commits:
         count, subject = commit_row(sha)
         add(f"| `{sha}` | {subject} | {count} |")
-    add(f"| this document | the report, which adds no test | {readme_total} |")
+    add(f"| this document | the report as it ships, with the 4E errata above, and no test | "
+        f"{readme_total} |")
     add("")
     add(f"The suite at this commit is **{total}** tests, run as two invocations of one "
         "runner (a single command here is capped at 120 seconds) and cross-checked by a "
@@ -322,16 +389,19 @@ def build() -> str:
         "need only a client, and the other two need a directory somebody chose.\n")
 
     add("## The diff\n")
-    add(f"The block below is `git diff --stat {BASE}..HEAD`, taken from the working tree "
-        "at the commit that contains this document. The whole phase in context is "
-        f"`{PHASE_CONTEXT_BASE}..HEAD`: " + context + ".\n")
+    add(f"The block below is `git diff --stat {BASE}..{REPORT_HEAD}`, taken from git "
+        "for that range. The report's own row in it is the copy of this file that the "
+        "range contains; this document ships with the errata above it, so the shipped "
+        "file is longer than its own row says, and that is the range doing its job "
+        "rather than a number that drifted. The whole phase in context is "
+        f"`{PHASE_CONTEXT_BASE}..{REPORT_HEAD}`: " + context + ".\n")
     add("```")
     add(diffstat)
     add("```\n")
 
     text = "\n".join(out) + "\n"
     claimed = re.search(r"`git diff --stat ([0-9a-f]{7}\.\.[A-Za-z0-9]+)`", text)
-    if not claimed or claimed.group(1) != f"{BASE}..HEAD":
+    if not claimed or claimed.group(1) != f"{BASE}..{REPORT_HEAD}":
         raise SystemExit("the opening line does not name the block's range")
     return text
 
@@ -372,17 +442,23 @@ def main() -> int:
     number in the block is the number of lines in the file, and refuses to write
     a document that never settles.
     """
+    # The document describes a pinned range, so its own row in the block is that
+    # range's copy of this file, not the file being written now. The fixed point
+    # is therefore the row against the copy at REPORT_HEAD: the block has to agree
+    # with git about that commit, and it says so in the text above the block.
+    at_head = len(git("show", f"{REPORT_HEAD}:{OUT.name}").splitlines())
     for attempt in range(1, 6):
         text = build()
         OUT.write_text(text, encoding="utf-8")
         claimed = own_row(text)
-        actual = len(text.splitlines())
-        if claimed == actual:
-            print(f"report {len(text)} bytes, {actual} lines, range {BASE}..HEAD"
-                  f" (settled after {attempt} pass(es))")
+        if claimed == at_head:
+            print(f"report {len(text)} bytes, {len(text.splitlines())} lines, "
+                  f"range {BASE}..{REPORT_HEAD}; the block's own row is {claimed}, "
+                  f"the copy at {REPORT_HEAD} (settled after {attempt} pass(es))")
             return 0
     raise SystemExit(
-        f"the report's own row never settled: it claims {claimed} lines and the file has"
+        f"the report's own row never settled: it claims {claimed} lines and the copy at "
+        f"{REPORT_HEAD} has"
         f" {actual}. Refusing to write a document whose block describes another one.")
 
 

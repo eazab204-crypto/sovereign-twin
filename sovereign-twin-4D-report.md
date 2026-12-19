@@ -1,6 +1,22 @@
 # sovereign-twin: Phase 4D, the master agent
 
-Branch `feat/phase4-web-operator`, on top of `fa082d4` (the last 4C-4 commit). This document covers the whole phase: 16 commits and this report, 1071 tests, 110 mutations, and the diff block below, which is `git diff --stat fa082d4..HEAD`. Every number here is read from the artefact it describes when this document is built, and the build stops if two of them disagree. `0c7d3cc..HEAD` is the phase in context, and its totals are not a claim about this one.
+Branch `feat/phase4-web-operator`, on top of `fa082d4` (the last 4C-4 commit). This document covers the whole phase: 17 commits and this report, 1071 tests, 110 mutations, and the diff block below, which is `git diff --stat fa082d4..c72b7e4`. Every number here is read from the artefact it describes when this document is built, and the build stops if two of them disagree. `0c7d3cc..c72b7e4` is the phase in context, and its totals are not a claim about this one.
+
+## Errata
+
+**Phase 4E corrected a claim this document made about pinning.** It is recorded here rather than edited away: a corrected claim that reads as though it was always right is worse than one that admits the correction.
+
+**What this document said.** In "what is not proven" it said the service connectors "check a fixed host allowlist and refuse loopback, private, link-local and metadata addresses on the resolved URL, and they refuse redirects", and that the browser operator's hop check and the connection's own resolution "are two separate lookups".
+
+**What was true on this range, and what the wording left out.** The connectors did a fixed-host check and then handed the URL to `urllib.request.urlopen`, which resolved the same name again at connect time. They were not pinned. The download stream had the same shape: a per-hop check, then httpx's own resolution. So the window named above applied to the connector and download paths as well as to the browser operator, which the sentence above does not say.
+
+**What closed it.** Phase 4E, on this branch:
+
+- `407eabf` - the connector transport connects to the address the guard validated, with `Host`, SNI and the certificate check still on the name
+- `34034f6` - the download fetch sends each hop to the address it checked, with the name in `Host` and in httpcore's `sni_hostname` extension
+- `f0c9fc1` - the browser's own DNS is pinned at launch with `--host-resolver-rules`, every allowed domain resolved and validated first, and `MAP * ~NOTFOUND` so an unlisted host fails closed
+
+The "Gap 3 is open" sentence below is left exactly as it was written: this document describes `fa082d4..c72b7e4`, and on that range it was accurate. It is not a statement about the branch today.
 
 ## The commits
 
@@ -22,7 +38,8 @@ Branch `feat/phase4-web-operator`, on top of `fa082d4` (the last 4C-4 commit). T
 | `aa4c3e7` | 4C-4 report: the row for the tree it ships with, at 1071 tests | 1071 |
 | `70b5e4a` | 4D report: regenerated after the 4C-4 row, so the table lists that commit | 1071 |
 | `a91195d` | 4D report: the block is git's bytes, and the verifier compares raw text | 1071 |
-| this document | the report, which adds no test | 1071 |
+| `c72b7e4` | 4D report: the block settles on the document it ships with | 1071 |
+| this document | the report as it ships, with the 4E errata above, and no test | 1071 |
 
 The suite at this commit is **1071** tests, run as two invocations of one runner (a single command here is capped at 120 seconds) and cross-checked by a second runner over the same halves. Both are printed verbatim below.
 
@@ -31,14 +48,26 @@ The suite at this commit is **1071** tests, run as two invocations of one runner
 ```
 python3 -m unittest tests.test_phase4a tests.test_phase4b tests.test_phase4c_01 \
     tests.test_stage1 tests.test_stage2 tests.test_stage3
-Ran 700 tests in 95.710s
+/usr/lib/python3.10/tempfile.py:1008: ResourceWarning: Implicitly cleaning up <TemporaryDirectory '/tmp/tmpz8bikvcp'>
+  _warnings.warn(warn_message, ResourceWarning)
+/usr/lib/python3.10/tempfile.py:1008: ResourceWarning: Implicitly cleaning up <TemporaryDirectory '/tmp/tmpygxqvulk'>
+  _warnings.warn(warn_message, ResourceWarning)
+/usr/lib/python3.10/tempfile.py:1008: ResourceWarning: Implicitly cleaning up <TemporaryDirectory '/tmp/tmpwc37mj4p'>
+  _warnings.warn(warn_message, ResourceWarning)
+----------------------------------------------------------------------
+Ran 655 tests in 60.266s
+
 OK
 
 python3 -m unittest tests.test_phase4c_02_js tests.test_phase4c_03b \
     tests.test_phase4c_04 tests.test_review_fixes tests.test_phase4d_01 \
     tests.test_phase4d_02 tests.test_phase4d tests.test_phase4d_cli
-Ran 371 tests in 41.671s
+----------------------------------------------------------------------
+Ran 416 tests in 44.217s
+
 OK
+approval needed: workflow wf, step send, action send [REDACTED], reference ref-1, expires 1.0
+approval needed: workflow wf, step send, action send owner, reference ref-1, expires 99.0
 ```
 The same halves under pytest:
 
@@ -46,12 +75,32 @@ The same halves under pytest:
 python3 -m pytest -q tests/test_phase4a.py tests/test_phase4b.py \
     tests/test_phase4c_01.py tests/test_stage1.py tests/test_stage2.py \
     tests/test_stage3.py
-700 passed, 1 warning, 94 subtests passed in 95.48s (0:01:35)
+......................................................... [  8%]
+........................................................................ [ 19%]
+........................................................................ [ 30%]
+........................................................................ [ 41%]
+.................................................................... [ 52%]
+............................................................................ [ 63%]
+................................................................. [ 73%]
+.................................................................................................................... [ 91%]
+.........................................................            [100%]
+655 passed, 126 subtests passed in 62.45s (0:01:02)
 
 python3 -m pytest -q tests/test_phase4c_02_js.py tests/test_phase4c_03b.py \
     tests/test_phase4c_04.py tests/test_review_fixes.py tests/test_phase4d_01.py \
     tests/test_phase4d_02.py tests/test_phase4d.py tests/test_phase4d_cli.py
-371 passed, 1 warning, 37 subtests passed in 41.63s
+........................................................................ [ 17%]
+................................................................... [ 33%]
+........................................................................ [ 50%]
+........................................................................ [ 68%]
+........................................................................ [ 85%]
+.............................................................            [100%]
+=============================== warnings summary ===============================
+<frozen importlib._bootstrap>:283
+  <frozen importlib._bootstrap>:283: DeprecationWarning: the load_module() method is deprecated and slated for removal in Python 3.12; use exec_module() instead
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+416 passed, 1 warning, 5 subtests passed in 47.97s
 ```
 
 ## What each commit added
@@ -74,6 +123,7 @@ python3 -m pytest -q tests/test_phase4c_02_js.py tests/test_phase4c_03b.py \
 | `aa4c3e7` | 4C-4 doc | 4C-4 report: the row for the tree it ships with, at 1071 tests |
 | `70b5e4a` | 4D | 4D report: regenerated after the 4C-4 row, so the table lists that commit |
 | `a91195d` | 4D | 4D report: the block is git's bytes, and the verifier compares raw text |
+| `c72b7e4` | 4D | 4D report: the block settles on the document it ships with |
 
 ## The 4D test files
 
@@ -81,10 +131,10 @@ python3 -m pytest -q tests/test_phase4c_02_js.py tests/test_phase4c_03b.py \
 | --- | --- | --- |
 | `tests/test_phase4d.py` | 19 | Phase 4D-3 tests: the three canonical workflows, end to end and offline. |
 | `tests/test_phase4d_01.py` | 56 | Phase 4D-1 tests: the unified runtime, the audit anchor and the spec registry. |
-| `tests/test_phase4d_02.py` | 44 | Phase 4D-2 tests: the connector guards, offline. |
+| `tests/test_phase4d_02.py` | 51 | Phase 4D-2 tests: the connector guards, offline. |
 | `tests/test_phase4d_cli.py` | 25 | Phase 4D-3b tests: the workflow CLI, offline. |
 
-144 tests in these files, out of 1071 in the suite.
+151 tests in these files, out of 1071 in the suite.
 
 ## The mutation check
 
@@ -229,7 +279,7 @@ These are limits of the code in this phase, stated here so that the document doe
 
 ## The diff
 
-The block below is `git diff --stat fa082d4..HEAD`, taken from the working tree at the commit that contains this document. The whole phase in context is `0c7d3cc..HEAD`: 37 files changed, 12478 insertions(+), 561 deletions(-).
+The block below is `git diff --stat fa082d4..c72b7e4`, taken from git for that range. The report's own row in it is the copy of this file that the range contains; this document ships with the errata above it, so the shipped file is longer than its own row says, and that is the range doing its job rather than a number that drifted. The whole phase in context is `0c7d3cc..c72b7e4`: 37 files changed, 12502 insertions(+), 561 deletions(-).
 
 ```
  README.md                     |  10 +-

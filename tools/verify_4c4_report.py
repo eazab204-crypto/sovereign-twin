@@ -19,6 +19,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 BASE = "09308f0"
 LAST_DESCRIBED = "fa082d4"
+#: The commit whose README this document's own row counts. The 4C-4 report was
+#: last re-issued inside the 4D phase, and its row was set to that tree's total;
+#: it is pinned here so a later phase cannot make the row look wrong.
+SHIPPED_WITH = "c72b7e4"
 MD = ROOT / "sovereign-twin-4C-4-report.md"
 failures = []
 
@@ -80,8 +84,12 @@ def main(argv) -> int:
     total = str(sum(ran)) if ran else "?"
     last = [line for line in table.splitlines() if line.startswith("|")][-1]
     cells = [cell.strip() for cell in last.strip().strip("|").split("|")]
+    # The tree this document ships with is the commit it describes, not whatever
+    # HEAD happens to be now: a later phase must not make this document look wrong.
     shipping = re.findall(r"(\d+) tests, no network and no API keys",
-                          (ROOT / "README.md").read_text(encoding="utf-8"))
+                          subprocess.run(
+                              ["git", "show", f"{SHIPPED_WITH}:README.md"], cwd=ROOT,
+                              capture_output=True, text=True, check=True).stdout)
     after = "after the range it describes" in (cells[1] if len(cells) > 1 else "")
     if after:
         check("the document's row counts the tree it ships with",
