@@ -564,12 +564,20 @@ def _capability_for(manifest: Any, payload: dict, requested: Any) -> str:
     from core.agents.contract import ContractError
 
     declared = tuple(sorted(manifest.capabilities))
+    operation = str((payload or {}).get("operation") or "")
     if requested:
         if str(requested) not in declared:
             raise ContractError(
                 f"{manifest.name} does not declare {requested!r}; it declares {list(declared)}")
+        if operation in declared and operation != str(requested):
+            # The operation is what the plugin will actually do, and the capability
+            # is what the dispatch is audited and approved under. Letting them
+            # disagree records a write as a read: --capability comms_read with
+            # {"operation": "post_github"} was accepted and audited as a read.
+            raise ContractError(
+                f"{manifest.name} was asked for the capability {requested!r} and the operation "
+                f"{operation!r}: the capability has to be the one the operation belongs to")
         return str(requested)
-    operation = str((payload or {}).get("operation") or "")
     if operation in declared:
         return operation
     if len(declared) == 1:

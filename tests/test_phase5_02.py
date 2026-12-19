@@ -444,6 +444,22 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
         self.assertTrue(ok, reason)
         self.assertIn("subagent_dispatch", [row["event"] for row in log.entries()])
 
+    def test_a_capability_that_disagrees_with_the_operation_is_refused(self):
+        from core.agents.contract import ContractError
+        from core.agents.teams.comms import CommsAgent
+
+        # The operation is what runs; the capability is what the dispatch is
+        # audited and bound under. They cannot disagree.
+        with self.assertRaises(ContractError) as caught:
+            self.cli._capability_for(CommsAgent().manifest,
+                                     {"operation": "post_github", "target": "acme/repo"},
+                                     "comms_read")
+        self.assertIn("post_github", str(caught.exception))
+        self.assertEqual(
+            self.cli._capability_for(CommsAgent().manifest,
+                                     {"operation": "post_github", "target": "acme/repo"},
+                                     "post_github"), "post_github")
+
     def test_an_unknown_agent_exits_one_instead_of_raising(self):
         import contextlib
         import io
