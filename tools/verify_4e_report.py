@@ -15,6 +15,9 @@ from typing import List
 ROOT = Path(__file__).resolve().parent.parent
 REPORT = ROOT / "sovereign-twin-4E-report.md"
 BASE = "c72b7e4"
+#: The commit the document describes, pinned in the builder too: the last code
+#: commit of the phase, so committing the document cannot move its own numbers.
+REPORT_HEAD = "4b11dde"
 
 FAILED: List[str] = []
 
@@ -33,7 +36,7 @@ def check(name: str, ok: bool, detail: object = "") -> None:
 
 
 def first_commit_for(tag: str) -> str:
-    rows = git("log", "--format=%h %s", f"{BASE}..HEAD").strip().splitlines()
+    rows = git("log", "--format=%h %s", f"{BASE}..{REPORT_HEAD}").strip().splitlines()
     matches = [row.split(" ", 1)[0] for row in rows if row.split(" ", 1)[1].startswith(tag)]
     return matches[-1] if matches else ""
 
@@ -42,7 +45,7 @@ def main(argv: List[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     # The document names the range with the commit it was built at, so the
     # comparison is against that commit's short sha, not the word HEAD.
-    head = git("rev-parse", "--short", argv[0] if argv else "HEAD").strip()
+    head = git("rev-parse", "--short", argv[0] if argv else REPORT_HEAD).strip()
     if not REPORT.exists():
         raise SystemExit(f"{REPORT.name} does not exist: run tools/build_4e_report.py")
     text = REPORT.read_text(encoding="utf-8")

@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 4E, pinned resolution and the remaining gaps
 
-Branch `feat/phase4-web-operator`, on top of `c72b7e4` (the last 4D commit). This document covers 14 commits and this report, 1122 tests, 132 mutations, and the diff block below, which is `git diff --stat c72b7e4..d367b93`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase4-web-operator`, on top of `c72b7e4` (the last 4D commit). This document covers 13 commits and this report, 1122 tests, 132 mutations, and the diff block below, which is `git diff --stat c72b7e4..4b11dde`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
 
 ## What this phase was for
 
@@ -38,7 +38,6 @@ Branch `feat/phase4-web-operator`, on top of `c72b7e4` (the last 4D commit). Thi
 | `8f670b0` | 4E-8: adapter discovery is symmetric when a stage root is given | 1114 |
 | `74bd21b` | 4E-9: an opt-in live smoke script for the three connectors | 1117 |
 | `4b11dde` | 4E-10: one writer per state directory, behind a seam | 1122 |
-| `d367b93` | 4E report: the nine items, both runners, the mutation block and the diff | 1122 |
 | this document | the report as it ships, and no test | 1122 |
 
 ## The two runners
@@ -247,7 +246,7 @@ OK       the state directory is opened without taking the lock: ran 1, passes cl
 
 ## The diff
 
-The block below is `git diff --stat c72b7e4..d367b93`, taken from git for that range. The report's own row in it is the copy of this file that the range contains, so the shipped file is longer than its own row says.
+The block below is `git diff --stat c72b7e4..4b11dde`, taken from git for that range. The report's own row in it is the copy of this file that the range contains, so the shipped file is longer than its own row says.
 
 ```
  README.md                          |  15 +-
@@ -262,7 +261,6 @@ The block below is `git diff --stat c72b7e4..d367b93`, taken from git for that r
  core/workflows.py                  |   4 +
  main.py                            |  16 +-
  sovereign-twin-4D-report.md        |  68 +++-
- sovereign-twin-4E-report.md        | 279 ++++++++++++++
  tests/fixtures/tls/pinned.test.crt |  19 +
  tests/fixtures/tls/pinned.test.key |  28 ++
  tests/test_phase4b.py              |   3 +
@@ -272,12 +270,10 @@ The block below is `git diff --stat c72b7e4..d367b93`, taken from git for that r
  tests/test_phase4d_cli.py          |  18 +
  tests/test_phase4e_01.py           | 746 +++++++++++++++++++++++++++++++++++++
  tools/build_4d_report.py           | 133 +++++--
- tools/build_4e_report.py           | 247 ++++++++++++
  tools/smoke_live_connectors.py     | 105 ++++++
  tools/verify_4c4_report.py         |  10 +-
  tools/verify_4d_report.py          |  64 +++-
- tools/verify_4e_report.py          | 148 ++++++++
- tools/verify_mutations.py          | 164 +++++++-
- 28 files changed, 2795 insertions(+), 105 deletions(-)
+ tools/verify_mutations.py          | 160 +++++++-
+ 25 files changed, 2119 insertions(+), 103 deletions(-)
 ```
 

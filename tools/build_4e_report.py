@@ -24,6 +24,12 @@ OUT = ROOT / "sovereign-twin-4E-report.md"
 #: The commit this phase starts from: the last 4D commit.
 BASE = "c72b7e4"
 
+#: The commit this document describes: the last code commit of the phase. The
+#: report's own commits are not part of the range it describes, so the numbers do
+#: not move when the document is committed - the same reason the 4D document pins
+#: its range.
+REPORT_HEAD = "4b11dde"
+
 
 def git(*args: str) -> str:
     done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
@@ -33,7 +39,7 @@ def git(*args: str) -> str:
 
 
 def head() -> str:
-    return git("rev-parse", "--short", "HEAD").strip()
+    return git("rev-parse", "--short", REPORT_HEAD).strip()
 
 
 def commit_row(sha: str) -> Tuple[int, str]:
@@ -224,7 +230,7 @@ NOT_PROVEN: List[str] = [
 
 def first_commit_for(tag: str) -> str:
     """The commit that introduced ``tag``, by subject prefix, oldest match first."""
-    rows = git("log", "--format=%h %s", f"{BASE}..HEAD").strip().splitlines()
+    rows = git("log", "--format=%h %s", f"{BASE}..{REPORT_HEAD}").strip().splitlines()
     matches = [row.split(" ", 1)[0] for row in rows if row.split(" ", 1)[1].startswith(tag)]
     return matches[-1] if matches else "-"
 
