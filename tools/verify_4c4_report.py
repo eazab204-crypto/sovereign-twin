@@ -80,8 +80,18 @@ def main(argv) -> int:
     total = str(sum(ran)) if ran else "?"
     last = [line for line in table.splitlines() if line.startswith("|")][-1]
     cells = [cell.strip() for cell in last.strip().strip("|").split("|")]
-    check("this commit's row carries the suite total the document states",
-          len(cells) >= 3 and cells[2] == total, f"row says {cells[2]}, document says {total}")
+    shipping = re.findall(r"(\d+) tests, no network and no API keys",
+                          (ROOT / "README.md").read_text(encoding="utf-8"))
+    after = "after the range it describes" in (cells[1] if len(cells) > 1 else "")
+    if after:
+        check("the document's row counts the tree it ships with",
+              len(cells) >= 3 and bool(shipping) and cells[2] == shipping[0],
+              f"row says {cells[2]}, README says {shipping[0] if shipping else 'nothing'}")
+        check("a document after its range does not call itself the last commit in it",
+              "last commit in the range" not in cells[1], cells[1])
+    else:
+        check("the document's row carries the suite total the document states",
+              len(cells) >= 3 and cells[2] == total, f"row says {cells[2]}, document says {total}")
 
     claimed = re.search(r"diff block names the range as `([0-9a-f]{7}\.\.[A-Za-z0-9]+)`", text)
     section = text.split("## The diff")[1]

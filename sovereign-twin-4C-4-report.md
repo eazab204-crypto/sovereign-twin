@@ -7,7 +7,7 @@ Branch `feat/phase4-web-operator`, on top of `09308f0`. This document describes 
 | Commit | What it did | Collected | Passed | Skipped |
 | --- | --- | --- | --- | --- |
 | `09308f0` | the commit this pass starts from: 4C-4 review: the undo that claimed to have happened, and the approval two sagas could share | 925 | 925 | 0 |
-| this commit | this document, the last commit in the range | 927 | 927 | 0 |
+| this document | a commit after the range it describes - the block above ends at `fa082d4` | 956 | 956 | 0 |
 
 ## The suite on this tree
 

@@ -24,7 +24,10 @@ BASE = "09308f0"           # the commit this pass starts from (the 4C-4 review f
 #: describing work the document is not about.
 LAST_DESCRIBED = "fa082d4"
 BLOCK_RANGE = f"{BASE}..{LAST_DESCRIBED}"
-CONTEXT_RANGE = f"0c7d3cc..{LAST_DESCRIBED}"   # the whole phase, context only
+#: Where the whole phase started. A commit id is the one thing here that cannot
+#: be derived, so the build checks it is an ancestor of what it describes.
+CONTEXT_BASE = "0c7d3cc"
+CONTEXT_RANGE = f"{CONTEXT_BASE}..{LAST_DESCRIBED}"   # the whole phase, context only
 OUT = ROOT / "sovereign-twin-4C-4-report.md"
 
 sys.path.insert(0, str(ROOT))
@@ -158,6 +161,43 @@ def test_rows() -> List[Tuple[str, str, str]]:
     return rows
 
 
+def check_the_pins() -> None:
+    """Refuse to build if the two commit ids this document pins are not ancestors.
+
+    ``LAST_DESCRIBED`` and ``CONTEXT_BASE`` are the only hand-set ids left in the
+    builder. A stale one would silently describe the wrong history, so the build
+    stops unless each is reachable from HEAD and the described commit is not
+    older than the phase start.
+    """
+    for name, sha in (("LAST_DESCRIBED", LAST_DESCRIBED), ("CONTEXT_BASE", CONTEXT_BASE)):
+        git("merge-base", "--is-ancestor", sha, "HEAD")
+    git("merge-base", "--is-ancestor", CONTEXT_BASE, LAST_DESCRIBED)
+
+
+def document_row(pass_total: int) -> Tuple[str, int]:
+    """How the row for *this* document describes itself, and what it counts.
+
+    The row used to say "this document, the last commit in the range" whatever
+    the truth was. Once the document is regenerated after the pass it describes,
+    that sentence contradicts the opening line above it - the same defect as the
+    baseline row's numbers, one level up. The label and the count now follow from
+    where HEAD actually is: inside the described range, the row is the last
+    commit in it and counts that pass; after it, the row says so and counts the
+    tree the document ships with.
+    """
+    head = git("rev-parse", "--short", "HEAD").strip()
+    if head == LAST_DESCRIBED:
+        return "this document, the last commit in the range", pass_total
+    totals = re.findall(r"(\d+) tests, no network and no API keys",
+                        (ROOT / "README.md").read_text(encoding="utf-8"))
+    if len(totals) != 1:
+        raise SystemExit(
+            f"the README in the tree states {len(totals)} suite totals, so the document's"
+            " own row cannot be derived from it")
+    return (f"a commit after the range it describes - the block above ends at"
+            f" `{LAST_DESCRIBED}`", int(totals[0]))
+
+
 def commit_row(sha: str) -> Tuple[int, str]:
     """One commit's own suite total and subject, read from that commit.
 
@@ -198,6 +238,7 @@ def build() -> str:
         if sum(pytest_counts) != total:
             raise SystemExit(
                 f"the runners disagree: unittest {total}, pytest {sum(pytest_counts)}")
+    check_the_pins()
     working = os.environ.get("STAT_RANGE")
     diffstat = git("diff", "--stat", working or BLOCK_RANGE).strip()
     block_totals = shortstat(working or BLOCK_RANGE)
@@ -213,7 +254,8 @@ def build() -> str:
         "regenerated to correct its own baseline row - so the block is not the diff that "
         f"contains it. `{CONTEXT_RANGE}`, the whole phase, is "
         "context in the table beneath that block and is not a claim about it. "
-        f"This pass is one commit on top of `{BASE}`; {len(rows)} tests in the new file; "
+        f"This pass is {'one commit' if len(commits) == 1 else str(len(commits)) + ' commits'}"
+        f" on top of `{BASE}`; {len(rows)} tests in the new file; "
         f"{mutation_count} mutations in the check; and a suite of {total} tests. Every number "
         "here is read from the file it describes when this document is built, and the build "
         "stops if two of them disagree.\n")
@@ -226,7 +268,8 @@ def build() -> str:
     for sha in commits[:-1]:
         own_total, own_subject = commit_row(sha)
         add(f"| `{sha}` | {own_subject} | {own_total} | {own_total} | 0 |")
-    add(f"| this commit | this document, the last commit in the range | {total} | {total} | 0 |")
+    label, shipped = document_row(total)
+    add(f"| this document | {label} | {shipped} | {shipped} | 0 |")
     add("")
 
     add("## The suite on this tree\n")
@@ -427,8 +470,10 @@ def build() -> str:
         raise SystemExit("the block and the handed-over diff name different ranges")
     last = [line for line in text.split("## The commits")[1].split("\n## ")[0].splitlines()
             if line.startswith("|")][-1]
-    if f"| {total} | {total} | 0 |" not in last:
-        raise SystemExit("this commit's row does not carry the suite total " + str(total))
+    if f"| {shipped} | {shipped} | 0 |" not in last:
+        raise SystemExit("the document's row does not carry the suite total " + str(shipped))
+    if git("rev-parse", "--short", "HEAD").strip() != LAST_DESCRIBED and "last commit in the range" in last:
+        raise SystemExit("the document sits after the range it describes and its row says otherwise")
     return text
 
 
