@@ -995,6 +995,62 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '            if consumed_at is not None:\n                continue',
         'tests.test_phase4e_01.TestTheApprovalSurvivesARestart.test_the_real_durable_gate_hands_back_a_pending_token',
     ),
+    (
+        'a wildcard permission is accepted in a manifest',
+        'core/agents/contract.py',
+        '                if "*" in item:',
+        '                if False:',
+        'tests.test_phase5_01.TestTheManifest.test_a_wildcard_tool_is_refused',
+    ),
+    (
+        'a boolean is accepted where an integer is declared',
+        'core/agents/contract.py',
+        '    "integer": lambda value: isinstance(value, int) and not isinstance(value, bool),',
+        '    "integer": lambda value: isinstance(value, int),',
+        'tests.test_phase5_01.TestTheContract.test_a_boolean_is_not_an_integer',
+    ),
+    (
+        'a plugin registers under a key that is not its name',
+        'core/agents/registry.py',
+        '        if key != manifest.name:',
+        '        if False:',
+        'tests.test_phase5_01.TestTheRegistry.test_a_key_that_is_not_the_name_is_refused',
+    ),
+    (
+        'the host approval floor ignores the side-effect tier',
+        'core/agents/contract.py',
+        '            or self.side_effects in GATED_SIDE_EFFECTS',
+        '            or False',
+        'tests.test_phase5_01.TestTheHostApprovalFloor.test_an_external_write_needs_approval_even_when_the_plugin_says_no',
+    ),
+    (
+        'the output byte cap is not applied',
+        'core/agents/contract.py',
+        '    if len(payload.encode("utf-8")) > int(manifest.max_output_bytes):',
+        '    if False:',
+        'tests.test_phase5_01.TestTheContract.test_the_output_byte_cap_is_enforced',
+    ),
+    (
+        'a NaN passes the contract as a number',
+        'core/agents/contract.py',
+        '        if not _finite(value):',
+        '        if False:',
+        'tests.test_phase5_01.TestTheContract.test_nan_and_infinity_are_refused',
+    ),
+    (
+        'an output carrying a credential-shaped key is accepted',
+        'core/agents/contract.py',
+        '    if offending:',
+        '    if False:',
+        'tests.test_phase5_01.TestTheContract.test_an_output_carrying_a_credential_key_is_refused',
+    ),
+    (
+        'the output is stored without being redacted',
+        'core/agents/contract.py',
+        '    result.output = redact_payload(dict(result.output), redactor)',
+        '    result.output = dict(result.output)',
+        'tests.test_phase5_01.TestTheContract.test_the_output_is_redacted',
+    ),
 ]
 
 

@@ -1,0 +1,364 @@
+"""What a sub-agent may declare, and what it may hand back.
+
+A manifest is the whole of a plugin's authority: which capabilities it answers
+for, which tools and adapters it may call, how much damage its side effects can
+do, and how large its answer may be. Everything in here is validation, because a
+plugin that can talk its way past these checks has the run of the process.
+
+Three rules are host rules, not plugin rules:
+
+* the approval floor. A plugin that writes outside this machine, or destroys
+  something, or calls a tool the host already knows needs a human, is gated -
+  whatever its manifest says about itself. ``needs_approval`` is computed, never
+  taken from the plugin's own claim;
+* a payload is validated against the schema it declared, strictly, with no
+  coercion. ``True`` is an ``int`` in Python, so a type check that uses
+  ``isinstance`` alone lets a boolean through an integer field;
+* nothing leaves a sub-agent unredacted. Output, warnings and the error string
+  are redacted with the runtime's own redactor before they are stored, audited or
+  returned.
+"""
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+from core.secrets import SecretRedactor
+
+#: How much damage a plugin's own actions can do.
+SIDE_EFFECTS: Tuple[str, ...] = ("read_only", "local_write", "external_write", "destructive")
+
+#: The tiers the host always gates, whatever the plugin claims.
+GATED_SIDE_EFFECTS: Tuple[str, ...] = ("external_write", "destructive")
+
+#: Every status a result may carry.
+STATUSES: Tuple[str, ...] = (
+    "completed", "blocked", "needs_approval", "failed", "timeout", "unavailable",
+)
+
+#: The longest a plugin may run, in seconds.
+MAX_TIMEOUT_S = 300.0
+
+#: Keys that must never appear in a payload, at any depth. The same list the
+#: saga context uses, so a secret is refused in one place and not the other.
+CREDENTIAL_KEYS: Tuple[str, ...] = (
+    "token", "secret", "password", "passwd", "api_key", "apikey", "access_token",
+    "refresh_token", "private_key", "credential", "credentials", "authorization",
+    "bearer", "session_key", "client_secret",
+)
+
+
+class ManifestError(ValueError):
+    """A plugin declared something it may not declare."""
+
+
+class ContractError(ValueError):
+    """A payload does not match the contract it was validated against."""
+
+
+class PermissionDenied(ContractError):
+    """A plugin reached for a tool, adapter or path it was not granted."""
+
+
+def _is_number(value: Any) -> bool:
+    """A real number, and never a bool: ``isinstance(True, int)`` is True."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _finite(value: float) -> bool:
+    return not (math.isnan(value) or math.isinf(value))
+
+
+def credential_keys(value: Any, path: str = "", found: Optional[List[str]] = None) -> List[str]:
+    """Every credential-shaped key anywhere in a payload, with where it sits."""
+    found = [] if found is None else found
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            name = str(key).strip().lower().replace("-", "_")
+            here = f"{path}.{key}" if path else str(key)
+            if any(name == forbidden or name.endswith("_" + forbidden)
+                   for forbidden in CREDENTIAL_KEYS):
+                found.append(here)
+            credential_keys(item, here, found)
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            credential_keys(item, f"{path}[{index}]", found)
+    return found
+
+
+def _check_json_value(value: Any, path: str) -> None:
+    """Refuse the values JSON cannot carry, at any depth."""
+    if isinstance(value, float):
+        if not _finite(value):
+            raise ContractError(f"{path or 'the payload'} is {value!r}, which JSON cannot carry")
+        return
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ContractError(f"{path or 'the payload'} has a key that is not a string:"
+                                    f" {key!r}")
+            _check_json_value(item, f"{path}.{key}" if path else str(key))
+        return
+    if isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _check_json_value(item, f"{path}[{index}]")
+
+
+_TYPE_CHECKS = {
+    "string": lambda value: isinstance(value, str),
+    "integer": lambda value: isinstance(value, int) and not isinstance(value, bool),
+    "number": lambda value: _is_number(value),
+    "boolean": lambda value: isinstance(value, bool),
+    "object": lambda value: isinstance(value, Mapping),
+    "array": lambda value: isinstance(value, (list, tuple)),
+    "null": lambda value: value is None,
+}
+
+
+def validate_payload(schema: Mapping[str, Any], value: Any, *, path: str = "payload") -> Any:
+    """Validate ``value`` against ``schema``, strictly, and return it unchanged.
+
+    Strict means: a required field must be there, a type must be the type it says
+    (and ``True`` is not an integer), an enum must be one of its values, an object
+    with ``additionalProperties: False`` may not carry an undeclared key, and a
+    number must be finite.
+    """
+    if not isinstance(schema, Mapping):
+        raise ContractError(f"{path}: the schema is not an object")
+    _check_json_value(value, path)
+
+    declared = schema.get("type")
+    if declared is not None:
+        types = declared if isinstance(declared, (list, tuple)) else [declared]
+        checks = [_TYPE_CHECKS.get(str(name)) for name in types]
+        if any(check is None for check in checks):
+            raise ContractError(f"{path}: the schema names an unknown type {declared!r}")
+        if not any(check(value) for check in checks):
+            raise ContractError(
+                f"{path} is {type(value).__name__}, and the schema says {declared!r}")
+
+    enum = schema.get("enum")
+    if enum is not None and value not in list(enum):
+        raise ContractError(f"{path} is {value!r}, which is not one of {list(enum)!r}")
+
+    if isinstance(value, Mapping):
+        properties = schema.get("properties") or {}
+        for name in schema.get("required") or ():
+            if name not in value:
+                raise ContractError(f"{path}.{name} is required and is missing")
+        if schema.get("additionalProperties") is False:
+            extra = [key for key in value if key not in properties]
+            if extra:
+                raise ContractError(
+                    f"{path} carries keys the schema does not declare: {sorted(extra)}")
+        for name, sub_schema in properties.items():
+            if name in value:
+                validate_payload(sub_schema, value[name], path=f"{path}.{name}")
+
+    if isinstance(value, (list, tuple)):
+        items = schema.get("items")
+        if items is not None:
+            for index, item in enumerate(value):
+                validate_payload(items, item, path=f"{path}[{index}]")
+
+    return value
+
+
+def redact_payload(value: Any, redactor: Optional[SecretRedactor]) -> Any:
+    """Every string in a payload, redacted. Structure is preserved."""
+    if redactor is None:
+        return value
+    if isinstance(value, str):
+        return redactor.redact(value)
+    if isinstance(value, Mapping):
+        return {str(key): redact_payload(item, redactor) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact_payload(item, redactor) for item in value]
+    return value
+
+
+@dataclass(frozen=True)
+class SubAgentManifest:
+    """What one plugin is allowed to be.
+
+    Frozen: a registry that hands out a manifest cannot have it edited underneath
+    it, and ``needs_approval`` is computed here so a plugin cannot answer the
+    question about itself.
+    """
+
+    name: str
+    team: str
+    version: str
+    description: str
+    capabilities: Tuple[str, ...]
+    allowed_tools: Tuple[str, ...]
+    allowed_adapters: Tuple[str, ...]
+    side_effects: str
+    input_schema: Mapping[str, Any]
+    output_schema: Mapping[str, Any]
+    requires_approval: bool = False
+    timeout_s: float = 60.0
+    max_output_bytes: int = 256 * 1024
+    #: Tools this plugin calls that the host already knows need a human. The
+    #: floor is computed from this, so naming one here is enough to gate it.
+    approval_tools: Tuple[str, ...] = ()
+    #: The domains a network-capable plugin may reach. Wildcards are refused.
+    allowed_domains: Tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for label, value in (("name", self.name), ("team", self.team), ("version", self.version)):
+            if not isinstance(value, str) or not value.strip():
+                raise ManifestError(f"{label} must be a non-empty string")
+        if "*" in self.name or any(ch.isspace() for ch in self.name):
+            raise ManifestError(f"name {self.name!r} must be a single token, not a pattern")
+        if self.side_effects not in SIDE_EFFECTS:
+            raise ManifestError(
+                f"{self.name}: side_effects {self.side_effects!r} is not one of {SIDE_EFFECTS}")
+        if not isinstance(self.capabilities, tuple) or not self.capabilities:
+            raise ManifestError(f"{self.name}: capabilities must be a non-empty tuple")
+        for group, values in (("capabilities", self.capabilities),
+                              ("allowed_tools", self.allowed_tools),
+                              ("allowed_adapters", self.allowed_adapters),
+                              ("allowed_domains", self.allowed_domains)):
+            for item in values:
+                if not isinstance(item, str) or not item.strip():
+                    raise ManifestError(f"{self.name}: {group} holds a non-string entry")
+                if "*" in item:
+                    raise ManifestError(
+                        f"{self.name}: {group} holds the wildcard {item!r}; a plugin declares "
+                        "what it may use, it does not ask for everything")
+        if not _is_number(self.timeout_s) or not _finite(float(self.timeout_s)):
+            raise ManifestError(f"{self.name}: timeout_s must be a finite number")
+        if not (0 < float(self.timeout_s) <= MAX_TIMEOUT_S):
+            raise ManifestError(
+                f"{self.name}: timeout_s must be > 0 and <= {MAX_TIMEOUT_S:g},"
+                f" not {self.timeout_s!r}")
+        if not isinstance(self.max_output_bytes, int) or isinstance(self.max_output_bytes, bool):
+            raise ManifestError(f"{self.name}: max_output_bytes must be an integer")
+        if int(self.max_output_bytes) <= 0:
+            raise ManifestError(f"{self.name}: max_output_bytes must be positive")
+        for label, schema in (("input_schema", self.input_schema),
+                              ("output_schema", self.output_schema)):
+            if not isinstance(schema, Mapping) or not schema:
+                raise ManifestError(f"{self.name}: {label} must be a non-empty object")
+
+    @property
+    def needs_approval(self) -> bool:
+        """The host's answer, not the plugin's.
+
+        A plugin may ask for more gating than the floor requires. It may not ask
+        for less: a claim of ``requires_approval=False`` on a plugin that writes
+        externally, destroys something, or calls a tool the host gates is simply
+        not believed.
+        """
+        return bool(
+            self.requires_approval
+            or self.side_effects in GATED_SIDE_EFFECTS
+            or bool(self.approval_tools)
+        )
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "name": self.name, "team": self.team, "version": self.version,
+            "description": self.description, "capabilities": list(self.capabilities),
+            "allowed_tools": list(self.allowed_tools),
+            "allowed_adapters": list(self.allowed_adapters),
+            "side_effects": self.side_effects,
+            "requires_approval": self.requires_approval,
+            "needs_approval": self.needs_approval,
+            "timeout_s": float(self.timeout_s),
+            "max_output_bytes": int(self.max_output_bytes),
+        }
+
+
+@dataclass
+class AgentResult:
+    """What a plugin hands back, validated before anyone reads it."""
+
+    ok: bool
+    agent: str
+    team: str
+    status: str
+    output: Dict[str, Any] = field(default_factory=dict)
+    artifacts: List[Dict[str, Any]] = field(default_factory=list)
+    untrusted: bool = True
+    warnings: List[str] = field(default_factory=list)
+    error: str = ""
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "ok": self.ok, "agent": self.agent, "team": self.team, "status": self.status,
+            "output": dict(self.output), "artifacts": list(self.artifacts),
+            "untrusted": bool(self.untrusted), "warnings": list(self.warnings),
+            "error": self.error,
+        }
+
+    def serialized(self) -> str:
+        return json.dumps(self.as_dict(), sort_keys=True, allow_nan=False)
+
+
+def _check_artifacts(artifacts: Sequence[Mapping[str, Any]], root: Optional[Any]) -> List[Dict[str, Any]]:
+    from pathlib import Path
+
+    checked: List[Dict[str, Any]] = []
+    for index, artifact in enumerate(artifacts):
+        if not isinstance(artifact, Mapping):
+            raise ContractError(f"artifact {index} is not an object")
+        path = artifact.get("path")
+        if not isinstance(path, str) or not path.strip():
+            raise ContractError(f"artifact {index} has no path")
+        candidate = Path(path)
+        if candidate.is_absolute() or ".." in candidate.parts:
+            raise ContractError(
+                f"artifact {index} names {path!r}, which is absolute or climbs out of its root")
+        digest = artifact.get("sha256")
+        if not isinstance(digest, str) or len(digest) != 64:
+            raise ContractError(f"artifact {index} carries no sha256")
+        size = artifact.get("byte_size")
+        if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+            raise ContractError(f"artifact {index} carries no byte_size")
+        entry = {"path": str(candidate), "sha256": digest, "byte_size": int(size),
+                 "untrusted": True}
+        if root is not None:
+            root_path = Path(root).resolve()
+            resolved = (root_path / candidate).resolve()
+            if root_path not in resolved.parents and resolved != root_path:
+                raise ContractError(
+                    f"artifact {index} resolves to {resolved}, outside {root_path}")
+        checked.append(entry)
+    return checked
+
+
+def validate_output(manifest: SubAgentManifest, result: AgentResult, *,
+                    redactor: Optional[SecretRedactor] = None,
+                    artifact_root: Optional[Any] = None) -> AgentResult:
+    """Validate a plugin's answer against its own manifest, and redact it.
+
+    The order matters: validate what was declared, then refuse credential-shaped
+    keys, then apply the byte cap to the serialized payload, then redact. A cap
+    applied before redaction measures the secret, and a cap applied after it
+    measures the redacted text - the second is what a caller receives.
+    """
+    if result.agent != manifest.name:
+        raise ContractError(
+            f"the result names the agent {result.agent!r}, not {manifest.name!r}")
+    if result.status not in STATUSES:
+        raise ContractError(f"status {result.status!r} is not one of {STATUSES}")
+    validate_payload(manifest.output_schema, dict(result.output), path="output")
+    offending = credential_keys(result.output)
+    if offending:
+        raise ContractError(
+            f"the output carries credential-shaped keys {sorted(set(offending))}; a sub-agent "
+            "never puts a secret in its answer")
+    result.output = redact_payload(dict(result.output), redactor)
+    result.warnings = [str(redact_payload(warning, redactor)) for warning in result.warnings]
+    result.error = str(redact_payload(result.error, redactor))
+    result.artifacts = _check_artifacts(result.artifacts, artifact_root)
+    payload = result.serialized()
+    if len(payload.encode("utf-8")) > int(manifest.max_output_bytes):
+        raise ContractError(
+            f"the output is {len(payload.encode('utf-8'))} bytes, over the "
+            f"{int(manifest.max_output_bytes)} byte cap the manifest declares")
+    return result
