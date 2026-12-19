@@ -357,11 +357,33 @@ def _phase_of(subject: str) -> str:
     return "4D"
 
 
+def own_row(text: str) -> int:
+    """The line count the block claims for this document, or -1."""
+    match = re.search(rf"^\s*{re.escape(OUT.name)}\s*\|\s*(\d+) ", text, re.M)
+    return int(match.group(1)) if match else -1
+
+
 def main() -> int:
-    text = build()
-    OUT.write_text(text, encoding="utf-8")
-    print(f"report {len(text)} bytes, {len(text.splitlines())} lines, range {BASE}..HEAD")
-    return 0
+    """Build until the block's own row describes the document it is in.
+
+    The report contains a diffstat of the range that contains the report, so its
+    own line count is part of its own block. One pass leaves the block describing
+    a document two lines shorter than the one that ships; this loops until the
+    number in the block is the number of lines in the file, and refuses to write
+    a document that never settles.
+    """
+    for attempt in range(1, 6):
+        text = build()
+        OUT.write_text(text, encoding="utf-8")
+        claimed = own_row(text)
+        actual = len(text.splitlines())
+        if claimed == actual:
+            print(f"report {len(text)} bytes, {actual} lines, range {BASE}..HEAD"
+                  f" (settled after {attempt} pass(es))")
+            return 0
+    raise SystemExit(
+        f"the report's own row never settled: it claims {claimed} lines and the file has"
+        f" {actual}. Refusing to write a document whose block describes another one.")
 
 
 if __name__ == "__main__":
