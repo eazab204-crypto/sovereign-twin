@@ -48,7 +48,8 @@ class AgentContext:
                  untrusted: bool = False,
                  inputs: Optional[Mapping[str, Any]] = None,
                  workflow_id: str = "",
-                 capability: str = "") -> None:
+                 capability: str = "",
+                 extra_roots: Optional[Mapping[str, Any]] = None) -> None:
         self.manifest = manifest
         # The manifest's declared domains travel with the context: a manifest that
         # names them and a plugin that never sees them is a permission nobody
@@ -69,6 +70,14 @@ class AgentContext:
         self.capability = str(capability or "")
         self.stage_root = self._root(stage_root, "stage_root")
         self.workspace_root = self._root(workspace_root, "workspace_root")
+        # Named roots for teams that own one (education, office, marketing,
+        # business). Each is resolved once, and none of them defaults to the
+        # working directory: a root that was not given is simply absent.
+        self.extra_roots: Dict[str, Path] = {}
+        for label, value in dict(extra_roots or {}).items():
+            resolved = self._root(value, f"{label}_root")
+            if resolved is not None:
+                self.extra_roots[str(label)] = resolved
 
     # ------------------------------------------------------------------ roots
     @staticmethod
@@ -87,6 +96,8 @@ class AgentContext:
 
     def root(self, label: str) -> Path:
         chosen = {"stage": self.stage_root, "workspace": self.workspace_root}.get(label)
+        if chosen is None:
+            chosen = self.extra_roots.get(str(label))
         if chosen is None:
             raise PermissionDenied(
                 f"this agent has no {label}_root; a directory is passed in explicitly and is "
@@ -185,6 +196,8 @@ class AgentContext:
             "adapters": sorted(self.manifest.allowed_adapters),
             "allowed_domains": sorted(self.allowed_domains),
             "capability": self.capability,
+            "extra_roots": {label: clean(str(path))
+                            for label, path in sorted(self.extra_roots.items())},
             "stage_root": clean(str(self.stage_root)) if self.stage_root else None,
             "workspace_root": clean(str(self.workspace_root)) if self.workspace_root else None,
             "untrusted": bool(self.untrusted),

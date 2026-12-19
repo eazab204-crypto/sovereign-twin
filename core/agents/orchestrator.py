@@ -237,7 +237,8 @@ class SubAgentBridge:
             untrusted: bool = False,
             approval_token: Optional[str] = None,
             workflow_id: str = "",
-            approval_receipt: Optional["ConsumedApproval"] = None) -> AgentResult:
+            approval_receipt: Optional["ConsumedApproval"] = None,
+            extra_roots: Optional[Mapping[str, Any]] = None) -> AgentResult:
         """Route, validate, gate, run, validate the answer, audit it."""
         try:
             chosen = self.router.route(task_type, agent=agent)
@@ -256,14 +257,16 @@ class SubAgentBridge:
                                   stage_root=stage_root, workspace_root=workspace_root,
                                   untrusted=untrusted, approval_token=approval_token,
                                   workflow_id=workflow_id,
-                                  approval_receipt=approval_receipt)
+                                  approval_receipt=approval_receipt,
+                                  extra_roots=extra_roots)
 
     def _dispatch(self, chosen: SubAgentManifest, task_type: str,
                   inputs: Mapping[str, Any], *, tools: Optional[Mapping[str, Any]],
                   adapters: Optional[Mapping[str, Any]], stage_root: Any,
                   workspace_root: Any, untrusted: bool,
                   approval_token: Optional[str], workflow_id: str,
-                  approval_receipt: Optional["ConsumedApproval"] = None) -> AgentResult:
+                  approval_receipt: Optional["ConsumedApproval"] = None,
+                  extra_roots: Optional[Mapping[str, Any]] = None) -> AgentResult:
         """The dispatch itself, always called with the state lock held."""
         # The record comes first. For a gated plugin it is critical: if the audit
         # log is missing or refuses the write, the action does not run and the
@@ -320,7 +323,8 @@ class SubAgentBridge:
             chosen, tools=tools, adapters=adapters, stage_root=stage_root,
             workspace_root=workspace_root, redactor=self.redactor,
             audit=getattr(self.runtime, "audit", None), untrusted=untrusted,
-            inputs=dict(inputs), workflow_id=workflow_id, capability=str(task_type))
+            inputs=dict(inputs), workflow_id=workflow_id, capability=str(task_type),
+            extra_roots=extra_roots)
         plugin = self.registry.get(chosen.name)
         try:
             raw = plugin.run(context, dict(inputs))
@@ -341,9 +345,15 @@ class SubAgentBridge:
                         detail=detail)
             raise ContractError(detail)
         raw.untrusted = bool(raw.untrusted or context.untrusted)
+        # An artifact a plugin returns is checked against the root that plugin
+        # actually wrote into. Without this, a Wave-2 team with only its own root
+        # and no stage or workspace root had its artifacts checked against nothing.
+        roots = dict(extra_roots or {})
+        artifact_root = (roots.get(chosen.team) or roots.get(f"{chosen.team}_root")
+                         or stage_root or workspace_root)
         try:
             result = validate_output(chosen, raw, redactor=self.redactor,
-                                     artifact_root=stage_root or workspace_root)
+                                     artifact_root=artifact_root)
         except ContractError as exc:
             self._audit("subagent_output_refused", decision="deny", subject=chosen.name,
                         detail=str(exc))
@@ -530,7 +540,8 @@ def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
                        bridge: SubAgentBridge, stage_root: Any = None,
                        workspace_root: Any = None,
                        tools: Optional[Mapping[str, Any]] = None,
-                       adapters: Optional[Mapping[str, Any]] = None) -> Any:
+                       adapters: Optional[Mapping[str, Any]] = None,
+                       extra_roots: Optional[Mapping[str, Any]] = None) -> Any:
     """A saga whose steps hand one team's validated output to the next.
 
     The compatibility of every handoff is checked here, at build time, against the
@@ -575,7 +586,8 @@ def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
                                 stage_root=stage_root, workspace_root=workspace_root,
                                 untrusted=bool(context.get("untrusted")),
                                 workflow_id=str(context.get("workflow_id") or ""),
-                                approval_receipt=active_receipt())
+                                approval_receipt=active_receipt(),
+                                extra_roots=extra_roots)
             payload = {"__handoff__": dict(result.output),
                        "untrusted": bool(result.untrusted or context.get("untrusted")),
                        "status": result.status}
