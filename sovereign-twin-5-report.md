@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 5A, specialized sub-agent plugins
 
-Branch `feat/phase5-sub-agents`, on top of `4c232e0` (the Phase 4 promotion to main). This document covers 44 commits and this report, 1279 tests, 201 mutations, and the diff block below, which is `git diff --stat 4c232e0..c5291aa`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase5-sub-agents`, on top of `4c232e0` (the Phase 4 promotion to main). This document covers 59 commits and this report, 1296 tests, 215 mutations, and the diff block below, which is `git diff --stat 4c232e0..515c138`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
 
 ## What this phase was for
 
@@ -68,7 +68,22 @@ Phase 4 gave this project a runtime that can be trusted with a browser, a delive
 | `7840edb` | 5A-fix3-7: the comms operations are the adapters that exist | 1279 |
 | `1e21ef6` | 5A-fix3-8: fourteen mutations for the guards this pass added | 1279 |
 | `c5291aa` | 5A-fix3-9: the approval mutation names the branch it now guards | 1279 |
-| this document | the report as it ships, and no test | 1279 |
+| `fb17ac2` | 5A-fix3-10: the report's range ends at the last 5A-fix-3 code commit | 1279 |
+| `1b1f737` | 5A-fix3-11: the report as it ships, rebuilt from this tree | 1279 |
+| `f6d1d19` | 5A-fix4-1: a spent approval is a receipt, not a string | 1284 |
+| `83c3142` | 5A-fix4-2: one table decides which capability a comms operation is | 1290 |
+| `fce8e64` | 5A-fix4-3: research is registered only when a browser client was given | 1290 |
+| `e10af35` | 5A-fix4-4: a declared domain is a host, and only http(s) is fetched | 1292 |
+| `a6485ef` | 5A-fix4-5: the minor cleanups, each measured | 1294 |
+| `9495d02` | 5A-fix4-6: a handoff checks what is inside the property, not only its type | 1295 |
+| `3f32134` | 5A-fix4-7: a mutation for every guard this pass added, and the timeout stays named | 1295 |
+| `ae3a973` | 5A-fix4-8: the report's range ends at the last 5A-fix4 code commit | 1295 |
+| `010ce5b` | 5A-fix4-9: the suite total counts the test that came with the retarget | 1296 |
+| `c46c30d` | 5A-fix4-10: the report's range ends at the suite total it quotes | 1296 |
+| `e54b26e` | 5A-fix4-11: one refusal path in the comms plugin | 1296 |
+| `7ee5c8a` | 5A-fix4-12: the report's range ends at the last 5A-fix4 code commit | 1296 |
+| `515c138` | 5A-fix4-13: the write-as-read mutation names the line the plugin uses now | 1296 |
+| this document | the report as it ships, and no test | 1296 |
 
 ## The two runners
 
@@ -77,10 +92,10 @@ Both are the same halves of the same suite, run separately so one command never 
 The first runner (unittest), both halves:
 
 ```
-Ran 714 tests in 72.210s
+Ran 714 tests in 72.752s
 OK
 
-Ran 565 tests in 62.947s
+Ran 582 tests in 62.445s
 OK
 ```
 
@@ -89,14 +104,14 @@ The second runner (pytest), the same halves:
 ```
 .................................................................... [ 93%]
 ................................................                         [100%]
-714 passed, 126 subtests passed in 79.35s (0:01:19)
+714 passed, 126 subtests passed in 75.21s (0:01:15)
 
-565 passed, 1 warning, 5 subtests passed in 67.75s (0:01:07)
+582 passed, 1 warning, 5 subtests passed in 64.71s (0:01:04)
 ```
 
 ## The mutation check
 
-201 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and fails with the guard broken, and when it actually ran.
+215 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and fails with the guard broken, and when it actually ran.
 
 ```
 OK       the origin guard reads the live page instead of the initial URL: ran 1, passes clean, fails when the guard is broken
@@ -300,6 +315,20 @@ OK       staging that cannot happen reports success: ran 1, passes clean, fails 
 OK       an absolute path is refused without a record: ran 1, passes clean, fails when the guard is broken
 OK       a required input that is only an optional output passes the build: ran 1, passes clean, fails when the guard is broken
 OK       a github operation without the path the adapter needs is sent anyway: ran 1, passes clean, fails when the guard is broken
+OK       the cli builds its audit log from the raw state_dir string: ran 1, passes clean, fails when the guard is broken
+OK       a receipt is not checked for reuse: ran 1, passes clean, fails when the guard is broken
+OK       a receipt is claimed for a binding it was not issued for: ran 1, passes clean, fails when the guard is broken
+OK       a string is accepted where a receipt is required: ran 1, passes clean, fails when the guard is broken
+OK       a comms operation is allowed under another capability: ran 1, passes clean, fails when the guard is broken
+OK       the plugin does not check the capability it is run under: ran 1, passes clean, fails when the guard is broken
+OK       a github operation accepts any http method: ran 1, passes clean, fails when the guard is broken
+OK       research is registered without a browser client: ran 1, passes clean, fails when the guard is broken
+OK       a file url on an allowed host is fetched: ran 1, passes clean, fails when the guard is broken
+OK       a domain entry that is not a host is accepted: ran 1, passes clean, fails when the guard is broken
+OK       the json check runs after redaction stringified the keys: ran 1, passes clean, fails when the guard is broken
+OK       a credential-shaped input reaches the plugin: ran 1, passes clean, fails when the guard is broken
+OK       a handoff compares only the top level type: ran 1, passes clean, fails when the guard is broken
+OK       a negative triangle budget is accepted: ran 1, passes clean, fails when the guard is broken
 ```
 
 ## What is not done
@@ -324,30 +353,31 @@ OK       a github operation without the path the adapter needs is sent anyway: r
 
 ## The diff
 
-The block below is `git diff --stat 4c232e0..c5291aa`, taken from git for that range, and it is the same range the diff handed over with this document covers: 21 files changed, 5373 insertions(+), 33 deletions(-). This document's own commits come after `c5291aa` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges.
+The block below is `git diff --stat 4c232e0..515c138`, taken from git for that range, and it is the same range the diff handed over with this document covers: 22 files changed, 6172 insertions(+), 34 deletions(-). This document's own commits come after `515c138` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges.
 
 ```
  README.md                        |   14 +-
  core/agents/__init__.py          |   20 +
- core/agents/contract.py          |  402 ++++++++++++
- core/agents/orchestrator.py      |  467 +++++++++++++
- core/agents/registry.py          |   78 +++
- core/agents/sandbox.py           |  199 ++++++
+ core/agents/contract.py          |  418 ++++++++++
+ core/agents/orchestrator.py      |  586 +++++++++++++
+ core/agents/registry.py          |   78 ++
+ core/agents/sandbox.py           |  205 +++++
  core/agents/teams/__init__.py    |    8 +
- core/agents/teams/comms.py       |  172 +++++
- core/agents/teams/engineering.py |  107 +++
- core/agents/teams/gamedev_3d.py  |  130 ++++
- core/agents/teams/media.py       |  133 ++++
- core/agents/teams/research.py    |   99 +++
- main.py                          |  247 ++++++-
- sovereign-twin-5-report.md       |  325 +++++++++
- tests/test_phase5_01.py          |  631 ++++++++++++++++++
- tests/test_phase5_02.py          | 1345 ++++++++++++++++++++++++++++++++++++++
+ core/agents/teams/comms.py       |  228 +++++
+ core/agents/teams/engineering.py |  114 +++
+ core/agents/teams/gamedev_3d.py  |  138 +++
+ core/agents/teams/media.py       |  133 +++
+ core/agents/teams/research.py    |  119 +++
+ core/saga.py                     |   12 +-
+ main.py                          |  262 +++++-
+ sovereign-twin-5-report.md       |  353 ++++++++
+ tests/test_phase5_01.py          |  659 +++++++++++++++
+ tests/test_phase5_02.py          | 1710 ++++++++++++++++++++++++++++++++++++++
  tools/build_4e_report.py         |   25 -
- tools/build_5_report.py          |  279 ++++++++
+ tools/build_5_report.py          |  279 +++++++
  tools/verify_4e_report.py        |   33 +-
- tools/verify_5_report.py         |  186 ++++++
- tools/verify_mutations.py        |  506 ++++++++++++++
- 21 files changed, 5373 insertions(+), 33 deletions(-)
+ tools/verify_5_report.py         |  189 +++++
+ tools/verify_mutations.py        |  623 ++++++++++++++
+ 22 files changed, 6172 insertions(+), 34 deletions(-)
 ```
 
