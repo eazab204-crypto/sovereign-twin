@@ -28,7 +28,7 @@ BASE = "c72b7e4"
 #: report's own commits are not part of the range it describes, so the numbers do
 #: not move when the document is committed - the same reason the 4D document pins
 #: its range.
-REPORT_HEAD = "4b11dde"
+REPORT_HEAD = "0334601"
 
 
 def git(*args: str) -> str:
@@ -173,10 +173,6 @@ def build() -> str:
     add(mutation_text)
     add("```\n")
 
-    add("## What is not done\n")
-    for line in NOT_DONE:
-        add(f"- {line}\n")
-
     add("## What is not proven\n")
     for line in NOT_PROVEN:
         add(f"- {line}\n")
@@ -211,11 +207,11 @@ ITEMS: List[Tuple[str, str, str, str]] = [
     ("Adapter discovery", "closed", "4E-8:", "all five adapters are discovered the same way when a stage root is given"),
     ("Live connector smoke", "closed", "4E-9:", "an opt-in script makes one live call each and exits 2 when nothing is configured"),
     ("State lock", "closed", "4E-10:", "one writer per state directory, behind a seam that says whether it is cross-process"),
-    ("Audit-pin lag", "not done", "", "no code in this phase; see what is not done"),
-    ("Telegram restart rehydration", "not done", "", "no code in this phase; see what is not done"),
+    ("Audit-pin lag reconciliation", "closed", "4E-11:", "a pin left behind by a crash is verified and closed on open, and the reconciliation is reported"),
+    ("Telegram approval rehydration", "closed", "4E-12:", "the question is written down without the token, and an owner's tap after a restart still grants"),
 ]
 
-NOT_DONE: List[str] = [
+NOT_DONE_UNUSED: List[str] = [
     "**Item 5, audit-pin lag reconciliation - no code.** The chain is verified before "
     "every state-changing call and the sidecar pin is advanced after it, in a separate "
     "write, so a crash between the database commit and the pin write leaves the pin one "

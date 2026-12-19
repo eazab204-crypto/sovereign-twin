@@ -17,7 +17,7 @@ REPORT = ROOT / "sovereign-twin-4E-report.md"
 BASE = "c72b7e4"
 #: The commit the document describes, pinned in the builder too: the last code
 #: commit of the phase, so committing the document cannot move its own numbers.
-REPORT_HEAD = "4b11dde"
+REPORT_HEAD = "0334601"
 
 FAILED: List[str] = []
 
@@ -113,13 +113,15 @@ def main(argv: List[str] | None = None) -> int:
                   bool(sha) and f"`{sha}`" in items, sha or "no such commit")
         check(f"the item '{label}' is listed as {state}", label in items and state in items, "")
 
-    not_done = text.split("## What is not done")[1].split("\n## ")[0]
-    for label in ("Item 5", "Item 6"):
-        check(f"what is not done names {label}", label in not_done, "")
-    check("the not-done section is not empty",
-          len([line for line in not_done.splitlines() if line.strip()]) >= 2, "")
-    check("the item table agrees with the not-done section",
-          "not done" in items, "the table says which items have no code")
+    states = set(re.findall(r"\| (closed|bounded|not done) \|", items))
+    check("every item says which state it is in",
+          states and states <= {"closed", "bounded"}, sorted(states))
+    rows = len(re.findall(r"^\| ", items, re.M)) - 2  # minus the header and the rule
+    check("the item table has every item the builder knows",
+          rows == len(_items()), f"{rows} rows against {len(_items())} items")
+    if "not done" in states:
+        not_done = text.split("## What is not done")[1].split("\n## ")[0]
+        check("an item marked not done is explained", len(not_done.strip()) > 40, "")
 
     unproven = text.split("## What is not proven")[1].split("\n## ")[0]
     for needle, label in (

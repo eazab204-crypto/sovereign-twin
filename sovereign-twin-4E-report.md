@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 4E, pinned resolution and the remaining gaps
 
-Branch `feat/phase4-web-operator`, on top of `c72b7e4` (the last 4D commit). This document covers 13 commits and this report, 1122 tests, 132 mutations, and the diff block below, which is `git diff --stat c72b7e4..4b11dde`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase4-web-operator`, on top of `c72b7e4` (the last 4D commit). This document covers 19 commits and this report, 1130 tests, 137 mutations, and the diff block below, which is `git diff --stat c72b7e4..0334601`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
 
 ## What this phase was for
 
@@ -20,8 +20,8 @@ Branch `feat/phase4-web-operator`, on top of `c72b7e4` (the last 4D commit). Thi
 | Adapter discovery | closed | `8f670b0` | all five adapters are discovered the same way when a stage root is given |
 | Live connector smoke | closed | `74bd21b` | an opt-in script makes one live call each and exits 2 when nothing is configured |
 | State lock | closed | `4b11dde` | one writer per state directory, behind a seam that says whether it is cross-process |
-| Audit-pin lag | not done | `-` | no code in this phase; see what is not done |
-| Telegram restart rehydration | not done | `-` | no code in this phase; see what is not done |
+| Audit-pin lag reconciliation | closed | `b8c39f7` | a pin left behind by a crash is verified and closed on open, and the reconciliation is reported |
+| Telegram approval rehydration | closed | `0334601` | the question is written down without the token, and an owner's tap after a restart still grants |
 
 ## The commits
 
@@ -40,7 +40,13 @@ Branch `feat/phase4-web-operator`, on top of `c72b7e4` (the last 4D commit). Thi
 | `8f670b0` | 4E-8: adapter discovery is symmetric when a stage root is given | 1114 |
 | `74bd21b` | 4E-9: an opt-in live smoke script for the three connectors | 1117 |
 | `4b11dde` | 4E-10: one writer per state directory, behind a seam | 1122 |
-| this document | the report as it ships, and no test | 1122 |
+| `d367b93` | 4E report: the nine items, both runners, the mutation block and the diff | 1122 |
+| `817bc6e` | 4E report: regenerated after its own commit, so the table lists it | 1122 |
+| `b63fc4b` | 4E report: the range is pinned to the last code commit | 1122 |
+| `8ebbc81` | 4E report: items 5 and 6 are named as not done, and the ranges agree | 1122 |
+| `b8c39f7` | 4E-11: item 5, a pin left behind by a crash is closed on open | 1125 |
+| `0334601` | 4E-12: item 6, the approval question survives a restart | 1130 |
+| this document | the report as it ships, and no test | 1130 |
 
 ## The two runners
 
@@ -49,19 +55,19 @@ Both are the same halves of the same suite, run separately so one command never 
 The first runner (unittest), both halves:
 
 ```
-/usr/lib/python3.10/tempfile.py:1008: ResourceWarning: Implicitly cleaning up <TemporaryDirectory '/tmp/tmpx6myienf'>
+/usr/lib/python3.10/tempfile.py:1008: ResourceWarning: Implicitly cleaning up <TemporaryDirectory '/tmp/tmpb_9gdjfz'>
   _warnings.warn(warn_message, ResourceWarning)
-/usr/lib/python3.10/tempfile.py:1008: ResourceWarning: Implicitly cleaning up <TemporaryDirectory '/tmp/tmp87oukdcn'>
+/usr/lib/python3.10/tempfile.py:1008: ResourceWarning: Implicitly cleaning up <TemporaryDirectory '/tmp/tmpw6c9fasy'>
   _warnings.warn(warn_message, ResourceWarning)
-/usr/lib/python3.10/tempfile.py:1008: ResourceWarning: Implicitly cleaning up <TemporaryDirectory '/tmp/tmpq8g756f5'>
+/usr/lib/python3.10/tempfile.py:1008: ResourceWarning: Implicitly cleaning up <TemporaryDirectory '/tmp/tmpt4z5ia4l'>
   _warnings.warn(warn_message, ResourceWarning)
 ----------------------------------------------------------------------
-Ran 658 tests in 58.931s
+Ran 658 tests in 61.651s
 
 OK
 
 ----------------------------------------------------------------------
-Ran 464 tests in 54.647s
+Ran 472 tests in 55.786s
 
 OK
 approval needed: workflow wf, step send, action send [REDACTED], reference ref-1, expires 1.0
@@ -80,26 +86,26 @@ The second runner (pytest), the same halves:
 ................................................................. [ 73%]
 .................................................................................................................... [ 90%]
 ............................................................         [100%]
-658 passed, 126 subtests passed in 62.53s (0:01:02)
+658 passed, 126 subtests passed in 61.86s (0:01:01)
 
 ........................................................................ [ 15%]
-........................................................................ [ 31%]
-................................................................... [ 45%]
-........................................................................ [ 60%]
-........................................................................ [ 76%]
-........................................................................ [ 92%]
-.....................................                                    [100%]
+........................................................................ [ 30%]
+................................................................... [ 44%]
+........................................................................ [ 59%]
+........................................................................ [ 75%]
+........................................................................ [ 90%]
+.............................................                            [100%]
 =============================== warnings summary ===============================
 <frozen importlib._bootstrap>:283
   <frozen importlib._bootstrap>:283: DeprecationWarning: the load_module() method is deprecated and slated for removal in Python 3.12; use exec_module() instead
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-464 passed, 1 warning, 5 subtests passed in 55.40s
+472 passed, 1 warning, 5 subtests passed in 53.75s
 ```
 
 ## The mutation check
 
-132 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and fails with the guard broken, and when it actually ran.
+137 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and fails with the guard broken, and when it actually ran.
 
 ```
 OK       the origin guard reads the live page instead of the initial URL: ran 1, passes clean, fails when the guard is broken
@@ -234,13 +240,12 @@ OK       the browser copy is never deleted, so an uncounted file stays on disk: 
 OK       the browser and delivery adapters are never discovered: ran 1, passes clean, fails when the guard is broken
 OK       the live smoke script reports a pass when it never ran: ran 1, passes clean, fails when the guard is broken
 OK       the state directory is opened without taking the lock: ran 1, passes clean, fails when the guard is broken
+OK       a lagging pin is left behind on open: ran 1, passes clean, fails when the guard is broken
+OK       a runtime with no pin never gets one: ran 1, passes clean, fails when the guard is broken
+OK       a restarted channel refuses the reference it asked about: ran 1, passes clean, fails when the guard is broken
+OK       the pending approval is remembered with its token in the file: ran 1, passes clean, fails when the guard is broken
+OK       the gate hands back a token for an approval nobody has answered: ran 1, passes clean, fails when the guard is broken
 ```
-
-## What is not done
-
-- **Item 5, audit-pin lag reconciliation - no code.** The chain is verified before every state-changing call and the sidecar pin is advanced after it, in a separate write, so a crash between the database commit and the pin write leaves the pin one step behind. That is safe (a stale pin still verifies against a longer chain) and it is still a lag: nothing in this phase reconciles it on open. Left undone rather than half-done, and named here so the item list cannot read as complete.
-
-- **Item 6, Telegram restart rehydration - no code.** The owner channel keeps the raw approval token under its reference in process memory and drops it when the owner answers, so a restart loses it and a resumed saga refuses a stale reference instead of re-issuing the prompt. Nothing in this phase changes that.
 
 ## What is not proven
 
@@ -254,34 +259,39 @@ OK       the state directory is opened without taking the lock: ran 1, passes cl
 
 ## The diff
 
-The block below is `git diff --stat c72b7e4..4b11dde`, taken from git for that range, and it is the same range the diff handed over with this document covers: 25 files changed, 2119 insertions(+), 103 deletions(-). This document's own commits come after `4b11dde` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges.
+The block below is `git diff --stat c72b7e4..0334601`, taken from git for that range, and it is the same range the diff handed over with this document covers: 30 files changed, 3189 insertions(+), 109 deletions(-). This document's own commits come after `0334601` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges.
 
 ```
  README.md                          |  15 +-
- core/browser/driver.py             |  68 +++-
+ core/approval.py                   |  21 +
+ core/browser/driver.py             |  68 ++-
  core/browser/extract.py            |  16 +-
- core/browser/launch_pin.py         | 126 +++++++
- core/browser/operator.py           |  65 +++-
+ core/browser/launch_pin.py         | 126 +++++
+ core/browser/operator.py           |  65 ++-
  core/browser/stream_download.py    |  62 ++-
- core/connectors.py                 | 114 +++++-
- core/master_agent.py               |  22 +-
- core/state_lock.py                 | 170 +++++++++
+ core/connectors.py                 | 170 ++++++-
+ core/master_agent.py               |  55 ++-
+ core/state_lock.py                 | 170 +++++++
  core/workflows.py                  |   4 +
  main.py                            |  16 +-
- sovereign-twin-4D-report.md        |  68 +++-
+ sovereign-twin-4D-report.md        |  68 ++-
+ sovereign-twin-4E-report.md        | 287 +++++++++++
  tests/fixtures/tls/pinned.test.crt |  19 +
  tests/fixtures/tls/pinned.test.key |  28 ++
  tests/test_phase4b.py              |   3 +
- tests/test_phase4c_01.py           |  68 +++-
+ tests/test_phase4c_01.py           |  68 ++-
  tests/test_phase4d.py              |  25 +-
- tests/test_phase4d_02.py           |  97 +++++
+ tests/test_phase4d_01.py           |   9 +-
+ tests/test_phase4d_02.py           |  97 ++++
  tests/test_phase4d_cli.py          |  18 +
- tests/test_phase4e_01.py           | 746 +++++++++++++++++++++++++++++++++++++
- tools/build_4d_report.py           | 133 +++++--
- tools/smoke_live_connectors.py     | 105 ++++++
+ tests/test_phase4e_01.py           | 941 +++++++++++++++++++++++++++++++++++++
+ tools/build_4d_report.py           | 133 ++++--
+ tools/build_4e_report.py           | 275 +++++++++++
+ tools/smoke_live_connectors.py     | 105 +++++
  tools/verify_4c4_report.py         |  10 +-
- tools/verify_4d_report.py          |  64 +++-
- tools/verify_mutations.py          | 160 +++++++-
- 25 files changed, 2119 insertions(+), 103 deletions(-)
+ tools/verify_4d_report.py          |  64 ++-
+ tools/verify_4e_report.py          | 160 +++++++
+ tools/verify_mutations.py          | 200 +++++++-
+ 30 files changed, 3189 insertions(+), 109 deletions(-)
 ```
 
