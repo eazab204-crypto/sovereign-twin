@@ -172,7 +172,7 @@ while index < len(lines):
     index += 1
 flush()
 doc = SimpleDocTemplate(str(OUT), pagesize=A4, leftMargin=16*mm, rightMargin=16*mm,
-                        topMargin=15*mm, bottomMargin=15*mm, title="sovereign-twin Phase 4C-3 and 4C-3b")
+                        topMargin=15*mm, bottomMargin=15*mm, title=FOOTER)
 def footer(canvas, d):
     canvas.saveState(); canvas.setFont("Body", 7)
     canvas.setFillColor(colors.HexColor("#666666"))

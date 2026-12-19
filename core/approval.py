@@ -692,31 +692,68 @@ class DurableApprovalGate(ApprovalGate):
             operation=str(request.key_name), target=str(request.purpose), path=""))
 
     # ------------------------------------------------------------------- read
-    def describe(self, binding: ActionBinding) -> str:
+    def live_token(self, binding: ActionBinding, *, token_ref: Optional[str] = None) -> Optional[str]:
+        """The token of the newest approval for this action that may still be spent.
+
+        One query, and every reader uses it: the newest row that is approved,
+        unexpired and unconsumed wins, so a newer *pending* approval can no longer
+        hide an older granted one - the shadowing defect ``consume()`` was fixed
+        for in 4C-3b. ``token_ref`` narrows it to one approval by the digest of
+        its token, which is what lets a saga spend only the approval it issued
+        even when another saga asked for the same action.
+        """
+        if not isinstance(binding, ActionBinding):
+            raise TypeError("live_token() takes an ActionBinding")
+        digest = binding.digest()
+        now = float(self.clock())
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT token, approved_at, expires_at, consumed_at FROM approvals"
+                " WHERE digest = ? ORDER BY issued_at DESC", (digest,)).fetchall()
+        for token, approved_at, expires_at, consumed_at in rows:
+            if token_ref is not None and token_reference(str(token)) != token_ref:
+                continue
+            if consumed_at is not None or approved_at is None:
+                continue
+            if float(expires_at) <= now:
+                continue
+            return str(token)
+        return None
+
+    def describe(self, binding: ActionBinding, *, token_ref: Optional[str] = None) -> str:
         """The state of the newest approval for this action, read-only.
 
         One of ``pending``, ``granted``, ``expired``, ``spent_or_revoked`` or
         ``missing``. Spending and revoking share ``consumed_at`` - the schema is
         fixed for 4C-4 - so the two cannot be told apart here, and the name says
-        so rather than guessing. A caller that then spends the approval still
-        goes through ``consume()``, which re-checks every condition atomically.
+        so rather than guessing. ``live_token()`` is what decides ``granted``, so
+        this answer and the spend agree by construction rather than by two copies
+        of the same conditions.
         """
         if not isinstance(binding, ActionBinding):
             raise TypeError("describe() takes an ActionBinding")
+        if self.live_token(binding, token_ref=token_ref) is not None:
+            return "granted"
         digest = binding.digest()
         now = float(self.clock())
         with self._lock:
-            row = self._db.execute(
-                "SELECT approved_at, expires_at, consumed_at FROM approvals"
-                " WHERE digest = ? ORDER BY issued_at DESC LIMIT 1", (digest,)).fetchone()
-        if row is None:
-            return "missing"
-        approved_at, expires_at, consumed_at = row
-        if consumed_at is not None:
-            return "spent_or_revoked"
-        if approved_at is None:
-            return "expired" if float(expires_at) <= now else "pending"
-        return "expired" if float(expires_at) <= now else "granted"
+            rows = self._db.execute(
+                "SELECT token, approved_at, expires_at, consumed_at FROM approvals"
+                " WHERE digest = ? ORDER BY issued_at DESC", (digest,)).fetchall()
+        states = set()
+        for token, approved_at, expires_at, consumed_at in rows:
+            if token_ref is not None and token_reference(str(token)) != token_ref:
+                continue
+            if consumed_at is not None:
+                states.add("spent_or_revoked")
+            elif approved_at is None:
+                states.add("expired" if float(expires_at) <= now else "pending")
+            else:
+                states.add("expired")
+        for state in ("pending", "expired", "spent_or_revoked"):
+            if state in states:
+                return state
+        return "missing"
 
     def get(self, token: str) -> Optional[DurableApproval]:
         """Read one approval. The connection is shared, so the read is under the lock."""

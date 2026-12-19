@@ -440,7 +440,7 @@ class TestCrashRecovery(SagaFixture):
 
 
 class TestApproval(SagaFixture):
-    """The gate and the saga on one file, end to end, across a restart."""
+    """The gate and the saga on one file, end to end, including across a restart."""
 
     def paying_step(self, calls: List[Any], *, ttl: float = 60.0,
                     target: str = "acme") -> SagaStep:
@@ -528,15 +528,6 @@ class TestApproval(SagaFixture):
         token = snapshot["approval_token"]
         approval = self.store.gate.get(token)
         self.assertIsNotNone(approval)
-        with self.store.lock:
-            text = "\n".join(str(row) for row in self.store._db.execute(
-                "SELECT * FROM sagas").fetchall())
-            text += "\n".join(str(row) for row in self.store._db.execute(
-                "SELECT * FROM saga_steps").fetchall())
-        for entry in self.audit_entries():
-            text += json.dumps(entry, default=str)
-        self.assertNotIn(token, text)
-        self.assertNotIn(approval.nonce, text)
         # The gate's own approvals table keeps the token, because that is what a
         # spend matches on. What must never hold it is this layer: the saga rows
         # and the audit log. So the check reads those tables and the log, not the
@@ -549,8 +540,8 @@ class TestApproval(SagaFixture):
             stored += [str(row) for row in self.store._db.execute(
                 "SELECT * FROM audit_log").fetchall()]
         joined = "\n".join(stored)
-        self.assertNotIn(token, joined)
-        self.assertNotIn(approval.nonce, joined)
+        self.assertNotIn(token, joined, "the raw token reached the saga's own tables")
+        self.assertNotIn(approval.nonce, joined, "the nonce reached the saga's own tables")
 
 
 class TestSharedFileAtomicity(SagaFixture):
@@ -719,3 +710,150 @@ class TestRetry(SagaFixture):
         self.assertEqual(snapshot["status"], SAGA_COMPENSATED)
         self.assertEqual(len(calls), 1, "a non-idempotent step was run again")
         self.assertEqual(self.sleeps, [])
+
+
+class TestTheRecoveryGaps(SagaFixture):
+    """The two places a crashed or retried undo could claim a clean ending."""
+
+    def leave_compensating(self, workflow_id: str, step_index: int, *,
+                           age: float = 600.0) -> None:
+        with self.store.lock:
+            self.store._db.execute("BEGIN IMMEDIATE")
+            self.store._db.execute(
+                "UPDATE sagas SET status = 'COMPENSATING', version = version + 1"
+                " WHERE workflow_id = ?", (workflow_id,))
+            self.store._db.execute(
+                "UPDATE saga_steps SET status = 'COMPENSATING', updated_at = ?"
+                " WHERE workflow_id = ? AND step_index = ?",
+                (self.now - age, workflow_id, step_index))
+            self.store._db.execute("COMMIT")
+
+    def test_a_compensation_interrupted_by_a_crash_is_never_reported_as_done(self):
+        calls: List[Any] = []
+        spec = SagaSpec("two", (self.step("a", calls=calls),
+                                self.step("b", calls=calls, fail=True)))
+        self.orch.create("wf", spec, {})
+        # Both steps ran; the undo of "a" was in flight when the process died.
+        self.orch.resume("wf")
+        with self.store.lock:
+            self.store._db.execute("BEGIN IMMEDIATE")
+            self.store._db.execute("UPDATE saga_steps SET status = 'SUCCEEDED'"
+                                   " WHERE workflow_id = 'wf' AND step_index = 1")
+            self.store._db.execute("COMMIT")
+        self.leave_compensating("wf", 0)
+        fresh = self.open_orch(self.open_store("saga.db"))
+        snapshot = fresh.resume("wf", spec)
+        self.assertEqual(snapshot["status"], SAGA_COMPENSATION_FAILED,
+                         "a crashed undo was reported as a clean compensation")
+        self.assertEqual(snapshot["steps"][0]["status"], STEP_COMPENSATION_FAILED)
+        self.assertIn("interrupted", snapshot["steps"][0]["error"])
+        events = [entry["event"] for entry in self.audit_entries()]
+        self.assertIn("compensation_recovery", events)
+
+    def test_a_retried_compensator_that_fails_again_ends_the_drain(self):
+        attempts = {"n": 0}
+
+        def execute(context: Dict[str, Any]) -> Dict[str, Any]:
+            return {"did": "a"}
+
+        def undo(context: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
+            attempts["n"] += 1
+            raise RuntimeError("the undo never works")
+
+        spec = SagaSpec("retry", (SagaStep(name="a", execute=execute, compensate=undo),
+                                  self.step("b", fail=True)))
+        self.orch.create("wf", spec, {})
+        first = self.orch.resume("wf")
+        self.assertEqual(first["status"], SAGA_COMPENSATION_FAILED)
+        second = self.orch.retry_compensation("wf")
+        self.assertEqual(attempts["n"], 2, "the retried compensator did not run exactly once more")
+        self.assertEqual(second["status"], SAGA_COMPENSATION_FAILED,
+                         "a retry that failed again did not end in a terminal state")
+
+
+class TestTheGateBoundary(SagaFixture):
+    def test_a_gate_on_another_file_is_refused(self):
+        gate = DurableApprovalGate(self.root / "other.db", clock=self.clock)
+        self.addCleanup(gate.close)
+        with self.assertRaises(SagaValidationError) as caught:
+            SagaStore(self.root / "saga.db", clock=self.clock, gate=gate)
+        self.assertIn("another file", str(caught.exception))
+
+    def test_a_gate_on_another_clock_is_refused(self):
+        gate = DurableApprovalGate(self.root / "saga.db", clock=lambda: 5.0)
+        self.addCleanup(gate.close)
+        with self.assertRaises(SagaValidationError) as caught:
+            SagaStore(self.root / "saga.db", clock=self.clock, gate=gate)
+        self.assertIn("clock", str(caught.exception))
+
+
+class TestApprovalScoping(SagaFixture):
+    """One approval, one saga: the digest alone is not enough."""
+
+    def paying(self, name: str, calls: List[Any]) -> SagaStep:
+        def execute(context: Dict[str, Any]) -> Dict[str, Any]:
+            calls.append(("run", name))
+            return {"paid": name}
+
+        return SagaStep(name="pay", execute=execute, requires_approval=True,
+                        approval_ttl_s=60, compensate=lambda ctx, res: {},
+                        binding_for=lambda ctx: ActionBinding("pay", "acme", "/invoices/7"))
+
+    def test_a_newer_pending_approval_does_not_hide_a_granted_one(self):
+        binding = ActionBinding("pay", "acme", "/invoices/7")
+        older = self.store.gate.issue(binding)
+        self.assertTrue(self.store.gate.grant(older.token))
+        self.store.gate.issue(binding)   # newer, still pending
+        self.assertEqual(self.store.gate.describe(binding), "granted")
+        self.assertEqual(self.store.gate.live_token(binding), older.token)
+
+    def test_two_sagas_with_one_action_do_not_spend_each_others_approval(self):
+        first: List[Any] = []
+        second: List[Any] = []
+        spec_a = SagaSpec("a", (self.paying("a", first),))
+        spec_b = SagaSpec("b", (self.paying("b", second),))
+        self.orch.create("wf-a", spec_a, {})
+        self.orch.create("wf-b", spec_b, {})
+        paused_a = self.orch.resume("wf-a")
+        paused_b = self.orch.resume("wf-b")
+        self.assertEqual(paused_a["status"], SAGA_AWAITING_APPROVAL)
+        self.assertEqual(paused_b["status"], SAGA_AWAITING_APPROVAL)
+        # Only A's approval is granted. B is resumed first, while A's approval is
+        # still live: a digest-only match would let B spend it and run.
+        self.assertTrue(self.store.gate.grant(paused_a["approval_token"]))
+        still_b = self.orch.resume("wf-b")
+        self.assertEqual(still_b["status"], SAGA_AWAITING_APPROVAL,
+                         "one saga spent another saga's approval")
+        self.assertEqual(second, [], "the wrong saga ran its step")
+        done_a = self.orch.resume("wf-a")
+        self.assertEqual(done_a["status"], SAGA_COMPLETED)
+        self.assertEqual(first, [("run", "a")])
+
+    def test_an_approval_survives_a_restart(self):
+        calls: List[Any] = []
+        spec = SagaSpec("pay", (self.paying("pay", calls),))
+        self.orch.create("wf", spec, {})
+        paused = self.orch.resume("wf")
+        fresh_store = self.open_store("saga.db")
+        fresh = self.open_orch(fresh_store)
+        self.assertTrue(fresh_store.gate.grant(paused["approval_token"]))
+        done = fresh.resume("wf", spec)
+        self.assertEqual(done["status"], SAGA_COMPLETED)
+        self.assertEqual(calls, [("run", "pay")])
+
+
+class TestShutdown(SagaFixture):
+    def test_a_keyboard_interrupt_is_not_a_step_failure(self):
+        def execute(context: Dict[str, Any]) -> Dict[str, Any]:
+            raise KeyboardInterrupt()
+
+        spec = SagaSpec("one", (SagaStep(name="a", execute=execute,
+                                         compensate=lambda ctx, res: {}),))
+        self.orch.create("wf", spec, {})
+        with self.assertRaises(KeyboardInterrupt):
+            self.orch.resume("wf")
+        after = self.orch.get("wf")
+        self.assertEqual(after.status, "RUNNING")
+        self.assertEqual(after.steps[0].status, "RUNNING",
+                         "a shutdown was recorded as a step failure")
+        self.assertEqual(after.steps[0].error_text, "")

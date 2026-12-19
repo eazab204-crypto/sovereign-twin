@@ -408,7 +408,7 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'retry_compensation runs on a saga that never failed',
         'core/saga.py',
-        '            if row.status not in (SAGA_COMPENSATION_FAILED, SAGA_FAILED_AFTER_PIVOT):',
+        '            if row.status != SAGA_COMPENSATION_FAILED:',
         '            if False:',
         'tests.test_phase4c_04.TestCompensatorFailure.test_retry_compensation_refuses_a_saga_that_did_not_fail',
     ),
@@ -425,6 +425,34 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '            except ValueError as exc:\n                raise SagaValidationError(str(exc)) from None',
         '            except ValueError:\n                pass',
         'tests.test_phase4c_04.TestValidation.test_bad_ttl_values_are_refused',
+    ),
+    (
+        'a crashed compensation is skipped',
+        'core/saga.py',
+        '        if stuck:\n            self._recover_compensating_locked(row, spec, stuck[0])',
+        '        if False:\n            self._recover_compensating_locked(row, spec, stuck[0])',
+        'tests.test_phase4c_04.TestTheRecoveryGaps.test_a_compensation_interrupted_by_a_crash_is_never_reported_as_done',
+    ),
+    (
+        'an approval is matched by digest alone',
+        'core/approval.py',
+        '            if token_ref is not None and token_reference(str(token)) != token_ref:',
+        '            if False:',
+        'tests.test_phase4c_04.TestApprovalScoping.test_two_sagas_with_one_action_do_not_spend_each_others_approval',
+    ),
+    (
+        'a gate on another file is accepted',
+        'core/saga.py',
+        '        if gate is not None and Path(gate.path).resolve() != self.path.resolve():',
+        '        if False:',
+        'tests.test_phase4c_04.TestTheGateBoundary.test_a_gate_on_another_file_is_refused',
+    ),
+    (
+        'a shutdown is recorded as a step failure',
+        'core/saga.py',
+        '            except Exception as exc:  # noqa: BLE001 - a step may raise anything',
+        '            except BaseException as exc:  # noqa: BLE001 - a step may raise anything',
+        'tests.test_phase4c_04.TestShutdown.test_a_keyboard_interrupt_is_not_a_step_failure',
     ),
 ]
 

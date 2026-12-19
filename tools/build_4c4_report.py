@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
-BASE = "73b7798"           # the commit 4C-4 starts from
+BASE = "ce9ea41"           # the commit this pass starts from
 BLOCK_RANGE = f"{BASE}..HEAD"
 CONTEXT_RANGE = "0c7d3cc..HEAD"   # the whole phase, context only
 OUT = ROOT / "sovereign-twin-4C-4-report.md"
@@ -72,6 +72,14 @@ TEST_ROWS: Dict[str, Tuple[str, str]] = {
     "test_parallel_creates_of_one_workflow_id_leave_one_saga": ("new-code guard", "eight parallel creates of one workflow id leave exactly one saga"),
     "test_a_secret_in_the_context_a_result_and_an_error_never_reaches_the_disk": ("guard-proving", "mutation {m} stores what it was given; a secret in the context, a result and an error is on none of the three files, live or after close"),
     "test_a_transient_failure_on_an_idempotent_step_is_retried": ("new-code guard", "a transient failure on an idempotent step is retried within its budget, through the injected sleep"),
+    "test_a_compensation_interrupted_by_a_crash_is_never_reported_as_done": ("guard-proving", "mutation {m} skips it; a compensator interrupted by a crash is marked failed, never skipped, and the saga can not report a clean undo"),
+    "test_a_retried_compensator_that_fails_again_ends_the_drain": ("new-code guard", "a retried compensator runs exactly once more and the saga lands in `COMPENSATION_FAILED` instead of looping or hanging in `COMPENSATING`"),
+    "test_a_gate_on_another_file_is_refused": ("guard-proving", "mutation {m} accepts it; a gate on another file could not join the transaction, so the store refuses it at construction"),
+    "test_a_gate_on_another_clock_is_refused": ("new-code guard", "a gate reading another clock is refused: an approval can expire between the two reads"),
+    "test_a_newer_pending_approval_does_not_hide_a_granted_one": ("new-code guard", "a newer pending approval no longer shadows an older granted one in `describe()`"),
+    "test_two_sagas_with_one_action_do_not_spend_each_others_approval": ("guard-proving", "mutation {m} matches by digest alone; the second saga is resumed while the first one's approval is live and does not spend it"),
+    "test_an_approval_survives_a_restart": ("new-code guard", "the pause, the grant and the resume span two processes on one file"),
+    "test_a_keyboard_interrupt_is_not_a_step_failure": ("guard-proving", "mutation {m} catches it as a failure; a shutdown propagates and leaves the write-ahead `RUNNING` row on disk for recovery"),
     "test_a_non_idempotent_step_is_not_retried_even_when_retryable_says_yes": ("new-code guard", "a step that is not idempotent runs once even when its predicate says retry - proven by the test, not by a mutation; see the mutation section"),
 }
 
@@ -176,7 +184,7 @@ def build() -> str:
     add("## The commits\n")
     add("| Commit | What it did | Collected | Passed | Skipped |")
     add("| --- | --- | --- | --- | --- |")
-    add(f"| `{BASE}` | the commit 4C-4 starts from: the fifth review's five items | 871 | 871 | 0 |")
+    add(f"| `{BASE}` | the commit this pass starts from: the 4C-4 orchestrator | 917 | 917 | 0 |")
     for sha in commits[:-1]:
         add(f"| `{sha}` | {git('log', '-1', '--format=%s', sha).strip()} | {total} | {total} | 0 |")
     add(f"| this commit | this document, the last commit in the range | {total} | {total} | 0 |")
@@ -271,6 +279,31 @@ def build() -> str:
     for name, label, what in rows:
         add(f"| `{name}` | {label} | {what} |")
     add("")
+
+    add("## The review pass\n")
+    add("Five defects the review found are fixed here, and two of them were the same "
+        "shape: a terminal state that claimed an ending that did not happen. A step left "
+        "`COMPENSATING` by a dead process was silently skipped, so a crashed undo could "
+        "land in `COMPENSATED`; it is now detected before the drain, and an interrupted "
+        "compensator is marked `COMPENSATION_FAILED` with the reason that whether it ran "
+        "is unknown - the saga can never report a clean undo it did not perform. A retried "
+        "compensator that failed again was picked up by every pass of the drain loop; each "
+        "one is now attempted at most once per `retry_compensation()`, and the advance "
+        "loop refuses to return a state that is neither finished nor paused.\n")
+    add("The other three: a gate on another file is refused at construction rather than "
+        "failing later with \"no such table\", and a gate on another clock is refused with "
+        "it; `describe()` and the saga's spend now ask one method, `live_token()`, so a "
+        "newer pending approval cannot hide an older granted one and a saga can spend only "
+        "the approval it issued - the reference, not just the digest, is matched; and a "
+        "`KeyboardInterrupt` or `SystemExit` is no longer caught as a step failure, so a "
+        "shutdown leaves the write-ahead row for recovery instead of running compensators "
+        "on the way out.\n")
+    add("Smaller corrections in the same pass: the encoder redacts the payload tree before "
+        "it is serialised, so a secret containing a quote cannot produce a row that is not "
+        "JSON; `recovery_after_s` is validated like every other TTL; `spec.name` is redacted "
+        "before it is stored; a step resolved as `succeeded` by a person sets `pivot_passed` "
+        "when it is a pivot; and the PDF renderer takes its title from its own arguments "
+        "instead of carrying a hardcoded one.\n")
 
     add("## The mutation check\n")
     add(f"All {mutation_count} entries. Each one runs its test on a clean copy first - it has "

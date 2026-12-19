@@ -114,8 +114,27 @@ def never_retry(exc: BaseException) -> bool:
     return False
 
 
-def _json_bytes(payload: Any, *, name: str) -> str:
+def _redact_tree(value: Any, clean: Callable[[Any], str]) -> Any:
+    """Redact every string in a payload before it is encoded.
+
+    Redacting the encoded text instead would leave a secret that contains a quote
+    or a backslash able to break the JSON it sits in, and the row would then hold
+    something that is not JSON at all.
+    """
+    if isinstance(value, str):
+        return clean(value)
+    if isinstance(value, dict):
+        return {clean(key): _redact_tree(item, clean) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact_tree(item, clean) for item in value]
+    return value
+
+
+def _json_bytes(payload: Any, *, name: str,
+                clean: Optional[Callable[[Any], str]] = None) -> str:
     """One encoding for everything written: no NaN, no infinity, size-capped."""
+    if clean is not None:
+        payload = _redact_tree(payload, clean)
     try:
         text = json.dumps(payload, sort_keys=True, separators=(",", ":"),
                           ensure_ascii=False, allow_nan=False)
@@ -299,6 +318,14 @@ class SagaStore:
         self.redactor = redactor
         self.audit = audit if audit is not None else AuditLog(self.path, redactor=redactor, clock=clock)
         self._owns_audit = audit is None
+        if gate is not None and Path(gate.path).resolve() != self.path.resolve():
+            raise SagaValidationError(
+                "the approval gate is on another file, so its spend could not join this "
+                "transaction: pass a gate on the saga's own file")
+        if gate is not None and gate.clock is not clock:
+            raise SagaValidationError(
+                "the gate and the store must read one clock, or an approval can expire "
+                "between the two reads")
         self._owns_gate = gate is None
         self.gate = gate if gate is not None else DurableApprovalGate(
             self.path, redactor=redactor, clock=clock, audit=self.audit)
@@ -359,7 +386,7 @@ class SagaStore:
             raise SagaValidationError("a workflow_id is required")
         if not isinstance(context, dict):
             raise SagaValidationError("initial_context has to be a dict")
-        context_json = _json_bytes(context, name="initial_context")
+        context_json = _json_bytes(context, name="initial_context", clean=self._clean)
         now = float(self.clock())
         with self.lock:
             self._db.execute("BEGIN IMMEDIATE")
@@ -372,7 +399,8 @@ class SagaStore:
                     "INSERT INTO sagas (workflow_id, name, status, current_step_index,"
                     " pivot_passed, context_json, error_text, version, created_at, updated_at)"
                     " VALUES (?, ?, ?, 0, 0, ?, '', 1, ?, ?)",
-                    (workflow_id, spec.name, SAGA_PENDING, self._clean(context_json), now, now))
+                    (workflow_id, self._clean(spec.name), SAGA_PENDING, context_json,
+                     now, now))
                 for index, step in enumerate(spec.steps):
                     self._db.execute(
                         "INSERT INTO saga_steps (workflow_id, step_index, step_name, status,"
@@ -393,7 +421,7 @@ class SagaStore:
                    step_index: Optional[int] = None,
                    saga_fields: Optional[Dict[str, Any]] = None,
                    step_fields: Optional[Dict[str, Any]] = None,
-                   consume: Optional[Tuple[DurableApprovalGate, ActionBinding]] = None) -> None:
+                   consume: Optional[Tuple[DurableApprovalGate, ActionBinding, Optional[str]]] = None) -> None:
         """One claim: the saga CAS, its step row, the approval and the audit entry.
 
         Everything happens inside one ``BEGIN IMMEDIATE``. When ``consume`` is
@@ -442,7 +470,7 @@ class SagaStore:
                          int(step_index)))  # type: ignore[arg-type]
                 reference = None
                 if consume is not None:
-                    reference = self._consume_locked(consume[0], consume[1], now)
+                    reference = self._consume_locked(consume[0], consume[1], now, consume[2])
                 self._record_locked(event, decision=decision,
                                     subject=self._clean(reference or workflow_id),
                                     detail=self._clean(detail), workflow_id=workflow_id,
@@ -453,7 +481,7 @@ class SagaStore:
                 raise
 
     def _consume_locked(self, gate: DurableApprovalGate, binding: ActionBinding,
-                        now: float) -> str:
+                        now: float, token_ref: Optional[str]) -> str:
         """Spend the approval on this transaction's connection, or refuse.
 
         The conditions are the gate's own, repeated here because the spend has to
@@ -461,19 +489,20 @@ class SagaStore:
         rollback takes the spend with it and the approval stays live.
         """
         digest = binding.digest()
-        row = self._db.execute(
-            "SELECT token FROM approvals WHERE digest = ? AND consumed_at IS NULL"
-            " AND approved_at IS NOT NULL AND expires_at > ?"
-            " ORDER BY issued_at DESC LIMIT 1", (digest, now)).fetchone()
-        if row is None:
+        # The same question describe() asks, through the same method, so the two
+        # cannot disagree about which approval is live - and the reference means a
+        # saga spends only the approval it issued, never one another saga issued
+        # for the same action.
+        token = gate.live_token(binding, token_ref=token_ref)
+        if token is None:
             raise SagaConflict("the approval for this step is not live, so it cannot be spent")
         updated = self._db.execute(
             "UPDATE approvals SET consumed_at = ? WHERE token = ? AND consumed_at IS NULL"
             " AND approved_at IS NOT NULL AND expires_at > ? AND digest = ?",
-            (now, str(row[0]), now, digest)).rowcount
+            (now, token, now, digest)).rowcount
         if updated != 1:
             raise SagaConflict("the approval was spent by another runner")
-        return token_reference(str(row[0]))
+        return token_reference(token)
 
     # ------------------------------------------------------------------- read
     def get(self, workflow_id: str) -> Optional[SagaRow]:
@@ -521,10 +550,12 @@ class SagaOrchestrator:
         #: A RUNNING step younger than this is assumed to have a live runner. One
         #: older than it was left behind by a process that died; that is the only
         #: difference the code can see, and it is stated rather than guessed at.
-        self.recovery_after_s = float(recovery_after_s)
+        self.recovery_after_s = validate_ttl(recovery_after_s, name="recovery_after_s")
         self._specs: Dict[str, SagaSpec] = {}
-        #: Workflows whose failed compensators an operator asked to retry.
-        self._retrying: Dict[str, bool] = {}
+        #: For a workflow whose compensators an operator asked to retry, the step
+        #: indices already attempted in this call: each one is tried at most once,
+        #: so a compensator that fails again ends the drain instead of looping.
+        self._retrying: Dict[str, set] = {}
         #: Tokens issued by the last pause, handed to the caller and never stored.
         self._issued: Dict[str, str] = {}
 
@@ -587,6 +618,12 @@ class SagaOrchestrator:
                     # work; this call reports where the saga got to.
                     break
 
+            final = self.store._get_locked(workflow_id)
+            if final.status not in TERMINAL_SAGA_STATES and final.status not in (
+                    SAGA_AWAITING_APPROVAL, SAGA_RUNNING):
+                raise SagaError(
+                    f"workflow {workflow_id!r} is {final.status} after the advance loop: "
+                    "it neither finished nor paused")
             snapshot = self.snapshot(workflow_id)
             token = self._issued.pop(workflow_id, None)
             if token is not None:
@@ -599,12 +636,12 @@ class SagaOrchestrator:
             row = self.store._get_locked(workflow_id)
             if row is None:
                 raise SagaError(f"no saga {workflow_id!r}")
-            if row.status not in (SAGA_COMPENSATION_FAILED, SAGA_FAILED_AFTER_PIVOT):
+            if row.status != SAGA_COMPENSATION_FAILED:
                 raise SagaError(
                     f"workflow {workflow_id!r} is {row.status}; only a saga whose "
                     "compensation failed can retry it")
             active = self._spec_for(workflow_id, row, spec)
-            self._retrying[workflow_id] = True
+            self._retrying[workflow_id] = set()
             self.store.transition(
                 workflow_id, expect_status=row.status, expect_version=row.version,
                 new_status=SAGA_COMPENSATING, event="compensation_retry", decision="allow",
@@ -639,7 +676,9 @@ class SagaOrchestrator:
                     new_status=SAGA_RUNNING, event="step_resolved_manual", decision="allow",
                     detail=f"a person said step {step_index} succeeded: {note}",
                     step_index=int(step_index),
-                    saga_fields={"current_step_index": int(step_index)},
+                    saga_fields={"current_step_index": int(step_index),
+                                 "pivot_passed": 1 if (active.steps[int(step_index)].compensate
+                                                       is None or row.pivot_passed) else 0},
                     step_fields={"status": STEP_SUCCEEDED, "finished_at": self.clock(),
                                  "error_text": ""})
             else:
@@ -746,7 +785,7 @@ class SagaOrchestrator:
                               "the action changed after the approval was issued for it",
                               step_row)
             return
-        state = self.store.gate.describe(binding)
+        state = self.store.gate.describe(binding, token_ref=step_row.approval_token_ref)
         if state == "pending":
             return  # still waiting: not a failure, not a run
         if state == "granted":
@@ -758,7 +797,7 @@ class SagaOrchestrator:
                     step_fields={"status": STEP_RUNNING,
                                  "attempt_count": step_row.attempt_count + 1,
                                  "started_at": self.clock()},
-                    consume=(self.store.gate, binding))
+                    consume=(self.store.gate, binding, step_row.approval_token_ref))
             except SagaConflict as exc:
                 self._fail_locked(row, spec, index,
                                   f"the approval could not be spent: {exc}", step_row)
@@ -802,7 +841,7 @@ class SagaOrchestrator:
             step_row = row.step(index)
             try:
                 outcome = step.execute(dict(row.context()))
-            except BaseException as exc:  # noqa: BLE001 - a step may raise anything
+            except Exception as exc:  # noqa: BLE001 - a step may raise anything
                 reason = self.store._clean(f"{type(exc).__name__}: {exc}")
                 retryable = (step.idempotent and bool(step.retryable(exc))
                              and step_row.attempt_count <= step.max_retries)
@@ -827,8 +866,8 @@ class SagaOrchestrator:
                                   step_row)
                 return
             try:
-                result_json = self.store._clean(
-                    _json_bytes(outcome, name=f"step {index} result"))
+                result_json = _json_bytes(outcome, name=f"step {index} result",
+                                          clean=self.store._clean)
             except SagaValidationError as exc:
                 self._fail_locked(row, spec, index, str(exc), step_row)
                 return
@@ -858,13 +897,6 @@ class SagaOrchestrator:
                 step_index=index,
                 step_fields={"status": STEP_NEEDS_MANUAL_REVIEW})
             return
-        if row.status == SAGA_COMPENSATING:
-            self.store.transition(
-                row.workflow_id, expect_status=row.status, expect_version=row.version,
-                new_status=SAGA_COMPENSATING, event="compensation_recovered", decision="allow",
-                detail=f"step {index} was compensating when the process stopped", step_index=index,
-                step_fields={"status": STEP_COMPENSATION_FAILED})
-            return
         if step_row.attempt_count > step.max_retries:
             self._fail_locked(row, spec, index,
                               f"step {index} was running when the process stopped and it has "
@@ -882,16 +914,26 @@ class SagaOrchestrator:
         # A compensator that failed is retried only when an operator asked for it
         # (retry_compensation); the ordinary drain would otherwise loop on it for
         # ever instead of draining the steps before it.
+        # A step left COMPENSATING by a dead process is the first thing to deal
+        # with: skipping it is how a crashed compensation reported a clean undo.
+        stuck = [step for step in row.steps if step.status == STEP_COMPENSATING]
+        if stuck:
+            self._recover_compensating_locked(row, spec, stuck[0])
+            return
         wanted = {STEP_SUCCEEDED}
-        if self._retrying.get(row.workflow_id):
+        attempted = self._retrying.get(row.workflow_id)
+        if attempted is not None:
             wanted.add(STEP_COMPENSATION_FAILED)
         pending = [step for step in row.steps
                    if step.status in wanted
-                   and spec.steps[step.step_index].compensate is not None]
+                   and spec.steps[step.step_index].compensate is not None
+                   and step.step_index not in (attempted or set())]
         if not pending:
             self._finish_compensation_locked(row, spec)
             return
         target = max(pending, key=lambda step: step.step_index)
+        if attempted is not None:
+            attempted.add(target.step_index)
         step = spec.steps[target.step_index]
         self.store.transition(
             row.workflow_id, expect_status=row.status, expect_version=row.version,
@@ -906,9 +948,9 @@ class SagaOrchestrator:
             if not isinstance(outcome, dict):
                 raise SagaValidationError(
                     f"compensate returned {type(outcome).__name__}, not a dict")
-            comp_json = self.store._clean(
-                _json_bytes(outcome, name=f"step {target.step_index} compensation"))
-        except BaseException as exc:  # noqa: BLE001 - a compensator may raise anything
+            comp_json = _json_bytes(outcome, name=f"step {target.step_index} compensation",
+                                    clean=self.store._clean)
+        except Exception as exc:  # noqa: BLE001 - a compensator may raise anything
             reason = self.store._clean(f"{type(exc).__name__}: {exc}")
             self.store.transition(
                 row.workflow_id, expect_status=row.status, expect_version=row.version,
@@ -946,3 +988,27 @@ class SagaOrchestrator:
             new_status=status, event=event, decision="allow" if status == SAGA_COMPENSATED else "deny",
             detail=detail, saga_fields={"current_step_index": row.current_step_index})
         self._retrying.pop(row.workflow_id, None)
+
+    def _recover_compensating_locked(self, row: SagaRow, spec: SagaSpec,
+                                     step: StepRow) -> None:
+        """A compensator was interrupted: say so, never skip it.
+
+        Whether the undo happened is not something this code can see, so the step
+        is marked COMPENSATION_FAILED - the saga can then never claim it was
+        compensated - and an operator can retry it with ``retry_compensation()``.
+        """
+        age = self.clock() - float(step.updated_at or 0.0)
+        if age < self.recovery_after_s:
+            raise SagaConflict(
+                f"step {step.step_index} is compensating under another runner")
+        self.store.transition(
+            row.workflow_id, expect_status=row.status, expect_version=row.version,
+            new_status=SAGA_COMPENSATING, event="compensation_recovery",
+            decision="deny",
+            detail=(f"step {step.step_index} ({step.step_name}) was compensating when the "
+                    "process stopped, so whether its undo happened is unknown; it is "
+                    "marked failed rather than skipped"),
+            step_index=step.step_index,
+            step_fields={"status": STEP_COMPENSATION_FAILED,
+                         "error_text": self.store._clean(
+                             "the compensator was interrupted; whether it ran is unknown")})

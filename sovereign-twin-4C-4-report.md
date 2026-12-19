@@ -1,13 +1,13 @@
 # sovereign-twin: Phase 4C-4, the durable saga orchestrator
 
-Branch `feat/phase4-web-operator`, on top of `73b7798`. This document is the last commit in the range it describes: the footer names that commit, and the diff block names the range as `73b7798..HEAD`, which is the range it was taken over and the range of the diff handed over with it. `0c7d3cc..HEAD`, the whole phase, is context in the table beneath that block and is not a claim about it. This pass is one commit on top of `73b7798`; 46 tests in the new file; 56 mutations in the check; and a suite of 917 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase4-web-operator`, on top of `ce9ea41`. This document is the last commit in the range it describes: the footer names that commit, and the diff block names the range as `ce9ea41..HEAD`, which is the range it was taken over and the range of the diff handed over with it. `0c7d3cc..HEAD`, the whole phase, is context in the table beneath that block and is not a claim about it. This pass is one commit on top of `ce9ea41`; 54 tests in the new file; 60 mutations in the check; and a suite of 925 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
 
 ## The commits
 
 | Commit | What it did | Collected | Passed | Skipped |
 | --- | --- | --- | --- | --- |
-| `73b7798` | the commit 4C-4 starts from: the fifth review's five items | 871 | 871 | 0 |
-| this commit | this document, the last commit in the range | 917 | 917 | 0 |
+| `ce9ea41` | the commit this pass starts from: the 4C-4 orchestrator | 917 | 917 | 0 |
+| this commit | this document, the last commit in the range | 925 | 925 | 0 |
 
 ## The two runners on this tree
 
@@ -16,16 +16,16 @@ Each runner was invoked twice on the same tree with the same flags, because one 
 ```
 python3 -m unittest <seven modules>
 python3 -m unittest tests.test_phase4c_01 tests.test_phase4c_03b tests.test_phase4c_04
-Ran 497 tests in 89.941s
+Ran 497 tests in 90.382s
 OK
 
-Ran 420 tests in 37.012s
+Ran 428 tests in 35.988s
 OK
 
 python3 -m pytest -q <the same two halves>
-497 passed, 1 warning, 22 subtests passed in 91.48s (0:01:31)
+497 passed, 1 warning, 22 subtests passed in 93.74s (0:01:33)
 
-420 passed, 109 subtests passed in 38.42s
+428 passed, 109 subtests passed in 38.26s
 ```
 
 ## What this adds
@@ -108,10 +108,26 @@ Compensation drains `SUCCEEDED` steps in descending order, skipping the ones tha
 | `test_a_secret_in_the_context_a_result_and_an_error_never_reaches_the_disk` | guard-proving | mutation 53 stores what it was given; a secret in the context, a result and an error is on none of the three files, live or after close |
 | `test_a_transient_failure_on_an_idempotent_step_is_retried` | new-code guard | a transient failure on an idempotent step is retried within its budget, through the injected sleep |
 | `test_a_non_idempotent_step_is_not_retried_even_when_retryable_says_yes` | new-code guard | a step that is not idempotent runs once even when its predicate says retry - proven by the test, not by a mutation; see the mutation section |
+| `test_a_compensation_interrupted_by_a_crash_is_never_reported_as_done` | guard-proving | mutation 57 skips it; a compensator interrupted by a crash is marked failed, never skipped, and the saga can not report a clean undo |
+| `test_a_retried_compensator_that_fails_again_ends_the_drain` | new-code guard | a retried compensator runs exactly once more and the saga lands in `COMPENSATION_FAILED` instead of looping or hanging in `COMPENSATING` |
+| `test_a_gate_on_another_file_is_refused` | guard-proving | mutation 59 accepts it; a gate on another file could not join the transaction, so the store refuses it at construction |
+| `test_a_gate_on_another_clock_is_refused` | new-code guard | a gate reading another clock is refused: an approval can expire between the two reads |
+| `test_a_newer_pending_approval_does_not_hide_a_granted_one` | new-code guard | a newer pending approval no longer shadows an older granted one in `describe()` |
+| `test_two_sagas_with_one_action_do_not_spend_each_others_approval` | guard-proving | mutation 58 matches by digest alone; the second saga is resumed while the first one's approval is live and does not spend it |
+| `test_an_approval_survives_a_restart` | new-code guard | the pause, the grant and the resume span two processes on one file |
+| `test_a_keyboard_interrupt_is_not_a_step_failure` | guard-proving | mutation 60 catches it as a failure; a shutdown propagates and leaves the write-ahead `RUNNING` row on disk for recovery |
+
+## The review pass
+
+Five defects the review found are fixed here, and two of them were the same shape: a terminal state that claimed an ending that did not happen. A step left `COMPENSATING` by a dead process was silently skipped, so a crashed undo could land in `COMPENSATED`; it is now detected before the drain, and an interrupted compensator is marked `COMPENSATION_FAILED` with the reason that whether it ran is unknown - the saga can never report a clean undo it did not perform. A retried compensator that failed again was picked up by every pass of the drain loop; each one is now attempted at most once per `retry_compensation()`, and the advance loop refuses to return a state that is neither finished nor paused.
+
+The other three: a gate on another file is refused at construction rather than failing later with "no such table", and a gate on another clock is refused with it; `describe()` and the saga's spend now ask one method, `live_token()`, so a newer pending approval cannot hide an older granted one and a saga can spend only the approval it issued - the reference, not just the digest, is matched; and a `KeyboardInterrupt` or `SystemExit` is no longer caught as a step failure, so a shutdown leaves the write-ahead row for recovery instead of running compensators on the way out.
+
+Smaller corrections in the same pass: the encoder redacts the payload tree before it is serialised, so a secret containing a quote cannot produce a row that is not JSON; `recovery_after_s` is validated like every other TTL; `spec.name` is redacted before it is stored; a step resolved as `succeeded` by a person sets `pivot_passed` when it is a pivot; and the PDF renderer takes its title from its own arguments instead of carrying a hardcoded one.
 
 ## The mutation check
 
-All 56 entries. Each one runs its test on a clean copy first - it has to exist and pass, which is the proof the id resolves - and only then applies the break, so a non-zero exit code alone is never accepted as a kill:
+All 60 entries. Each one runs its test on a clean copy first - it has to exist and pass, which is the proof the id resolves - and only then applies the break, so a non-zero exit code alone is never accepted as a kill:
 
 ```
 OK       the origin guard reads the live page instead of the initial URL: ran 1, passes clean, fails when the guard is broken
@@ -170,6 +186,10 @@ OK       the saga stores what it was given without redacting it: ran 1, passes c
 OK       retry_compensation runs on a saga that never failed: ran 1, passes clean, fails when the guard is broken
 OK       NaN and infinity are written to the store: ran 1, passes clean, fails when the guard is broken
 OK       a bad TTL is accepted: ran 1, passes clean, fails when the guard is broken
+OK       a crashed compensation is skipped: ran 1, passes clean, fails when the guard is broken
+OK       an approval is matched by digest alone: ran 1, passes clean, fails when the guard is broken
+OK       a gate on another file is accepted: ran 1, passes clean, fails when the guard is broken
+OK       a shutdown is recorded as a step failure: ran 1, passes clean, fails when the guard is broken
 ```
 
 One guard the spec asked for has no mutation, and it is stated here rather than counted: "a step that is not idempotent is auto-retried on a transient error". That behaviour is guarded twice - by `step.idempotent` and by `attempt_count <= max_retries`, and a spec with `max_retries > 0` is refused unless the step is idempotent, so removing either half alone leaves the test passing and removing both makes the retry loop run for ever rather than fail. It is proven by `test_a_non_idempotent_step_is_not_retried_even_when_retryable_says_yes`, and it is not mutation-proven. The count above is the number of entries that exist, not the number the spec asked for.
@@ -184,23 +204,23 @@ Nothing in this pass touches them, and this document does not imply otherwise: `
 
 ## The diff
 
-The block below is `git diff --stat 73b7798..HEAD`: this pass, taken at the commit that contains this document. Every number in it can be checked against that file without the repository. The whole phase is in the table beneath the block as context, labelled as context, and its totals are not a claim about the diff. The Markdown was committed first and the PDF is rendered from the committed Markdown, which is not itself a commit.
+The block below is `git diff --stat ce9ea41..HEAD`: this pass, taken at the commit that contains this document. Every number in it can be checked against that file without the repository. The whole phase is in the table beneath the block as context, labelled as context, and its totals are not a claim about the diff. The Markdown was committed first and the PDF is rendered from the committed Markdown, which is not itself a commit.
 
 | Diff | Range | Files | Insertions | Deletions |
 | --- | --- | --- | --- | --- |
-| the diff handed over, and the block below | `73b7798..HEAD` | 9 | 2666 | 3 |
-| the whole phase, for context | `0c7d3cc..HEAD` | 26 | 7466 | 560 |
+| the diff handed over, and the block below | `ce9ea41..HEAD` | 9 | 413 | 91 |
+| the whole phase, for context | `0c7d3cc..HEAD` | 26 | 7788 | 560 |
 
 ```
-README.md                     |   7 +-
- core/approval.py              |  38 ++
- core/saga.py                  | 948 ++++++++++++++++++++++++++++++++++++++++++
- sovereign-twin-4C-4-report.md | 206 +++++++++
- tests/test_phase4c_04.py      | 721 ++++++++++++++++++++++++++++++++
- tools/build_4c4_report.py     | 364 ++++++++++++++++
- tools/render_report_pdf.py    | 183 ++++++++
- tools/verify_4c4_report.py    | 125 ++++++
- tools/verify_mutations.py     |  77 ++++
- 9 files changed, 2666 insertions(+), 3 deletions(-)
+README.md                     |   6 +-
+ core/approval.py              |  65 +++++++++++++----
+ core/saga.py                  | 138 +++++++++++++++++++++++++----------
+ sovereign-twin-4C-4-report.md |  62 ++++++++++------
+ tests/test_phase4c_04.py      | 162 ++++++++++++++++++++++++++++++++++++++----
+ tools/build_4c4_report.py     |  37 +++++++++-
+ tools/render_report_pdf.py    |   2 +-
+ tools/verify_4c4_report.py    |   2 +-
+ tools/verify_mutations.py     |  30 +++++++-
+ 9 files changed, 413 insertions(+), 91 deletions(-)
 ```
 
