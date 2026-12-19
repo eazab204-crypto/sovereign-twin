@@ -500,8 +500,12 @@ def workflow_command(system: dict, command: str, argv: list, args: Any) -> int:
     """The workflow subcommands. Every failure exits non-zero and prints no secret."""
     from core.saga import SagaError
 
+    opened: list = []
+
     def agent() -> Any:
-        return workflow_agent(system, state_dir=args.state_dir, stage_root=args.stage_root)
+        runner = workflow_agent(system, state_dir=args.state_dir, stage_root=args.stage_root)
+        opened.append(runner)
+        return runner
 
     try:
         if command == "run":
@@ -561,6 +565,11 @@ def workflow_command(system: dict, command: str, argv: list, args: Any) -> int:
     except ValueError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
+    finally:
+        # One agent per invocation holds three SQLite connections; a CLI that
+        # never closes them leaves the next command waiting on a lock.
+        for runner in opened:
+            runner.close()
     print(f"unknown workflow command {command!r}", file=sys.stderr)
     return 2
 
@@ -633,7 +642,7 @@ def main(argv: Optional[list] = None) -> int:
                         help="read the approval token from stdin")
     parser.add_argument("--reason", default="", help="why an approval was denied")
     parser.add_argument("--note", default="", help="an operator note for resolve")
-    parser.add_argument("--outcome", default="succeeded", choices=("succeeded", "failed"))
+
     args = parser.parse_args(argv)
 
     settings = Settings.load()

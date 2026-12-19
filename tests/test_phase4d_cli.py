@@ -25,6 +25,9 @@ class FakeAgent:
         self.calls: List[Dict[str, Any]] = []
         self.fail_integrity = fail_integrity
 
+    def close(self) -> None:
+        self.calls.append({"call": "close"})
+
     def submit(self, spec: str, workflow_id: str, context: Dict[str, Any]) -> Dict[str, Any]:
         self.calls.append({"call": "submit", "spec": spec, "workflow_id": workflow_id,
                            "context": context})
@@ -229,6 +232,20 @@ class TestTheWorkflowSubcommands(CliCase):
         code, out, err, _ = self.run_cli(["verify-audit"])
         self.assertEqual(code, 0)
         self.assertIn('"ok": true', out)
+
+
+class TestTheAgentIsClosed(CliCase):
+    def test_every_invocation_closes_its_agent(self):
+        code, out, err, agent = self.run_cli(["status", "--workflow-id", "wf"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(agent.calls[-1]["call"], "close",
+                         "the CLI left three SQLite connections open")
+
+    def test_a_refused_invocation_still_closes_what_it_opened(self):
+        code, out, err, agent = self.run_cli(["status"])
+        self.assertEqual(code, 2)
+        self.assertIn("--workflow-id", err)
+        self.assertEqual([call["call"] for call in agent.calls], ["close"])
 
 
 class TestTheStageRootIsRequired(CliCase):
