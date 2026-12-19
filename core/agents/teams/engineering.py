@@ -74,6 +74,10 @@ class EngineeringAgent:
             # ``or`` would turn an explicit 0 into the default.
             limit = int(inputs["max_entries"]) if inputs.get("max_entries") is not None \
                 else DEFAULT_ENTRIES
+            if limit < 0:
+                return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                                   status="failed", output={"action": "tree"},
+                                   error=f"max_entries cannot be negative, not {limit}")
             entries: List[str] = []
             for path in sorted(root.rglob("*")):
                 relative = path.relative_to(root)
@@ -94,7 +98,10 @@ class EngineeringAgent:
             return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
                                status="failed", output={"action": "read"},
                                error=f"{inputs.get('path')!r} is not a file in the workspace")
-        text = target.read_text(encoding="utf-8", errors="replace")
+        # Read what is going to be returned, not the whole file and then a slice
+        # of it: a 2 GB log would be read into memory to hand back 100 KB.
+        with target.open("rb") as handle:
+            text = handle.read(200_000).decode("utf-8", errors="replace")
         return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team, status="completed",
                            output={"action": "read", "content": text[:100_000]},
                            untrusted=False)

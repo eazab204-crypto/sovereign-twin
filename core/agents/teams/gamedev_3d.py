@@ -94,7 +94,9 @@ class GameDev3DAgent:
                                     or lod < 0 or lod > max_lod):
                 problems.append(f"{name or index}: lod {lod!r} is outside 0..{max_lod}")
             path = asset.get("path")
-            entry = {"name": name, "triangles": triangles if isinstance(triangles, int) else 0}
+            entry = {"name": name,
+                     "triangles": triangles if isinstance(triangles, int)
+                     and not isinstance(triangles, bool) else 0}
             if path:
                 try:
                     resolved = context.path(str(path), root="stage")

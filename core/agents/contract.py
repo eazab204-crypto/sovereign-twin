@@ -104,6 +104,12 @@ def _check_json_value(value: Any, path: str) -> None:
     if isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
             _check_json_value(item, f"{path}[{index}]")
+        return
+    if value is not None and not isinstance(value, (str, int, bool)):
+        # Anything else reaches json.dumps as a TypeError from inside the
+        # serializer, which is neither a refusal nor auditable. Say it here.
+        raise ContractError(
+            f"{path or 'the payload'} is {type(value).__name__}, which JSON cannot carry")
 
 
 _TYPE_CHECKS = {
@@ -177,7 +183,10 @@ def redact_payload(value: Any, redactor: Optional[SecretRedactor]) -> Any:
     if isinstance(value, str):
         return redactor.redact(value)
     if isinstance(value, Mapping):
-        return {str(key): redact_payload(item, redactor) for key, item in value.items()}
+        # Keys are redacted too: a secret in a key reaches the log and the digest
+        # exactly like a secret in a value.
+        return {str(redactor.redact(str(key))): redact_payload(item, redactor)
+                for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [redact_payload(item, redactor) for item in value]
     return value
@@ -279,6 +288,8 @@ class SubAgentManifest:
             "description": self.description, "capabilities": list(self.capabilities),
             "allowed_tools": list(self.allowed_tools),
             "allowed_adapters": list(self.allowed_adapters),
+            "allowed_domains": list(self.allowed_domains),
+            "approval_tools": list(self.approval_tools),
             "side_effects": self.side_effects,
             "requires_approval": self.requires_approval,
             "needs_approval": self.needs_approval,
@@ -359,6 +370,9 @@ def validate_output(manifest: SubAgentManifest, result: AgentResult, *,
     if result.agent != manifest.name:
         raise ContractError(
             f"the result names the agent {result.agent!r}, not {manifest.name!r}")
+    if result.team != manifest.team:
+        raise ContractError(
+            f"the result names the team {result.team!r}, not {manifest.team!r}")
     if result.status not in STATUSES:
         raise ContractError(f"status {result.status!r} is not one of {STATUSES}")
     if not isinstance(result.output, Mapping):
@@ -379,6 +393,7 @@ def validate_output(manifest: SubAgentManifest, result: AgentResult, *,
     result.warnings = [str(redact_payload(warning, redactor)) for warning in result.warnings]
     result.error = str(redact_payload(result.error, redactor))
     result.artifacts = _check_artifacts(result.artifacts, artifact_root)
+    _check_json_value(result.output, "output")
     payload = result.serialized()
     if len(payload.encode("utf-8")) > int(manifest.max_output_bytes):
         raise ContractError(

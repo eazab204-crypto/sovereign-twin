@@ -344,9 +344,16 @@ def check_handoff(previous: SubAgentManifest, following: SubAgentManifest) -> No
     saga ends up compensated for a reason that was knowable at the start.
     """
     out_properties = dict(previous.output_schema.get("properties") or {})
+    out_required = set(previous.output_schema.get("required") or ())
     in_schema = following.input_schema
     in_properties = dict(in_schema.get("properties") or {})
     for name in in_schema.get("required") or ():
+        if name in out_properties and name not in out_required:
+            # Declared but optional upstream: the build would pass and the run
+            # would fail whenever that step did not happen to produce it.
+            raise ContractError(
+                f"{following.name} requires {name!r}, and {previous.name} only declares it as "
+                "an optional output, so this handoff cannot be relied on")
         if name not in out_properties:
             raise ContractError(
                 f"{previous.name} does not produce {name!r}, which {following.name} requires: "

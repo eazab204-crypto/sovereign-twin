@@ -106,6 +106,15 @@ class MediaAgent:
         # asked for it, not because an adapter happened to be configured.
         if inputs.get("stage") and delivery is not None:
             stage = getattr(delivery, "stage", None)
+            if not callable(stage):
+                # Asked to stage, the adapter is there, and it cannot stage: that
+                # is unavailable, not a quiet success with an empty path.
+                return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                                   status="unavailable",
+                                   output={"path": str(inputs["path"]), "sha256": digest,
+                                           "byte_size": size},
+                                   error="staging was asked for and the delivery adapter "
+                                         "has no stage()")
             if callable(stage):
                 try:
                     staged = str((stage(str(source)) or {}).get("path") or "")

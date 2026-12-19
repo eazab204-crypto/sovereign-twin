@@ -508,9 +508,10 @@ class _CliAudit:
     """Where a CLI dispatch is recorded: a file when one was given, memory otherwise.
 
     A gated action is only allowed when its record can be written, so the CLI needs
-    somewhere to write it. With ``--state-dir`` that is a JSONL file beside the
-    state; without one it is memory, which is honest for a single command that
-    exits immediately and is said out loud in the docs below.
+    somewhere to write it. This class is the fallback for a run with no
+    ``--state-dir``: the entries live in memory for the one command that made them.
+    With a state dir the runtime opens the Phase 4 hash-chained ``AuditLog``
+    instead, in ``agents-audit.db``, which is the record that gets verified.
     """
 
     def __init__(self, path: Any = None) -> None:
@@ -645,6 +646,9 @@ def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
         finally:
             if gate is not None:
                 gate.close()
+            close = getattr(runtime.audit, "close", None)
+            if callable(close):
+                close()
         print(_json.dumps(result.as_dict(), indent=2, sort_keys=True))
         return 0 if result.status == "completed" else 1
     if command == "validate":

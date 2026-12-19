@@ -100,6 +100,11 @@ class TestTheEngineeringTeam(unittest.TestCase):
                                         {"action": "tree", "max_entries": 0})
         self.assertEqual(result.output["entries"], [])
 
+    def test_a_negative_entry_budget_is_refused(self):
+        result = EngineeringAgent().run(context(EngineeringAgent(), workspace_root=self.root),
+                                        {"action": "tree", "max_entries": -1})
+        self.assertEqual(result.status, "failed")
+
     def test_a_read_inside_the_root_works(self):
         result = EngineeringAgent().run(context(EngineeringAgent(), workspace_root=self.root),
                                         {"action": "read", "path": "pkg/module.py"})
@@ -152,6 +157,13 @@ class TestThe3DTeam(unittest.TestCase):
         self.assertEqual(len(result.output["assets"][0]["sha256"]), 64)
 
 
+    def test_a_boolean_triangle_count_is_not_written_as_one(self):
+        result = GameDev3DAgent().run(context(GameDev3DAgent()),
+                                      {"assets": [{"name": "a.glb", "triangles": True}]})
+        self.assertTrue(result.output.get("assets"))
+        self.assertEqual(result.output["assets"][0]["triangles"], 0)
+
+
 class TestTheMediaTeam(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="5a-media-"))
@@ -187,6 +199,16 @@ class TestTheMediaTeam(unittest.TestCase):
         self.assertEqual(delivery.staged, [],
                          "the file was written into the delivery root without being asked")
 
+    def test_staging_asked_for_with_an_adapter_that_cannot_stage_is_unavailable(self):
+        class Delivery:
+            pass
+
+        result = MediaAgent().run(
+            context(MediaAgent(), stage_root=self.root, adapters={"delivery": Delivery()}),
+            {"path": "report.pdf", "stage": True})
+        self.assertEqual(result.status, "unavailable")
+        self.assertIn("stage", result.error)
+
     def test_a_missing_file_is_a_failure(self):
         result = MediaAgent().run(context(MediaAgent(), stage_root=self.root),
                                   {"path": "nope.pdf"})
@@ -203,6 +225,23 @@ class TestTheMediaTeam(unittest.TestCase):
                                   {"path": "report.pdf", "render": True})
         self.assertEqual(result.status, "unavailable")
         self.assertIn("no rendering engine", result.error)
+
+
+    def test_an_absolute_path_is_refused_and_recorded(self):
+        from core.agents.sandbox import AgentContext
+
+        class Audit:
+            def __init__(self) -> None:
+                self.events: List[Dict[str, Any]] = []
+
+            def append(self, event: str, **fields: Any) -> None:
+                self.events.append({"event": event, **fields})
+
+        audit = Audit()
+        ctx = AgentContext(MediaAgent().manifest, stage_root=self.root, audit=audit)
+        with self.assertRaises(Exception):
+            ctx.path("/etc/passwd", root="stage")
+        self.assertIn("subagent_path_denied", [e["event"] for e in audit.events])
 
 
 class TestTheCommsTeam(unittest.TestCase):
@@ -901,6 +940,25 @@ class TestTheHandoffIsTyped(unittest.TestCase):
                                      bridge=self.bridge())
         self.assertFalse(writing.steps[0].idempotent)
         self.assertTrue(writing.steps[0].requires_approval)
+
+    def test_a_required_input_that_is_only_an_optional_output_is_refused(self):
+        from core.agents.contract import ContractError
+        from core.agents.orchestrator import check_handoff
+
+        producer = _manifest(name="producer", capabilities=("produce",),
+                             output_schema={"type": "object",
+                                            "properties": {"summary": {"type": "string"}},
+                                            "required": []})
+        consumer = _manifest(name="consumer", capabilities=("consume",),
+                             input_schema={"type": "object",
+                                           "properties": {"summary": {"type": "string"}},
+                                           "required": ["summary"],
+                                           "additionalProperties": False})
+        # Declared but optional upstream: the build would pass and the run would
+        # fail whenever the producer did not happen to include it.
+        with self.assertRaises(ContractError) as caught:
+            check_handoff(producer, consumer)
+        self.assertIn("optional", str(caught.exception))
 
     def test_the_second_step_runs_on_the_first_steps_output(self):
         from core.agents.orchestrator import build_handoff_spec

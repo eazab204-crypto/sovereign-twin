@@ -38,6 +38,36 @@ class TestTheTwoSmallContractHoles(unittest.TestCase):
         with self.assertRaises(ManifestError):
             manifest(approval_tools=("gmail.send", 7))
 
+    def test_an_output_from_another_team_is_refused(self):
+        result = AgentResult(ok=True, agent="research", team="comms", status="completed",
+                             output={})
+        with self.assertRaises(ContractError) as caught:
+            validate_output(manifest(), result)
+        self.assertIn("team", str(caught.exception))
+
+    def test_an_output_json_cannot_carry_is_refused_before_serialising(self):
+        result = AgentResult(ok=True, agent="research", team="research", status="completed",
+                             output={"summary": b"bytes"})
+        # serialized() would raise TypeError from inside json.dumps, which is not
+        # a refusal and never reaches the audit log.
+        with self.assertRaises(ContractError) as caught:
+            validate_output(manifest(), result)
+        self.assertIn("bytes", str(caught.exception))
+
+    def test_a_secret_in_a_key_is_redacted_too(self):
+        from core.secrets import SecretRedactor
+
+        redactor = SecretRedactor({})
+        redactor.add("sk-live-1234567890", "api_key")
+        cleaned = redact_payload({"sk-live-1234567890": "x"}, redactor)
+        self.assertNotIn("sk-live-1234567890", list(cleaned)[0])
+
+    def test_the_manifest_lists_every_permission_it_declares(self):
+        described = manifest(approval_tools=("gmail.send",),
+                             allowed_domains=("example.test",)).as_dict()
+        self.assertEqual(described["approval_tools"], ["gmail.send"])
+        self.assertEqual(described["allowed_domains"], ["example.test"])
+
     def test_an_output_that_is_not_an_object_is_refused(self):
         result = AgentResult(ok=True, agent="research", team="research",
                              status="completed", output=["not", "an", "object"])

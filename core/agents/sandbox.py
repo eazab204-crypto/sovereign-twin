@@ -120,6 +120,8 @@ class AgentContext:
         """
         candidate = Path(str(relative))
         if candidate.is_absolute():
+            self._audit("subagent_path_denied", decision="deny", subject=str(candidate),
+                        detail="an absolute path was refused")
             raise PermissionDenied(f"{candidate} is absolute; a sub-agent names a path inside "
                                    "its root")
         if ".." in candidate.parts:
