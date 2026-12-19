@@ -604,3 +604,54 @@ class TestTheFixesFromReview(unittest.TestCase):
                 "comms_read", {"operation": "list_issues"}, agent="nobody")
         self.assertIn("subagent_routing_refused",
                       [event["event"] for event in audit.events])
+
+
+class TestTheHandoffIsTyped(unittest.TestCase):
+    """Finding 3: a pipeline that cannot type-check is refused when it is built."""
+
+    def setUp(self) -> None:
+        from core.agents.registry import SubAgentRegistry
+        from core.agents.teams.media import MediaAgent
+        from core.agents.teams.research import ResearchAgent
+
+        self.registry = SubAgentRegistry()
+        self.registry.register(ResearchAgent())
+        self.registry.register(MediaAgent())
+
+    def bridge(self) -> Any:
+        from core.agents.orchestrator import SubAgentBridge
+
+        return SubAgentBridge(registry=self.registry, redactor=SecretRedactor({}))
+
+    def test_research_into_media_is_refused_because_media_wants_a_path(self):
+        from core.agents.contract import ContractError
+        from core.agents.orchestrator import build_handoff_spec
+
+        with self.assertRaises(ContractError) as caught:
+            build_handoff_spec("pipeline", [
+                {"task_type": "web_research"},
+                {"task_type": "deliver_artifact"},
+            ], bridge=self.bridge())
+        self.assertIn("path", str(caught.exception))
+
+    def test_a_compatible_pipeline_is_built(self):
+        from core.agents.orchestrator import build_handoff_spec
+
+        spec = build_handoff_spec("pipeline", [
+            {"task_type": "web_research", "inputs": {"url": "https://a.test"}},
+            {"task_type": "fetch_page", "inputs": {"url": "https://a.test"}},
+        ], bridge=self.bridge())
+        self.assertEqual(len(spec.steps), 2)
+
+    def test_an_empty_upstream_output_does_not_fall_back_to_static_inputs(self):
+        from core.agents.contract import ContractError
+        from core.agents.orchestrator import build_handoff_spec
+
+        spec = build_handoff_spec("pipeline", [
+            {"task_type": "web_research", "inputs": {"url": "https://a.test"}},
+        ], bridge=self.bridge())
+        step = spec.steps[0]
+        # The context says a handoff happened and it was empty: the static inputs
+        # must not be used again, and an empty payload fails the input schema.
+        with self.assertRaises(ContractError):
+            step.execute({"workflow_id": "wf", "__handoff__": {}})

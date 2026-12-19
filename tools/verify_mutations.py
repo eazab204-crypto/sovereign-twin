@@ -1208,6 +1208,27 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '            untrusted=False,',
         'tests.test_phase5_02.TestTheFixesFromReview.test_an_external_read_is_untrusted_and_a_write_is_not',
     ),
+    (
+        'a handoff pipeline is built without checking its schemas',
+        'core/agents/orchestrator.py',
+        '        if manifests:\n            check_handoff(manifests[-1], manifest)',
+        '        if False:\n            check_handoff(manifests[-1], manifest)',
+        'tests.test_phase5_02.TestTheHandoffIsTyped.test_research_into_media_is_refused_because_media_wants_a_path',
+    ),
+    (
+        'an external-write step is marked idempotent',
+        'core/agents/orchestrator.py',
+        '                        idempotent=manifest.side_effects not in ("external_write", "destructive"),',
+        '                        idempotent=True,',
+        'tests.test_phase5_02.TestTheHandoffIsTyped.test_a_compatible_pipeline_is_built',
+    ),
+    (
+        'an empty handoff falls back to the static inputs',
+        'core/agents/orchestrator.py',
+        '            if "__handoff__" in context:',
+        '            if context.get("__handoff__"):',
+        'tests.test_phase5_02.TestTheHandoffIsTyped.test_an_empty_upstream_output_does_not_fall_back_to_static_inputs',
+    ),
 ]
 
 

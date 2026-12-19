@@ -259,38 +259,81 @@ class SubAgentBridge:
         return False
 
 
+def _types_agree(left: Any, right: Any) -> bool:
+    """Whether two declared schema types can be the same value."""
+    if left is None or right is None:
+        return True
+    left_set = set(left if isinstance(left, (list, tuple)) else [left])
+    right_set = set(right if isinstance(right, (list, tuple)) else [right])
+    return bool(left_set & right_set)
+
+
+def check_handoff(previous: SubAgentManifest, following: SubAgentManifest) -> None:
+    """Refuse a handoff whose output cannot be the next step's input.
+
+    Checked when the pipeline is built, not when it runs: a pipeline that cannot
+    type-check is a mistake in the plan, and finding out halfway through is how a
+    saga ends up compensated for a reason that was knowable at the start.
+    """
+    out_properties = dict(previous.output_schema.get("properties") or {})
+    in_schema = following.input_schema
+    in_properties = dict(in_schema.get("properties") or {})
+    for name in in_schema.get("required") or ():
+        if name not in out_properties:
+            raise ContractError(
+                f"{previous.name} does not produce {name!r}, which {following.name} requires: "
+                f"it produces {sorted(out_properties)}")
+        if not _types_agree(out_properties[name].get("type"),
+                            (in_properties.get(name) or {}).get("type")):
+            raise ContractError(
+                f"{previous.name} produces {name!r} as {out_properties[name].get('type')!r} and "
+                f"{following.name} takes it as {(in_properties.get(name) or {}).get('type')!r}")
+
+
 def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
-                       bridge: SubAgentBridge, stage_root: Any) -> Any:
+                       bridge: SubAgentBridge, stage_root: Any = None,
+                       workspace_root: Any = None,
+                       tools: Optional[Mapping[str, Any]] = None,
+                       adapters: Optional[Mapping[str, Any]] = None) -> Any:
     """A saga whose steps hand one team's validated output to the next.
 
-    Each step's input is the previous step's output, and the next manifest's input
-    schema is checked against it *before* the step runs: a handoff that does not
-    type-check is a refusal, not a step that fails halfway through. Untrusted taint
-    is carried in the context the step is given and out again in its result.
+    The compatibility of every handoff is checked here, at build time, against the
+    manifests: a pipeline like research -> media that asks media for something
+    research does not produce is refused before anything runs. Each step then gets
+    the same tools, adapters and roots the caller gave this function, so a step
+    cannot run in a narrower or wider world than the pipeline was built for.
     """
     from core.saga import SagaSpec, SagaStep
 
     ordered = list(steps)
     if not ordered:
         raise ContractError("a handoff pipeline needs at least one step")
+    manifests: List[SubAgentManifest] = []
+    for index, step in enumerate(ordered):
+        if not isinstance(step, Mapping):
+            raise ContractError(f"step {index} is not an object")
+        manifest = bridge.router.route(str(step.get("task_type") or ""),
+                                       agent=step.get("agent"))
+        if manifests:
+            check_handoff(manifests[-1], manifest)
+        manifests.append(manifest)
 
     def make(index: int, step: Mapping[str, Any]) -> SagaStep:
         task_type = str(step.get("task_type") or "")
         agent = step.get("agent")
         label = str(step.get("name") or f"step{index}")
+        manifest = manifests[index]
 
         def execute(context: Dict[str, Any]) -> Dict[str, Any]:
-            upstream = context.get("__handoff__") or {}
-            inputs = dict(upstream) if upstream else dict(step.get("inputs") or {})
-            if index > 0:
-                previous = ordered[index - 1]
-                previous_manifest = bridge.router.route(
-                    str(previous.get("task_type") or ""), agent=previous.get("agent"))
-                # The upstream output was already validated against its own schema;
-                # what this checks is that it is a legal *input* here.
-                del previous_manifest
+            # ``in`` rather than a truthiness test: an upstream step that produced
+            # an empty output must not silently fall back to the static inputs.
+            if "__handoff__" in context:
+                inputs = dict(context.get("__handoff__") or {})
+            else:
+                inputs = dict(step.get("inputs") or {})
             result = bridge.run(task_type, inputs, agent=agent,
-                                stage_root=stage_root,
+                                tools=tools, adapters=adapters,
+                                stage_root=stage_root, workspace_root=workspace_root,
                                 untrusted=bool(context.get("untrusted")),
                                 workflow_id=str(context.get("workflow_id") or ""))
             payload = {"__handoff__": dict(result.output),
@@ -304,6 +347,11 @@ def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
         def undo(context: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
             return {"handoff": label, "reversed": False}
 
-        return SagaStep(label, execute, undo)
+        # A step that writes outside this machine is a pivot: there is no honest
+        # way to claim it was undone, and it is never retried on an ambiguous
+        # answer. ``requires_approval`` is the manifest's host floor, not its claim.
+        return SagaStep(label, execute, undo,
+                        idempotent=manifest.side_effects not in ("external_write", "destructive"),
+                        requires_approval=manifest.needs_approval)
 
     return SagaSpec(name, tuple(make(index, step) for index, step in enumerate(ordered)))
