@@ -79,9 +79,6 @@ The second runner (pytest), the same halves:
 ................................................                         [100%]
 714 passed, 126 subtests passed in 68.12s (0:01:08)
 
-<frozen importlib._bootstrap>:283: DeprecationWarning: the load_module() method is deprecated and slated for removal in Python 3.12; use exec_module() instead
-
--- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
 546 passed, 1 warning, 5 subtests passed in 60.63s (0:01:00)
 ```
 
