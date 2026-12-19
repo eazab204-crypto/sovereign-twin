@@ -565,6 +565,12 @@ def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
             check_handoff(manifests[-1], manifest)
         manifests.append(manifest)
 
+    #: Each step's validated output, for the step after it. The saga stores a
+    #: step's result but hands the next step only the workflow context, so the
+    #: handoff is carried here. A pipeline resumed in a new process starts with an
+    #: empty carry and says so rather than running a step on nothing.
+    carried: Dict[int, Dict[str, Any]] = {}
+
     def make(index: int, step: Mapping[str, Any]) -> SagaStep:
         task_type = str(step.get("task_type") or "")
         agent = step.get("agent")
@@ -577,6 +583,13 @@ def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
             if "__handoff__" in context:
                 return project_handoff(manifest.input_schema,
                                        dict(context.get("__handoff__") or {}))
+            if index in carried:
+                return project_handoff(manifest.input_schema, carried[index])
+            if index:
+                raise ContractError(
+                    f"{label}: the step before it has produced nothing this process can see. "
+                    "A handoff pipeline runs from its first step; a pipeline resumed after a "
+                    "restart cannot pick up a handoff that only lived in the process that made it")
             return dict(step.get("inputs") or {})
 
         def execute(context: Dict[str, Any]) -> Dict[str, Any]:
@@ -588,6 +601,7 @@ def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
                                 workflow_id=str(context.get("workflow_id") or ""),
                                 approval_receipt=active_receipt(),
                                 extra_roots=extra_roots)
+            carried[index + 1] = dict(result.output)
             payload = {"__handoff__": dict(result.output),
                        "untrusted": bool(result.untrusted or context.get("untrusted")),
                        "status": result.status}

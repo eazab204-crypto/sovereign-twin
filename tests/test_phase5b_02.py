@@ -1,0 +1,531 @@
+"""Phase 5B-2: marketing, the handoff into comms, business, and the Wave-2 CLI.
+
+The handoff test runs a real saga with a real gate: the marketing draft is approved
+and spent, the comms step is approved and spent, and the GitHub adapter is called
+exactly once with the path the handoff produced.
+"""
+from __future__ import annotations
+
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, Dict, List
+
+from core.agents.contract import ContractError
+from core.agents.sandbox import AgentContext
+from core.agents.teams.business import BusinessAgent
+from core.agents.teams.marketing import MarketingAgent, MarketingHandoffAgent
+from core.secrets import SecretRedactor
+
+
+def context(agent: Any, *, roots: Dict[str, Any], capability: str,
+            adapters: Dict[str, Any] = None) -> AgentContext:
+    return AgentContext(agent.manifest, adapters=adapters or {},
+                        redactor=SecretRedactor({}), extra_roots=roots,
+                        capability=capability)
+
+
+class TestTheMarketingTeam(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="5b-mkt-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+        self.agent = MarketingAgent()
+
+    def run_action(self, action: str, inputs: Dict[str, Any]) -> Any:
+        payload = dict(inputs)
+        payload["action"] = action
+        return self.agent.run(context(self.agent, roots={"marketing": self.root},
+                                      capability=action), payload)
+
+    def brief(self, **overrides: Any) -> Dict[str, Any]:
+        inputs = {"campaign_name": "Spring", "objective": "signups", "audience": "students",
+                  "channels": ["email", "social"], "budget": "1000.50", "currency": "USD",
+                  "start_date": "2026-03-01", "end_date": "2026-03-31",
+                  "cta_url": "https://example.test/join", "key_messages": ["save time"]}
+        inputs.update(overrides)
+        return inputs
+
+    def test_a_brief_is_validated_and_written(self):
+        result = self.run_action("campaign_brief", self.brief(output_path="brief.md"))
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.output["brief"]["budget"], "1000.50")
+        self.assertTrue((self.root / "brief.md").exists())
+
+    def test_a_brief_refuses_a_bad_window_a_bad_url_or_a_repeated_channel(self):
+        for broken in ({"end_date": "2026-02-01"}, {"cta_url": "javascript://example.test/x"},
+                       {"cta_url": "https://user:pass@example.test/x"},
+                       {"cta_url": "https://example.test/x\r\nHost: evil"},
+                       {"channels": ["email", "email"]}, {"currency": "usd"},
+                       {"budget": "1000,50"}, {"key_messages": []}):
+            self.assertEqual(self.run_action("campaign_brief", self.brief(**broken)).status,
+                             "failed", broken)
+
+    def test_utm_build_preserves_other_parameters_and_replaces_collisions(self):
+        result = self.run_action("utm_build", {
+            "base_url": "https://example.test/p?ref=abc&utm_source=old",
+            "utm_source": "news", "utm_medium": "email", "utm_campaign": "spring"})
+        self.assertEqual(result.status, "completed")
+        url = result.output["url"]
+        self.assertIn("ref=abc", url)
+        self.assertIn("utm_source=news", url)
+        self.assertNotIn("utm_source=old", url)
+
+    def test_utm_build_refuses_what_is_not_a_link(self):
+        base = {"base_url": "https://example.test/x", "utm_source": "news",
+                "utm_medium": "email", "utm_campaign": "spring"}
+        for broken in ({"base_url": "javascript://example.test/x"},
+                       {"base_url": "file://example.test/etc/passwd"},
+                       {"base_url": "https://user:pass@example.test/x"},
+                       {"base_url": "https://example.test/x\r\n"},
+                       {"utm_source": ""}, {"utm_medium": "Not A Slug"}):
+            inputs = dict(base)
+            inputs.update(broken)
+            self.assertEqual(self.run_action("utm_build", inputs).status, "failed", broken)
+
+    def test_a_calendar_catches_its_window_its_duplicates_and_its_limits(self):
+        entries = [{"date": "2026-03-02", "channel": "email", "title": "a", "copy": "x"},
+                   {"date": "2026-03-03", "channel": "email", "title": "b", "copy": "y"}]
+        base = {"start_date": "2026-03-01", "end_date": "2026-03-31", "entries": entries}
+        self.assertEqual(self.run_action("content_calendar", base).status, "completed")
+        for broken in ({"entries": [{"date": "2026-04-01", "channel": "email",
+                                     "title": "a", "copy": "x"}]},
+                       {"entries": [entries[0], dict(entries[0], title="A")]},
+                       {"channel_limits": {"email": 1}},
+                       {"channel_limits": {"email": -1}}):
+            inputs = dict(base)
+            inputs.update(broken)
+            self.assertEqual(self.run_action("content_calendar", inputs).status, "failed",
+                             broken)
+
+    def test_a_calendar_is_sorted_and_checks_its_assets(self):
+        (self.root / "asset.png").write_bytes(b"png")
+        result = self.run_action("content_calendar", {
+            "start_date": "2026-03-01", "end_date": "2026-03-31",
+            "entries": [{"date": "2026-03-05", "channel": "social", "title": "b", "copy": "y",
+                         "asset_path": "asset.png"},
+                        {"date": "2026-03-02", "channel": "email", "title": "a", "copy": "x"}]})
+        self.assertEqual(result.status, "completed")
+        self.assertEqual([entry["title"] for entry in result.output["entries"]], ["a", "b"])
+        outside = self.run_action("content_calendar", {
+            "start_date": "2026-03-01", "end_date": "2026-03-31",
+            "entries": [{"date": "2026-03-02", "channel": "email", "title": "a", "copy": "x",
+                         "asset_path": "../asset.png"}]})
+        self.assertEqual(outside.status, "failed")
+
+    def test_the_linter_reports_what_it_can_point_at(self):
+        result = self.run_action("copy_check", {"copy": "Guaranteed profit! sk-abcdefghij",
+                                                "sponsored": True})
+        self.assertEqual(result.status, "completed")
+        warnings = " ".join(result.output["warnings"])
+        self.assertIn("#ad", warnings)
+        self.assertIn("guaranteed profit", warnings)
+        self.assertIn("credential", warnings)
+
+    def test_the_linter_reads_a_file_and_marks_it_untrusted(self):
+        (self.root / "copy.txt").write_text("plain copy", encoding="utf-8")
+        result = self.run_action("copy_check", {"source_path": "copy.txt", "max_chars": 3})
+        self.assertEqual(result.status, "completed")
+        self.assertTrue(result.untrusted)
+        self.assertTrue(result.output["warnings"])
+
+    def test_the_plugin_refuses_a_dispatch_under_another_capability(self):
+        result = self.agent.run(context(self.agent, roots={"marketing": self.root},
+                                        capability="copy_check"),
+                                {"action": "utm_build", "base_url": "https://example.test/x",
+                                 "utm_source": "a", "utm_medium": "b", "utm_campaign": "c"})
+        self.assertEqual(result.status, "failed")
+
+
+class TestTheMarketingHandoff(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="5b-handoff-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+        self.agent = MarketingHandoffAgent()
+
+    def run_handoff(self, inputs: Dict[str, Any]) -> Any:
+        return self.agent.run(context(self.agent, roots={"marketing": self.root},
+                                      capability="marketing_handoff"), inputs)
+
+    def test_a_body_is_read_from_its_own_root_and_marked_untrusted(self):
+        (self.root / "body.md").write_text("hello from marketing", encoding="utf-8")
+        result = self.run_handoff({"operation": "send_email", "target": "owner@example.test",
+                                   "body_path": "body.md"})
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.output["payload"]["raw"], "hello from marketing")
+        self.assertTrue(result.untrusted)
+
+    def test_the_handoff_refuses_what_comms_would_refuse(self):
+        for inputs in ({"operation": "post_github", "target": "acme/repo"},
+                       {"operation": "send_email", "target": "owner@example.test"},
+                       {"operation": "delete_draft", "target": "x"},
+                       {"operation": "send_telegram", "target": ""},
+                       {"operation": "send_email", "target": "a@b.test",
+                        "body_path": "../body.md"}):
+            self.assertEqual(self.run_handoff(inputs).status, "failed", inputs)
+
+    def test_the_handoff_output_type_checks_into_comms(self):
+        from core.agents.orchestrator import check_handoff
+        from core.agents.teams.comms import MANIFEST as COMMS
+
+        check_handoff(self.agent.manifest, COMMS)
+
+
+class TestTheHandoffThroughASaga(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="5b-saga-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+
+    def test_an_approved_handoff_runs_the_write_exactly_once(self):
+        from core.agents.orchestrator import SubAgentBridge, build_handoff_spec
+        from core.agents.registry import SubAgentRegistry
+        from core.agents.teams.comms import CommsAgent
+        from core.saga import SagaOrchestrator, SagaStore
+
+        class Github:
+            def __init__(self) -> None:
+                self.calls: List[Any] = []
+
+            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
+                self.calls.append((method, path))
+                return {"ok": True}
+
+        class Audit:
+            def __init__(self) -> None:
+                self.events: List[Dict[str, Any]] = []
+
+            def append(self, event: str, **fields: Any) -> None:
+                self.events.append({"event": event, **fields})
+
+        class Runtime:
+            audit = Audit()
+
+        (self.root / "body.md").write_text("a post body", encoding="utf-8")
+        registry = SubAgentRegistry()
+        registry.register(MarketingHandoffAgent())
+        registry.register(CommsAgent())
+        github = Github()
+        bridge = SubAgentBridge(registry=registry, runtime=Runtime(),
+                                redactor=SecretRedactor({}))
+        spec = build_handoff_spec("marketing_to_comms", [
+            {"task_type": "marketing_handoff",
+             "inputs": {"operation": "post_github", "target": "acme/repo",
+                        "payload": {"path": "/repos/acme/repo/issues"}}},
+            {"task_type": "post_github", "agent": "comms"},
+        ], bridge=bridge, adapters={"github": github}, extra_roots={"marketing": self.root})
+
+        store = SagaStore(self.root / "saga.db")
+        self.addCleanup(store.close)
+        orch = SagaOrchestrator(store)
+        orch.create("wf", spec, {"workflow_id": "wf"})
+        paused = orch.resume("wf", spec)
+        self.assertEqual(paused["status"], "AWAITING_APPROVAL")
+        self.assertEqual(github.calls, [], "the write ran before the owner answered")
+
+        grants = 0
+        while paused["status"] == "AWAITING_APPROVAL":
+            self.assertTrue(store.gate.grant(str(paused["approval_token"])))
+            grants += 1
+            paused = orch.resume("wf", spec)
+            self.assertLessEqual(grants, 3, "the saga kept asking for approvals")
+        self.assertEqual(paused["status"], "COMPLETED")
+        self.assertEqual(github.calls, [("POST", "/repos/acme/repo/issues")])
+        # Two gated steps, so two approvals: the handoff and the write it produces.
+        self.assertEqual(grants, 2)
+
+    def test_a_direct_execute_outside_the_saga_is_refused(self):
+        from core.agents.orchestrator import SubAgentBridge, build_handoff_spec
+        from core.agents.registry import SubAgentRegistry
+        from core.agents.teams.comms import CommsAgent
+
+        class Github:
+            def __init__(self) -> None:
+                self.calls: List[Any] = []
+
+            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
+                self.calls.append((method, path))
+                return {"ok": True}
+
+        registry = SubAgentRegistry()
+        registry.register(MarketingHandoffAgent())
+        registry.register(CommsAgent())
+        github = Github()
+        bridge = SubAgentBridge(registry=registry, redactor=SecretRedactor({}))
+        spec = build_handoff_spec("marketing_to_comms", [
+            {"task_type": "marketing_handoff",
+             "inputs": {"operation": "post_github", "target": "acme/repo",
+                        "payload": {"path": "/repos/acme/repo/issues"}}},
+            {"task_type": "post_github", "agent": "comms"},
+        ], bridge=bridge, adapters={"github": github})
+        with self.assertRaises(ContractError):
+            spec.steps[1].execute({"workflow_id": "wf",
+                                   "__handoff__": {"operation": "post_github",
+                                                   "target": "acme/repo",
+                                                   "payload": {"path": "/repos/acme/repo/issues"}}})
+        self.assertEqual(github.calls, [])
+
+    def test_untrusted_travels_from_the_body_to_the_write(self):
+        from core.agents.orchestrator import SubAgentBridge
+        from core.agents.registry import SubAgentRegistry
+        from core.agents.teams.comms import CommsAgent
+
+        class Github:
+            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
+                return {"ok": True}
+
+        class Audit:
+            def append(self, event: str, **fields: Any) -> None:
+                pass
+
+        class Runtime:
+            audit = Audit()
+
+        registry = SubAgentRegistry()
+        registry.register(CommsAgent())
+        bridge = SubAgentBridge(registry=registry, runtime=Runtime(),
+                                redactor=SecretRedactor({}))
+        inputs = {"operation": "post_github", "target": "acme/repo",
+                  "payload": {"path": "/repos/acme/repo/issues"}}
+        from core.agents.orchestrator import (active_receipt, approval_binding,
+                                              receipt_for)
+        from core.agents.teams.comms import MANIFEST as COMMS
+
+        digest = approval_binding(COMMS, "post_github", inputs).digest()
+        # The receipt the saga issues for a spent approval, not a stand-in: the
+        # dispatch refuses anything that did not come from receipt_for.
+        with receipt_for(digest, "saga step two"):
+            result = bridge.run("post_github", inputs, agent="comms",
+                                adapters={"github": Github()}, untrusted=True,
+                                approval_receipt=active_receipt())
+        self.assertEqual(result.status, "completed", result.error)
+        self.assertTrue(result.untrusted, "a write issued from tainted input stayed trusted")
+
+
+class TestTheBusinessTeam(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="5b-biz-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+        self.agent = BusinessAgent()
+
+    def run_action(self, action: str, inputs: Dict[str, Any]) -> Any:
+        payload = dict(inputs)
+        payload["action"] = action
+        return self.agent.run(context(self.agent, roots={"business": self.root},
+                                      capability=action), payload)
+
+    def test_a_margin_is_exact_decimal_arithmetic(self):
+        result = self.run_action("margin_calc", {
+            "currency": "USD", "revenue": "100.10", "cogs": "40.05", "opex": "10.00",
+            "tax_rate": "0.2", "units": 3})
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.output["gross_profit"], "60.05")
+        self.assertEqual(result.output["operating_profit"], "50.05")
+        self.assertEqual(result.output["tax_amount"], "10.01")
+        self.assertEqual(result.output["net_profit"], "40.04")
+        self.assertEqual(result.output["unit_contribution"], "16.68")
+
+    def test_a_margin_refuses_a_float_or_a_rate_above_one(self):
+        base = {"currency": "USD", "revenue": "100", "cogs": "10"}
+        for broken in ({"revenue": 100.0}, {"revenue": True}, {"tax_rate": "1.5"},
+                       {"revenue": "0"}, {"cogs": "-1"}, {"units": 0}, {"units": True}):
+            inputs = dict(base)
+            inputs.update(broken)
+            self.assertEqual(self.run_action("margin_calc", inputs).status, "failed", broken)
+
+    def test_a_tenth_plus_a_tenth_is_a_tenth(self):
+        result = self.run_action("margin_calc", {
+            "currency": "USD", "revenue": "0.30", "cogs": "0.10"})
+        self.assertEqual(result.output["gross_profit"], "0.20")
+
+    def test_break_even_refuses_a_price_that_does_not_beat_its_cost(self):
+        result = self.run_action("break_even", {
+            "currency": "USD", "fixed_costs": "100", "unit_price": "4",
+            "unit_variable_cost": "4"})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("does not exceed", result.error)
+        ok = self.run_action("break_even", {"currency": "USD", "fixed_costs": "100",
+                                            "unit_price": "10", "unit_variable_cost": "4"})
+        self.assertEqual(ok.output["break_even_units"], 17)
+        self.assertEqual(ok.output["break_even_revenue"], "170.00")
+
+    def test_a_positive_flow_has_no_runway_and_no_infinity(self):
+        result = self.run_action("cashflow_summary", {
+            "currency": "USD", "starting_cash": "1000", "periods": 3,
+            "entries": [{"amount": "100"}]})
+        self.assertEqual(result.status, "completed")
+        self.assertIsNone(result.output["runway_periods"])
+        self.assertIsNone(result.output["burn_per_period"])
+        self.assertEqual(result.output["ending_cash"], "1100.00")
+
+    def test_a_burn_is_reported_with_its_runway(self):
+        result = self.run_action("cashflow_summary", {
+            "currency": "USD", "starting_cash": "1000", "periods": 2,
+            "entries": [{"amount": "-400"}]})
+        self.assertEqual(result.output["burn_per_period"], "200.00")
+        self.assertEqual(result.output["runway_periods"], "3")
+
+    def test_a_one_cent_discrepancy_blocks_the_invoice(self):
+        result = self.run_action("invoice_check", {
+            "invoice_id": "INV-1", "currency": "USD", "issue_date": "2026-01-01",
+            "due_date": "2026-01-31",
+            "line_items": [{"description": "a", "quantity": "2", "unit_price": "10.00",
+                            "tax_rate": "0.1"}],
+            "declared_subtotal": "20.00", "declared_tax": "2.01", "declared_total": "22.01"})
+        self.assertEqual(result.status, "blocked")
+        self.assertFalse(result.ok)
+        self.assertEqual(len(result.output["discrepancies"]), 2)
+
+    def test_a_matching_invoice_completes(self):
+        result = self.run_action("invoice_check", {
+            "invoice_id": "INV-2", "currency": "USD", "issue_date": "2026-01-01",
+            "due_date": "2026-01-31",
+            "line_items": [{"description": "a", "quantity": "2", "unit_price": "10.00",
+                            "tax_rate": "0.1"}],
+            "declared_subtotal": "20.00", "declared_tax": "2.00", "declared_total": "22.00"})
+        self.assertEqual(result.status, "completed")
+        self.assertTrue(result.ok)
+
+    def test_a_ledger_reconciles_or_says_exactly_why_not(self):
+        good = self.run_action("ledger_reconcile", {
+            "currency": "USD",
+            "left_entries": [{"ref": "a", "amount": "10", "date": "2026-01-01"}],
+            "right_entries": [{"ref": "a", "amount": "10", "date": "2026-01-01"}]})
+        self.assertEqual(good.status, "completed")
+        self.assertEqual(good.output["matched"], ["a"])
+        bad = self.run_action("ledger_reconcile", {
+            "currency": "USD",
+            "left_entries": [{"ref": "a", "amount": "10", "date": "2026-01-01"},
+                             {"ref": "b", "amount": "5", "date": "2026-01-02"}],
+            "right_entries": [{"ref": "a", "amount": "11", "date": "2026-01-01"},
+                              {"ref": "c", "amount": "5", "date": "2026-01-02"}]})
+        self.assertEqual(bad.status, "blocked")
+        self.assertEqual([row["ref"] for row in bad.output["mismatched"]], ["a"])
+        self.assertEqual(bad.output["only_left"], ["b"])
+        self.assertEqual(bad.output["only_right"], ["c"])
+
+    def test_a_ledger_refuses_mixed_currencies_and_duplicate_refs(self):
+        mixed = self.run_action("ledger_reconcile", {
+            "currency": "USD",
+            "left_entries": [{"ref": "a", "amount": "10", "currency": "EUR"}],
+            "right_entries": [{"ref": "a", "amount": "10"}]})
+        self.assertEqual(mixed.status, "failed")
+        duplicate = self.run_action("ledger_reconcile", {
+            "currency": "USD",
+            "left_entries": [{"ref": "a", "amount": "10"}, {"ref": "a", "amount": "10"}],
+            "right_entries": []})
+        self.assertEqual(duplicate.status, "failed")
+
+    def test_the_plugin_refuses_a_dispatch_under_another_capability(self):
+        result = self.agent.run(context(self.agent, roots={"business": self.root},
+                                        capability="margin_calc"),
+                                {"action": "break_even", "currency": "USD",
+                                 "fixed_costs": "1", "unit_price": "2",
+                                 "unit_variable_cost": "1"})
+        self.assertEqual(result.status, "failed")
+
+
+class TestTheWave2CLI(unittest.TestCase):
+    def setUp(self) -> None:
+        import main as cli
+
+        self.cli = cli
+        self.root = Path(tempfile.mkdtemp(prefix="5b-cli-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+        for name in ("education", "office", "marketing", "business"):
+            (self.root / name).mkdir()
+
+    class Args:
+        def __init__(self, **kwargs: Any) -> None:
+            self.stage_root = kwargs.get("stage_root")
+            self.workspace_root = kwargs.get("workspace_root")
+            self.education_root = kwargs.get("education_root")
+            self.office_root = kwargs.get("office_root")
+            self.marketing_root = kwargs.get("marketing_root")
+            self.business_root = kwargs.get("business_root")
+            self.state_dir = kwargs.get("state_dir")
+            self.token_stdin = bool(kwargs.get("token_stdin", False))
+            self.capability = kwargs.get("capability")
+
+    def system(self, **tools: Any) -> Dict[str, Any]:
+        return {"tools": dict(tools), "redactor": SecretRedactor({})}
+
+    def test_each_root_registers_its_own_team_and_nothing_else(self):
+        expected = {"education": ["education"], "office": ["office"],
+                    "marketing": ["marketing", "marketing_handoff"],
+                    "business": ["business"]}
+        for team, names in expected.items():
+            registry = self.cli.discover_agents(
+                self.system(), **{f"{team}_root": self.root / team})
+            self.assertEqual(registry.names(), names, team)
+        self.assertEqual(self.cli.discover_agents(self.system()).names(), [])
+
+    def test_the_phase_5a_flags_still_register_what_they_did(self):
+        registry = self.cli.discover_agents(self.system(), stage_root=self.root)
+        self.assertEqual(registry.names(), ["gamedev_3d", "media"])
+
+    def test_the_cli_lists_and_runs_a_wave2_team(self):
+        import contextlib
+        import io
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = self.cli.agent_command(self.system(), "list", [],
+                                          self.Args(education_root=self.root / "education"))
+        self.assertEqual(code, 0)
+        self.assertIn("education", buffer.getvalue())
+
+    def test_a_wrong_capability_is_refused_before_the_gate(self):
+        import contextlib
+        import io
+
+        errors = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+            code = self.cli.agent_command(
+                self.system(), "run",
+                ["education", '{"action": "quiz_build", "items": []}'],
+                self.Args(education_root=self.root / "education",
+                          capability="study_plan"))
+        self.assertEqual(code, 1)
+        self.assertIn("quiz_build", errors.getvalue())
+
+    def test_a_wave2_team_runs_through_the_cli(self):
+        import contextlib
+        import io
+        import json
+
+        payload = json.dumps({"action": "study_plan",
+                              "topics": [{"name": "a", "weight": 1}],
+                              "total_hours": 2, "days": 1})
+        buffer = io.StringIO()
+        errors = io.StringIO()
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(errors):
+            code = self.cli.agent_command(
+                self.system(), "run", ["education", payload],
+                self.Args(education_root=self.root / "education",
+                          capability="study_plan"))
+        # The team is gated, so an unapproved run reports needs_approval and exits 1.
+        self.assertEqual(code, 1, errors.getvalue())
+        self.assertIn('"status": "needs_approval"', buffer.getvalue())
+
+    def test_a_marketing_handoff_pipeline_validates(self):
+        import contextlib
+        import io
+
+        plan = ('{"steps": [{"task_type": "marketing_handoff", "inputs": '
+                '{"operation": "post_github", "target": "acme/repo", '
+                '"payload": {"path": "/repos/acme/repo/issues"}}}, '
+                '{"task_type": "post_github", "agent": "comms"}]}')
+        buffer = io.StringIO()
+        errors = io.StringIO()
+        # comms is registered only when a connector client is present, and the
+        # pipeline's second step is a comms write.
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(errors):
+            code = self.cli.agent_command(
+                self.system(github=object()), "validate", [plan],
+                self.Args(marketing_root=self.root / "marketing"))
+        self.assertEqual(code, 0, errors.getvalue())
+        self.assertIn("validated", buffer.getvalue())
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

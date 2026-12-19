@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Mapping, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from core.agents.contract import AgentResult, ContractError, SubAgentManifest
+from core.agents.sandbox import PermissionDenied
 from core.agents.teams._common import (
     make_operation_resolver,
     parse_decimal,
@@ -117,10 +118,15 @@ def _text(value: Any, field: str) -> str:
 
 def _strict_url(url: Any, field: str, domains: Tuple[str, ...] = ()) -> str:
     """An http(s) URL with no userinfo, no whitespace and no CRLF, on an allowed host."""
-    text = _text(url, field)
-    if any(character in text for character in ("\r", "\n")) or any(
-            character.isspace() for character in text):
-        raise ContractError(f"{field} has whitespace or a line break in it")
+    if not isinstance(url, str) or not url.strip():
+        raise ContractError(f"{field} has to be a non-empty string")
+    # The raw value, before any stripping: urlsplit removes tabs and newlines
+    # silently, so a URL with a line break in it has to be refused here.
+    if any(character in url for character in ("\r", "\n", "\t")):
+        raise ContractError(f"{field} has a line break or a tab in it")
+    text = url.strip()
+    if any(character.isspace() for character in text):
+        raise ContractError(f"{field} has whitespace in it")
     parts = urlsplit(text)
     if parts.scheme.lower() not in ("http", "https"):
         raise ContractError(f"{field} has to be http or https, not {parts.scheme or 'none'!r}")
@@ -375,6 +381,14 @@ class MarketingHandoffAgent:
         payload = dict(inputs.get("payload") or {})
         untrusted = False
         try:
+            # The manifest's own enum, checked here as well as at build time: an
+            # operation this handoff does not forward is refused rather than looked
+            # up, so a caller cannot reach a comms operation the schema never named.
+            declared = tuple(HANDOFF.input_schema["properties"]["operation"]["enum"])
+            if operation not in declared:
+                raise ContractError(
+                    f"{operation!r} is not an operation this handoff forwards; it forwards "
+                    + ", ".join(declared))
             resolve_comms_capability(operation)
             if not target:
                 raise ContractError("the handoff needs a target")
@@ -388,7 +402,7 @@ class MarketingHandoffAgent:
             for field in HANDOFF_REQUIRED[operation]:
                 if not str(payload.get(field) or "").strip():
                     raise ContractError(f"{operation!r} needs payload[{field!r}]")
-        except ContractError as exc:
+        except (ContractError, PermissionDenied) as exc:
             return AgentResult(ok=False, agent=HANDOFF.name, team=HANDOFF.team,
                                status="failed", output={}, error=str(exc))
         except Exception as exc:  # noqa: BLE001 - a missing root is a result
