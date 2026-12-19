@@ -77,9 +77,9 @@ class EngineeringAgent:
                 relative = path.relative_to(root)
                 if any(part.startswith(".") for part in relative.parts):
                     continue
-                entries.append(str(relative))
                 if len(entries) >= limit:
                     break
+                entries.append(str(relative))
             return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team,
                                status="completed", output={"action": "tree", "entries": entries},
                                untrusted=False)

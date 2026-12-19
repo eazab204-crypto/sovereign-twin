@@ -140,8 +140,12 @@ def validate_payload(schema: Mapping[str, Any], value: Any, *, path: str = "payl
                 f"{path} is {type(value).__name__}, and the schema says {declared!r}")
 
     enum = schema.get("enum")
-    if enum is not None and value not in list(enum):
-        raise ContractError(f"{path} is {value!r}, which is not one of {list(enum)!r}")
+    if enum is not None:
+        # ``True == 1`` in Python, so a membership test alone lets a boolean match a
+        # numeric enum. The type has to be the same as the candidate's.
+        if not any(type(value) is type(candidate) and value == candidate
+                   for candidate in list(enum)):
+            raise ContractError(f"{path} is {value!r}, which is not one of {list(enum)!r}")
 
     if isinstance(value, Mapping):
         properties = schema.get("properties") or {}
@@ -218,6 +222,15 @@ class SubAgentManifest:
                 f"{self.name}: side_effects {self.side_effects!r} is not one of {SIDE_EFFECTS}")
         if not isinstance(self.capabilities, tuple) or not self.capabilities:
             raise ManifestError(f"{self.name}: capabilities must be a non-empty tuple")
+        for label, values in (("allowed_tools", self.allowed_tools),
+                              ("allowed_adapters", self.allowed_adapters),
+                              ("allowed_domains", self.allowed_domains),
+                              ("approval_tools", self.approval_tools)):
+            if not isinstance(values, tuple):
+                # A list would be mutable: a manifest that can be edited after the
+                # registry has checked it is a manifest the registry did not check.
+                raise ManifestError(f"{self.name}: {label} must be a tuple, not "
+                                    f"{type(values).__name__}")
         for group, values in (("capabilities", self.capabilities),
                               ("allowed_tools", self.allowed_tools),
                               ("allowed_adapters", self.allowed_adapters),
@@ -314,8 +327,9 @@ def _check_artifacts(artifacts: Sequence[Mapping[str, Any]], root: Optional[Any]
             raise ContractError(
                 f"artifact {index} names {path!r}, which is absolute or climbs out of its root")
         digest = artifact.get("sha256")
-        if not isinstance(digest, str) or len(digest) != 64:
-            raise ContractError(f"artifact {index} carries no sha256")
+        if not isinstance(digest, str) or len(digest) != 64 or any(
+                char not in "0123456789abcdef" for char in digest.lower()):
+            raise ContractError(f"artifact {index} carries no sha256 of 64 hex characters")
         size = artifact.get("byte_size")
         if not isinstance(size, int) or isinstance(size, bool) or size < 0:
             raise ContractError(f"artifact {index} carries no byte_size")

@@ -18,7 +18,7 @@ MANIFEST = SubAgentManifest(
     name="gamedev_3d",
     team="gamedev_3d",
     version="1.0.0",
-    description="validates a 3D asset manifest and writes a build manifest",
+    description="validates a 3D asset manifest and reports a build manifest",
     capabilities=("asset_validate", "build_manifest"),
     allowed_tools=(),
     allowed_adapters=(),
@@ -65,8 +65,11 @@ class GameDev3DAgent:
 
     def run(self, context: Any, inputs: Dict[str, Any]) -> AgentResult:
         assets = list(inputs.get("assets") or [])
-        max_triangles = int(inputs.get("max_triangles") or 250_000)
-        max_lod = int(inputs.get("max_lod") or 4)
+        # ``or`` would turn an explicit 0 into the default, which is the opposite of
+        # what a caller who asked for a zero budget meant.
+        max_triangles = int(inputs["max_triangles"]) if inputs.get("max_triangles") is not None \
+            else 250_000
+        max_lod = int(inputs["max_lod"]) if inputs.get("max_lod") is not None else 4
         problems: List[str] = []
         checked: List[Dict[str, Any]] = []
         for index, asset in enumerate(assets):
@@ -82,6 +85,8 @@ class GameDev3DAgent:
             triangles = asset.get("triangles")
             if not isinstance(triangles, int) or isinstance(triangles, bool):
                 problems.append(f"{name or index}: triangles must be an integer")
+            elif triangles < 0:
+                problems.append(f"{name or index}: triangles cannot be negative")
             elif triangles > max_triangles:
                 problems.append(f"{name}: {triangles} triangles is over the {max_triangles} budget")
             lod = asset.get("lod")
@@ -108,7 +113,9 @@ class GameDev3DAgent:
             # The manifest is still validated - that part needs no engine - but the
             # build half is not claimed.
             return AgentResult(
-                ok=bool(not problems), agent=MANIFEST.name, team=MANIFEST.team,
+                # Unavailable is not a success: the validation may have passed, but
+                # the build this agent exists to describe did not happen.
+                ok=False, agent=MANIFEST.name, team=MANIFEST.team,
                 status="unavailable", output={"valid": not problems, "problems": problems,
                                               "assets": checked, "engine": ""},
                 untrusted=False,

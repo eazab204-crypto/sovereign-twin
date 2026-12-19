@@ -28,7 +28,7 @@ MANIFEST = SubAgentManifest(
     input_schema={
         "type": "object",
         "properties": {"path": {"type": "string"}, "render": {"type": "boolean"},
-                      "max_bytes": {"type": "integer"}},
+                      "stage": {"type": "boolean"}, "max_bytes": {"type": "integer"}},
         "required": ["path"],
         "additionalProperties": False,
     },
@@ -92,6 +92,14 @@ class MediaAgent:
                 break
             except Exception:  # noqa: BLE001 - a missing adapter is not fatal here
                 delivery = None
+        if inputs.get("stage") and delivery is None:
+            # Staging was asked for and there is no delivery adapter: saying
+            # "completed" with an empty staged path would be a quiet lie.
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="unavailable",
+                               output={"path": str(inputs["path"]), "sha256": digest,
+                                       "byte_size": size},
+                               error="staging was asked for and no delivery adapter is configured")
         if delivery is not None:
             stage = getattr(delivery, "stage", None)
             if callable(stage):

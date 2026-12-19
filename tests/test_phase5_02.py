@@ -12,7 +12,8 @@ import unittest
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from core.agents.contract import AgentResult, SubAgentManifest
+from core.agents.contract import (AgentResult, SubAgentManifest, validate_output,
+                                  validate_payload)
 from core.agents.sandbox import AgentContext
 from core.agents.teams.comms import CommsAgent
 from core.agents.teams.engineering import EngineeringAgent
@@ -709,3 +710,81 @@ class TestTheHandoffIsTyped(unittest.TestCase):
         # must not be used again, and an empty payload fails the input schema.
         with self.assertRaises(ContractError):
             step.execute({"workflow_id": "wf", "__handoff__": {}})
+
+
+def _manifest(**overrides: Any) -> Any:
+    from core.agents.contract import SubAgentManifest
+
+    fields: Dict[str, Any] = dict(
+        name="research", team="research", version="1.0.0", description="d",
+        capabilities=("web_research",), allowed_tools=(), allowed_adapters=(),
+        side_effects="read_only",
+        input_schema={"type": "object", "properties": {"url": {"type": "string"}}},
+        output_schema={"type": "object", "properties": {"summary": {"type": "string"}}})
+    fields.update(overrides)
+    return SubAgentManifest(**fields)
+
+
+class TestTheContractCleanups(unittest.TestCase):
+    """Finding 5: the small ones, each with the case that would slip through."""
+
+    def test_a_list_permission_is_refused(self):
+        from core.agents.contract import ManifestError
+
+        with self.assertRaises(ManifestError):
+            _manifest(allowed_tools=["browser.fetch"])
+
+    def test_a_boolean_does_not_match_a_numeric_enum(self):
+        from core.agents.contract import ContractError
+
+        schema = {"type": "object", "properties": {"mode": {"enum": [1, 2]}}}
+        with self.assertRaises(ContractError):
+            validate_payload(schema, {"mode": True})
+
+    def test_a_digest_that_is_not_hex_is_refused(self):
+        from core.agents.contract import ContractError
+
+        with self.assertRaises(ContractError):
+            validate_output(_manifest(), AgentResult(
+                ok=True, agent="research", team="research", status="completed",
+                output={"summary": "s"},
+                artifacts=[{"path": "a.pdf", "sha256": "z" * 64, "byte_size": 1}]))
+
+    def test_negative_triangles_are_a_problem(self):
+        root = Path(tempfile.mkdtemp(prefix="5afix-3d-"))
+        self.addCleanup(shutil.rmtree, str(root), True)
+        from core.agents.teams.gamedev_3d import GameDev3DAgent
+
+        out = GameDev3DAgent().run(context(GameDev3DAgent(), stage_root=root),
+                                   {"assets": [{"name": "chair", "triangles": -5}]})
+        self.assertFalse(out.output["valid"])
+        self.assertTrue(any("negative" in problem for problem in out.output["problems"]))
+
+    def test_an_explicit_zero_budget_is_honoured(self):
+        root = Path(tempfile.mkdtemp(prefix="5afix-3d-"))
+        self.addCleanup(shutil.rmtree, str(root), True)
+        from core.agents.teams.gamedev_3d import GameDev3DAgent
+
+        out = GameDev3DAgent().run(context(GameDev3DAgent(), stage_root=root),
+                                   {"assets": [{"name": "chair", "triangles": 1}],
+                                    "max_triangles": 0})
+        self.assertFalse(out.output["valid"], "a zero budget let a triangle through")
+
+    def test_an_unavailable_build_is_not_ok(self):
+        root = Path(tempfile.mkdtemp(prefix="5afix-3d-"))
+        self.addCleanup(shutil.rmtree, str(root), True)
+        from core.agents.teams.gamedev_3d import GameDev3DAgent
+
+        out = GameDev3DAgent().run(context(GameDev3DAgent(), stage_root=root),
+                                   {"assets": []})
+        self.assertEqual(out.status, "unavailable")
+        self.assertFalse(out.ok)
+
+    def test_staging_with_no_delivery_adapter_is_unavailable(self):
+        root = Path(tempfile.mkdtemp(prefix="5afix-media-"))
+        self.addCleanup(shutil.rmtree, str(root), True)
+        (root / "report.pdf").write_bytes(b"%PDF-1.4 x")
+        out = MediaAgent().run(context(MediaAgent(), stage_root=root),
+                               {"path": "report.pdf", "stage": True})
+        self.assertEqual(out.status, "unavailable")
+        self.assertFalse(out.ok)

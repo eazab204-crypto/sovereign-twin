@@ -1229,6 +1229,37 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '            if context.get("__handoff__"):',
         'tests.test_phase5_02.TestTheHandoffIsTyped.test_an_empty_upstream_output_does_not_fall_back_to_static_inputs',
     ),
+    (
+        'negative triangles pass the 3D budget check',
+        'core/agents/teams/gamedev_3d.py',
+        '            elif triangles < 0:',
+        '            elif False:',
+        'tests.test_phase5_02.TestTheContractCleanups.test_negative_triangles_are_a_problem',
+    ),
+    (
+        'an unavailable 3D build reports itself as ok',
+        'core/agents/teams/gamedev_3d.py',
+        '                ok=False, agent=MANIFEST.name, team=MANIFEST.team,\n'
+        '                status="unavailable"',
+        '                ok=True, agent=MANIFEST.name, team=MANIFEST.team,\n'
+        '                status="unavailable"',
+        'tests.test_phase5_02.TestTheContractCleanups.test_an_unavailable_build_is_not_ok',
+    ),
+    (
+        'staging with no delivery adapter reports completed',
+        'core/agents/teams/media.py',
+        '        if inputs.get("stage") and delivery is None:',
+        '        if False:',
+        'tests.test_phase5_02.TestTheContractCleanups.test_staging_with_no_delivery_adapter_is_unavailable',
+    ),
+    (
+        'a boolean matches a numeric enum',
+        'core/agents/contract.py',
+        '        if not any(type(value) is type(candidate) and value == candidate\n'
+        '                   for candidate in list(enum)):',
+        '        if value not in list(enum):',
+        'tests.test_phase5_02.TestTheContractCleanups.test_a_boolean_does_not_match_a_numeric_enum',
+    ),
 ]
 
 
