@@ -706,13 +706,8 @@ class DurableApprovalGate(ApprovalGate):
             raise TypeError("live_token() takes an ActionBinding")
         digest = binding.digest()
         now = float(self.clock())
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT token, approved_at, expires_at, consumed_at FROM approvals"
-                " WHERE digest = ? ORDER BY issued_at DESC", (digest,)).fetchall()
-        for token, approved_at, expires_at, consumed_at in rows:
-            if token_ref is not None and token_reference(str(token)) != token_ref:
-                continue
+        rows = self._rows_locked(digest)
+        for token, approved_at, expires_at, consumed_at in self._narrow(rows, token_ref):
             if consumed_at is not None or approved_at is None:
                 continue
             if float(expires_at) <= now:
@@ -732,28 +727,46 @@ class DurableApprovalGate(ApprovalGate):
         """
         if not isinstance(binding, ActionBinding):
             raise TypeError("describe() takes an ActionBinding")
-        if self.live_token(binding, token_ref=token_ref) is not None:
-            return "granted"
-        digest = binding.digest()
+        # One read of the rows and one reading of the clock, so a clock that jumps
+        # between two reads cannot make this answer disagree with itself - the
+        # shape of the bug that reported a granted approval as expired.
         now = float(self.clock())
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT token, approved_at, expires_at, consumed_at FROM approvals"
-                " WHERE digest = ? ORDER BY issued_at DESC", (digest,)).fetchall()
+        rows = self._narrow(self._rows_locked(binding.digest()), token_ref)
         states = set()
         for token, approved_at, expires_at, consumed_at in rows:
-            if token_ref is not None and token_reference(str(token)) != token_ref:
-                continue
             if consumed_at is not None:
                 states.add("spent_or_revoked")
             elif approved_at is None:
                 states.add("expired" if float(expires_at) <= now else "pending")
-            else:
+            elif float(expires_at) <= now:
                 states.add("expired")
-        for state in ("pending", "expired", "spent_or_revoked"):
+            else:
+                states.add("granted")
+        for state in ("granted", "pending", "expired", "spent_or_revoked"):
             if state in states:
                 return state
         return "missing"
+
+    @staticmethod
+    def _narrow(rows: List[Tuple[Any, Any, Any, Any]],
+                token_ref: Optional[str]) -> List[Tuple[Any, Any, Any, Any]]:
+        """The rows for one approval, or every row when no reference was given.
+
+        The only place the reference is compared, so ``live_token()`` (what the
+        spend path uses) and ``describe()`` cannot drift apart: one filter, two
+        readers.
+        """
+        if token_ref is None:
+            return list(rows)
+        return [row for row in rows
+                if token_reference(str(row[0])) == token_ref]
+
+    def _rows_locked(self, digest: str) -> List[Tuple[Any, Any, Any, Any]]:
+        """Every approval for one digest, newest first. The caller holds the lock."""
+        with self._lock:
+            return self._db.execute(
+                "SELECT token, approved_at, expires_at, consumed_at FROM approvals"
+                " WHERE digest = ? ORDER BY issued_at DESC", (digest,)).fetchall()
 
     def get(self, token: str) -> Optional[DurableApproval]:
         """Read one approval. The connection is shared, so the read is under the lock."""

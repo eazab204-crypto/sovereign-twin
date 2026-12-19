@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-BASE = "ce9ea41"
+BASE = "09308f0"
 MD = ROOT / "sovereign-twin-4C-4-report.md"
 failures = []
 

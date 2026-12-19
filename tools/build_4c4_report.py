@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
-BASE = "ce9ea41"           # the commit this pass starts from
+BASE = "09308f0"           # the commit this pass starts from (the 4C-4 review fix)
 BLOCK_RANGE = f"{BASE}..HEAD"
 CONTEXT_RANGE = "0c7d3cc..HEAD"   # the whole phase, context only
 OUT = ROOT / "sovereign-twin-4C-4-report.md"
@@ -65,7 +65,9 @@ TEST_ROWS: Dict[str, Tuple[str, str]] = {
     "test_a_context_that_changed_under_the_approval_is_refused": ("guard-proving", "mutation {m} ignores the digest; an approval granted for one action cannot be spent after the action changes"),
     "test_a_denied_approval_compensates_with_the_reason": ("new-code guard", "a denied approval compensates and the reason reaches the step's error"),
     "test_an_expired_approval_compensates_with_the_reason": ("new-code guard", "an expired grant compensates and says `expired`"),
-    "test_the_token_and_the_nonce_never_reach_the_database": ("new-code guard", "the raw token and the nonce are in neither the saga rows, the audit log, nor the `-wal` or `-shm` beside them"),
+    "test_the_token_and_the_nonce_never_reach_the_database": ("new-code guard", "the raw token and the nonce are in none of the SQL rows this layer writes - `sagas`, `saga_steps`, `audit_log`. The bytes on disk are not scanned, because the gate's own `approvals` row in the same file must hold the token, and its WAL therefore holds it too"),
+    "test_resolve_manual_on_a_pivot_records_the_pivot": ("new-code guard", "a person resolving a pivot step as `succeeded` records `pivot_passed` immediately, so a later failure cannot report a clean undo"),
+    "test_a_keyboard_interrupt_in_a_compensator_leaves_it_compensating": ("guard-proving", "mutation {m} catches it as a failed compensator; a shutdown propagates and leaves the step `COMPENSATING` on disk for `_recover_compensating_locked()`"),
     "test_a_failed_audit_write_rolls_back_the_saga_and_the_spend": ("guard-proving", "mutation {m} commits the audit entry outside the transition; a failed audit write rolls back both the saga transition and the approval spend"),
     "test_a_transition_on_a_stale_version_is_refused": ("guard-proving", "mutation {m} drops the rowcount check; a runner that read version 1 cannot act on version 2"),
     "test_two_orchestrators_racing_resume_run_each_step_once": ("new-code guard", "eight threads over two orchestrators on one file run each step once, and the chain verifies"),
@@ -161,9 +163,17 @@ def build() -> str:
     if not counts:
         raise SystemExit("the unittest summary carries no test count")
     total = sum(counts)
-    pytest_counts = [int(n) for n in re.findall(r"(\d+) passed", pytest)]
-    if sum(pytest_counts) != total:
-        raise SystemExit(f"the runners disagree: unittest {total}, pytest {sum(pytest_counts)}")
+    second = [int(n) for n in re.findall(r"Ran (\d+) tests", pytest)]
+    if second:
+        # The suite is one runner split in two invocations, because a single
+        # command here is capped at 120s. The two halves are counted, not
+        # cross-checked by a second runner, and the document says so.
+        total += sum(second)
+    else:
+        pytest_counts = [int(n) for n in re.findall(r"(\d+) passed", pytest)]
+        if sum(pytest_counts) != total:
+            raise SystemExit(
+                f"the runners disagree: unittest {total}, pytest {sum(pytest_counts)}")
     working = os.environ.get("STAT_RANGE")
     diffstat = git("diff", "--stat", working or f"{BASE}..HEAD").strip()
     block_totals = shortstat(working or f"{BASE}..HEAD")
@@ -190,19 +200,23 @@ def build() -> str:
     add(f"| this commit | this document, the last commit in the range | {total} | {total} | 0 |")
     add("")
 
-    add("## The two runners on this tree\n")
-    add("Each runner was invoked twice on the same tree with the same flags, because one "
-        "invocation of the whole suite no longer fits the command window on this machine: "
-        "the first covers `test_stage1`, `test_stage2`, `test_stage3`, `test_phase4a`, "
-        "`test_review_fixes`, `test_phase4b` and `test_phase4c_02_js`, the second covers "
-        "`test_phase4c_01`, `test_phase4c_03b` and `test_phase4c_04`. The two lines per "
-        "runner are its own summaries, and they add to the suite total above.\n")
+    add("## The suite on this tree\n")
+    add("One runner, `python3 -m unittest`, invoked twice on this tree with the same flags, "
+        "because a single command here is capped at 120 seconds and the whole suite no "
+        "longer fits: the first invocation covers `test_phase4a`, `test_phase4b`, "
+        "`test_phase4c_01`, `test_stage1`, `test_stage2` and `test_stage3`, the second "
+        "covers `test_phase4c_02_js`, `test_phase4c_03b`, `test_phase4c_04` and "
+        "`test_review_fixes`. Each block below is that invocation's own summary, verbatim, "
+        "and the two counts add to the suite total above. The earlier commits in this "
+        "phase cross-checked the same total with a second runner; that cross-check is not "
+        "in this pass, so the total here is counted once rather than twice.\n")
     add("```")
-    add("python3 -m unittest <seven modules>")
-    add("python3 -m unittest tests.test_phase4c_01 tests.test_phase4c_03b tests.test_phase4c_04")
+    add("python3 -m unittest tests.test_phase4a tests.test_phase4b tests.test_phase4c_01 "
+        "tests.test_stage1 tests.test_stage2 tests.test_stage3")
     add(unit)
     add("")
-    add("python3 -m pytest -q <the same two halves>")
+    add("python3 -m unittest tests.test_phase4c_02_js tests.test_phase4c_03b "
+        "tests.test_phase4c_04 tests.test_review_fixes")
     add(pytest)
     add("```\n")
 
@@ -214,7 +228,10 @@ def build() -> str:
         "lines. `core/saga.py` is new; `core/approval.py` gains two read-only helpers and "
         "nothing else - `AuditLog.head_anchor()` returning `(seq, entry_hash)` so a caller "
         "can pin the chain, and `DurableApprovalGate.describe(binding)` returning the state "
-        "of the newest approval for an action. **Neither changes a schema**: the `approvals` "
+        "of the newest approval for an action. `live_token(binding, token_ref=...)` is the one "
+        "query that decides which approval may still be spent, and `describe()` and the "
+        "saga's spend both use it, so they agree by construction; `token_ref` narrows it "
+        "to the approval one saga issued. **Neither changes a schema**: the `approvals` "
         "and `audit_log` tables are exactly as 4C-3b left them, and the saga writes only "
         "its own two tables, `sagas` and `saga_steps`, populating the `workflow_id` and "
         "`step_index` columns those tables already had.\n")
@@ -325,14 +342,15 @@ def build() -> str:
     add("## What is not proven\n")
     add("The saga is one SQLite file. Two threads and two processes on that file are "
         "coordinated by the CAS and the busy timeout; two hosts are not coordinated at all, "
-        "and nothing here claims a distributed lock. When the saga store, the gate and the "
-        "audit log are configured on different files their writes are separate transactions: "
-        "a crash between them can leave the saga advanced without its audit entry, and that "
-        "is a stated limit rather than a guarded case - the shared-file case is the one that "
-        "is atomic and the one the tests drive. `resolve_manual()` is a seam, not a policy: "
-        "it records what a person says and does not verify it. And the audit head in the "
-        "snapshot is an anchor a caller can pin; it is not notarisation, and it cannot prove "
-        "the file was never replaced wholesale.\n")
+        "and nothing here claims a distributed lock. A gate on another file, or on another "
+        "clock, is refused at `SagaStore` construction, so that pair cannot silently lose "
+        "its atomicity. What remains separate is the audit log: pass one on another file "
+        "and its entry commits in its own transaction, so a crash between the two can leave "
+        "the saga advanced without its record. That is the stated limit - the shared-file "
+        "case is the one that is atomic and the one the tests drive. `resolve_manual()` is a "
+        "seam, not a policy: it records what a person says and does not verify it. And the "
+        "audit head in the snapshot is an anchor a caller can pin; it is not notarisation, "
+        "and it cannot prove the file was never replaced wholesale.\n")
 
     add("## The four 4C-3 gaps, still open\n")
     add("Nothing in this pass touches them, and this document does not imply otherwise: "

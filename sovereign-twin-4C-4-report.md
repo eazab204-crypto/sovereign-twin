@@ -1,36 +1,31 @@
 # sovereign-twin: Phase 4C-4, the durable saga orchestrator
 
-Branch `feat/phase4-web-operator`, on top of `ce9ea41`. This document is the last commit in the range it describes: the footer names that commit, and the diff block names the range as `ce9ea41..HEAD`, which is the range it was taken over and the range of the diff handed over with it. `0c7d3cc..HEAD`, the whole phase, is context in the table beneath that block and is not a claim about it. This pass is one commit on top of `ce9ea41`; 54 tests in the new file; 60 mutations in the check; and a suite of 925 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase4-web-operator`, on top of `09308f0`. This document is the last commit in the range it describes: the footer names that commit, and the diff block names the range as `09308f0..HEAD`, which is the range it was taken over and the range of the diff handed over with it. `0c7d3cc..HEAD`, the whole phase, is context in the table beneath that block and is not a claim about it. This pass is one commit on top of `09308f0`; 56 tests in the new file; 61 mutations in the check; and a suite of 927 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
 
 ## The commits
 
 | Commit | What it did | Collected | Passed | Skipped |
 | --- | --- | --- | --- | --- |
-| `ce9ea41` | the commit this pass starts from: the 4C-4 orchestrator | 917 | 917 | 0 |
-| this commit | this document, the last commit in the range | 925 | 925 | 0 |
+| `09308f0` | the commit this pass starts from: the 4C-4 orchestrator | 917 | 917 | 0 |
+| this commit | this document, the last commit in the range | 927 | 927 | 0 |
 
-## The two runners on this tree
+## The suite on this tree
 
-Each runner was invoked twice on the same tree with the same flags, because one invocation of the whole suite no longer fits the command window on this machine: the first covers `test_stage1`, `test_stage2`, `test_stage3`, `test_phase4a`, `test_review_fixes`, `test_phase4b` and `test_phase4c_02_js`, the second covers `test_phase4c_01`, `test_phase4c_03b` and `test_phase4c_04`. The two lines per runner are its own summaries, and they add to the suite total above.
+One runner, `python3 -m unittest`, invoked twice on this tree with the same flags, because a single command here is capped at 120 seconds and the whole suite no longer fits: the first invocation covers `test_phase4a`, `test_phase4b`, `test_phase4c_01`, `test_stage1`, `test_stage2` and `test_stage3`, the second covers `test_phase4c_02_js`, `test_phase4c_03b`, `test_phase4c_04` and `test_review_fixes`. Each block below is that invocation's own summary, verbatim, and the two counts add to the suite total above. The earlier commits in this phase cross-checked the same total with a second runner; that cross-check is not in this pass, so the total here is counted once rather than twice.
 
 ```
-python3 -m unittest <seven modules>
-python3 -m unittest tests.test_phase4c_01 tests.test_phase4c_03b tests.test_phase4c_04
-Ran 497 tests in 90.382s
+python3 -m unittest tests.test_phase4a tests.test_phase4b tests.test_phase4c_01 tests.test_stage1 tests.test_stage2 tests.test_stage3
+Ran 700 tests in 88.948s
 OK
 
-Ran 428 tests in 35.988s
+python3 -m unittest tests.test_phase4c_02_js tests.test_phase4c_03b tests.test_phase4c_04 tests.test_review_fixes
+Ran 227 tests in 37.073s
 OK
-
-python3 -m pytest -q <the same two halves>
-497 passed, 1 warning, 22 subtests passed in 93.74s (0:01:33)
-
-428 passed, 109 subtests passed in 38.26s
 ```
 
 ## What this adds
 
-The gate in `core/approval.py` answers one question - may this action happen - and remembers the answer across a restart. A saga is the layer above it: several steps that run in order, where a failure after a step has succeeded means the earlier work has to be undone, and where the process can die between any two lines. `core/saga.py` is new; `core/approval.py` gains two read-only helpers and nothing else - `AuditLog.head_anchor()` returning `(seq, entry_hash)` so a caller can pin the chain, and `DurableApprovalGate.describe(binding)` returning the state of the newest approval for an action. **Neither changes a schema**: the `approvals` and `audit_log` tables are exactly as 4C-3b left them, and the saga writes only its own two tables, `sagas` and `saga_steps`, populating the `workflow_id` and `step_index` columns those tables already had.
+The gate in `core/approval.py` answers one question - may this action happen - and remembers the answer across a restart. A saga is the layer above it: several steps that run in order, where a failure after a step has succeeded means the earlier work has to be undone, and where the process can die between any two lines. `core/saga.py` is new; `core/approval.py` gains two read-only helpers and nothing else - `AuditLog.head_anchor()` returning `(seq, entry_hash)` so a caller can pin the chain, and `DurableApprovalGate.describe(binding)` returning the state of the newest approval for an action. `live_token(binding, token_ref=...)` is the one query that decides which approval may still be spent, and `describe()` and the saga's spend both use it, so they agree by construction; `token_ref` narrows it to the approval one saga issued. **Neither changes a schema**: the `approvals` and `audit_log` tables are exactly as 4C-3b left them, and the saga writes only its own two tables, `sagas` and `saga_steps`, populating the `workflow_id` and `step_index` columns those tables already had.
 
 Four rules shape it. **Write-ahead intent**: a step is persisted as `RUNNING` before `execute()` is called, so a crash leaves evidence that the side effect may have happened, and recovery never guesses. **Fail closed**: `idempotent` defaults to `False`, `retryable` to never, `max_retries` to `0`, and an unknown state is refused rather than treated as a known one. **One runner**: every claim is an `UPDATE ... WHERE workflow_id = ? AND status = ? AND version = ?` whose rowcount has to be 1. **The state is the record**: context, results and errors are redacted before they are written and before they are hashed, an approval is stored only as `token_reference(token)`, and when the saga, the gate and the log share one file the transition, the spend and the audit entry commit in one transaction.
 
@@ -100,7 +95,7 @@ Compensation drains `SUCCEEDED` steps in descending order, skipping the ones tha
 | `test_a_context_that_changed_under_the_approval_is_refused` | guard-proving | mutation 52 ignores the digest; an approval granted for one action cannot be spent after the action changes |
 | `test_a_denied_approval_compensates_with_the_reason` | new-code guard | a denied approval compensates and the reason reaches the step's error |
 | `test_an_expired_approval_compensates_with_the_reason` | new-code guard | an expired grant compensates and says `expired` |
-| `test_the_token_and_the_nonce_never_reach_the_database` | new-code guard | the raw token and the nonce are in neither the saga rows, the audit log, nor the `-wal` or `-shm` beside them |
+| `test_the_token_and_the_nonce_never_reach_the_database` | new-code guard | the raw token and the nonce are in none of the SQL rows this layer writes - `sagas`, `saga_steps`, `audit_log`. The bytes on disk are not scanned, because the gate's own `approvals` row in the same file must hold the token, and its WAL therefore holds it too |
 | `test_a_failed_audit_write_rolls_back_the_saga_and_the_spend` | guard-proving | mutation 51 commits the audit entry outside the transition; a failed audit write rolls back both the saga transition and the approval spend |
 | `test_a_transition_on_a_stale_version_is_refused` | guard-proving | mutation 46 drops the rowcount check; a runner that read version 1 cannot act on version 2 |
 | `test_two_orchestrators_racing_resume_run_each_step_once` | new-code guard | eight threads over two orchestrators on one file run each step once, and the chain verifies |
@@ -116,6 +111,8 @@ Compensation drains `SUCCEEDED` steps in descending order, skipping the ones tha
 | `test_two_sagas_with_one_action_do_not_spend_each_others_approval` | guard-proving | mutation 58 matches by digest alone; the second saga is resumed while the first one's approval is live and does not spend it |
 | `test_an_approval_survives_a_restart` | new-code guard | the pause, the grant and the resume span two processes on one file |
 | `test_a_keyboard_interrupt_is_not_a_step_failure` | guard-proving | mutation 60 catches it as a failure; a shutdown propagates and leaves the write-ahead `RUNNING` row on disk for recovery |
+| `test_resolve_manual_on_a_pivot_records_the_pivot` | new-code guard | a person resolving a pivot step as `succeeded` records `pivot_passed` immediately, so a later failure cannot report a clean undo |
+| `test_a_keyboard_interrupt_in_a_compensator_leaves_it_compensating` | guard-proving | mutation 61 catches it as a failed compensator; a shutdown propagates and leaves the step `COMPENSATING` on disk for `_recover_compensating_locked()` |
 
 ## The review pass
 
@@ -127,7 +124,7 @@ Smaller corrections in the same pass: the encoder redacts the payload tree befor
 
 ## The mutation check
 
-All 60 entries. Each one runs its test on a clean copy first - it has to exist and pass, which is the proof the id resolves - and only then applies the break, so a non-zero exit code alone is never accepted as a kill:
+All 61 entries. Each one runs its test on a clean copy first - it has to exist and pass, which is the proof the id resolves - and only then applies the break, so a non-zero exit code alone is never accepted as a kill:
 
 ```
 OK       the origin guard reads the live page instead of the initial URL: ran 1, passes clean, fails when the guard is broken
@@ -190,13 +187,14 @@ OK       a crashed compensation is skipped: ran 1, passes clean, fails when the 
 OK       an approval is matched by digest alone: ran 1, passes clean, fails when the guard is broken
 OK       a gate on another file is accepted: ran 1, passes clean, fails when the guard is broken
 OK       a shutdown is recorded as a step failure: ran 1, passes clean, fails when the guard is broken
+OK       a shutdown is recorded as a failed compensator: ran 1, passes clean, fails when the guard is broken
 ```
 
 One guard the spec asked for has no mutation, and it is stated here rather than counted: "a step that is not idempotent is auto-retried on a transient error". That behaviour is guarded twice - by `step.idempotent` and by `attempt_count <= max_retries`, and a spec with `max_retries > 0` is refused unless the step is idempotent, so removing either half alone leaves the test passing and removing both makes the retry loop run for ever rather than fail. It is proven by `test_a_non_idempotent_step_is_not_retried_even_when_retryable_says_yes`, and it is not mutation-proven. The count above is the number of entries that exist, not the number the spec asked for.
 
 ## What is not proven
 
-The saga is one SQLite file. Two threads and two processes on that file are coordinated by the CAS and the busy timeout; two hosts are not coordinated at all, and nothing here claims a distributed lock. When the saga store, the gate and the audit log are configured on different files their writes are separate transactions: a crash between them can leave the saga advanced without its audit entry, and that is a stated limit rather than a guarded case - the shared-file case is the one that is atomic and the one the tests drive. `resolve_manual()` is a seam, not a policy: it records what a person says and does not verify it. And the audit head in the snapshot is an anchor a caller can pin; it is not notarisation, and it cannot prove the file was never replaced wholesale.
+The saga is one SQLite file. Two threads and two processes on that file are coordinated by the CAS and the busy timeout; two hosts are not coordinated at all, and nothing here claims a distributed lock. A gate on another file, or on another clock, is refused at `SagaStore` construction, so that pair cannot silently lose its atomicity. What remains separate is the audit log: pass one on another file and its entry commits in its own transaction, so a crash between the two can leave the saga advanced without its record. That is the stated limit - the shared-file case is the one that is atomic and the one the tests drive. `resolve_manual()` is a seam, not a policy: it records what a person says and does not verify it. And the audit head in the snapshot is an anchor a caller can pin; it is not notarisation, and it cannot prove the file was never replaced wholesale.
 
 ## The four 4C-3 gaps, still open
 
@@ -204,23 +202,22 @@ Nothing in this pass touches them, and this document does not imply otherwise: `
 
 ## The diff
 
-The block below is `git diff --stat ce9ea41..HEAD`: this pass, taken at the commit that contains this document. Every number in it can be checked against that file without the repository. The whole phase is in the table beneath the block as context, labelled as context, and its totals are not a claim about the diff. The Markdown was committed first and the PDF is rendered from the committed Markdown, which is not itself a commit.
+The block below is `git diff --stat 09308f0..HEAD`: this pass, taken at the commit that contains this document. Every number in it can be checked against that file without the repository. The whole phase is in the table beneath the block as context, labelled as context, and its totals are not a claim about the diff. The Markdown was committed first and the PDF is rendered from the committed Markdown, which is not itself a commit.
 
 | Diff | Range | Files | Insertions | Deletions |
 | --- | --- | --- | --- | --- |
-| the diff handed over, and the block below | `ce9ea41..HEAD` | 9 | 413 | 91 |
-| the whole phase, for context | `0c7d3cc..HEAD` | 26 | 7788 | 560 |
+| the diff handed over, and the block below | `09308f0..HEAD` | 8 | 165 | 85 |
+| the whole phase, for context | `0c7d3cc..HEAD` | 26 | 7868 | 560 |
 
 ```
-README.md                     |   6 +-
- core/approval.py              |  65 +++++++++++++----
- core/saga.py                  | 138 +++++++++++++++++++++++++----------
- sovereign-twin-4C-4-report.md |  62 ++++++++++------
- tests/test_phase4c_04.py      | 162 ++++++++++++++++++++++++++++++++++++++----
- tools/build_4c4_report.py     |  37 +++++++++-
- tools/render_report_pdf.py    |   2 +-
- tools/verify_4c4_report.py    |   2 +-
- tools/verify_mutations.py     |  30 +++++++-
- 9 files changed, 413 insertions(+), 91 deletions(-)
+README.md                     |  6 ++--
+ core/approval.py              | 49 ++++++++++++++++++++------------
+ core/saga.py                  | 19 +++++++++----
+ sovereign-twin-4C-4-report.md | 59 ++++++++++++++++++--------------------
+ tests/test_phase4c_04.py      | 38 +++++++++++++++++++++++++
+ tools/build_4c4_report.py     | 66 +++++++++++++++++++++++++++----------------
+ tools/verify_4c4_report.py    |  2 +-
+ tools/verify_mutations.py     | 11 ++++++--
+ 8 files changed, 165 insertions(+), 85 deletions(-)
 ```
 

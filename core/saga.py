@@ -322,7 +322,7 @@ class SagaStore:
             raise SagaValidationError(
                 "the approval gate is on another file, so its spend could not join this "
                 "transaction: pass a gate on the saga's own file")
-        if gate is not None and gate.clock is not clock:
+        if gate is not None and gate.clock != clock:
             raise SagaValidationError(
                 "the gate and the store must read one clock, or an approval can expire "
                 "between the two reads")
@@ -642,11 +642,18 @@ class SagaOrchestrator:
                     "compensation failed can retry it")
             active = self._spec_for(workflow_id, row, spec)
             self._retrying[workflow_id] = set()
-            self.store.transition(
-                workflow_id, expect_status=row.status, expect_version=row.version,
-                new_status=SAGA_COMPENSATING, event="compensation_retry", decision="allow",
-                detail="an operator asked for the failed compensators to run again")
-        return self.resume(workflow_id, active)
+            try:
+                self.store.transition(
+                    workflow_id, expect_status=row.status, expect_version=row.version,
+                    new_status=SAGA_COMPENSATING, event="compensation_retry",
+                    decision="allow",
+                    detail="an operator asked for the failed compensators to run again")
+                return self.resume(workflow_id, active)
+            finally:
+                # Whatever ends the retry - a conflict, a shutdown, a bug - the
+                # retry state must not outlive the call, or the next plain resume
+                # would inherit it and re-run a compensator nobody asked it to.
+                self._retrying.pop(workflow_id, None)
 
     def resolve_manual(self, workflow_id: str, step_index: int, outcome: str,
                        operator_note: str = "", spec: Optional[SagaSpec] = None) -> Dict[str, Any]:

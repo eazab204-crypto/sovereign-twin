@@ -857,3 +857,41 @@ class TestShutdown(SagaFixture):
         self.assertEqual(after.steps[0].status, "RUNNING",
                          "a shutdown was recorded as a step failure")
         self.assertEqual(after.steps[0].error_text, "")
+
+
+class TestPartACleanups(SagaFixture):
+    def test_resolve_manual_on_a_pivot_records_the_pivot(self):
+        calls: List[Any] = []
+        spec = SagaSpec("pivot", (self.step("ship", calls=calls, compensate=False),
+                                  self.step("after", calls=calls)))
+        self.orch.create("wf", spec, {})
+        with self.store.lock:
+            self.store._db.execute("BEGIN IMMEDIATE")
+            self.store._db.execute(
+                "UPDATE sagas SET status = 'NEEDS_MANUAL_REVIEW', current_step_index = 0,"
+                " version = version + 1 WHERE workflow_id = 'wf'")
+            self.store._db.execute(
+                "UPDATE saga_steps SET status = 'NEEDS_MANUAL_REVIEW'"
+                " WHERE workflow_id = 'wf' AND step_index = 0")
+            self.store._db.execute("COMMIT")
+        snapshot = self.orch.resolve_manual("wf", 0, "succeeded", "the message went out", spec)
+        self.assertTrue(snapshot["pivot_passed"],
+                        "a resolved pivot step did not record that the pivot was passed")
+        self.assertEqual(snapshot["status"], SAGA_COMPLETED)
+
+    def test_a_keyboard_interrupt_in_a_compensator_leaves_it_compensating(self):
+        def execute(context: Dict[str, Any]) -> Dict[str, Any]:
+            return {"did": "a"}
+
+        def undo(context: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
+            raise KeyboardInterrupt()
+
+        spec = SagaSpec("two", (SagaStep(name="a", execute=execute, compensate=undo),
+                                self.step("b", fail=True)))
+        self.orch.create("wf", spec, {})
+        with self.assertRaises(KeyboardInterrupt):
+            self.orch.resume("wf")
+        after = self.orch.get("wf")
+        self.assertEqual(after.steps[0].status, "COMPENSATING",
+                         "a shutdown was recorded as a failed compensator")
+        self.assertEqual(after.steps[0].error_text, "")

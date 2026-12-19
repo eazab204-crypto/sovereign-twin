@@ -436,8 +436,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'an approval is matched by digest alone',
         'core/approval.py',
-        '            if token_ref is not None and token_reference(str(token)) != token_ref:',
-        '            if False:',
+        '                if token_reference(str(row[0])) == token_ref]',
+        '                ]',
         'tests.test_phase4c_04.TestApprovalScoping.test_two_sagas_with_one_action_do_not_spend_each_others_approval',
     ),
     (
@@ -453,6 +453,13 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '            except Exception as exc:  # noqa: BLE001 - a step may raise anything',
         '            except BaseException as exc:  # noqa: BLE001 - a step may raise anything',
         'tests.test_phase4c_04.TestShutdown.test_a_keyboard_interrupt_is_not_a_step_failure',
+    ),
+    (
+        'a shutdown is recorded as a failed compensator',
+        'core/saga.py',
+        '        except Exception as exc:  # noqa: BLE001 - a compensator may raise anything',
+        '        except BaseException as exc:  # noqa: BLE001 - a compensator may raise anything',
+        'tests.test_phase4c_04.TestPartACleanups.test_a_keyboard_interrupt_in_a_compensator_leaves_it_compensating',
     ),
 ]
 
