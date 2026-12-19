@@ -719,6 +719,48 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '                message = update.get("message") or {}',
         'tests.test_phase4d_02.TestTheOwnerChannel.test_a_foreign_actor_is_refused_and_audited',
     ),
+    (
+        'a permanent error is retried',
+        'core/workflows.py',
+        '    return isinstance(exc, ConnectorTransientError)',
+        '    return True',
+        'tests.test_phase4d.TestTheSpecShapes.test_only_a_transient_error_is_retryable',
+    ),
+    (
+        'the draft step may retry',
+        'core/workflows.py',
+        '        SagaStep(name="gmail_create_draft", execute=create_draft, idempotent=False,\n                 max_retries=0, compensate=delete_draft),',
+        '        SagaStep(name="gmail_create_draft", execute=create_draft, idempotent=False,\n                 max_retries=1, compensate=delete_draft),',
+        'tests.test_phase4d.TestTheSpecShapes.test_the_gmail_draft_step_can_never_be_retried',
+    ),
+    (
+        'a read step counts as a pivot',
+        'core/workflows.py',
+        '        SagaStep(name="gmail_read_thread", execute=read, idempotent=True,\n                 retryable=transient_only, max_retries=2, compensate=nothing_to_undo),',
+        '        SagaStep(name="gmail_read_thread", execute=read, idempotent=True,\n                 retryable=transient_only, max_retries=2),',
+        'tests.test_phase4d.TestTheGmailWorkflow.test_a_failed_draft_is_deleted_by_its_compensator',
+    ),
+    (
+        'a workflow id may escape the stage root',
+        'core/workflows.py',
+        '    if candidate == base or base not in candidate.parents:',
+        '    if False:',
+        'tests.test_phase4d.TestTheStagePaths.test_a_workflow_id_cannot_escape_the_stage_root',
+    ),
+    (
+        'an artifact outside the root is unlinked',
+        'core/workflows.py',
+        '    if base not in path.parents:',
+        '    if False:',
+        'tests.test_phase4d.TestTheStagePaths.test_removing_a_staged_artifact_outside_the_root_is_refused',
+    ),
+    (
+        'the approval binding ignores the payload',
+        'core/workflows.py',
+        '            path=f"{context.get(\'thread_id\', \'\')}:{canonical_sha256({\'raw\': context.get(\'raw_message\', \'\')})}",',
+        '            path=f"{context.get(\'thread_id\', \'\')}",',
+        'tests.test_phase4d.TestTheGmailWorkflow.test_the_binding_digest_changes_when_the_body_changes',
+    ),
 ]
 
 
