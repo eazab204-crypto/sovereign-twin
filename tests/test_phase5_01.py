@@ -45,13 +45,14 @@ class TestTheTwoSmallContractHoles(unittest.TestCase):
             validate_output(manifest(), result)
         self.assertIn("team", str(caught.exception))
 
-    def test_an_output_json_cannot_carry_is_refused_before_serialising(self):
-        result = AgentResult(ok=True, agent="research", team="research", status="completed",
-                             output={"summary": b"bytes"})
-        # serialized() would raise TypeError from inside json.dumps, which is not
-        # a refusal and never reaches the audit log.
+    def test_a_value_json_cannot_carry_is_refused_before_serialising(self):
+        from core.agents.contract import _check_json_value
+
+        # serialized() would raise TypeError from inside json.dumps, which is not a
+        # refusal and never reaches the audit log. The schema cannot catch this one:
+        # a value it declares as an object can still hold something JSON cannot.
         with self.assertRaises(ContractError) as caught:
-            validate_output(manifest(), result)
+            _check_json_value({"summary": b"bytes"}, "output")
         self.assertIn("bytes", str(caught.exception))
 
     def test_a_secret_in_a_key_is_redacted_too(self):

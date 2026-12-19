@@ -1145,8 +1145,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a comms write is reported as a read',
         'core/agents/teams/comms.py',
-        '        adapter_name, method_name, read_only = chosen',
-        '        adapter_name, method_name, read_only = chosen[0], chosen[1], True',
+        '        adapter_name, read_only, attribute, call = chosen',
+        '        adapter_name, read_only, attribute, call = chosen[0], True, chosen[2], chosen[3]',
         'tests.test_phase5_02.TestTheCommsTeam.test_a_write_is_marked_as_one',
     ),
     (
@@ -1198,7 +1198,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'an unknown comms operation falls back to another service',
         'core/agents/teams/comms.py',
         '        chosen = OPERATIONS.get(operation)',
-        '        chosen = OPERATIONS.get(operation) or ("telegram", "send_message", False)',
+        '        chosen = OPERATIONS.get(operation) or ("telegram", False, "send_message",\n'
+        '                                                 OPERATIONS["send_telegram"][3])',
         'tests.test_phase5_02.TestTheFixesFromReview.test_an_unknown_operation_is_refused_and_names_what_it_can_do',
     ),
     (
@@ -1382,6 +1383,122 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '    # the output type is not checked',
         'tests.test_phase5_01.TestTheTwoSmallContractHoles'
         '.test_an_output_that_is_not_an_object_is_refused',
+    ),
+
+
+    # --- the 5A-fix-3 pass.
+    (
+        'a capability that disagrees with the operation is accepted',
+        'main.py',
+        '        if operation in declared and operation != str(requested):',
+        '        if False:',
+        'tests.test_phase5_02.TestDiscoveryAndTheCLI'
+        '.test_a_capability_that_disagrees_with_the_operation_is_refused',
+    ),
+    (
+        'a gated step does not say who cleared its gate',
+        'core/agents/orchestrator.py',
+        '                                gate_cleared_by=(f"saga step {label}"\n'
+        '                                                 if manifest.needs_approval else ""))',
+        '                                gate_cleared_by="")',
+        'tests.test_phase5_02.TestTheHandoffIsTyped'
+        '.test_a_gated_step_runs_once_the_saga_holds_the_approval',
+    ),
+    (
+        'a url outside the declared domains is fetched anyway',
+        'core/agents/teams/research.py',
+        '        domains = tuple(getattr(context, "allowed_domains", ()) or ())',
+        '        domains = ()',
+        'tests.test_phase5_02.TestTheResearchTeam'
+        '.test_a_url_outside_the_declared_domains_is_refused_before_the_browser_is_asked',
+    ),
+    (
+        'the output schema is applied to an answer that never happened',
+        'core/agents/contract.py',
+        '    if result.status == "completed":\n'
+        '        validate_payload(manifest.output_schema, dict(result.output), path="output")',
+        '    validate_payload(manifest.output_schema, dict(result.output), path="output")',
+        'tests.test_phase5_02.TestDiscoveryAndTheCLI'
+        '.test_a_state_dir_given_as_a_string_works',
+    ),
+    (
+        'a result from another team is accepted',
+        'core/agents/contract.py',
+        '    if result.team != manifest.team:',
+        '    if False:',
+        'tests.test_phase5_01.TestTheTwoSmallContractHoles'
+        '.test_an_output_from_another_team_is_refused',
+    ),
+    (
+        'a value JSON cannot carry reaches the serialiser',
+        'core/agents/contract.py',
+        '    if value is not None and not isinstance(value, (str, int, bool)):',
+        '    if False:',
+        'tests.test_phase5_01.TestTheTwoSmallContractHoles'
+        '.test_a_value_json_cannot_carry_is_refused_before_serialising',
+    ),
+    (
+        'a manifest does not list the domains and tools it declares',
+        'core/agents/contract.py',
+        '            "allowed_domains": list(self.allowed_domains),',
+        '            "domains": list(self.allowed_domains),',
+        'tests.test_phase5_01.TestTheTwoSmallContractHoles'
+        '.test_the_manifest_lists_every_permission_it_declares',
+    ),
+    (
+        'a secret in a key is written out in the clear',
+        'core/agents/contract.py',
+        '        return {str(redactor.redact(str(key))): redact_payload(item, redactor)',
+        '        return {str(key): redact_payload(item, redactor)',
+        'tests.test_phase5_01.TestTheTwoSmallContractHoles.test_a_secret_in_a_key_is_redacted_too',
+    ),
+    (
+        'a boolean is written as a triangle count',
+        'core/agents/teams/gamedev_3d.py',
+        '                     "triangles": triangles if isinstance(triangles, int)\n'
+        '                     and not isinstance(triangles, bool) else 0}',
+        '                     "triangles": triangles if isinstance(triangles, int) else 0}',
+        'tests.test_phase5_02.TestThe3DTeam.test_a_boolean_triangle_count_is_not_written_as_one',
+    ),
+    (
+        'a negative entry budget returns an empty listing',
+        'core/agents/teams/engineering.py',
+        '            if limit < 0:',
+        '            if False:',
+        'tests.test_phase5_02.TestTheEngineeringTeam.test_a_negative_entry_budget_is_refused',
+    ),
+    (
+        'staging that cannot happen reports success',
+        'core/agents/teams/media.py',
+        '            if not callable(stage):',
+        '            if False:',
+        'tests.test_phase5_02.TestTheMediaTeam'
+        '.test_staging_asked_for_with_an_adapter_that_cannot_stage_is_unavailable',
+    ),
+    (
+        'an absolute path is refused without a record',
+        'core/agents/sandbox.py',
+        '            self._audit("subagent_path_denied", decision="deny", subject=str(candidate),\n'
+        '                        detail="an absolute path was refused")',
+        '            pass',
+        'tests.test_phase5_02.TestTheMediaTeam'
+        '.test_an_absolute_path_is_refused_and_recorded',
+    ),
+    (
+        'a required input that is only an optional output passes the build',
+        'core/agents/orchestrator.py',
+        '        if name in out_properties and name not in out_required:',
+        '        if False:',
+        'tests.test_phase5_02.TestTheHandoffIsTyped'
+        '.test_a_required_input_that_is_only_an_optional_output_is_refused',
+    ),
+    (
+        'a github operation without the path the adapter needs is sent anyway',
+        'core/agents/teams/comms.py',
+        '        if not path:',
+        '        if False:',
+        'tests.test_phase5_02.TestTheCommsTeam'
+        '.test_a_write_without_the_path_the_adapter_needs_is_refused',
     ),
 
 ]
