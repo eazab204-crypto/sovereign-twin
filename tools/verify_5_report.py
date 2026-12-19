@@ -35,6 +35,27 @@ def check(name: str, ok: bool, detail: object = "") -> None:
         FAILED.append(name)
 
 
+def _mutation_entries_at(head: str) -> int:
+    """How many mutation entries the check held at ``head``, read from that tree.
+
+    Importing ``tools.verify_mutations`` reads today's file, so a report about an
+    older commit would be checked against a list that did not exist when it was
+    written - and Phase 5B's first mutation would fail a document that is still
+    correct. The list is parsed out of the commit's own blob instead.
+    """
+    import ast
+
+    source = git("show", f"{head}:tools/verify_mutations.py")
+    tree = ast.parse(source)
+    for node in tree.body:
+        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "MUTATIONS":
+            return len(node.value.elts)
+        if isinstance(node, ast.Assign) and any(
+                getattr(target, "id", "") == "MUTATIONS" for target in node.targets):
+            return len(node.value.elts)
+    raise SystemExit(f"no MUTATIONS list in tools/verify_mutations.py at {head}")
+
+
 def first_commit_for(tag: str, head: str = REPORT_HEAD) -> str:
     rows = git("log", "--format=%h %s", f"{BASE}..{head}").strip().splitlines()
     matches = [row.split(" ", 1)[0] for row in rows if row.split(" ", 1)[1].startswith(tag)]
@@ -94,16 +115,17 @@ def main(argv: List[str] | None = None) -> int:
 
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
-    from tools.verify_mutations import MUTATIONS
+    entries_at_head = _mutation_entries_at(head)
     block = text.split("## The mutation check")[1].split("\n## ")[0]
     lines = re.findall(r"^OK\s+.*$", block, re.M)
     check("the mutation block holds one line per entry",
-          len(lines) == len(MUTATIONS), f"{len(lines)} lines against {len(MUTATIONS)} entries")
+          len(lines) == entries_at_head,
+          f"{len(lines)} lines against {entries_at_head} entries at {head}")
     check("every mutation line is a kill",
           all("fails when the guard is broken" in line for line in lines),
           "each line says the guard's removal failed its test")
     check("the mutation count in the prose is the list's length",
-          f"{len(MUTATIONS)} mutations" in text, f"{len(MUTATIONS)}")
+          f"{entries_at_head} mutations" in text, f"{entries_at_head}")
 
     items = text.split("## The items")[1].split("\n## ")[0]
     for label, state, tag, _meaning in _items():

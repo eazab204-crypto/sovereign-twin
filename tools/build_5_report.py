@@ -39,6 +39,27 @@ def git(*args: str) -> str:
 def head() -> str:
     return git("rev-parse", "--short", REPORT_HEAD).strip()
 
+def _mutation_entries_at(head: str) -> int:
+    """How many mutation entries the check held at ``head``, read from that tree.
+
+    Importing ``tools.verify_mutations`` reads today's file, so a report about an
+    older commit would be checked against a list that did not exist when it was
+    written - and Phase 5B's first mutation would fail a document that is still
+    correct. The list is parsed out of the commit's own blob instead.
+    """
+    import ast
+
+    source = git("show", f"{head}:tools/verify_mutations.py")
+    tree = ast.parse(source)
+    for node in tree.body:
+        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "MUTATIONS":
+            return len(node.value.elts)
+        if isinstance(node, ast.Assign) and any(
+                getattr(target, "id", "") == "MUTATIONS" for target in node.targets):
+            return len(node.value.elts)
+    raise SystemExit(f"no MUTATIONS list in tools/verify_mutations.py at {head}")
+
+
 def commit_row(sha: str) -> Tuple[int, str]:
     text = git("show", f"{sha}:README.md")
     totals = re.findall(r"(\d+) tests, no network and no API keys", text)
@@ -69,9 +90,7 @@ def pytest_runs() -> Tuple[str, str]:
     return head_text.strip(), tail_text.strip()
 
 def mutations() -> Tuple[str, int]:
-    if str(ROOT) not in sys.path:
-        sys.path.insert(0, str(ROOT))
-    from tools.verify_mutations import MUTATIONS
+    entries = _mutation_entries_at(head())
 
     cached = os.environ.get("MUTATIONS_CACHE")
     if cached and Path(cached).exists():
@@ -79,15 +98,15 @@ def mutations() -> Tuple[str, int]:
         if "MISMATCH" in text:
             raise SystemExit("the recorded mutation run carries a MISMATCH")
         lines = [line for line in text.splitlines() if line.strip()]
-        if len(lines) != len(MUTATIONS):
+        if len(lines) != entries:
             raise SystemExit(
-                f"the recorded run has {len(lines)} lines and the check holds {len(MUTATIONS)}")
+                f"the recorded run has {len(lines)} lines and the check holds {entries}")
         return text, len(lines)
     done = subprocess.run([sys.executable, "tools/verify_mutations.py"], cwd=ROOT,
                           capture_output=True, text=True)
     if done.returncode != 0:
         raise SystemExit("the mutation check failed:\n" + done.stdout + done.stderr)
-    return done.stdout.strip(), len(MUTATIONS)
+    return done.stdout.strip(), entries
 
 def own_row(text: str) -> int:
     match = re.search(rf"^\s*{re.escape(OUT.name)}\s*\|\s*(\d+) ", text, re.M)
