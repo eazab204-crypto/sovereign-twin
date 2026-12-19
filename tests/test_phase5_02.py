@@ -358,7 +358,42 @@ class TestAnApprovalSurvivesARestart(unittest.TestCase):
     def bridge(self, gate: Any) -> Any:
         from core.agents.orchestrator import SubAgentBridge
 
-        return SubAgentBridge(registry=self.registry(), gate=gate, redactor=SecretRedactor({}))
+        class Audit:
+            def __init__(self) -> None:
+                self.events: List[Dict[str, Any]] = []
+
+            def append(self, event: str, **fields: Any) -> None:
+                self.events.append({"event": event, **fields})
+
+        class Runtime:
+            # A gated action is only allowed when its audit record can be written,
+            # so the bridge is given a log here - and there is a test below for the
+            # case where there is none.
+            audit = Audit()
+
+        return SubAgentBridge(registry=self.registry(), gate=gate, runtime=Runtime(),
+                              redactor=SecretRedactor({}))
+
+    def test_a_gated_action_with_no_audit_log_does_not_run(self):
+        from core.agents.contract import ContractError
+        from core.agents.orchestrator import SubAgentBridge
+        from core.approval import DurableApprovalGate
+
+        from core.agents.orchestrator import approval_binding
+
+        gate = DurableApprovalGate(self.db)
+        self.addCleanup(gate.close)
+        inputs = {"operation": "post_github", "target": "acme/repo"}
+        manifest = self.registry().get("comms").manifest
+        # Approved first, so the run reaches the point where an allowed gated
+        # action has to be recorded - which is the thing this test is about.
+        token = str(gate.issue(approval_binding(manifest, "post_github", inputs)).token)
+        self.assertTrue(gate.grant(token))
+        bridge = SubAgentBridge(registry=self.registry(), gate=gate,
+                                redactor=SecretRedactor({}))
+        with self.assertRaises(ContractError) as caught:
+            bridge.run("post_github", inputs, agent="comms", adapters={"github": object()})
+        self.assertIn("audit", str(caught.exception))
 
     def test_a_gated_write_is_approved_after_a_restart(self):
         from core.agents.orchestrator import SubAgentBridge
@@ -378,7 +413,13 @@ class TestAnApprovalSurvivesARestart(unittest.TestCase):
         # A new process, the same gate file: the approval it issued is still there.
         second = DurableApprovalGate(self.db)
         self.addCleanup(second.close)
-        binding = ActionBinding(operation="post_github", target="comms", path="external_write")
+        # The binding carries the payload now, so the approval is for this exact
+        # action and not for "anything comms does under post_github".
+        from core.agents.orchestrator import approval_binding
+
+        manifest = self.registry().get("comms").manifest
+        binding = approval_binding(manifest, "post_github",
+                                   {"operation": "post_github", "target": "acme/repo"})
         token = second.pending_token(binding)
         self.assertIsNotNone(token, "the approval the first process issued was lost")
         self.assertTrue(second.grant(str(token)))
@@ -386,6 +427,29 @@ class TestAnApprovalSurvivesARestart(unittest.TestCase):
             "post_github", {"operation": "post_github", "target": "acme/repo"},
             agent="comms", adapters={"github": Github()})
         self.assertEqual(approved.status, "completed")
+
+    def test_an_approval_for_one_payload_cannot_spend_for_another(self):
+        from core.agents.orchestrator import approval_binding
+
+        class Github:
+            def post_github(self, target: str, **kwargs: Any) -> Dict[str, Any]:
+                return {"posted": target}
+
+        from core.approval import DurableApprovalGate
+
+        gate = DurableApprovalGate(self.db)
+        self.addCleanup(gate.close)
+        manifest = self.registry().get("comms").manifest
+        approved_inputs = {"operation": "post_github", "target": "acme/repo"}
+        binding = approval_binding(manifest, "post_github", approved_inputs)
+        token = str(gate.issue(binding).token)
+        self.assertTrue(gate.grant(token))
+        # The same plugin and capability, a different target: not the action the
+        # owner approved, so it must not spend that approval.
+        other = self.bridge(gate).run(
+            "post_github", {"operation": "post_github", "target": "acme/other"},
+            agent="comms", adapters={"github": Github()})
+        self.assertEqual(other.status, "needs_approval")
 
     def test_the_anchor_is_reconciled_on_open_while_a_gated_step_waits(self):
         from core.master_agent import MasterAgent
@@ -407,3 +471,136 @@ class TestAnApprovalSurvivesARestart(unittest.TestCase):
         report = reopened.verify_integrity()
         self.assertEqual(report["anchor"]["seq"], report["head"]["seq"])
         self.assertTrue(report["anchor_reconciliation"]["reconciled"])
+
+
+class TestTheFixesFromReview(unittest.TestCase):
+    """The 5A-fix pass: binding, redaction, routing and audit."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="5afix-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+
+    class Audit:
+        def __init__(self) -> None:
+            self.events: List[Dict[str, Any]] = []
+
+        def append(self, event: str, **fields: Any) -> None:
+            self.events.append({"event": event, **fields})
+
+    def bridge(self, registry: Any, *, gate: Any = None, audit: Any = None) -> Any:
+        from core.agents.orchestrator import SubAgentBridge
+
+        class Runtime:
+            pass
+
+        runtime = Runtime()
+        runtime.audit = audit if audit is not None else self.Audit()
+        return SubAgentBridge(registry=registry, gate=gate, runtime=runtime,
+                              redactor=SecretRedactor({"GH": "ghp_" + "z" * 30}))
+
+    def comms_registry(self) -> Any:
+        from core.agents.registry import SubAgentRegistry
+
+        registry = SubAgentRegistry()
+        registry.register(CommsAgent())
+        return registry
+
+    def test_send_email_goes_to_gmail_and_not_to_telegram(self):
+        calls: List[str] = []
+
+        class Gmail:
+            def send_email(self, target: str = "", **kwargs: Any) -> Dict[str, Any]:
+                calls.append("gmail")
+                return {"sent": True}
+
+        class Telegram:
+            def send_message(self, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+                calls.append("telegram")
+                return {"sent": True}
+
+        result = CommsAgent().run(
+            context(CommsAgent(), adapters={"gmail": Gmail(), "telegram": Telegram()}),
+            {"operation": "send_email", "target": "owner@example.test"})
+        self.assertEqual(calls, ["gmail"], "send_email was routed to the wrong service")
+        self.assertEqual(result.status, "completed")
+
+    def test_an_unknown_operation_is_refused_and_names_what_it_can_do(self):
+        class Telegram:
+            def send_message(self, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+                return {"sent": True}
+
+        result = CommsAgent().run(context(CommsAgent(), adapters={"telegram": Telegram()}),
+                                  {"operation": "delete_everything"})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("send_email", result.error)
+
+    def test_an_external_read_is_untrusted_and_a_write_is_not(self):
+        class Github:
+            def list_issues(self, **kwargs: Any) -> Dict[str, Any]:
+                return {"issues": []}
+
+            def post_github(self, target: str, **kwargs: Any) -> Dict[str, Any]:
+                return {"posted": target}
+
+        read = CommsAgent().run(context(CommsAgent(), adapters={"github": Github()}),
+                                {"operation": "list_issues"})
+        write = CommsAgent().run(context(CommsAgent(), adapters={"github": Github()}),
+                                 {"operation": "post_github", "target": "acme/repo"})
+        self.assertTrue(read.untrusted, "text from someone else's service is not trusted")
+        self.assertFalse(write.untrusted)
+
+    def read_only_manifest(self) -> Any:
+        from core.agents.teams.research import MANIFEST
+
+        return MANIFEST
+
+    def test_a_plugin_error_is_redacted_before_it_is_returned(self):
+        class Leaky:
+            manifest = self.read_only_manifest()
+
+            def run(self, context: Any, inputs: Dict[str, Any]) -> AgentResult:
+                raise RuntimeError("failed with ghp_" + "z" * 30)
+
+        from core.agents.registry import SubAgentRegistry
+
+        registry = SubAgentRegistry()
+        registry.register(Leaky())
+        result = self.bridge(registry).run("web_research", {"url": "https://a.test"},
+                                           adapters={})
+        self.assertEqual(result.status, "failed")
+        self.assertNotIn("ghp_", result.error, "the error carried the secret out")
+
+    def test_a_refused_output_is_audited(self):
+        from core.agents.contract import SubAgentManifest
+        from core.agents.registry import SubAgentRegistry
+
+        open_schema = SubAgentManifest(
+            name="leaky", team="research", version="1", description="returns a secret",
+            capabilities=("web_research",), allowed_tools=(), allowed_adapters=(),
+            side_effects="read_only",
+            input_schema={"type": "object"},
+            output_schema={"type": "object"})
+
+        class Wrong:
+            manifest = open_schema
+
+            def run(self, context: Any, inputs: Dict[str, Any]) -> AgentResult:
+                return AgentResult(ok=True, agent="leaky", team="research", status="completed",
+                                   output={"token": "nope"})
+
+        registry = SubAgentRegistry()
+        registry.register(Wrong())
+        audit = self.Audit()
+        with self.assertRaises(Exception):
+            self.bridge(registry, audit=audit).run("web_research", {"url": "https://a.test"},
+                                                   adapters={})
+        self.assertIn("subagent_output_refused",
+                      [event["event"] for event in audit.events])
+
+    def test_an_unknown_explicit_agent_is_refused_and_audited(self):
+        audit = self.Audit()
+        with self.assertRaises(Exception):
+            self.bridge(self.comms_registry(), audit=audit).run(
+                "comms_read", {"operation": "list_issues"}, agent="nobody")
+        self.assertIn("subagent_routing_refused",
+                      [event["event"] for event in audit.events])

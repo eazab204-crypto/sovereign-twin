@@ -1178,6 +1178,36 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '        if False:',
         'tests.test_phase5_02.TestAnApprovalSurvivesARestart.test_a_gated_write_is_approved_after_a_restart',
     ),
+    (
+        'an approval is bound to the plugin and not to the payload',
+        'core/agents/orchestrator.py',
+        '    return ActionBinding(operation=str(task_type), target=str(manifest.name),\n'
+        '                         path=f"{manifest.side_effects}:{payload}")',
+        '    return ActionBinding(operation=str(task_type), target=str(manifest.name),\n'
+        '                         path=str(manifest.side_effects))',
+        'tests.test_phase5_02.TestAnApprovalSurvivesARestart.test_an_approval_for_one_payload_cannot_spend_for_another',
+    ),
+    (
+        'a plugin error reaches the caller unredacted',
+        'core/agents/orchestrator.py',
+        '            detail = self._redact(f"{type(exc).__name__}: {exc}")',
+        '            detail = f"{type(exc).__name__}: {exc}"',
+        'tests.test_phase5_02.TestTheFixesFromReview.test_a_plugin_error_is_redacted_before_it_is_returned',
+    ),
+    (
+        'an unknown comms operation falls back to another service',
+        'core/agents/teams/comms.py',
+        '        chosen = OPERATIONS.get(operation)',
+        '        chosen = OPERATIONS.get(operation) or ("telegram", "send_message", False)',
+        'tests.test_phase5_02.TestTheFixesFromReview.test_an_unknown_operation_is_refused_and_names_what_it_can_do',
+    ),
+    (
+        'a comms read is treated as trusted',
+        'core/agents/teams/comms.py',
+        '            untrusted=bool(read_only),',
+        '            untrusted=False,',
+        'tests.test_phase5_02.TestTheFixesFromReview.test_an_external_read_is_untrusted_and_a_write_is_not',
+    ),
 ]
 
 

@@ -13,6 +13,7 @@ whose payloads are validated before the next one runs.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from core.agents.contract import (
@@ -67,6 +68,27 @@ class AgentRouter:
         return self.registry.get(claimants[0]).manifest
 
 
+def approval_binding(manifest: SubAgentManifest, task_type: str,
+                     inputs: Mapping[str, Any]) -> Any:
+    """The exact action an approval is for: plugin, capability, tier and payload.
+
+    Phase 4 binds an approval to the action it was issued for. A sub-agent action
+    is the plugin, the capability and the *payload*, so the payload's canonical
+    digest goes into the binding: an approval for one target cannot be spent on a
+    different target on the same plugin, which is the whole point of binding it.
+    The digest is over canonical JSON, so the same inputs produce the same binding
+    in a process that restarts.
+    """
+    import hashlib
+
+    from core.approval import ActionBinding, canonical
+
+    payload = hashlib.sha256(
+        canonical(dict(inputs or {})).encode("utf-8")).hexdigest()[:32]
+    return ActionBinding(operation=str(task_type), target=str(manifest.name),
+                         path=f"{manifest.side_effects}:{payload}")
+
+
 class SubAgentBridge:
     """Runs one plugin task through the runtime's own durability and audit."""
 
@@ -82,10 +104,18 @@ class SubAgentBridge:
         self.gate = gate if gate is not None else getattr(runtime, "gate", None)
         self.clock = clock or _time.time
 
+    def _redact(self, text: Any) -> str:
+        redact = getattr(self.redactor, "redact", None)
+        return str(redact(str(text))) if callable(redact) else str(text)
+
     # ------------------------------------------------------------------ audit
-    def _audit(self, event: str, **fields: Any) -> None:
+    def _audit(self, event: str, *, critical: bool = False, **fields: Any) -> None:
         audit = getattr(self.runtime, "audit", None)
         if audit is None:
+            if critical:
+                raise ContractError(
+                    "this dispatch needs an audit record and there is no audit log to write "
+                    "it to, so it does not run")
             return
         redact = getattr(self.redactor, "redact", None)
         clean = (lambda text: str(redact(text))) if callable(redact) else str
@@ -93,8 +123,42 @@ class SubAgentBridge:
                 for key, value in fields.items()}
         try:
             audit.append(event, **safe)
-        except Exception:  # noqa: BLE001 - an audit that fails must not grant anything
-            pass
+        except Exception as exc:  # noqa: BLE001 - a refused audit is a refusal
+            if critical:
+                # An allowed gated action with no audit record is the one failure
+                # this must not swallow: the record is the evidence it happened.
+                raise ContractError(
+                    f"the audit record for {event} could not be written ({exc}); the action "
+                    "does not run") from exc
+
+    @contextmanager
+    def _locked(self) -> Any:
+        """Hold the runtime's state lock for one invocation, when there is one.
+
+        A bridge run mutates the same state a saga does, so it runs under the same
+        lock. A lock this process already holds is not re-entered: ``flock`` on a
+        second descriptor in the same process would block against ourselves.
+        """
+        runtime = self.runtime
+        if runtime is None:
+            yield
+            return
+        lock = getattr(runtime, "state_lock", None)
+        if lock is not None:
+            if getattr(lock, "held", False):
+                yield
+                return
+            with lock:
+                yield
+            return
+        directory = getattr(runtime, "state_dir", None)
+        if directory is None:
+            yield
+            return
+        from core.state_lock import StateLock
+
+        with StateLock(directory):
+            yield
 
     # ------------------------------------------------------------------- run
     def run(self, task_type: str, inputs: Mapping[str, Any], *,
@@ -109,7 +173,7 @@ class SubAgentBridge:
         """Route, validate, gate, run, validate the answer, audit it."""
         try:
             chosen = self.router.route(task_type, agent=agent)
-        except RoutingError as exc:
+        except (RoutingError, KeyError) as exc:
             self._audit("subagent_routing_refused", decision="deny",
                         subject=str(task_type), detail=str(exc))
             raise
@@ -139,24 +203,34 @@ class SubAgentBridge:
             inputs=dict(inputs))
         plugin = self.registry.get(chosen.name)
         try:
-            raw = plugin.run(context, dict(inputs))
+            with self._locked():
+                raw = plugin.run(context, dict(inputs))
         except ContractError as exc:
-            self._audit("subagent_failed", decision="deny", subject=chosen.name, detail=str(exc))
+            detail = self._redact(str(exc))
+            self._audit("subagent_failed", decision="deny", subject=chosen.name, detail=detail)
             return AgentResult(ok=False, agent=chosen.name, team=chosen.team, status="failed",
-                               output={}, untrusted=context.untrusted, error=str(exc))
+                               output={}, untrusted=context.untrusted, error=detail)
         except Exception as exc:  # noqa: BLE001 - a plugin's crash is its result, not ours
-            self._audit("subagent_failed", decision="deny", subject=chosen.name,
-                        detail=f"{type(exc).__name__}: {exc}")
+            detail = self._redact(f"{type(exc).__name__}: {exc}")
+            self._audit("subagent_failed", decision="deny", subject=chosen.name, detail=detail)
             return AgentResult(ok=False, agent=chosen.name, team=chosen.team, status="failed",
-                               output={}, untrusted=context.untrusted,
-                               error=f"{type(exc).__name__}: {exc}")
+                               output={}, untrusted=context.untrusted, error=detail)
 
         if not isinstance(raw, AgentResult):
-            raise ContractError(
-                f"{chosen.name} returned {type(raw).__name__}, not an AgentResult")
+            detail = (f"{chosen.name} returned {type(raw).__name__}, not an AgentResult")
+            self._audit("subagent_output_refused", decision="deny", subject=chosen.name,
+                        detail=detail)
+            raise ContractError(detail)
         raw.untrusted = bool(raw.untrusted or context.untrusted)
-        result = validate_output(chosen, raw, redactor=self.redactor, artifact_root=stage_root)
-        self._audit("subagent_completed", decision="allow" if result.ok else "deny",
+        try:
+            result = validate_output(chosen, raw, redactor=self.redactor,
+                                     artifact_root=stage_root or workspace_root)
+        except ContractError as exc:
+            self._audit("subagent_output_refused", decision="deny", subject=chosen.name,
+                        detail=str(exc))
+            raise
+        self._audit("subagent_completed", critical=chosen.needs_approval,
+                    decision="allow" if result.ok else "deny",
                     subject=chosen.name, detail=result.status)
         return result
 
@@ -168,9 +242,7 @@ class SubAgentBridge:
             return False
         from core.approval import ActionBinding
 
-        binding = ActionBinding(operation=str(task_type),
-                                target=str(manifest.name),
-                                path=str(manifest.side_effects))
+        binding = approval_binding(manifest, task_type, inputs)
         # The gate's own contract: ``consume(binding)`` spends a live approval for
         # exactly this action. The owner's answer arrives as a token, and granting
         # it is the gate's job - the bridge never holds a token of its own.

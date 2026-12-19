@@ -46,8 +46,25 @@ MANIFEST = SubAgentManifest(
     },
 )
 
-#: Operations that only read. Everything else is a write and is gated.
-READ_ONLY = ("list_issues", "get_issue", "list_messages", "get_message", "get_me")
+#: Every operation this plugin will perform, and exactly what it maps to:
+#: the adapter, the method called on it, and whether it only reads. An operation
+#: that is not in this table is refused - the previous version guessed the adapter
+#: from the operation's spelling and fell back to Telegram, which sent
+#: ``send_email`` to the wrong service and would have called any method the
+#: adapter happened to have.
+OPERATIONS = {
+    "send_email": ("gmail", "send_email", False),
+    "list_messages": ("gmail", "list_messages", True),
+    "get_message": ("gmail", "get_message", True),
+    "post_github": ("github", "post_github", False),
+    "list_issues": ("github", "list_issues", True),
+    "get_issue": ("github", "get_issue", True),
+    "send_telegram": ("telegram", "send_message", False),
+    "get_me": ("telegram", "get_me", True),
+}
+
+#: The operations that only read. Everything else is a write and is gated.
+READ_ONLY = tuple(name for name, (_adapter, _method, read) in OPERATIONS.items() if read)
 
 
 class CommsAgent:
@@ -59,17 +76,16 @@ class CommsAgent:
             return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
                                status="failed", output={"operation": "", "read_only": False},
                                error="no operation was named")
-        read_only = operation in READ_ONLY
+        chosen = OPERATIONS.get(operation)
+        if chosen is None:
+            return AgentResult(
+                ok=False, agent=MANIFEST.name, team=MANIFEST.team, status="failed",
+                output={"operation": operation, "read_only": False},
+                error=f"{operation!r} is not an operation this agent performs; it performs "
+                      f"{sorted(OPERATIONS)}")
+        adapter_name, method_name, read_only = chosen
         target = str(inputs.get("target") or "")
         payload = dict(inputs.get("payload") or {})
-        adapter_name = ""
-        for candidate in ("github", "gmail", "telegram"):
-            if operation.endswith(candidate) or candidate in operation:
-                adapter_name = candidate
-                break
-        if not adapter_name:
-            adapter_name = "github" if operation.startswith(("list_issues", "get_issue")) else (
-                "gmail" if "message" in operation else "telegram")
         try:
             adapter = context.adapter(adapter_name)
         except Exception as exc:  # noqa: BLE001 - a missing adapter is reported, not raised
@@ -77,12 +93,12 @@ class CommsAgent:
                                status="unavailable",
                                output={"operation": operation, "read_only": read_only},
                                error=f"no {adapter_name} adapter here: {exc}")
-        call = getattr(adapter, operation, None)
+        call = getattr(adapter, method_name, None)
         if not callable(call):
             return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
                                status="unavailable",
                                output={"operation": operation, "read_only": read_only},
-                               error=f"{adapter_name} has no {operation!r}")
+                               error=f"{adapter_name} has no {method_name!r}")
         try:
             answer = call(target, **payload) if target else call(**payload)
         except Exception as exc:  # noqa: BLE001 - a connector failure is a result
@@ -90,8 +106,12 @@ class CommsAgent:
                                status="failed",
                                output={"operation": operation, "read_only": read_only},
                                error=f"{type(exc).__name__}: {exc}")
-        return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team, status="completed",
-                           output={"operation": operation, "read_only": read_only,
-                                   "result": dict(answer or {}) if isinstance(answer, dict) else {}},
-                           untrusted=False,
-                           warnings=[] if read_only else ["this operation wrote outside the machine"])
+        return AgentResult(
+            ok=True, agent=MANIFEST.name, team=MANIFEST.team, status="completed",
+            output={"operation": operation, "read_only": read_only,
+                    "result": dict(answer or {}) if isinstance(answer, dict) else {}},
+            # A read from somebody else's service is somebody else's text: it is
+            # untrusted, which is what stops it choosing the next tool. A write
+            # answer is this plugin's own record of what it did, and is not.
+            untrusted=bool(read_only),
+            warnings=[] if read_only else ["this operation wrote outside the machine"])
