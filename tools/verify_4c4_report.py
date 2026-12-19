@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 BASE = "09308f0"
+LAST_DESCRIBED = "fa082d4"
 MD = ROOT / "sovereign-twin-4C-4-report.md"
 failures = []
 
@@ -36,7 +37,7 @@ def git(*args: str) -> str:
 
 
 def main(argv) -> int:
-    head = argv[0] if argv else git("rev-parse", "--short", "HEAD").strip()
+    head = argv[0] if argv else LAST_DESCRIBED
     text = MD.read_text(encoding="utf-8")
 
     commits = git("log", "--format=%h", f"{BASE}..{head}").strip().splitlines()
@@ -59,8 +60,17 @@ def main(argv) -> int:
 
     from tools.verify_mutations import MUTATIONS
     entries = re.findall(r"^OK\s+.*$", text.split("## The mutation check")[1], re.M)
-    check("the mutation block holds one line per entry", len(entries) == len(MUTATIONS),
-          f"{len(entries)} lines against {len(MUTATIONS)} entries")
+    # The document describes a past pass, so its mutation count is checked
+    # against the check as it stood at that commit - not against the working
+    # tree, which has grown since and would make a stale document look right.
+    pinned_mutations = len(re.findall(
+        r"^    \(\n", git("show", f"{LAST_DESCRIBED}:tools/verify_mutations.py"), re.M))
+    check(f"the mutation block holds one line per entry at {LAST_DESCRIBED}",
+          len(entries) == pinned_mutations,
+          f"{len(entries)} lines against {pinned_mutations} entries")
+    check("every mutation line is a kill",
+          all("fails when the guard is broken" in line for line in entries),
+          "each line says the guard's removal failed its test")
     check("every mutation line says it ran its test",
           all("ran " in line and "passes clean" in line for line in entries),
           "each line carries the count it ran")
@@ -111,8 +121,18 @@ def main(argv) -> int:
           bool(handed) and handed.group(1) == spec,
           f"block {spec}, handed over {handed.group(1) if handed else 'nothing'}")
 
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    check("README states the suite size the document reports", f"{total} tests" in readme, total)
+    # The document describes the pass that ends at LAST_DESCRIBED, so the count
+    # it states is checked against the README as of that commit - not against the
+    # working tree, which has moved on and would let a stale number pass.
+    readme = git("show", f"{LAST_DESCRIBED}:README.md")
+    check(f"the README at {LAST_DESCRIBED} states the suite size the document reports",
+          f"{total} tests" in readme, total)
+    row = re.search(rf"^\| `{BASE}` \|.*?\| (\d+) \| (\d+) \| 0 \|", text, re.M)
+    baseline = re.findall(r"(\d+) tests, no network and no API keys",
+                          git("show", f"{BASE}:README.md"))
+    check(f"the {BASE} baseline row is that commit's own suite total",
+          bool(row) and bool(baseline) and int(row.group(1)) == int(baseline[0]),
+          f"row {row.group(1) if row else 'missing'}, {BASE} README {baseline[0] if baseline else 'unreadable'}")
 
     if failures:
         print("\nFAILED: " + ", ".join(failures))

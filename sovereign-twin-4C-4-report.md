@@ -1,12 +1,12 @@
 # sovereign-twin: Phase 4C-4, the durable saga orchestrator
 
-Branch `feat/phase4-web-operator`, on top of `09308f0`. This document is the last commit in the range it describes: the footer names that commit, and the diff block names the range as `09308f0..HEAD`, which is the range it was taken over and the range of the diff handed over with it. `0c7d3cc..HEAD`, the whole phase, is context in the table beneath that block and is not a claim about it. This pass is one commit on top of `09308f0`; 56 tests in the new file; 61 mutations in the check; and a suite of 927 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase4-web-operator`, on top of `09308f0`. This document describes the pass that ends at `fa082d4`: the diff block names the range as `09308f0..fa082d4`, which is that pass and the range of the diff handed over with it. The footer names the commit that contains this document, which is later than the pass - the document was regenerated to correct its own baseline row - so the block is not the diff that contains it. `0c7d3cc..fa082d4`, the whole phase, is context in the table beneath that block and is not a claim about it. This pass is one commit on top of `09308f0`; 56 tests in the new file; 61 mutations in the check; and a suite of 927 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
 
 ## The commits
 
 | Commit | What it did | Collected | Passed | Skipped |
 | --- | --- | --- | --- | --- |
-| `09308f0` | the commit this pass starts from: the 4C-4 orchestrator | 917 | 917 | 0 |
+| `09308f0` | the commit this pass starts from: 4C-4 review: the undo that claimed to have happened, and the approval two sagas could share | 925 | 925 | 0 |
 | this commit | this document, the last commit in the range | 927 | 927 | 0 |
 
 ## The suite on this tree
@@ -25,7 +25,7 @@ OK
 
 ## What this adds
 
-The gate in `core/approval.py` answers one question - may this action happen - and remembers the answer across a restart. A saga is the layer above it: several steps that run in order, where a failure after a step has succeeded means the earlier work has to be undone, and where the process can die between any two lines. `core/saga.py` is new; `core/approval.py` gains two read-only helpers and nothing else - `AuditLog.head_anchor()` returning `(seq, entry_hash)` so a caller can pin the chain, and `DurableApprovalGate.describe(binding)` returning the state of the newest approval for an action. `live_token(binding, token_ref=...)` is the one query that decides which approval may still be spent, and `describe()` and the saga's spend both use it, so they agree by construction; `token_ref` narrows it to the approval one saga issued. **Neither changes a schema**: the `approvals` and `audit_log` tables are exactly as 4C-3b left them, and the saga writes only its own two tables, `sagas` and `saga_steps`, populating the `workflow_id` and `step_index` columns those tables already had.
+The gate in `core/approval.py` answers one question - may this action happen - and remembers the answer across a restart. A saga is the layer above it: several steps that run in order, where a failure after a step has succeeded means the earlier work has to be undone, and where the process can die between any two lines. `core/saga.py` is new; `core/approval.py` gains read-only helpers and nothing else - `AuditLog.head_anchor()` returning `(seq, entry_hash)` so a caller can pin the chain, and `DurableApprovalGate.describe(binding)` returning the state of the newest approval for an action. `live_token(binding, token_ref=...)` is the one query that decides which approval may still be spent, and `describe()` and the saga's spend both use it, so they agree by construction; `token_ref` narrows it to the approval one saga issued. **Neither changes a schema**: the `approvals` and `audit_log` tables are exactly as 4C-3b left them, and the saga writes only its own two tables, `sagas` and `saga_steps`, populating the `workflow_id` and `step_index` columns those tables already had.
 
 Four rules shape it. **Write-ahead intent**: a step is persisted as `RUNNING` before `execute()` is called, so a crash leaves evidence that the side effect may have happened, and recovery never guesses. **Fail closed**: `idempotent` defaults to `False`, `retryable` to never, `max_retries` to `0`, and an unknown state is refused rather than treated as a known one. **One runner**: every claim is an `UPDATE ... WHERE workflow_id = ? AND status = ? AND version = ?` whose rowcount has to be 1. **The state is the record**: context, results and errors are redacted before they are written and before they are hashed, an approval is stored only as `token_reference(token)`, and when the saga, the gate and the log share one file the transition, the spend and the audit entry commit in one transaction.
 
@@ -202,12 +202,12 @@ Nothing in this pass touches them, and this document does not imply otherwise: `
 
 ## The diff
 
-The block below is `git diff --stat 09308f0..HEAD`: this pass, taken at the commit that contains this document. Every number in it can be checked against that file without the repository. The whole phase is in the table beneath the block as context, labelled as context, and its totals are not a claim about the diff. The Markdown was committed first and the PDF is rendered from the committed Markdown, which is not itself a commit.
+The block below is `git diff --stat 09308f0..fa082d4`: the pass this document describes, taken from those two commits rather than from the working tree, so it can be checked against them without it. The whole phase is in the table beneath the block as context, labelled as context, and its totals are not a claim about the diff. The Markdown was committed first and the PDF is rendered from the committed Markdown, which is not itself a commit.
 
 | Diff | Range | Files | Insertions | Deletions |
 | --- | --- | --- | --- | --- |
-| the diff handed over, and the block below | `09308f0..HEAD` | 8 | 165 | 85 |
-| the whole phase, for context | `0c7d3cc..HEAD` | 26 | 7868 | 560 |
+| the diff handed over, and the block below | `09308f0..fa082d4` | 8 | 165 | 85 |
+| the whole phase, for context | `0c7d3cc..fa082d4` | 26 | 7868 | 560 |
 
 ```
 README.md                     |  6 ++--

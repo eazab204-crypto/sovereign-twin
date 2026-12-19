@@ -18,8 +18,13 @@ from typing import Dict, List, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE = "09308f0"           # the commit this pass starts from (the 4C-4 review fix)
-BLOCK_RANGE = f"{BASE}..HEAD"
-CONTEXT_RANGE = "0c7d3cc..HEAD"   # the whole phase, context only
+#: The pass this document describes. It is fixed rather than ``BASE..HEAD``
+#: because the document is regenerated after that pass ends (to correct a row),
+#: and a block that silently grows to cover later commits would be a number
+#: describing work the document is not about.
+LAST_DESCRIBED = "fa082d4"
+BLOCK_RANGE = f"{BASE}..{LAST_DESCRIBED}"
+CONTEXT_RANGE = f"0c7d3cc..{LAST_DESCRIBED}"   # the whole phase, context only
 OUT = ROOT / "sovereign-twin-4C-4-report.md"
 
 sys.path.insert(0, str(ROOT))
@@ -153,6 +158,25 @@ def test_rows() -> List[Tuple[str, str, str]]:
     return rows
 
 
+def commit_row(sha: str) -> Tuple[int, str]:
+    """One commit's own suite total and subject, read from that commit.
+
+    The baseline row used to carry a constant written by hand, and it drifted
+    the moment the baseline moved: it named ce9ea41's pass and 917 tests while
+    the range started at 09308f0, whose own README says 925. The total is now
+    read from the README at that commit - the file the suite-count test pins -
+    and the build stops rather than printing a number it did not read.
+    """
+    text = git("show", f"{sha}:README.md")
+    matches = re.findall(r"(\d+) tests, no network and no API keys", text)
+    if len(matches) != 1:
+        raise SystemExit(
+            f"the README at {sha} states {len(matches)} suite totals, so the row for that"
+            " commit cannot be derived from it")
+    subject = git("log", "-1", "--format=%s", sha).strip()
+    return int(matches[0]), subject
+
+
 def build() -> str:
     unit, pytest = runners()
     mutations, mutation_count = mutation_output()
@@ -175,17 +199,19 @@ def build() -> str:
             raise SystemExit(
                 f"the runners disagree: unittest {total}, pytest {sum(pytest_counts)}")
     working = os.environ.get("STAT_RANGE")
-    diffstat = git("diff", "--stat", working or f"{BASE}..HEAD").strip()
-    block_totals = shortstat(working or f"{BASE}..HEAD")
+    diffstat = git("diff", "--stat", working or BLOCK_RANGE).strip()
+    block_totals = shortstat(working or BLOCK_RANGE)
     context_totals = shortstat("0c7d3cc" if working else CONTEXT_RANGE)
     out: List[str] = []
     add = out.append
 
     add("# sovereign-twin: Phase 4C-4, the durable saga orchestrator\n")
-    add(f"Branch `feat/phase4-web-operator`, on top of `{BASE}`. This document is the last "
-        f"commit in the range it describes: the footer names that commit, and the diff block "
-        f"names the range as `{BLOCK_RANGE}`, which is the range it was taken over and the "
-        f"range of the diff handed over with it. `{CONTEXT_RANGE}`, the whole phase, is "
+    add(f"Branch `feat/phase4-web-operator`, on top of `{BASE}`. This document describes the "
+        f"pass that ends at `{LAST_DESCRIBED}`: the diff block names the range as `{BLOCK_RANGE}`, "
+        "which is that pass and the range of the diff handed over with it. The footer names the "
+        "commit that contains this document, which is later than the pass - the document was "
+        "regenerated to correct its own baseline row - so the block is not the diff that "
+        f"contains it. `{CONTEXT_RANGE}`, the whole phase, is "
         "context in the table beneath that block and is not a claim about it. "
         f"This pass is one commit on top of `{BASE}`; {len(rows)} tests in the new file; "
         f"{mutation_count} mutations in the check; and a suite of {total} tests. Every number "
@@ -194,9 +220,12 @@ def build() -> str:
     add("## The commits\n")
     add("| Commit | What it did | Collected | Passed | Skipped |")
     add("| --- | --- | --- | --- | --- |")
-    add(f"| `{BASE}` | the commit this pass starts from: the 4C-4 orchestrator | 917 | 917 | 0 |")
+    baseline_total, baseline_subject = commit_row(BASE)
+    add(f"| `{BASE}` | the commit this pass starts from: {baseline_subject} |"
+        f" {baseline_total} | {baseline_total} | 0 |")
     for sha in commits[:-1]:
-        add(f"| `{sha}` | {git('log', '-1', '--format=%s', sha).strip()} | {total} | {total} | 0 |")
+        own_total, own_subject = commit_row(sha)
+        add(f"| `{sha}` | {own_subject} | {own_total} | {own_total} | 0 |")
     add(f"| this commit | this document, the last commit in the range | {total} | {total} | 0 |")
     add("")
 
@@ -225,7 +254,7 @@ def build() -> str:
         "and remembers the answer across a restart. A saga is the layer above it: several "
         "steps that run in order, where a failure after a step has succeeded means the "
         "earlier work has to be undone, and where the process can die between any two "
-        "lines. `core/saga.py` is new; `core/approval.py` gains two read-only helpers and "
+        "lines. `core/saga.py` is new; `core/approval.py` gains read-only helpers and "
         "nothing else - `AuditLog.head_anchor()` returning `(seq, entry_hash)` so a caller "
         "can pin the chain, and `DurableApprovalGate.describe(binding)` returning the state "
         "of the newest approval for an action. `live_token(binding, token_ref=...)` is the one "
@@ -363,9 +392,9 @@ def build() -> str:
         "finished before the cancel arrived.\n")
 
     add("## The diff\n")
-    add(f"The block below is `git diff --stat {BLOCK_RANGE}`: this pass, taken at the commit "
-        "that contains this document. Every number in it can be checked against that file "
-        "without the repository. The whole phase is in the table beneath the block as "
+    add(f"The block below is `git diff --stat {BLOCK_RANGE}`: the pass this document "
+        "describes, taken from those two commits rather than from the working tree, so it can "
+        "be checked against them without it. The whole phase is in the table beneath the block as "
         "context, labelled as context, and its totals are not a claim about the diff. The "
         "Markdown was committed first and the PDF is rendered from the committed Markdown, "
         "which is not itself a commit.\n")
