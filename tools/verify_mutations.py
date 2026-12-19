@@ -569,8 +569,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a refused open leaks its runtime',
         'core/master_agent.py',
-        '            runtime.close()\n            raise',
-        '            pass\n            raise',
+        '            runtime.close()\n            lock.release()\n            raise',
+        '            lock.release()\n            raise',
         'tests.test_phase4d_01.TestTheSmallerBugs.test_a_refused_open_closes_the_runtime',
     ),
     (
