@@ -423,10 +423,19 @@ def _schema_compatible(producer: Mapping[str, Any], consumer: Mapping[str, Any],
     if not _types_agree(producer.get("type"), consumer.get("type")):
         return (f"{path}: the step before produces {producer.get('type')!r} and the next takes "
                 f"{consumer.get('type')!r}")
-    produced_enum = producer.get("enum")
     accepted_enum = consumer.get("enum")
-    if accepted_enum is not None and produced_enum is not None:
-        extra = [value for value in produced_enum if value not in accepted_enum]
+    produced_enum = producer.get("enum")
+    if accepted_enum is not None:
+        if produced_enum is None:
+            # An unconstrained producer can emit anything, so nothing it produces is
+            # guaranteed to be one of the values the next step accepts.
+            return (f"{path}: the step before does not constrain its values to "
+                    f"{list(accepted_enum)}")
+        # Strict type equality: True is not 1 and False is not 0, whatever Python's
+        # == says about them.
+        extra = [value for value in produced_enum
+                 if not any(type(value) is type(candidate) and value == candidate
+                            for candidate in accepted_enum)]
         if extra:
             return (f"{path}: the step before can produce {extra}, which the next step does "
                     f"not accept ({list(accepted_enum)})")
@@ -448,6 +457,14 @@ def _schema_compatible(producer: Mapping[str, Any], consumer: Mapping[str, Any],
                         "one before it")
             inner = _schema_compatible(produced[name], accepted.get(name) or {},
                                        f"{path}.{name}")
+            if inner:
+                return inner
+        # A shared property both declare is compared whether or not the consumer
+        # requires it: when it is present, it has to be the same shape.
+        for name, accepted_schema in accepted.items():
+            if name in (consumer.get("required") or ()) or name not in produced:
+                continue
+            inner = _schema_compatible(produced[name], accepted_schema, f"{path}.{name}")
             if inner:
                 return inner
     return ""

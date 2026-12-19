@@ -1237,6 +1237,42 @@ class TestTheHandoffIsTyped(unittest.TestCase):
             check_handoff(producer, consumer)
         self.assertIn("inner", str(caught.exception))
 
+    def test_a_handoff_compares_enum_values_by_type_and_by_constraint(self):
+        from core.agents.contract import ContractError
+        from core.agents.orchestrator import check_handoff
+
+        def pair(produced: Any, accepted: Any, required: Any = None) -> Any:
+            producer = _manifest(
+                name="producer", capabilities=("produce",),
+                output_schema={"type": "object", "properties": {"value": produced},
+                               "required": ["value"]})
+            consumer = _manifest(
+                name="consumer", capabilities=("consume",),
+                input_schema={"type": "object", "properties": {"value": accepted},
+                              "required": ["value"] if required is None else required,
+                              "additionalProperties": False})
+            return producer, consumer
+
+        # True is not 1, whatever Python's == says.
+        producer, consumer = pair({"type": "boolean", "enum": [True]},
+                                  {"type": "boolean", "enum": [1]})
+        with self.assertRaises(ContractError):
+            check_handoff(producer, consumer)
+
+        # A producer that constrains nothing cannot promise an enum's values.
+        producer, consumer = pair({"type": "string"}, {"type": "string", "enum": ["a", "b"]})
+        with self.assertRaises(ContractError) as caught:
+            check_handoff(producer, consumer)
+        self.assertIn("does not constrain", str(caught.exception))
+
+        # A shared property the consumer does not require is compared all the same.
+        producer, consumer = pair(
+            {"type": "object", "properties": {"note": {"type": "string"}}, "required": []},
+            {"type": "object", "properties": {"note": {"type": "integer"}}, "required": []})
+        with self.assertRaises(ContractError) as caught:
+            check_handoff(producer, consumer)
+        self.assertIn("note", str(caught.exception))
+
     def test_the_second_step_runs_on_the_first_steps_output(self):
         from core.agents.orchestrator import build_handoff_spec
 

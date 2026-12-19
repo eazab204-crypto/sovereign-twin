@@ -1154,11 +1154,9 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a plugin that needs a root is registered without one',
         'main.py',
-        '        if isinstance(tools, dict) and tools.get("browser") is not None:\n'
-        '            registry.register(ResearchAgent())',
-        '        if True:\n            registry.register(ResearchAgent())',
-        'tests.test_phase5_02.TestDiscoveryAndTheCLI'
-        '.test_a_stage_root_registers_the_three_that_need_one',
+        '    if stage_root is not None:',
+        '    if True:',
+        'tests.test_phase5_02.TestDiscoveryAndTheCLI.test_nothing_is_registered_without_a_root',
     ),
     (
         'comms declares adapters this runtime does not hold',
@@ -1616,6 +1614,45 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '        if max_triangles < 0:',
         '        if False:',
         'tests.test_phase5_02.TestThe3DTeam.test_a_negative_triangle_budget_is_refused',
+    ),
+
+
+    # --- the 5A-fix5 pass.
+    (
+        'a saga step runs without the receipt for the approval it spent',
+        'core/saga.py',
+        '                    with receipt_for(digest, f"saga step {step.name}"):\n'
+        '                        outcome = step.execute(dict(row.context()))',
+        '                    outcome = step.execute(dict(row.context()))',
+        'tests.test_phase5_02.TestTheHandoffIsTyped'
+        '.test_a_gated_step_runs_once_the_saga_holds_the_approval',
+    ),
+
+
+    (
+        'an enum compares values with == instead of by type',
+        'core/agents/orchestrator.py',
+        '                 if not any(type(value) is type(candidate) and value == candidate\n'
+        '                            for candidate in accepted_enum)]',
+        '                 if value not in accepted_enum]',
+        'tests.test_phase5_02.TestTheHandoffIsTyped'
+        '.test_a_handoff_compares_enum_values_by_type_and_by_constraint',
+    ),
+    (
+        'an unconstrained producer is accepted into an enum consumer',
+        'core/agents/orchestrator.py',
+        '        if produced_enum is None:',
+        '        if False:',
+        'tests.test_phase5_02.TestTheHandoffIsTyped'
+        '.test_a_handoff_compares_enum_values_by_type_and_by_constraint',
+    ),
+    (
+        'an optional shared property is not compared',
+        'core/agents/orchestrator.py',
+        '        for name, accepted_schema in accepted.items():',
+        '        for name, accepted_schema in ():',
+        'tests.test_phase5_02.TestTheHandoffIsTyped'
+        '.test_a_handoff_compares_enum_values_by_type_and_by_constraint',
     ),
 
 ]
