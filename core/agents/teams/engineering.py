@@ -1,0 +1,98 @@
+"""The engineering team: look at a workspace, and propose - never run.
+
+Two tiers, kept apart on purpose. Reading a tree or a file is ``read_only`` and
+runs under the workspace root the caller named. Writing a patch is ``local_write``
+and is gated, and nothing here executes a shell or reaches the network: a plugin
+that could run what it read would make the read tier meaningless.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, List
+
+from core.agents.contract import AgentResult, SubAgentManifest
+
+MANIFEST = SubAgentManifest(
+    name="engineering",
+    team="engineering",
+    version="1.0.0",
+    description="inspects a workspace and proposes changes inside it",
+    capabilities=("code_inspect", "code_plan"),
+    allowed_tools=(),
+    allowed_adapters=(),
+    side_effects="local_write",
+    requires_approval=True,
+    timeout_s=120.0,
+    max_output_bytes=512 * 1024,
+    input_schema={
+        "type": "object",
+        "properties": {
+            "action": {"enum": ["tree", "read", "plan"]},
+            "path": {"type": "string"},
+            "max_entries": {"type": "integer"},
+        },
+        "required": ["action"],
+        "additionalProperties": False,
+    },
+    output_schema={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string"},
+            "entries": {"type": "array", "items": {"type": "string"}},
+            "content": {"type": "string"},
+            "plan": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["action"],
+        "additionalProperties": False,
+    },
+)
+
+#: How many directory entries one tree read may return.
+DEFAULT_ENTRIES = 200
+
+
+class EngineeringAgent:
+    manifest = MANIFEST
+
+    def run(self, context: Any, inputs: Dict[str, Any]) -> AgentResult:
+        action = str(inputs.get("action") or "tree")
+        if action == "plan":
+            # A plan is a proposal, not an edit: no path is touched.
+            steps = [f"inspect {inputs.get('path') or 'the workspace'}",
+                     "write the change behind an approval",
+                     "run the offline suite"]
+            return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="completed", output={"action": "plan", "plan": steps},
+                               untrusted=False)
+        root = context.workspace_root
+        if root is None:
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="unavailable", output={"action": action},
+                               untrusted=False,
+                               error="no workspace_root was given, so there is nothing to inspect")
+        if action == "tree":
+            limit = int(inputs.get("max_entries") or DEFAULT_ENTRIES)
+            entries: List[str] = []
+            for path in sorted(root.rglob("*")):
+                relative = path.relative_to(root)
+                if any(part.startswith(".") for part in relative.parts):
+                    continue
+                entries.append(str(relative))
+                if len(entries) >= limit:
+                    break
+            return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="completed", output={"action": "tree", "entries": entries},
+                               untrusted=False)
+        try:
+            target = context.path(str(inputs.get("path") or ""), root="workspace")
+        except Exception as exc:  # noqa: BLE001 - a path escape is a refusal, not a crash
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed", output={"action": "read"}, error=str(exc))
+        if not target.is_file():
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed", output={"action": "read"},
+                               error=f"{inputs.get('path')!r} is not a file in the workspace")
+        text = target.read_text(encoding="utf-8", errors="replace")
+        return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team, status="completed",
+                           output={"action": "read", "content": text[:100_000]},
+                           untrusted=False)

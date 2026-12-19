@@ -1114,6 +1114,41 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '                       "untrusted": False,',
         'tests.test_phase5_01.TestTheBridge.test_a_handoff_carries_the_output_and_the_taint',
     ),
+    (
+        'the research team reports an unproven walk as complete',
+        'core/agents/teams/research.py',
+        '        complete = bool(payload.get("complete")) and status in PROVEN_COMPLETE',
+        '        complete = bool(payload.get("complete")) or status != "unknown"',
+        'tests.test_phase5_02.TestTheResearchTeam.test_no_next_is_never_complete',
+    ),
+    (
+        'the engineering team inspects a workspace it was never given',
+        'core/agents/teams/engineering.py',
+        '        if root is None:',
+        '        if False:',
+        'tests.test_phase5_02.TestTheEngineeringTeam.test_without_a_workspace_root_it_is_unavailable',
+    ),
+    (
+        'a missing 3D engine is reported as a successful build',
+        'core/agents/teams/gamedev_3d.py',
+        '        if not engine:',
+        '        if False:',
+        'tests.test_phase5_02.TestThe3DTeam.test_a_missing_engine_is_reported_as_unavailable',
+    ),
+    (
+        'media claims to render without an engine',
+        'core/agents/teams/media.py',
+        '        if inputs.get("render"):',
+        '        if False:',
+        'tests.test_phase5_02.TestTheMediaTeam.test_rendering_is_unavailable_rather_than_faked',
+    ),
+    (
+        'a comms write is reported as a read',
+        'core/agents/teams/comms.py',
+        '        read_only = operation in READ_ONLY',
+        '        read_only = True',
+        'tests.test_phase5_02.TestTheCommsTeam.test_a_write_is_marked_as_one',
+    ),
 ]
 
 
