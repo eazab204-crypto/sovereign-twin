@@ -959,6 +959,20 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '        lock = StateLock(Path(state_dir))',
         'tests.test_phase4e_01.TestOneWriterPerStateDirectory.test_a_second_agent_cannot_open_the_same_state',
     ),
+    (
+        'a lagging pin is left behind on open',
+        'core/master_agent.py',
+        '        if pinned.seq < int(head[0]):',
+        '        if False:',
+        'tests.test_phase4e_01.TestThePinLagIsReconciled.test_a_lagging_pin_is_advanced_on_open',
+    ),
+    (
+        'a runtime with no pin never gets one',
+        'core/master_agent.py',
+        '        if pinned is None:\n            advanced = self.runtime.anchor.advance(head)',
+        '        if False:\n            advanced = self.runtime.anchor.advance(head)',
+        'tests.test_phase4e_01.TestThePinLagIsReconciled.test_a_runtime_with_no_pin_gets_one_on_open',
+    ),
 ]
 
 

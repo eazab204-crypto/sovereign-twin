@@ -744,3 +744,79 @@ class TestOneWriterPerStateDirectory(unittest.TestCase):
             first.close()
         second = MasterAgent.open(self.root, specs=self.specs())
         second.close()
+
+
+class TestThePinLagIsReconciled(unittest.TestCase):
+    """Item 5: a pin left behind by a crash is closed on open, or refused."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="4e-pin-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+
+    def specs(self) -> Dict[str, Any]:
+        from core.saga import SagaSpec, SagaStep
+
+        def execute(context: Dict[str, Any]) -> Dict[str, Any]:
+            return {"did": "one"}
+
+        def undo(context: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
+            return {"undid": "one"}
+
+        return {"w": SagaSpec("w", (SagaStep("one", execute, undo),))}
+
+    def test_a_lagging_pin_is_advanced_on_open(self):
+        from core.master_agent import AuditAnchor, MasterAgent
+
+        agent = MasterAgent.open(self.root / "state", specs=self.specs())
+        agent.runtime.anchor.advance(agent.runtime.audit.head_anchor())
+        agent.orchestrator.create("wf", self.specs()["w"], {})
+        pinned_before = agent.runtime.anchor.read()
+        agent.close()
+
+        reopened = MasterAgent.open(self.root / "state", specs=self.specs())
+        self.addCleanup(reopened.close)
+        report = reopened.verify_integrity()
+        reconciliation = report["anchor_reconciliation"]
+        self.assertTrue(reconciliation["reconciled"])
+        self.assertGreater(reconciliation["steps"], 0)
+        self.assertEqual(reconciliation["from"], pinned_before.as_dict())
+        self.assertEqual(reopened.runtime.anchor.read().seq, report["head"]["seq"])
+
+    def test_a_chain_that_does_not_verify_is_refused_not_reconciled(self):
+        from core.master_agent import MasterAgent
+        from core.master_agent import RuntimeIntegrityError
+
+        agent = MasterAgent.open(self.root / "state", specs=self.specs())
+        # A normal write advances the pin, so the pin is at the head before the
+        # truncation. That is what makes the deletion visible as a removal rather
+        # than a legitimate lag.
+        agent.submit("w", "wf", {})
+        agent.close()
+
+        # Remove the tail entry: the pin now points past the end of the chain,
+        # which is the shape of a truncation rather than a lag.
+        import sqlite3
+
+        database = next((self.root / "state").glob("*.db"))
+        connection = sqlite3.connect(str(database))
+        try:
+            table = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%audit%'"
+            ).fetchone()[0]
+            connection.execute(
+                f"DELETE FROM {table} WHERE seq = (SELECT MAX(seq) FROM {table})")
+            connection.commit()
+        finally:
+            connection.close()
+
+        with self.assertRaises(RuntimeIntegrityError):
+            MasterAgent.open(self.root / "state", specs=self.specs())
+
+    def test_a_runtime_with_no_pin_gets_one_on_open(self):
+        from core.master_agent import MasterAgent
+
+        agent = MasterAgent.open(self.root / "state", specs=self.specs())
+        self.addCleanup(agent.close)
+        report = agent.verify_integrity()
+        self.assertTrue(report["anchor_reconciliation"]["reconciled"])
+        self.assertIsNone(report["anchor_reconciliation"]["from"])

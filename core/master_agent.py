@@ -420,6 +420,11 @@ class MasterAgent:
                         recovery_after_s=recovery_after_s)
             agent.state_lock = lock
             agent.verify_integrity()
+            # The crash window between a state change and the pin write leaves the
+            # pin behind. Opening is the one moment that lag can be closed without
+            # guessing: the chain is verified first, so a pin that is simply old is
+            # moved and a chain that does not verify is still refused.
+            agent.anchor_reconciliation = agent.reconcile_anchor()
         except BaseException:
             # A refused open must not leave three SQLite connections behind: the
             # next process would meet a locked file and read it as corruption.
@@ -454,7 +459,35 @@ class MasterAgent:
             "chain": {"ok": True, "reason": reason},
             "head": {"seq": head[0], "entry_hash": head[1]},
             "anchor": pinned.as_dict() if pinned is not None else None,
+            "anchor_reconciliation": getattr(self, "anchor_reconciliation", None),
         }
+
+    def reconcile_anchor(self) -> Dict[str, Any]:
+        """Bring a lagging pin up to the head, or refuse and say why.
+
+        The pin is advanced after each state change, in a write of its own, so a
+        crash between the database commit and that write leaves it one or more
+        steps behind. That is safe - the pin still verifies - but it is a lag, and
+        leaving it there means the next crash has more to lose. On open the pin is
+        checked first, exactly as a write would check it, so a tampered chain is
+        refused rather than papered over by advancing; only a pin that verifies
+        and is simply behind gets moved.
+        """
+        ok, reason = self.runtime.audit.verify_chain()
+        if not ok:
+            raise RuntimeIntegrityError(f"the audit chain does not verify: {reason}")
+        head = self.runtime.audit.head_anchor()
+        pinned = self.runtime.anchor.check(self.runtime.audit, head)
+        if pinned is None:
+            advanced = self.runtime.anchor.advance(head)
+            return {"reconciled": True, "from": None, "to": advanced.as_dict(),
+                    "steps": int(head[0]), "reason": "no pin existed"}
+        if pinned.seq < int(head[0]):
+            advanced = self.runtime.anchor.advance(head)
+            return {"reconciled": True, "from": pinned.as_dict(), "to": advanced.as_dict(),
+                    "steps": int(head[0]) - pinned.seq, "reason": "the pin was behind the chain"}
+        return {"reconciled": False, "from": pinned.as_dict(), "to": pinned.as_dict(),
+                "steps": 0, "reason": "the pin is at the head"}
 
     def _before(self) -> Tuple[int, str]:
         self.verify_integrity()

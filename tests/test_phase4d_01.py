@@ -647,8 +647,15 @@ class TestTheAnchorRejectsCorruptPins(AnchorCase):
                                     clock=clock)
         self.addCleanup(reopened.close)
         report = reopened.verify_integrity()
-        self.assertEqual(report["anchor"]["seq"], 0)
+        # 4E item 5: opening closes the lag instead of leaving it. The pin was
+        # behind the chain and verified against it, so it is moved to the head -
+        # and the reconciliation says so rather than happening silently.
         self.assertGreater(report["head"]["seq"], 0)
+        self.assertEqual(report["anchor"]["seq"], report["head"]["seq"])
+        reconciliation = report["anchor_reconciliation"]
+        self.assertTrue(reconciliation["reconciled"])
+        self.assertEqual(reconciliation["from"]["seq"], 0)
+        self.assertEqual(reconciliation["to"]["seq"], report["head"]["seq"])
 
     def test_advance_takes_a_file_lock_beside_the_pin(self):
         store = self.store()
