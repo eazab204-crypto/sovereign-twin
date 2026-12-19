@@ -973,6 +973,28 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '        if False:\n            advanced = self.runtime.anchor.advance(head)',
         'tests.test_phase4e_01.TestThePinLagIsReconciled.test_a_runtime_with_no_pin_gets_one_on_open',
     ),
+    (
+        'a restarted channel refuses the reference it asked about',
+        'core/connectors.py',
+        '        remembered = self.awaiting.get(reference)',
+        '        remembered = None',
+        'tests.test_phase4e_01.TestTheApprovalSurvivesARestart.test_an_owner_tap_after_a_restart_still_grants',
+    ),
+    (
+        'the pending approval is remembered with its token in the file',
+        'core/connectors.py',
+        '                                    "binding": binding.as_dict(), "expires_at": expires_at}',
+        '                                    "binding": binding.as_dict(), "expires_at": expires_at,'
+        ' "token": raw_token}',
+        'tests.test_phase4e_01.TestTheApprovalSurvivesARestart.test_the_question_is_remembered_without_the_token',
+    ),
+    (
+        'the gate hands back a token for an approval nobody has answered',
+        'core/approval.py',
+        '            if approved_at is not None or consumed_at is not None:\n                continue',
+        '            if consumed_at is not None:\n                continue',
+        'tests.test_phase4e_01.TestTheApprovalSurvivesARestart.test_the_real_durable_gate_hands_back_a_pending_token',
+    ),
 ]
 
 

@@ -24,6 +24,7 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import json
+import os
 import socket
 import ssl
 import time
@@ -31,6 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Tuple
 
 from core.approval import ActionBinding
@@ -522,7 +524,8 @@ class TelegramOwnerApprovalChannel:
 
     def __init__(self, api: Any, *, owner_chat_id: Any, owner_user_id: Any,
                  gate: Any, audit: Any = None,
-                 redactor: Optional[SecretRedactor] = None) -> None:
+                 redactor: Optional[SecretRedactor] = None,
+                 state_path: Optional[Any] = None) -> None:
         if not isinstance(owner_chat_id, int) or isinstance(owner_chat_id, bool):
             raise ConnectorPermanentError("owner_chat_id must be an allowlisted integer")
         if not isinstance(owner_user_id, int) or isinstance(owner_user_id, bool):
@@ -534,6 +537,11 @@ class TelegramOwnerApprovalChannel:
         self.audit = audit
         self.redactor = redactor
         self.pending: Dict[str, Dict[str, Any]] = {}
+        #: Where the *question* is remembered across a restart: the reference, the
+        #: action and the expiry, never the token. A restarted process recovers the
+        #: token from the gate by that reference instead of losing the approval.
+        self.state_path = Path(state_path) if state_path is not None else None
+        self.awaiting: Dict[str, Dict[str, Any]] = self._load_state()
 
     def deliver_request(self, *, workflow_id: str, step_name: str, binding: ActionBinding,
                         expires_at: Optional[float], token_ref: str, raw_token: str) -> None:
@@ -543,6 +551,9 @@ class TelegramOwnerApprovalChannel:
         self.pending[token_ref] = {"workflow_id": workflow_id, "step_name": step_name,
                                    "binding": binding, "expires_at": expires_at,
                                    "token": raw_token}
+        self.awaiting[token_ref] = {"workflow_id": workflow_id, "step_name": step_name,
+                                    "binding": binding.as_dict(), "expires_at": expires_at}
+        self._save_state()
         target = (self.redactor.redact(binding.target)
                   if self.redactor is not None else binding.target)
         text = (f"approval needed: workflow {workflow_id}\n"
@@ -585,7 +596,46 @@ class TelegramOwnerApprovalChannel:
         # The gate's tokens are opaque; the reference maps to the approval the
         # channel was asked to deliver, and the token itself never left the process.
         entry = self.pending.pop(reference, None)
-        if entry is None:
+        if entry is not None:
+            self.awaiting.pop(reference, None)
+            self._save_state()
+            return str(entry["token"])
+        # A reference this process does not hold: either the owner tapped twice, or
+        # the process restarted between the question and the answer. The gate still
+        # knows the approval, so the token is recovered by the reference the owner
+        # tapped - which is the whole reason the question is written down.
+        remembered = self.awaiting.get(reference)
+        if remembered is None:
             raise ConnectorPermanentError(
                 f"no approval is pending under the reference {reference!r}")
-        return str(entry["token"])
+        binding = ActionBinding(**dict(remembered["binding"]))
+        token = None
+        finder = getattr(self.gate, "pending_token", None)
+        if callable(finder):
+            token = finder(binding, token_ref=reference)
+        if token is None:
+            raise ConnectorPermanentError(
+                f"the approval under the reference {reference!r} is no longer pending: it "
+                "expired, was spent, or was withdrawn while this process was away")
+        return str(token)
+
+    # ---------------------------------------------------------- remembered state
+    def _load_state(self) -> Dict[str, Dict[str, Any]]:
+        if self.state_path is None or not self.state_path.exists():
+            return {}
+        try:
+            payload = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            # A state file that cannot be read is not a reason to refuse every
+            # approval; it is a reason to start with none remembered.
+            return {}
+        return {str(key): dict(value) for key, value in (payload or {}).items()
+                if isinstance(value, dict)}
+
+    def _save_state(self) -> None:
+        if self.state_path is None:
+            return
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
+        temporary.write_text(json.dumps(self.awaiting, sort_keys=True), encoding="utf-8")
+        os.replace(temporary, self.state_path)

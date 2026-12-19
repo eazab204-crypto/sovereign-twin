@@ -692,6 +692,27 @@ class DurableApprovalGate(ApprovalGate):
             operation=str(request.key_name), target=str(request.purpose), path=""))
 
     # ------------------------------------------------------------------- read
+    def pending_token(self, binding: ActionBinding, *, token_ref: Optional[str] = None) -> Optional[str]:
+        """The token of a pending, unexpired approval for this action.
+
+        ``live_token`` answers "what may be spent now", so it only ever returns
+        an approved row. A channel that has to *ask* the owner needs the other
+        half: the token of an approval nobody has answered yet, which is what a
+        restarted process has to recover to accept the owner's tap at all.
+        """
+        if not isinstance(binding, ActionBinding):
+            raise TypeError("pending_token() takes an ActionBinding")
+        digest = binding.digest()
+        now = float(self.clock())
+        rows = self._rows_locked(digest)
+        for token, approved_at, expires_at, consumed_at in self._narrow(rows, token_ref):
+            if approved_at is not None or consumed_at is not None:
+                continue
+            if float(expires_at) <= now:
+                continue
+            return str(token)
+        return None
+
     def live_token(self, binding: ActionBinding, *, token_ref: Optional[str] = None) -> Optional[str]:
         """The token of the newest approval for this action that may still be spent.
 

@@ -820,3 +820,122 @@ class TestThePinLagIsReconciled(unittest.TestCase):
         report = agent.verify_integrity()
         self.assertTrue(report["anchor_reconciliation"]["reconciled"])
         self.assertIsNone(report["anchor_reconciliation"]["from"])
+
+
+class TestTheApprovalSurvivesARestart(unittest.TestCase):
+    """Item 6: the question is written down, the token is not, and a tap still works."""
+
+    class Api:
+        def __init__(self) -> None:
+            self.sent: List[Dict[str, Any]] = []
+
+        def send_message(self, chat_id: int, text: str) -> Dict[str, Any]:
+            self.sent.append({"chat_id": chat_id, "text": text})
+            return {"ok": True}
+
+    class Gate:
+        """A gate that keeps approvals in a dict, like the durable one keeps rows."""
+
+        def __init__(self) -> None:
+            self.pending: Dict[str, Any] = {}
+            self.granted: List[str] = []
+            self.denied: List[str] = []
+
+        def issue(self, token: str, binding: Any) -> None:
+            self.pending[token] = binding
+
+        def pending_token(self, binding: Any, *, token_ref: Optional[str] = None) -> Optional[str]:
+            for token, held in self.pending.items():
+                if held.digest() == binding.digest() and (
+                        token_ref is None or token.endswith(token_ref) or token_ref in token):
+                    return token
+            return None
+
+        def grant(self, token: str) -> bool:
+            self.granted.append(token)
+            return True
+
+        def deny(self, token: str, reason: str = "") -> bool:
+            self.denied.append(token)
+            return True
+
+    def setUp(self) -> None:
+        from core.approval import ActionBinding
+
+        self.root = Path(tempfile.mkdtemp(prefix="4e-approval-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+        self.state = self.root / "pending.json"
+        self.binding = ActionBinding(operation="send", target="owner")
+        self.gate = self.Gate()
+        self.token = "sha256:digest:nonce-ref-1"
+        self.gate.issue(self.token, self.binding)
+
+    def channel(self, api: Optional[Any] = None) -> Any:
+        from core.connectors import TelegramOwnerApprovalChannel
+
+        return TelegramOwnerApprovalChannel(
+            api or self.Api(), owner_chat_id=7, owner_user_id=11, gate=self.gate,
+            state_path=self.state)
+
+    def deliver(self, channel: Any, reference: str = "ref-1") -> None:
+        channel.deliver_request(workflow_id="wf", step_name="send", binding=self.binding,
+                                expires_at=1_000.0, token_ref=reference,
+                                raw_token=self.token)
+
+    def tap(self, reference: str = "ref-1", action: str = "approve") -> Any:
+        # The owner's own ids, in the shape a callback_query arrives in: the
+        # channel reads from and chat off the update, not off a nested message.
+        return {"callback_query": {"data": f"{action}:{reference}",
+                                   "from": {"id": 11}, "chat": {"id": 7}}}
+
+    def test_the_question_is_remembered_without_the_token(self):
+        self.deliver(self.channel())
+        written = self.state.read_text(encoding="utf-8")
+        self.assertIn("ref-1", written)
+        self.assertNotIn(self.token, written, "the token must never be written down")
+
+    def test_an_owner_tap_after_a_restart_still_grants(self):
+        self.deliver(self.channel())
+        # A new process: a new channel object, the same state file, an empty
+        # in-memory map. Before this, the tap raised "no approval is pending".
+        restarted = self.channel()
+        self.assertEqual(restarted.pending, {})
+        restarted.handle_update(self.tap())
+        self.assertEqual(self.gate.granted, [self.token])
+
+    def test_a_reference_nobody_asked_about_is_still_refused(self):
+        from core.connectors import ConnectorPermanentError
+
+        restarted = self.channel()
+        with self.assertRaises(ConnectorPermanentError):
+            restarted.handle_update(self.tap("ref-never-asked"))
+
+    def test_a_reference_the_gate_no_longer_holds_is_refused_by_name(self):
+        from core.connectors import ConnectorPermanentError
+
+        self.deliver(self.channel())
+        self.gate.pending.clear()  # expired or spent while the process was away
+        restarted = self.channel()
+        with self.assertRaises(ConnectorPermanentError) as caught:
+            restarted.handle_update(self.tap())
+        self.assertIn("no longer pending", str(caught.exception))
+
+    def test_the_real_durable_gate_hands_back_a_pending_token(self):
+        # The fake above proves the channel's half. This proves the gate's half
+        # against the real durable gate: a pending approval is findable by its
+        # reference, and once it is answered it is no longer pending.
+        from core.approval import ActionBinding, DurableApprovalGate
+
+        gate = DurableApprovalGate(self.root / "gate.db")
+        self.addCleanup(gate.close)
+        binding = ActionBinding(operation="send", target="owner")
+        issued = gate.issue(binding, workflow_id="wf", step_index=0)
+        from core.approval import token_reference
+
+        reference = token_reference(issued.token)
+        found = gate.pending_token(binding, token_ref=reference)
+        self.assertEqual(found, issued.token)
+        self.assertTrue(gate.grant(issued.token))
+        self.assertIsNone(gate.pending_token(binding, token_ref=reference),
+                          "an approved approval is no longer pending")
+        self.assertEqual(gate.live_token(binding, token_ref=reference), issued.token)
