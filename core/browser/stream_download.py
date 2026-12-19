@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import secrets
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 import httpx
@@ -93,7 +94,14 @@ async def fetch_bounded(
         # Judged for every hop, not just the first: a 302 to file:// or to
         # javascript: used to be caught only when the caller passed a hop check,
         # so a direct caller followed the redirect and handed the scheme to httpx.
-        hop_scheme = str(current).split(":", 1)[0].lower()
+        hop_scheme = urlsplit(str(current)).scheme.lower()
+        if not hop_scheme:
+            # split(":", 1)[0] on a URL with no colon returned the whole URL and
+            # put it in the message. A URL with no scheme cannot be judged at all.
+            raise DownloadRefused(
+                "a download URL with no scheme is refused: the scheme is what decides "
+                "whether it may be fetched"
+                + (" (a redirect led there)" if hop else ""))
         if hop_scheme not in ("http", "https"):
             raise DownloadRefused(
                 f"a {hop_scheme}: URL is not a download this code can fetch"

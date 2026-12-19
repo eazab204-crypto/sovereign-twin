@@ -28,7 +28,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 ROW = re.compile(r"^\s*(\S.*?)\s+\|\s+(\d+)\s+([+-]*)\s*$")
 TOTALS = re.compile(r"^\s*(\d+) files? changed(?:, (\d+) insertions?\(\+\))?"
@@ -97,8 +97,41 @@ def diff_summary(diff_text: str) -> str:
     return summary_line((files, added, removed))
 
 
+def per_file(diff_text: str) -> Dict[str, Tuple[int, int]]:
+    """(added, removed) for every file in the diff, counted inside its hunks.
+
+    A block can add up as a whole and still have two files' numbers swapped, so
+    the per-file counts are compared with the block's own rows, not only the
+    summary line.
+    """
+    counts: Dict[str, Tuple[int, int]] = {}
+    path = ""
+    in_hunk = False
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            # "diff --git a/x b/x": the second half is the path, which is what
+            # git --stat prints for a change that is not a rename.
+            parts = line.split(" b/", 1)
+            path = parts[1] if len(parts) == 2 else ""
+            counts.setdefault(path, (0, 0))
+            in_hunk = False
+            continue
+        if line.startswith("@@"):
+            in_hunk = True
+            continue
+        if not in_hunk or not path:
+            continue
+        added, removed = counts[path]
+        if line.startswith("+"):
+            counts[path] = (added + 1, removed)
+        elif line.startswith("-"):
+            counts[path] = (added, removed + 1)
+    return counts
+
+
 def check(stat_text: str, expected: Optional[str] = None, *,
           expected_summary: Optional[str] = None,
+          expected_files: Optional[Dict[str, Tuple[int, int]]] = None,
           range_named: Optional[str] = None,
           range_used: Optional[str] = None) -> Tuple[bool, str]:
     """Refuse a block whose rows and totals disagree, or that is not git's own.
@@ -120,6 +153,16 @@ def check(stat_text: str, expected: Optional[str] = None, *,
         return False, (f"the rows add to {changed} changed lines and the totals line says "
                        f"{stated[1]} insertions and {stated[2]} deletions, which is "
                        f"{stated[1] + stated[2]}: one row does not say what it changed")
+    if expected_files is not None:
+        by_path = {path: changed for path, changed, _added, _removed in found}
+        for path, (added, removed) in expected_files.items():
+            mine = by_path.get(path)
+            if mine is None:
+                return False, (f"the diff changes {path} and the block has no row for it")
+            if mine != added + removed:
+                return False, (f"{path} changed {mine} lines in the block and "
+                               f"{added + removed} in the diff: the per-file numbers "
+                               "are not the diff's")
     if range_named is not None and range_used is not None and range_named != range_used:
         return False, (f"the header names {range_named} and the block was taken over "
                        f"{range_used}: a reviewer running the named command gets other numbers")
@@ -150,13 +193,25 @@ def main(argv: List[str]) -> int:
     stat_text = Path(argv[0]).read_text(encoding="utf-8")
     expected: Optional[str] = None
     expected_summary: Optional[str] = None
+    expected_files: Optional[Dict[str, Tuple[int, int]]] = None
     range_named = _option(argv, "--range-named")
     range_used = _option(argv, "--range-used")
     diff_path = _option(argv, "--diff")
     range_spec = _option(argv, "--range")
+    if diff_path is not None and range_spec is not None:
+        # Silently ignoring one of two contradictory sources is how a check ends
+        # up reporting on a file the caller did not mean.
+        print("FAILED  --diff and --range ask about two different sources; give one")
+        return 2
+    if range_named is not None and range_used is None and range_spec is None:
+        # Without --range there is nothing to compare the named range with, and
+        # skipping the comparison silently was the same hole in another shape.
+        print("FAILED  --range-named needs --range-used (or --range) to compare against")
+        return 2
     if diff_path is not None:
         diff_text = Path(diff_path).read_text(encoding="utf-8")
         expected_summary = diff_summary(diff_text)
+        expected_files = per_file(diff_text)
     elif range_spec is not None:
         done = subprocess.run(["git", "diff", "--stat", range_spec],
                               capture_output=True, text=True)
@@ -170,6 +225,7 @@ def main(argv: List[str]) -> int:
         if range_used is None:
             range_used = range_spec
     ok, why = check(stat_text, expected, expected_summary=expected_summary,
+                    expected_files=expected_files,
                     range_named=range_named, range_used=range_used)
     print(("OK      " if ok else "FAILED  ") + why)
     return 0 if ok else 1

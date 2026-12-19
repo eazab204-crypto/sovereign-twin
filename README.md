@@ -150,9 +150,9 @@ sovereign-twin/
 │   ├── test_stage3.py       connectors, container sandbox, daemon: 108 unit tests
 │   ├── test_phase4a.py      vault, redactor, approval gate: 59 unit tests
 │   ├── test_phase4b.py      browser operator, delivery, DNS guard, real Chromium: 85 unit tests
-│   ├── test_phase4c_01.py   4C-0 security fixes, 4C-1 frames/dialogs/pointer, 4C-2 extraction, recovery, site memory, transfers: 307 unit tests
+│   ├── test_phase4c_01.py   4C-0 security fixes, 4C-1 frames/dialogs/pointer, 4C-2 extraction, recovery, site memory, transfers: 309 unit tests
 │   ├── test_phase4c_02_js.py the in-page JavaScript, executed in Node: 62 tests
-│   └── test_phase4c_03b.py durable approval gate, hash-chained audit log: 61 unit tests
+│   └── test_phase4c_03b.py durable approval gate, hash-chained audit log: 65 unit tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
 ├── main.py                  interactive console, vault CLI, --check
@@ -669,12 +669,12 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-865 tests, no network and no API keys: 59 for the core, 80 for the studio and
+871 tests, no network and no API keys: 59 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 59 for the
 Stage 4 vault, the redactor and the approval gate, 85 for the browser operator,
-file delivery and the DNS guard, 307 for the Phase 4C-0 fixes and Phase 4C-1
+file delivery and the DNS guard, 309 for the Phase 4C-0 fixes and Phase 4C-1
 (iframes, open shadow DOM, native dialogs, keyboard, pointer and visual
-grounding), 61 for the durable approval gate, the hash-chained audit log and the diffstat check, and
+grounding), 65 for the durable approval gate, the hash-chained audit log and the diffstat check, and
 62 that execute the in-page JavaScript in Node against jsdom or
 a purpose-built stub - those 62 skip on a machine with no Node or no jsdom, and
 `TestNodeReallyRuns` fails rather than skips when Node is there and jsdom is not.

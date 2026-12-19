@@ -595,7 +595,8 @@ class DurableApprovalGate(ApprovalGate):
                     "UPDATE approvals SET consumed_at = ? WHERE token = ? AND consumed_at IS NULL",
                     (now, str(token))).rowcount
                 if row is not None and updated != 1:
-                    state = "the approval was already spent, so it was not revoked"
+                    state = ("the approval was already spent or revoked, so it was "
+                             "not revoked")
                 detail = self._clean(reason) or "denied by the approver"
                 self._record("deny", decision="deny", subject=reference,
                              detail=f"{detail} ({state})",

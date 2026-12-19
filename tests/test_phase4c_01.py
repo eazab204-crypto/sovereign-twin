@@ -988,6 +988,21 @@ class TestDownloadHardening(unittest.TestCase):
         self.assertIn("more than one method", str(caught.exception))
         self.assertIn("GET, POST", str(caught.exception))
 
+    def test_a_request_with_no_method_is_refused(self):
+        # ["", "GET"] used to be filtered down to ["GET"] and fetched on a guess.
+        from core.browser.driver import DownloadRefused
+
+        url = download_server().publish(b"%PDF-1.4\nhello", "application/pdf")
+        driver = PlaywrightPageDriver(
+            MethodSequenceDownloadPage(self.source(b"%PDF-1.4\nhello"), "report.pdf",
+                                       url, ["", "GET"]),
+            action_timeout_ms=1000,
+        )
+        with self.assertRaises(DownloadRefused) as caught:
+            asyncio.run(driver.download("#go", max_bytes=10**6,
+                                        destination=str(self.root / "out")))
+        self.assertIn("no method", str(caught.exception))
+
     def test_one_url_asked_for_twice_with_the_same_method_still_downloads(self):
         # The refusal above is about an ambiguity, not about seeing two requests:
         # a page that fetched the same URL twice with GET has one known method.
@@ -2831,6 +2846,18 @@ class TestBoundedDownload(unittest.IsolatedAsyncioTestCase):
         self.assertIn("redirect", str(caught.exception))
         self.assertEqual(list((await self.scratch()).iterdir()), [])
 
+    async def test_a_url_with_no_scheme_is_refused_without_echoing_it(self):
+        # split(":", 1)[0] on a URL with no colon returned the whole URL and put
+        # it in the message; the scheme is parsed now and the URL is not echoed.
+        from core.browser.stream_download import DownloadRefused, fetch_bounded
+
+        with self.assertRaises(DownloadRefused) as caught:
+            await fetch_bounded("example.com/x", max_bytes=4096,
+                                destination=await self.scratch(), name="x")
+        message = str(caught.exception)
+        self.assertIn("no scheme", message)
+        self.assertNotIn("example.com", message)
+
     async def test_a_post_download_is_refused_by_name(self):
         from core.browser.stream_download import DownloadRefused
 
@@ -3545,11 +3572,17 @@ class TestReviewCoverage(unittest.TestCase):
         # never reached the repeat. Those two get a subject made of what their
         # pattern matches, with a terminator that cannot match.
         subject = "a" * 1000 + "!"  # the last character cannot match
-        # A subject the pattern actually matches, so the repeat is reached and
-        # the engine has to do the work the timing is supposed to measure.
+        # Two subjects for the tab and NUL families: a matching one, so the repeat
+        # is proven reachable rather than failing at character zero, and the same
+        # 1001-character non-matching shape the other twenty use, so the timing
+        # measures the same end-of-string path.
         subjects = {
             r"(\t+\t)+$": "\t" * 500,
             r"(\0+\x00)+$": "\x00" * 500,
+        }
+        timing = {
+            r"(\t+\t)+$": "\t" * 1000 + "!",
+            r"(\0+\x00)+$": "\x00" * 1000 + "!",
         }
         families = [
             r"(a+)+$", r"(a|aa)+$", r"((a+))+$", r"(a+a)+$", r"([\w]+)+$", r"([^x]+a)+$",
@@ -3562,13 +3595,14 @@ class TestReviewCoverage(unittest.TestCase):
         for pattern in families:
             with self.subTest(pattern=pattern):
                 compiled = _check_pattern(pattern)
-                started = _time.perf_counter()
-                found = compiled.search(subjects.get(pattern, subject))
-                elapsed = _time.perf_counter() - started
                 if pattern in subjects:
-                    # Proof the family was exercised rather than passed at
-                    # character zero: the match has to be there.
-                    self.assertIsNotNone(found, f"{pattern} did not match its own subject")
+                    # Proof the family is reachable at all: the match has to be
+                    # there before the timed shape means anything.
+                    self.assertIsNotNone(compiled.search(subjects[pattern]),
+                                         f"{pattern} did not match its own subject")
+                started = _time.perf_counter()
+                compiled.search(timing.get(pattern, subject))
+                elapsed = _time.perf_counter() - started
                 if elapsed >= budget:
                     slow.append((pattern, round(elapsed, 3)))
         self.assertEqual(slow, [], f"patterns that measured slow: {slow}")

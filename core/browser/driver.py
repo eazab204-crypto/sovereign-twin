@@ -668,8 +668,14 @@ class PlaywrightPageDriver:
         # that has no record at all is the plain link download, which is
         # measured to emit no request event; that measurement is a test, so if
         # it stops being true the test fails rather than this line going quiet.
-        used = [m for m in methods.get(download_url) or [] if m]
-        distinct = set(used)
+        used = [str(m) for m in methods.get(download_url) or []]
+        # A blank method is not a missing one: dropping it here made ["", "GET"]
+        # look like a clean GET, and the download was fetched on a guess.
+        if any(not method.strip() for method in used):
+            raise DownloadRefused(
+                "the browser recorded a request for " + download_url + " with no method, "
+                "so the download's method is unknown; it is refused rather than fetched again")
+        distinct = {method.strip().upper() for method in used}
         if len(distinct) > 1:
             # POST /export then 303 then GET /export: both requests named the same
             # URL, and which one produced the bytes is not something this code can
@@ -678,7 +684,7 @@ class PlaywrightPageDriver:
                 "the browser requested " + download_url + " with more than one method "
                 "(" + ", ".join(sorted(distinct)) + ") during this click, so which request "
                 "produced the file is unknown; it is refused rather than fetched again")
-        recorded = used[-1] if used else ""
+        recorded = used[-1].strip().upper() if used else ""
         if recorded:
             method = recorded
         elif methods:

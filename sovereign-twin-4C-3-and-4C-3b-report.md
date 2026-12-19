@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 4C-3 and 4C-3b
 
-Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`. This document is the last commit in the range it describes: the footer names that commit, and the diff block names the range as `0c7d3cc..HEAD`, which is the range it was taken over. One table of every commit from the starting point, 29 of them after the code base; 116 tests added or repaired across the two passes; 41 mutations in the check; and a suite of 865 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`. This document is the last commit in the range it describes: the footer names that commit, and the diff block names the range as `0c7d3cc..HEAD`, which is the range it was taken over. One table of every commit from the starting point, 30 of them after the code base; 122 tests added or repaired across the two passes; 45 mutations in the check; and a suite of 871 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
 
 ## The commits
 
@@ -35,11 +35,12 @@ Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`. T
 | `61c20ee` | report | the combined document, with its own row derived from the suite total | 846 | 846 | 0 |
 | `59ddceb` | cleanup | the fourth review's four buckets: a diffstat check that can pass, the gate's lock and pragmas, the per-hop scheme check, the method sequence | 865 | 865 | 0 |
 | `3b08328` | report | the document, with two diffs stated over two ranges | 865 | 865 | 0 |
-| this commit | report | this document, the last commit in the range | 865 | 865 | 0 |
+| `07f993a` | report | one diff, and the block that describes it | 865 | 865 | 0 |
+| this commit | report | this document, the last commit in the range | 871 | 871 | 0 |
 
 Two rows differ from their neighbour by exactly one test, and the difference is named rather than left to be noticed: `8a4c903` collected 780 and passed 779, and `56e1458` and `e63769f` collected 782 and passed 781. The one that did not pass in both cases is `test_a_redirect_chain_whose_last_hop_claims_an_executable_is_refused`, which was marked `@unittest.expectedFailure` while the declared type could not reach the check for a real download. It is a pass from `3d75feb` on, because #1 made the headers reachable, and the marker was removed there.
 
-The jump from 798 to 824 at `212890f` is 4C-3b's 26 tests. The suite total is 865, and it is one suite: nothing here adds 4C-3's number to 4C-3b's.
+The jump from 798 to 824 at `212890f` is 4C-3b's 26 tests. The suite total is 871, and it is one suite: nothing here adds 4C-3's number to 4C-3b's.
 
 ## The two runners on the final tree
 
@@ -48,16 +49,16 @@ Each runner was invoked twice on the same tree with the same flags, because one 
 ```
 python3 -m unittest <seven modules>
 python3 -m unittest tests.test_phase4c_01 tests.test_phase4c_03b
-Ran 497 tests in 89.504s
+Ran 497 tests in 93.341s
 OK
 
-Ran 368 tests in 34.974s
+Ran 374 tests in 36.532s
 OK
 
 python3 -m pytest -q <the same two halves>
-497 passed, 1 warning, 22 subtests passed in 88.32s (0:01:28)
+497 passed, 1 warning, 22 subtests passed in 91.26s (0:01:31)
 
-368 passed, 91 subtests passed in 36.86s
+374 passed, 91 subtests passed in 39.97s
 ```
 
 ## What 4C-3 hardened
@@ -70,11 +71,13 @@ The cleanup commits then closed what the reviews found: the download's method wa
 
 The last cleanup pass closed what the fourth review found, and it is worth naming that the first item was a checker that could not pass: `tools/verify_diffstat.py --diff` compared a one-line summary with a whole block and so always failed, its row sum was never checked, git's exit code was ignored, and a hunk content line beginning with three marks was counted as a header. Every one of those is fixed and every fix is exercised through the tool's own command line, because the unit tests that called `check()` directly are why the broken mode went unnoticed. In `core/approval.py`, `get()` reads under the gate's lock, `busy_timeout` is set before `journal_mode`, a failed `COMMIT` no longer raises "no transaction is active" over the real error, `deny()` redacts its reason and now documents the fail-closed revocation it actually performs, and `consume()` tells an expired grant apart from one that was never granted. In the browser layer the dead `_origin()` is gone, the scheme check runs on every hop so a redirect to `file://` is refused even with no hop check, a cancelled download no longer leaves its staging directory behind, and a URL the browser asked for with two methods is refused instead of being replayed as one of them.
 
+The fifth review closed five smaller items, and two of them were the same defect in different clothes: a check or a test that was silent where it should have refused. The concurrency test issued its approvals before the pool started and never spent one, so its name described work it did not do; it now runs all five operations inside the pool. `--diff` and `--range` given together, and `--range-named` with nothing to compare it with, are refused instead of one being ignored, and the block's per-file numbers are checked against the diff's own hunks, so two rows whose numbers were swapped no longer pass. A request the browser recorded with no method is refused rather than filtered out, a download URL with no scheme is refused without being echoed into the message, and a second `deny()` says the approval was already spent or revoked instead of naming one of the two.
+
 ## What 4C-3b adds, and deliberately does not
 
 The report that closed 4C-3 named this gap in its own words: `BrowserPolicy` keeps `self._used` and `self._issued` as dictionaries in one process, so a restart forgets every issued approval and every consumed nonce. Two pieces close it, in `core/approval.py` beside the four gates that were already there, which this pass does not change.
 
-`DurableApprovalGate` writes an approval to SQLite bound to a SHA-256 digest of the action - the operation, the target and the path - so an approval granted for one action cannot be spent on another. It carries a TTL and is spent exactly once, through a single conditional `UPDATE`, so two callers cannot spend one approval and a restart cannot resurrect a spent one. `AuditLog` is append-only and hash-chained: each row stores the hash of the row before it and a hash over its own fields, so removing, reordering or editing a row breaks the chain and `verify_chain()` says where. Every text field passes through `SecretRedactor` before it is hashed and before it is written. Both tables carry `workflow_id` and `step_index` from the first day, so 4C-4 can build on them without a migration.
+`DurableApprovalGate` writes an approval to SQLite bound to a SHA-256 digest of the action - the operation, the target and the path - so an approval granted for one action cannot be spent on another. It carries a TTL and is spent exactly once: a SELECT of the one approved, unexpired, unconsumed row for the action digest, then a conditional `UPDATE` inside `BEGIN IMMEDIATE` that repeats every condition the SELECT used, so a row that expires or is spent between the two statements changes nothing. Two callers cannot spend one approval and a restart cannot resurrect a spent one. `AuditLog` is append-only and hash-chained: each row stores the hash of the row before it and a hash over its own fields, so removing, reordering or editing a row breaks the chain and `verify_chain()` says where. Every text field passes through `SecretRedactor` before it is hashed and before it is written. Both tables carry `workflow_id` and `step_index` from the first day, so 4C-4 can build on them without a migration.
 
 Saga orchestration is 4C-4 and is not here: nothing in either pass coordinates more than one step.
 
@@ -90,7 +93,7 @@ The two tests that had passed for the wrong reason are named here as the same cl
 
 | Test | Label | What it proves |
 | --- | --- | --- |
-| `test_the_engine_is_linear_on_every_family` | new-code guard | 22 shapes, each under 20 ms on a 1000-character subject; the two families that can only match a tab or a NUL get a subject their pattern matches, so the repeat is reached instead of failing at character zero; the old engine took 2.18 s to 16.67 s at 200 characters and did not finish at 1000 |
+| `test_the_engine_is_linear_on_every_family` | new-code guard | 22 shapes timed on the same 1001-character non-matching subject, so each measures the end-of-string path; the tab and NUL families are also matched against a subject of their own, proving the repeat is reachable rather than failing at character zero; the old engine took 2.18 s to 16.67 s at 200 characters and did not finish at 1000 |
 | `test_the_engine_refuses_what_it_cannot_match_linearly` | guard-proving | mutation 2 compiles a refused pattern anyway; the engine refuses backreferences, lookarounds, {1001} and the escapes it cannot take |
 | `test_the_ten_families_compile_and_match_quickly` | new-code guard | the ten families the old heuristic refused are allowed now, and each matches a 1000-character subject in under 20 ms |
 | `test_the_engine_refuses_every_pattern_when_it_is_missing` | guard-proving | mutation 5 falls back to the backtracking engine when re2 is absent; this is the zero-fallback sentinel |
@@ -100,6 +103,8 @@ The two tests that had passed for the wrong reason are named here as the same cl
 | `test_a_post_download_is_refused_because_the_browser_named_its_method` | guard-proving | mutation 20 assumes the method is GET; a form POST download would then be fetched again as a GET, which is the same form submitted twice |
 | `test_a_link_download_reports_no_request_event_and_a_post_reports_one` | contract pin | the measurement the method rule rests on: a link download emits no request event for its own URL and a POST download emits one naming POST |
 | `test_a_mixed_case_content_type_after_a_redirect_is_read` | new-code guard | the last hop spells the header cOnTeNt-TyPe; CSV bytes declared image/png are refused, which needs the header read from the hop that carried the file |
+| `test_a_request_with_no_method_is_refused` | guard-proving | mutation 43 filters a blank method out and treats ['', 'GET'] as a clean GET; a request the browser recorded with no method now refuses the download |
+| `test_a_url_with_no_scheme_is_refused_without_echoing_it` | guard-proving | mutation 44 skips the missing-scheme refusal, and split(':', 1)[0] on a URL with no colon returned the whole URL for the message; the scheme is parsed and the URL is not echoed |
 | `test_a_redirect_to_a_file_url_is_refused_without_a_hop_check` | guard-proving | mutation 34 drops the per-hop scheme check and a caller with no hop check follows a 302 to file://; the stream now judges every hop |
 | `test_one_url_asked_for_with_two_methods_is_refused` | guard-proving | mutation 35 accepts a URL the browser asked for with two methods; a POST that a 303 turns into a GET is refused by name rather than replayed as a GET |
 | `test_one_url_asked_for_twice_with_the_same_method_still_downloads` | contract pin | the refusal is about an ambiguity, not about two requests: the same URL fetched twice with GET still downloads |
@@ -193,7 +198,8 @@ The two tests that had passed for the wrong reason are named here as the same cl
 | `test_a_grant_that_expired_is_reported_as_expired` | guard-proving | mutation 38 reports an expired grant as never granted; the audit entry has to name the state the approval was in |
 | `test_a_request_nobody_granted_is_reported_as_never_granted` | contract pin | the other side of the same diagnostic: a pending approval that was never granted still says so |
 | `test_nothing_on_file_is_reported_as_no_live_approval` | contract pin | and an action with no approval at all says that, not one of the other two |
-| `test_issue_get_grant_and_consume_run_concurrently_on_one_gate` | new-code guard | eight threads issue, read, grant and deny on one gate: every read is under the lock the writes take, and the chain still verifies |
+| `test_issue_get_grant_and_consume_run_concurrently_on_one_gate` | new-code guard | eight threads inside one pool issue, read, grant, deny and spend on one gate: every read is under the lock the writes take, no two issues produce one token, no approval is spent twice, and the chain still verifies |
+| `test_denying_twice_says_the_approval_was_spent_or_revoked` | guard-proving | mutation 45 names one of the two states; a second deny on the same token returns False and the entry says the approval was already spent or revoked |
 | `test_a_block_that_adds_up_passes` | contract pin | the check accepts a stat block whose rows and totals agree |
 | `test_a_block_whose_rows_do_not_match_its_totals_is_refused` | new-code guard | a block that claims four files and lists three is refused: this is the defect of a document whose numbers do not add up |
 | `test_a_block_from_another_range_is_refused_even_when_it_adds_up` | new-code guard | a block that adds up but is not git's output for the range is refused too |
@@ -205,11 +211,14 @@ The two tests that had passed for the wrong reason are named here as the same cl
 | `test_the_range_mode_takes_gits_own_output` | new-code guard | the block has to be exactly git's output for the range, not merely a block that adds up |
 | `test_the_range_mode_fails_when_git_fails` | guard-proving | mutation 41 ignores git's exit code; an unresolvable range then compares the block with empty output |
 | `test_the_range_named_must_be_the_range_the_block_was_taken_over` | new-code guard | the range in the header and the range the block was taken over must be the same, through the command line |
+| `test_the_diff_mode_checks_every_file_not_only_the_total` | guard-proving | mutation 42 compares only the summary and the row sum, so two rows whose numbers were swapped pass; the per-file counts come from the diff's own hunks |
+| `test_the_two_sources_cannot_be_asked_for_at_once` | new-code guard | --diff and --range together are refused with a non-zero exit instead of one being silently ignored |
+| `test_a_named_range_with_nothing_to_compare_it_with_is_refused` | new-code guard | --range-named without --range-used is refused instead of skipping the comparison it exists to make |
 | `test_a_block_with_no_totals_line_is_refused` | new-code guard | a block with no totals line cannot be checked, so it is refused rather than trusted |
 
 ## The mutation check
 
-All 41 entries. Each one runs its test on a clean copy first - it has to exist and pass, which is the proof the id resolves - and only then applies the break, so a non-zero exit code alone is never accepted as a kill:
+All 45 entries. Each one runs its test on a clean copy first - it has to exist and pass, which is the proof the id resolves - and only then applies the break, so a non-zero exit code alone is never accepted as a kill:
 
 ```
 OK       the origin guard reads the live page instead of the initial URL: ran 1, passes clean, fails when the guard is broken
@@ -253,6 +262,10 @@ OK       an expired grant is reported as never granted: ran 1, passes clean, fai
 OK       a stat block's rows do not have to add up: ran 1, passes clean, fails when the guard is broken
 OK       a diff counts a content line that begins with three marks as a header: ran 1, passes clean, fails when the guard is broken
 OK       a git that fails is treated as an empty expectation: ran 1, passes clean, fails when the guard is broken
+OK       the per-file numbers in a block are not compared with the diff: ran 1, passes clean, fails when the guard is broken
+OK       a request with no method is treated as a known one: ran 1, passes clean, fails when the guard is broken
+OK       a URL with no scheme is judged by its first fragment: ran 1, passes clean, fails when the guard is broken
+OK       a second denial claims the approval was spent: ran 1, passes clean, fails when the guard is broken
 ```
 
 ## What is not proven
@@ -267,24 +280,23 @@ These are named in the code and here, because closing them is not this pass's wo
 
 ## The diff
 
-The block below is `git diff --stat 61c20ee..HEAD`: the cleanup pass, which is the diff handed over with this document, taken at the commit that contains it. Every number in it can be checked against that file without the repository. The whole phase is in the table beneath the block as context, labelled as context, and its totals are not a claim about the diff. The Markdown was committed first and the PDF is rendered from the committed Markdown, which is not itself a commit.
+The block below is `git diff --stat 07f993a..HEAD`: the last pass and the diff handed over with this document, taken at the commit that contains it. Every number in it can be checked against that file without the repository. The whole phase is in the table beneath the block as context, labelled as context, and its totals are not a claim about the diff. The Markdown was committed first and the PDF is rendered from the committed Markdown, which is not itself a commit.
 
 | Diff | Range | Files | Insertions | Deletions |
 | --- | --- | --- | --- | --- |
-| the diff handed over, and the block below | `61c20ee..HEAD` | 10 | 847 | 281 |
-| the whole phase, for context | `0c7d3cc..HEAD` | 20 | 4564 | 560 |
+| the diff handed over, and the block below | `07f993a..HEAD` | 9 | 286 | 63 |
+| the whole phase, for context | `0c7d3cc..HEAD` | 20 | 4787 | 560 |
 
 ```
-README.md                               |  10 +-
- core/approval.py                        |  93 ++++++--
- core/browser/driver.py                  |  26 ++-
- core/browser/operator.py                |   5 +-
- core/browser/stream_download.py         |  26 +--
- sovereign-twin-4C-3-and-4C-3b-report.md | 124 ++++++-----
- tests/test_phase4c_01.py                | 120 ++++++++++-
- tests/test_phase4c_03b.py               | 244 +++++++++++++++++++++
- tools/verify_diffstat.py                | 115 ++++++++--
- tools/verify_mutations.py               | 365 ++++++++++++++++++--------------
- 10 files changed, 847 insertions(+), 281 deletions(-)
+README.md                               |  10 +--
+ core/approval.py                        |   3 +-
+ core/browser/driver.py                  |  12 +++-
+ core/browser/stream_download.py         |  10 ++-
+ sovereign-twin-4C-3-and-4C-3b-report.md |  62 ++++++++++-------
+ tests/test_phase4c_01.py                |  48 +++++++++++--
+ tests/test_phase4c_03b.py               | 116 ++++++++++++++++++++++++++------
+ tools/verify_diffstat.py                |  58 +++++++++++++++-
+ tools/verify_mutations.py               |  30 ++++++++-
+ 9 files changed, 286 insertions(+), 63 deletions(-)
 ```
 

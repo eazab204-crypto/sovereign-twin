@@ -563,28 +563,61 @@ class TestTheConsumeDiagnostic(GateFixture):
 
 class TestParallelUseAcrossEveryMethod(GateFixture):
     def test_issue_get_grant_and_consume_run_concurrently_on_one_gate(self):
-        # The connection is shared between threads (check_same_thread=False), so
-        # every read has to be under the same lock the writes take. A read outside
-        # it could see a half-written statement from another thread.
-        bindings = [ActionBinding("pay", "acme", f"/invoices/{index}") for index in range(8)]
-        tokens = [self.gate.issue(binding).token for binding in bindings]
+        # Five operations, all of them inside the pool: issuing, reading,
+        # granting, denying and spending. The first version of this test issued
+        # before the pool started and never called consume() at all, so its name
+        # described work it did not do - the same defect as a fake OK.
+        seeded = [self.gate.issue(ActionBinding("pay", "acme", f"/seeded/{index}"))
+                  for index in range(4)]
+        self.assertTrue(self.gate.grant(seeded[0].token))
+        self.assertTrue(self.gate.grant(seeded[1].token))
 
-        def work(item):
-            index, token = item
-            seen = self.gate.get(token)
-            if index % 3 == 0:
-                return ("grant", self.gate.grant(token))
-            if index % 3 == 1:
-                return ("deny", self.gate.deny(token, "no"))
-            return ("read", seen is not None)
+        def work(job):
+            kind, index = job
+            if kind == "issue":
+                approval = self.gate.issue(ActionBinding("pay", "acme", f"/fresh/{index}"))
+                return (kind, approval.token)
+            if kind == "get":
+                return (kind, self.gate.get(seeded[index % 4].token) is not None)
+            if kind == "grant":
+                return (kind, self.gate.grant(seeded[index % 4].token))
+            if kind == "deny":
+                return (kind, self.gate.deny(seeded[index % 4].token, "no"))
+            return (kind, self.gate.consume(
+                ActionBinding("pay", "acme", f"/seeded/{index % 4}")))
 
+        jobs = ([("issue", index) for index in range(8)]
+                + [("get", index) for index in range(8)]
+                + [("grant", index) for index in range(4)]
+                + [("deny", index) for index in range(4)]
+                + [("consume", index) for index in range(8)])
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            results = list(pool.map(work, list(enumerate(tokens))))
-        self.assertEqual(len(results), len(bindings))
-        for token in tokens:
-            self.assertIsNotNone(self.gate.get(token))
+            results = list(pool.map(work, jobs))
+
+        kinds = [kind for kind, _value in results]
+        for kind in ("issue", "get", "grant", "deny", "consume"):
+            self.assertIn(kind, kinds, f"{kind} never ran inside the pool")
+        issued = [value for kind, value in results if kind == "issue"]
+        self.assertEqual(len(set(issued)), len(issued), "two issues produced one token")
+        self.assertTrue(all(value for kind, value in results if kind == "get"),
+                        "a read that ran concurrently with a write found nothing")
+        # Only the two granted seeds can be spent, and each of them only once,
+        # whichever threads reached them first.
+        spent = sum(1 for kind, value in results if kind == "consume" and value)
+        self.assertLessEqual(spent, 2, f"{spent} spends from two granted approvals")
         ok, why = self.gate.audit.verify_chain()
         self.assertTrue(ok, why)
+
+    def test_denying_twice_says_the_approval_was_spent_or_revoked(self):
+        # consumed_at is shared by spending and by revoking, so a second deny
+        # cannot tell which happened. The entry says both rather than naming one
+        # and being wrong half the time.
+        approval = self.gate.issue(ActionBinding("pay", "acme", "/invoices/7"))
+        self.assertTrue(self.gate.deny(approval.token, "no"))
+        self.assertFalse(self.gate.deny(approval.token, "no again"))
+        detail = [entry for entry in self.gate.audit.entries()
+                  if entry["event"] == "deny"][-1]["detail"]
+        self.assertIn("already spent or revoked", detail)
 
 
 class TestTheDiffstatCheck(unittest.TestCase):
@@ -771,6 +804,51 @@ class TestTheDiffstatCheck(unittest.TestCase):
                        cwd=root)
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("names", bad.stdout)
+
+    def test_the_diff_mode_checks_every_file_not_only_the_total(self):
+        # Two rows with the same total: swapping their numbers leaves the summary
+        # and the row sum identical, so only a per-file comparison sees it.
+        diff = (
+            "diff --git a/a.txt b/a.txt\n"
+            "--- a/a.txt\n"
+            "+++ b/a.txt\n"
+            "@@ -1 +1,4 @@\n"
+            " one\n"
+            "+two\n"
+            "+three\n"
+            "+four\n"
+            "diff --git a/b.txt b/b.txt\n"
+            "--- a/b.txt\n"
+            "+++ b/b.txt\n"
+            "@@ -1,2 +1 @@\n"
+            " one\n"
+            "-two\n"
+        )
+        honest = (" a.txt | 3 +++\n"
+                  " b.txt | 1 -\n"
+                  " 2 files changed, 3 insertions(+), 1 deletions(-)\n")
+        swapped = (" a.txt | 1 -\n"
+                   " b.txt | 3 +++\n"
+                   " 2 files changed, 3 insertions(+), 1 deletions(-)\n")
+        ok = self.cli(self.write("honest2.txt", honest), "--diff", self.write("d2.diff", diff))
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        bad = self.cli(self.write("swapped.txt", swapped), "--diff", self.write("d3.diff", diff))
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("in the diff", bad.stdout)
+
+    def test_the_two_sources_cannot_be_asked_for_at_once(self):
+        done = self.cli(self.write("stat.txt", self.DIFF_BLOCK),
+                        "--diff", self.write("change.diff", self.DIFF),
+                        "--range", "HEAD")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("two different sources", done.stdout)
+
+    def test_a_named_range_with_nothing_to_compare_it_with_is_refused(self):
+        # --range-named alone used to skip the comparison it exists to make.
+        done = self.cli(self.write("stat.txt", self.DIFF_BLOCK),
+                        "--range-named", "0c7d3cc..HEAD")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("--range-used", done.stdout)
 
     def test_a_block_with_no_totals_line_is_refused(self):
         from tools.verify_diffstat import check

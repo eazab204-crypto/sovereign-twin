@@ -170,7 +170,7 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         "the download's method is assumed to be GET",
         'core/browser/driver.py',
-        '        used = [m for m in methods.get(download_url) or [] if m]\n        distinct = set(used)\n        if len(distinct) > 1:\n            # POST /export then 303 then GET /export: both requests named the same\n            # URL, and which one produced the bytes is not something this code can\n            # see. Refused by name rather than replayed as a GET.\n            raise DownloadRefused(\n                "the browser requested " + download_url + " with more than one method "\n                "(" + ", ".join(sorted(distinct)) + ") during this click, so which request "\n                "produced the file is unknown; it is refused rather than fetched again")\n        recorded = used[-1] if used else ""\n        if recorded:\n            method = recorded\n        elif methods:\n            raise DownloadRefused(\n                "the browser made a request during this click that it did not "\n                "attribute to the download, so the download\'s method is unknown; "\n                "it is refused rather than fetched again as a GET")\n        else:\n            method = "GET"\n',
+        '        used = [str(m) for m in methods.get(download_url) or []]\n        # A blank method is not a missing one: dropping it here made ["", "GET"]\n        # look like a clean GET, and the download was fetched on a guess.\n        if any(not method.strip() for method in used):\n            raise DownloadRefused(\n                "the browser recorded a request for " + download_url + " with no method, "\n                "so the download\'s method is unknown; it is refused rather than fetched again")\n        distinct = {method.strip().upper() for method in used}\n        if len(distinct) > 1:\n            # POST /export then 303 then GET /export: both requests named the same\n            # URL, and which one produced the bytes is not something this code can\n            # see. Refused by name rather than replayed as a GET.\n            raise DownloadRefused(\n                "the browser requested " + download_url + " with more than one method "\n                "(" + ", ".join(sorted(distinct)) + ") during this click, so which request "\n                "produced the file is unknown; it is refused rather than fetched again")\n        recorded = used[-1].strip().upper() if used else ""\n        if recorded:\n            method = recorded\n        elif methods:\n            raise DownloadRefused(\n                "the browser made a request during this click that it did not "\n                "attribute to the download, so the download\'s method is unknown; "\n                "it is refused rather than fetched again as a GET")\n        else:\n            method = "GET"\n',
         '        method = "GET"\n',
         'tests.test_phase4c_01.TestRealChromium4C3Smoke.test_a_post_download_is_refused_because_the_browser_named_its_method',
     ),
@@ -320,6 +320,34 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '        if done.returncode != 0:',
         '        if False:',
         'tests.test_phase4c_03b.TestTheDiffstatCheck.test_the_range_mode_fails_when_git_fails',
+    ),
+    (
+        'the per-file numbers in a block are not compared with the diff',
+        'tools/verify_diffstat.py',
+        '    if expected_files is not None:',
+        '    if False:',
+        'tests.test_phase4c_03b.TestTheDiffstatCheck.test_the_diff_mode_checks_every_file_not_only_the_total',
+    ),
+    (
+        'a request with no method is treated as a known one',
+        'core/browser/driver.py',
+        '        if any(not method.strip() for method in used):',
+        '        if False:',
+        'tests.test_phase4c_01.TestDownloadHardening.test_a_request_with_no_method_is_refused',
+    ),
+    (
+        'a URL with no scheme is judged by its first fragment',
+        'core/browser/stream_download.py',
+        '        if not hop_scheme:',
+        '        if False:',
+        'tests.test_phase4c_01.TestBoundedDownload.test_a_url_with_no_scheme_is_refused_without_echoing_it',
+    ),
+    (
+        'a second denial claims the approval was spent',
+        'core/approval.py',
+        '                    state = ("the approval was already spent or revoked, so it was "\n                             "not revoked")',
+        '                    state = "the approval was already spent, so it was not revoked"',
+        'tests.test_phase4c_03b.TestParallelUseAcrossEveryMethod.test_denying_twice_says_the_approval_was_spent_or_revoked',
     ),
 ]
 
