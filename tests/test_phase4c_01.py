@@ -2851,12 +2851,16 @@ class TestBoundedDownload(unittest.IsolatedAsyncioTestCase):
         # it in the message; the scheme is parsed now and the URL is not echoed.
         from core.browser.stream_download import DownloadRefused, fetch_bounded
 
-        with self.assertRaises(DownloadRefused) as caught:
-            await fetch_bounded("example.com/x", max_bytes=4096,
-                                destination=await self.scratch(), name="x")
-        message = str(caught.exception)
-        self.assertIn("no scheme", message)
-        self.assertNotIn("example.com", message)
+        for url in ("example.com/x", "example.com:8080/x"):
+            with self.subTest(url=url):
+                with self.assertRaises(DownloadRefused) as caught:
+                    await fetch_bounded(url, max_bytes=4096,
+                                        destination=await self.scratch(), name="x")
+                message = str(caught.exception)
+                self.assertIn("no scheme", message)
+                # urlsplit reads "example.com:8080/x" as the scheme "example.com",
+                # so the scheme alone is not enough to tell a URL from a host:port.
+                self.assertNotIn("example.com", message)
 
     async def test_a_post_download_is_refused_by_name(self):
         from core.browser.stream_download import DownloadRefused

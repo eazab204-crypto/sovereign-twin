@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import shutil
+from collections import Counter
 import sqlite3
 import subprocess
 import sys
@@ -569,6 +570,8 @@ class TestParallelUseAcrossEveryMethod(GateFixture):
         # described work it did not do - the same defect as a fake OK.
         seeded = [self.gate.issue(ActionBinding("pay", "acme", f"/seeded/{index}"))
                   for index in range(4)]
+        # Two are granted before the pool starts and two are not, so the pool both
+        # grants and denies live approvals while other workers try to spend them.
         self.assertTrue(self.gate.grant(seeded[0].token))
         self.assertTrue(self.gate.grant(seeded[1].token))
 
@@ -583,8 +586,8 @@ class TestParallelUseAcrossEveryMethod(GateFixture):
                 return (kind, self.gate.grant(seeded[index % 4].token))
             if kind == "deny":
                 return (kind, self.gate.deny(seeded[index % 4].token, "no"))
-            return (kind, self.gate.consume(
-                ActionBinding("pay", "acme", f"/seeded/{index % 4}")))
+            seed = index % 4
+            return (kind, seed, self.gate.consume(ActionBinding("pay", "acme", f"/seeded/{seed}")))
 
         jobs = ([("issue", index) for index in range(8)]
                 + [("get", index) for index in range(8)]
@@ -594,17 +597,24 @@ class TestParallelUseAcrossEveryMethod(GateFixture):
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(work, jobs))
 
-        kinds = [kind for kind, _value in results]
+        kinds = [result[0] for result in results]
         for kind in ("issue", "get", "grant", "deny", "consume"):
             self.assertIn(kind, kinds, f"{kind} never ran inside the pool")
-        issued = [value for kind, value in results if kind == "issue"]
-        self.assertEqual(len(set(issued)), len(issued), "two issues produced one token")
-        self.assertTrue(all(value for kind, value in results if kind == "get"),
+        issued = [result[1] for result in results if result[0] == "issue"]
+        self.assertEqual(len(issued), 8, f"{len(issued)} issues ran, not 8")
+        self.assertEqual(len(set(issued)), 8, "two issues produced one token")
+        self.assertTrue(all(result[1] for result in results if result[0] == "get"),
                         "a read that ran concurrently with a write found nothing")
-        # Only the two granted seeds can be spent, and each of them only once,
-        # whichever threads reached them first.
-        spent = sum(1 for kind, value in results if kind == "consume" and value)
-        self.assertLessEqual(spent, 2, f"{spent} spends from two granted approvals")
+        # Four seeds are in play: grant and deny race over them inside the pool, so
+        # between zero and four spends are legitimate - but no seed may be spent
+        # twice, whatever the interleaving. A single total could not see that: one
+        # seed spent twice and another not at all also sums to two.
+        spends = Counter(result[1] for result in results
+                         if result[0] == "consume" and result[2])
+        for seed, count in spends.items():
+            self.assertEqual(count, 1, f"seed {seed} was spent {count} times")
+        self.assertLessEqual(sum(spends.values()), 4,
+                             f"{sum(spends.values())} spends from four approvals")
         ok, why = self.gate.audit.verify_chain()
         self.assertTrue(ok, why)
 

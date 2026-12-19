@@ -94,13 +94,18 @@ async def fetch_bounded(
         # Judged for every hop, not just the first: a 302 to file:// or to
         # javascript: used to be caught only when the caller passed a hop check,
         # so a direct caller followed the redirect and handed the scheme to httpx.
-        hop_scheme = urlsplit(str(current)).scheme.lower()
-        if not hop_scheme:
-            # split(":", 1)[0] on a URL with no colon returned the whole URL and
-            # put it in the message. A URL with no scheme cannot be judged at all.
+        hop_text = str(current)
+        hop_scheme = urlsplit(hop_text).scheme.lower()
+        # A scheme only counts when it is one this code can name, or when the URL
+        # carries "://". urlsplit alone is not enough in either direction:
+        # "example.com:8080/x" parses with the scheme "example.com" - a host and a
+        # port, echoed back as though they were a scheme - while httpx normalises
+        # "file:///etc/passwd" to "file:/etc/passwd", a real scheme with no "://".
+        known = ("http", "https", "file", "blob", "data", "javascript", "ftp", "mailto")
+        if not hop_scheme or (hop_scheme not in known and "://" not in hop_text):
             raise DownloadRefused(
-                "a download URL with no scheme is refused: the scheme is what decides "
-                "whether it may be fetched"
+                "a download URL with no scheme before '://' is refused: the scheme is "
+                "what decides whether it may be fetched"
                 + (" (a redirect led there)" if hop else ""))
         if hop_scheme not in ("http", "https"):
             raise DownloadRefused(

@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 4C-3 and 4C-3b
 
-Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`. This document is the last commit in the range it describes: the footer names that commit, and the diff block names the range as `0c7d3cc..HEAD`, which is the range it was taken over. One table of every commit from the starting point, 30 of them after the code base; 122 tests added or repaired across the two passes; 45 mutations in the check; and a suite of 871 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`. This document is the last commit in the range it describes: the footer names that commit, and the diff block names the range as `f09678a..HEAD`, which is the range it was taken over and the range of the diff handed over with it. `0c7d3cc..HEAD`, the whole phase, is context in the table beneath that block and is not a claim about it. One table of every commit from the starting point, 31 of them after the code base; 122 tests added or repaired across the two passes; 45 mutations in the check; and a suite of 871 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
 
 ## The commits
 
@@ -36,6 +36,7 @@ Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`. T
 | `59ddceb` | cleanup | the fourth review's four buckets: a diffstat check that can pass, the gate's lock and pragmas, the per-hop scheme check, the method sequence | 865 | 865 | 0 |
 | `3b08328` | report | the document, with two diffs stated over two ranges | 865 | 865 | 0 |
 | `07f993a` | report | one diff, and the block that describes it | 865 | 865 | 0 |
+| `f09678a` | cleanup | the fifth review's five items: a concurrency test that runs what it names, three refusals, and the last stale SQL phrase | 871 | 871 | 0 |
 | this commit | report | this document, the last commit in the range | 871 | 871 | 0 |
 
 Two rows differ from their neighbour by exactly one test, and the difference is named rather than left to be noticed: `8a4c903` collected 780 and passed 779, and `56e1458` and `e63769f` collected 782 and passed 781. The one that did not pass in both cases is `test_a_redirect_chain_whose_last_hop_claims_an_executable_is_refused`, which was marked `@unittest.expectedFailure` while the declared type could not reach the check for a real download. It is a pass from `3d75feb` on, because #1 made the headers reachable, and the marker was removed there.
@@ -49,16 +50,16 @@ Each runner was invoked twice on the same tree with the same flags, because one 
 ```
 python3 -m unittest <seven modules>
 python3 -m unittest tests.test_phase4c_01 tests.test_phase4c_03b
-Ran 497 tests in 93.341s
+Ran 497 tests in 92.758s
 OK
 
-Ran 374 tests in 36.532s
+Ran 374 tests in 36.559s
 OK
 
 python3 -m pytest -q <the same two halves>
-497 passed, 1 warning, 22 subtests passed in 91.26s (0:01:31)
+497 passed, 1 warning, 22 subtests passed in 93.82s (0:01:33)
 
-374 passed, 91 subtests passed in 39.97s
+374 passed, 93 subtests passed in 38.86s
 ```
 
 ## What 4C-3 hardened
@@ -104,7 +105,7 @@ The two tests that had passed for the wrong reason are named here as the same cl
 | `test_a_link_download_reports_no_request_event_and_a_post_reports_one` | contract pin | the measurement the method rule rests on: a link download emits no request event for its own URL and a POST download emits one naming POST |
 | `test_a_mixed_case_content_type_after_a_redirect_is_read` | new-code guard | the last hop spells the header cOnTeNt-TyPe; CSV bytes declared image/png are refused, which needs the header read from the hop that carried the file |
 | `test_a_request_with_no_method_is_refused` | guard-proving | mutation 43 filters a blank method out and treats ['', 'GET'] as a clean GET; a request the browser recorded with no method now refuses the download |
-| `test_a_url_with_no_scheme_is_refused_without_echoing_it` | guard-proving | mutation 44 skips the missing-scheme refusal, and split(':', 1)[0] on a URL with no colon returned the whole URL for the message; the scheme is parsed and the URL is not echoed |
+| `test_a_url_with_no_scheme_is_refused_without_echoing_it` | guard-proving | mutation 44 skips the missing-scheme refusal; the scheme is parsed, a host:port is not mistaken for one, and the URL is not echoed into the message |
 | `test_a_redirect_to_a_file_url_is_refused_without_a_hop_check` | guard-proving | mutation 34 drops the per-hop scheme check and a caller with no hop check follows a 302 to file://; the stream now judges every hop |
 | `test_one_url_asked_for_with_two_methods_is_refused` | guard-proving | mutation 35 accepts a URL the browser asked for with two methods; a POST that a 303 turns into a GET is refused by name rather than replayed as a GET |
 | `test_one_url_asked_for_twice_with_the_same_method_still_downloads` | contract pin | the refusal is about an ambiguity, not about two requests: the same URL fetched twice with GET still downloads |
@@ -198,7 +199,7 @@ The two tests that had passed for the wrong reason are named here as the same cl
 | `test_a_grant_that_expired_is_reported_as_expired` | guard-proving | mutation 38 reports an expired grant as never granted; the audit entry has to name the state the approval was in |
 | `test_a_request_nobody_granted_is_reported_as_never_granted` | contract pin | the other side of the same diagnostic: a pending approval that was never granted still says so |
 | `test_nothing_on_file_is_reported_as_no_live_approval` | contract pin | and an action with no approval at all says that, not one of the other two |
-| `test_issue_get_grant_and_consume_run_concurrently_on_one_gate` | new-code guard | eight threads inside one pool issue, read, grant, deny and spend on one gate: every read is under the lock the writes take, no two issues produce one token, no approval is spent twice, and the chain still verifies |
+| `test_issue_get_grant_and_consume_run_concurrently_on_one_gate` | new-code guard | eight threads inside one pool issue, read, grant, deny and spend on one gate: 8 distinct tokens from 8 issues, every concurrent read found its row, grant and deny race over the same four seeds, no seed is spent twice, and the chain still verifies |
 | `test_denying_twice_says_the_approval_was_spent_or_revoked` | guard-proving | mutation 45 names one of the two states; a second deny on the same token returns False and the entry says the approval was already spent or revoked |
 | `test_a_block_that_adds_up_passes` | contract pin | the check accepts a stat block whose rows and totals agree |
 | `test_a_block_whose_rows_do_not_match_its_totals_is_refused` | new-code guard | a block that claims four files and lists three is refused: this is the defect of a document whose numbers do not add up |
@@ -280,23 +281,19 @@ These are named in the code and here, because closing them is not this pass's wo
 
 ## The diff
 
-The block below is `git diff --stat 07f993a..HEAD`: the last pass and the diff handed over with this document, taken at the commit that contains it. Every number in it can be checked against that file without the repository. The whole phase is in the table beneath the block as context, labelled as context, and its totals are not a claim about the diff. The Markdown was committed first and the PDF is rendered from the committed Markdown, which is not itself a commit.
+The block below is `git diff --stat f09678a..HEAD`: the last pass and the diff handed over with this document, taken at the commit that contains it. Every number in it can be checked against that file without the repository. The whole phase is in the table beneath the block as context, labelled as context, and its totals are not a claim about the diff. The Markdown was committed first and the PDF is rendered from the committed Markdown, which is not itself a commit.
 
 | Diff | Range | Files | Insertions | Deletions |
 | --- | --- | --- | --- | --- |
-| the diff handed over, and the block below | `07f993a..HEAD` | 9 | 286 | 63 |
-| the whole phase, for context | `0c7d3cc..HEAD` | 20 | 4787 | 560 |
+| the diff handed over, and the block below | `f09678a..HEAD` | 5 | 60 | 44 |
+| the whole phase, for context | `0c7d3cc..HEAD` | 20 | 4803 | 560 |
 
 ```
-README.md                               |  10 +--
- core/approval.py                        |   3 +-
- core/browser/driver.py                  |  12 +++-
- core/browser/stream_download.py         |  10 ++-
- sovereign-twin-4C-3-and-4C-3b-report.md |  62 ++++++++++-------
- tests/test_phase4c_01.py                |  48 +++++++++++--
- tests/test_phase4c_03b.py               | 116 ++++++++++++++++++++++++++------
- tools/verify_diffstat.py                |  58 +++++++++++++++-
- tools/verify_mutations.py               |  30 ++++++++-
- 9 files changed, 286 insertions(+), 63 deletions(-)
+core/browser/stream_download.py         | 17 +++++++++------
+ sovereign-twin-4C-3-and-4C-3b-report.md | 37 +++++++++++++++------------------
+ tests/test_phase4c_01.py                | 16 ++++++++------
+ tests/test_phase4c_03b.py               | 30 +++++++++++++++++---------
+ tools/verify_mutations.py               |  4 ++--
+ 5 files changed, 60 insertions(+), 44 deletions(-)
 ```
 

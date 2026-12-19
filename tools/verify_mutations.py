@@ -338,8 +338,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a URL with no scheme is judged by its first fragment',
         'core/browser/stream_download.py',
-        '        if not hop_scheme:',
-        '        if False:',
+        '        if not hop_scheme or (hop_scheme not in known and "://" not in hop_text):\n            raise DownloadRefused(\n                "a download URL with no scheme before \'://\' is refused: the scheme is "\n                "what decides whether it may be fetched"\n                + (" (a redirect led there)" if hop else ""))\n',
+        '        if False:\n            pass\n',
         'tests.test_phase4c_01.TestBoundedDownload.test_a_url_with_no_scheme_is_refused_without_echoing_it',
     ),
     (
