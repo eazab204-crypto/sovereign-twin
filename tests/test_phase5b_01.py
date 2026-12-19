@@ -182,5 +182,102 @@ class TestTheExtraRoots(unittest.TestCase):
             self.assertNotIn(forbidden, words)
 
 
+class TestTheEducationTeam(unittest.TestCase):
+    def setUp(self) -> None:
+        from core.agents.teams.education import EducationAgent
+
+        self.root = Path(tempfile.mkdtemp(prefix="5b-edu-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+        self.agent = EducationAgent()
+
+    def ctx(self, capability: str) -> Any:
+        return AgentContext(self.agent.manifest, redactor=SecretRedactor({}),
+                            extra_roots={"education": self.root}, capability=capability)
+
+    def run_action(self, action: str, inputs: Dict[str, Any]) -> Any:
+        payload = dict(inputs)
+        payload["action"] = action
+        return self.agent.run(self.ctx(action), payload)
+
+    def test_a_plan_allocates_exactly_the_hours_it_was_given(self):
+        result = self.run_action("study_plan", {
+            "topics": [{"name": "algebra", "weight": 2}, {"name": "geometry", "weight": 1}],
+            "total_hours": 6, "days": 3, "start_date": "2026-01-05"})
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.output["total_hours"], 6.0)
+        self.assertTrue(result.output["sessions"])
+        self.assertEqual(result.output["sessions"][0]["date"], "2026-01-05")
+
+    def test_an_impossible_plan_is_refused(self):
+        for inputs in ({"topics": [], "total_hours": 6, "days": 3},
+                       {"topics": [{"name": "a", "weight": 0}], "total_hours": 6, "days": 3},
+                       {"topics": [{"name": "a", "weight": 1}, {"name": "a", "weight": 1}],
+                        "total_hours": 6, "days": 3},
+                       {"topics": [{"name": "a", "weight": 1}], "total_hours": 0, "days": 3},
+                       {"topics": [{"name": "a", "weight": 1}], "total_hours": 6, "days": 0},
+                       {"topics": [{"name": "a", "weight": 1}], "total_hours": 6, "days": 3,
+                        "start_date": "2026-02-01", "exam_date": "2026-01-01"}):
+            result = self.run_action("study_plan", inputs)
+            self.assertEqual(result.status, "failed", inputs)
+
+    def test_a_quiz_whose_answer_is_not_a_choice_is_refused(self):
+        good = {"items": [{"prompt": "2+2?", "choices": [{"key": "a", "text": "4"},
+                                                         {"key": "b", "text": "5"}],
+                           "answer_key": "a"}]}
+        self.assertEqual(self.run_action("quiz_build", good).status, "completed")
+        for broken in ({"answer_key": "z"}, {"answer_key": ""}, {"choices": [{"key": "a", "text": "4"}]},
+                       {"choices": [{"key": "a", "text": "4"}, {"key": "a", "text": "5"}]}):
+            item = dict(good["items"][0])
+            item.update(broken)
+            result = self.run_action("quiz_build", {"items": [item]})
+            self.assertEqual(result.status, "failed", broken)
+
+    def test_a_deck_is_deduplicated_and_exported_with_formulas_neutralised(self):
+        result = self.run_action("flashcard_deck", {
+            "cards": [{"front": "Capital of France", "back": "Paris"},
+                      {"front": "capital of france", "back": "Paris"},
+                      {"front": "=cmd", "back": "a formula"}],
+            "output_path": "deck.tsv"})
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.output["duplicates_removed"], 1)
+        self.assertEqual(result.output["count"], 2)
+        self.assertEqual(len(result.output["artifact"]["sha256"]), 64)
+        exported = (self.root / "deck.tsv").read_text(encoding="utf-8")
+        self.assertIn("'=cmd", exported)
+
+    def test_a_deck_cannot_be_exported_outside_its_root(self):
+        result = self.run_action("flashcard_deck", {
+            "cards": [{"front": "f", "back": "b"}], "output_path": "../deck.json"})
+        self.assertNotEqual(result.status, "completed")
+
+    def test_the_review_schedule_is_sm2_with_a_floor(self):
+        result = self.run_action("review_schedule", {
+            "card_id": "c1", "repetitions": 2, "interval_days": 6, "ease_factor": 1.3,
+            "quality": 0, "as_of": "2026-01-01"})
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.output["ease_factor"], 1.3)
+        self.assertEqual(result.output["repetitions"], 0)
+        self.assertEqual(result.output["due_date"], "2026-01-02")
+
+    def test_an_out_of_range_review_is_refused(self):
+        base = {"card_id": "c1", "repetitions": 1, "interval_days": 6, "ease_factor": 2.5,
+                "quality": 4}
+        self.assertEqual(self.run_action("review_schedule", base).status, "completed")
+        for broken in ({"quality": 6}, {"quality": -1}, {"quality": True},
+                       {"ease_factor": 1.2}, {"repetitions": -1}, {"interval_days": -1},
+                       {"card_id": ""}):
+            inputs = dict(base)
+            inputs.update(broken)
+            self.assertEqual(self.run_action("review_schedule", inputs).status, "failed",
+                             broken)
+
+    def test_the_plugin_refuses_a_dispatch_under_another_capability(self):
+        result = self.agent.run(self.ctx("quiz_build"),
+                                {"action": "study_plan", "topics": [{"name": "a", "weight": 1}],
+                                 "total_hours": 2, "days": 1})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("study_plan", result.error)
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
