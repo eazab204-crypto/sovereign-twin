@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from core.approval import ActionBinding
 from core.connectors import (
     BLOCKED_NETWORKS,
+    ConnectorError,
     ConnectorAmbiguousWriteError,
     ConnectorPermanentError,
     ConnectorTransientError,
@@ -146,6 +147,32 @@ class TestTheTransportRefusesRedirects(unittest.TestCase):
         with self.assertRaises(ConnectorPermanentError):
             self.transport(opener).send("GET", "https://evil.test/x")
         self.assertEqual(opener.requests, [], "the request was sent before the guard refused it")
+
+
+class TestTheTransportScrubsItsErrors(unittest.TestCase):
+    def test_an_error_carrying_the_bot_token_url_is_scrubbed(self):
+        token = "123456:secret-token-value"
+        redactor = SecretRedactor({})
+        redactor.add(token, "telegram_bot_token")
+        url = f"https://api.telegram.org/bot{token}/sendMessage"
+        opener = FakeOpener(raises=urllib.error.URLError(f"failed to reach {url}"))
+        transport = Transport(opener=opener, redactor=redactor,
+                              guard=UrlGuard(resolver=resolver_for({})))
+        with self.assertRaises(ConnectorError) as caught:
+            transport.send("POST", url, service="telegram")
+        self.assertNotIn(token, str(caught.exception))
+        self.assertIn("REDACTED", str(caught.exception))
+
+    def test_a_status_error_is_scrubbed_too(self):
+        token = "123456:secret-token-value"
+        redactor = SecretRedactor({})
+        redactor.add(token, "telegram_bot_token")
+        opener = FakeOpener(status=503)
+        transport = Transport(opener=opener, redactor=redactor,
+                              guard=UrlGuard(resolver=resolver_for({})))
+        with self.assertRaises(ConnectorTransientError):
+            transport.send("POST", f"https://api.telegram.org/bot{token}/sendMessage",
+                           service="telegram")
 
 
 class TestTheTransportCapsAndRedacts(unittest.TestCase):
@@ -347,6 +374,25 @@ class TestTheOwnerChannel(unittest.TestCase):
         self.assertEqual(self.gate.granted, [])
         self.assertEqual(len(self.audit.entries), 1)
         self.assertEqual(self.audit.entries[0]["decision"], "deny")
+        # The id, not an empty subject: a refusal that names nobody is not an audit.
+        self.assertEqual(self.audit.entries[0]["subject"], "999")
+
+    def test_a_foreign_actor_in_a_message_update_is_audited_with_its_id(self):
+        channel = self.channel()
+        self.deliver(channel)
+        update = {"message": {"text": "approve", "from": {"id": 888}, "chat": {"id": 7}}}
+        self.assertIsNone(channel.handle_update(update))
+        self.assertEqual(self.audit.entries[0]["subject"], "888")
+
+    def test_a_secret_in_the_target_is_redacted_in_the_message(self):
+        secret = "ghp-abcdefghijklmnopqrstuvwxyz0123456789"
+        redactor = SecretRedactor({})
+        redactor.add(secret, "github_token")
+        channel = self.channel(redactor=redactor)
+        channel.deliver_request(workflow_id="wf", step_name="send",
+                                binding=ActionBinding(operation="send", target=secret),
+                                expires_at=1.0, token_ref="ref-1", raw_token="raw-token")
+        self.assertNotIn(secret, json.dumps(self.api.sent[0]))
 
     def test_the_owner_approves_by_reference(self):
         channel = self.channel()

@@ -232,16 +232,34 @@ class Transport:
                 status = int(getattr(response, "status", 0) or response.getcode() or 0)
                 raw = response.read(int(self.max_bytes) + 1)
         except urllib.error.HTTPError as exc:
-            raise classify_exception(exc, method=method) from exc
+            raise self._typed(exc, method) from exc
         except Exception as exc:  # noqa: BLE001 - every transport failure is typed here
-            raise classify_exception(exc, method=method) from exc
+            raise self._typed(exc, method) from exc
         if len(raw) > int(self.max_bytes):
             raise ConnectorPermanentError(
                 f"the response is larger than the {self.max_bytes} byte cap")
         error = classify_status(status, method=method)
         if error is not None:
-            raise error
+            raise self._scrubbed(error)
         return status, raw
+
+    def _typed(self, exc: BaseException, method: str) -> ConnectorError:
+        return self._scrubbed(classify_exception(exc, method=method))
+
+    def _scrubbed(self, error: ConnectorError) -> ConnectorError:
+        """Every error leaving this transport has its message redacted.
+
+        A transport failure carries the URL, and a Telegram URL carries the bot
+        token in its path: ``HTTPError`` and ``URLError`` both put it in ``str()``.
+        The redactor was stored on this object and never called, so the token went
+        into the exception text that a saga then writes to its own error column.
+        """
+        if self.redactor is None:
+            return error
+        message = self.redactor.redact(str(error))
+        if message == str(error):
+            return error
+        return type(error)(message)
 
 
 # ------------------------------------------------------------------- adapters
@@ -451,9 +469,11 @@ class TelegramOwnerApprovalChannel:
         self.pending[token_ref] = {"workflow_id": workflow_id, "step_name": step_name,
                                    "binding": binding, "expires_at": expires_at,
                                    "token": raw_token}
+        target = (self.redactor.redact(binding.target)
+                  if self.redactor is not None else binding.target)
         text = (f"approval needed: workflow {workflow_id}\n"
                 f"step {step_name}\n"
-                f"action {binding.operation} {binding.target}\n"
+                f"action {binding.operation} {target}\n"
                 f"reference {token_ref}\nexpires {expires_at}")
         # callback_data carries the reference, never the token: Telegram caps it at
         # 64 bytes and it is echoed back through the client's own metadata.
@@ -470,8 +490,13 @@ class TelegramOwnerApprovalChannel:
         """Handle one update from the daemon's single poller. Never polls itself."""
         if not self._authorized(update):
             if self.audit is not None:
+                # The id is read from whichever shape the update arrived in. An
+                # approval comes back as a callback_query, and reading only
+                # "message" audited a refusal that named nobody.
+                message = update.get("message") or update.get("callback_query") or {}
+                sender = message.get("from") or {}
                 self.audit.append("telegram_approval_foreign_actor", decision="deny",
-                                  subject=str((update.get("message") or {}).get("from", {}).get("id", "")),
+                                  subject=str(sender.get("id", "")),
                                   detail="an update from outside the owner allowlist was refused")
             return None
         data = str(((update.get("callback_query") or {}).get("data")) or "").strip()

@@ -698,6 +698,27 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '            target = binding.target',
         'tests.test_phase4d_02.TestTheCliChannel.test_a_secret_in_the_target_is_redacted_in_the_summary',
     ),
+    (
+        'a transport error keeps the token in its message',
+        'core/connectors.py',
+        '        if self.redactor is None:\n            return error',
+        '        if True:\n            return error',
+        'tests.test_phase4d_02.TestTheTransportScrubsItsErrors.test_an_error_carrying_the_bot_token_url_is_scrubbed',
+    ),
+    (
+        'the owner channel sends the raw target',
+        'core/connectors.py',
+        '        target = (self.redactor.redact(binding.target)\n                  if self.redactor is not None else binding.target)',
+        '        target = binding.target',
+        'tests.test_phase4d_02.TestTheOwnerChannel.test_a_secret_in_the_target_is_redacted_in_the_message',
+    ),
+    (
+        'a foreign callback actor is audited without an id',
+        'core/connectors.py',
+        '                message = update.get("message") or update.get("callback_query") or {}',
+        '                message = update.get("message") or {}',
+        'tests.test_phase4d_02.TestTheOwnerChannel.test_a_foreign_actor_is_refused_and_audited',
+    ),
 ]
 
 
