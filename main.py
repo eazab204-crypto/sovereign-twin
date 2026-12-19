@@ -481,11 +481,12 @@ def discover_agents(system: dict, *, stage_root: Any = None,
     if present:
         # A comms plugin that declares an adapter this runtime lacks would fail at
         # the first call; declaring only what is here is the honest registration.
-        manifest = COMMS.__class__(**{**COMMS.__dict__,
-                                      "allowed_adapters": present,
-                                      "capabilities": tuple(
-                                          capability for capability in COMMS.capabilities
-                                          if _comms_capability_is_reachable(capability, present))})
+        import dataclasses
+
+        manifest = dataclasses.replace(
+            COMMS, allowed_adapters=present,
+            capabilities=tuple(capability for capability in COMMS.capabilities
+                               if _comms_capability_is_reachable(capability, present)))
         agent = CommsAgent()
         agent.manifest = manifest
         registry.register(agent)
@@ -501,6 +502,43 @@ def _comms_capability_is_reachable(capability: str, present: Any) -> bool:
     }
     wanted = needs.get(capability)
     return wanted is None or wanted in present
+
+
+class _CliAudit:
+    """Where a CLI dispatch is recorded: a file when one was given, memory otherwise.
+
+    A gated action is only allowed when its record can be written, so the CLI needs
+    somewhere to write it. With ``--state-dir`` that is a JSONL file beside the
+    state; without one it is memory, which is honest for a single command that
+    exits immediately and is said out loud in the docs below.
+    """
+
+    def __init__(self, path: Any = None) -> None:
+        self.path = Path(path) if path else None
+        self.events: list = []
+
+    def append(self, event: str, **fields: Any) -> None:
+        entry = {"event": event, **fields}
+        self.events.append(entry)
+        if self.path is not None:
+            import json as _json
+
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as handle:
+                handle.write(_json.dumps(entry, sort_keys=True) + "\n")
+
+
+class _CliRuntime:
+    """The two things a sub-agent bridge needs: an audit log and a state lock."""
+
+    def __init__(self, state_dir: Any = None) -> None:
+        self.state_dir = Path(state_dir) if state_dir else None
+        self.audit = _CliAudit(self.state_dir / "agents-audit.jsonl" if self.state_dir else None)
+        self.state_lock = None
+        if self.state_dir is not None:
+            from core.state_lock import StateLock
+
+            self.state_lock = StateLock(self.state_dir)
 
 
 def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
@@ -531,12 +569,25 @@ def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
         except ValueError as exc:
             print(f"the input is not JSON: {exc}", file=sys.stderr)
             return 2
-        bridge = SubAgentBridge(registry=registry, runtime=None,
+        if not isinstance(payload, dict):
+            print("the input must be a JSON object", file=sys.stderr)
+            return 2
+        state_dir = getattr(args, "state_dir", None)
+        runtime = _CliRuntime(state_dir)
+        gate = None
+        if state_dir:
+            from core.approval import DurableApprovalGate
+
+            gate = DurableApprovalGate(Path(state_dir) / "approvals.db")
+        bridge = SubAgentBridge(registry=registry, runtime=runtime, gate=gate,
                                 redactor=system.get("redactor"))
-        manifest = registry.get(name).manifest
-        capability = sorted(manifest.capabilities)[0]
+        token = None
+        if getattr(args, "token_stdin", False):
+            token = sys.stdin.readline().strip() or None
         try:
-            result = bridge.run(capability, payload, agent=name,
+            manifest = registry.get(name).manifest
+            capability = sorted(manifest.capabilities)[0]
+            result = bridge.run(capability, payload, agent=name, approval_token=token,
                                 adapters={key: value for key, value in tools.items()
                                           if key in manifest.allowed_adapters},
                                 stage_root=getattr(args, "stage_root", None),
@@ -544,6 +595,9 @@ def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
         except (ContractError, LookupError) as exc:
             print(f"refused: {exc}", file=sys.stderr)
             return 1
+        finally:
+            if gate is not None:
+                gate.close()
         print(_json.dumps(result.as_dict(), indent=2, sort_keys=True))
         return 0 if result.status == "completed" else 1
     if command == "validate":
@@ -558,6 +612,9 @@ def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
         steps = plan.get("steps") if isinstance(plan, dict) else plan
         if not isinstance(steps, list) or not steps:
             print("a pipeline needs a non-empty steps list", file=sys.stderr)
+            return 2
+        if any(not isinstance(step, dict) for step in steps):
+            print("every step must be a JSON object", file=sys.stderr)
             return 2
         bridge = SubAgentBridge(registry=registry, runtime=None,
                                 redactor=system.get("redactor"))
@@ -779,6 +836,8 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--stage-root", help="the delivery root a workflow may write inside")
     parser.add_argument("--workspace-root",
                         help="the directory a sub-agent may inspect; never defaults to the cwd")
+    parser.add_argument("--token-stdin", action="store_true",
+                        help="read an approval token from stdin for a gated sub-agent run")
     parser.add_argument("--token-stdin", action="store_true",
                         help="read the approval token from stdin")
     parser.add_argument("--reason", default="", help="why an approval was denied")

@@ -286,21 +286,73 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
         self.assertIn('"complete": false', buffer.getvalue())
 
     def test_the_cli_exits_non_zero_when_a_plugin_is_unavailable(self):
-        # gamedev_3d has no engine here, so it answers "unavailable" - a status
-        # that is not a completed run and must not exit zero.
+        # gamedev_3d is gated, so the run is approved first (the gate lives in the
+        # state dir), and then it answers "unavailable" because no engine is
+        # installed here. That status is not a completed run and must not exit 0.
         import contextlib
         import io
 
+        from core.approval import DurableApprovalGate
+        from core.agents.orchestrator import approval_binding
+
+        state = self.stage / "state"
+        args = _Args(stage_root=self.stage, state_dir=state)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            first = self.cli.agent_command(self.system(), "run",
+                                           ["gamedev_3d", '{"assets": []}'], args)
+        self.assertEqual(first, 1)
+
+        gate = DurableApprovalGate(state / "approvals.db")
+        manifest = self.cli.discover_agents(self.system(), stage_root=self.stage).get(
+            "gamedev_3d").manifest
+        token = str(gate.issue(approval_binding(manifest, "asset_validate",
+                                                {"assets": []})).token)
+        self.assertTrue(gate.grant(token))
+        gate.close()
+
         buffer = io.StringIO()
-        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
-            code = self.cli.agent_command(self.system(), "run",
-                                          ["gamedev_3d", '{"assets": []}'],
+        import sys as _sys
+
+        original = _sys.stdin
+        _sys.stdin = io.StringIO(token + "\n")
+        try:
+            with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
+                code = self.cli.agent_command(self.system(), "run",
+                                              ["gamedev_3d", '{"assets": []}'],
+                                              _Args(stage_root=self.stage, state_dir=state,
+                                                    token_stdin=True))
+        finally:
+            _sys.stdin = original
+        self.assertEqual(code, 1)
+        self.assertIn('"status": "unavailable"', buffer.getvalue())
+
+    def test_an_unknown_agent_exits_one_instead_of_raising(self):
+        import contextlib
+        import io
+
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = self.cli.agent_command(self.system(), "run", ["nobody", "{}"],
                                           _Args(stage_root=self.stage))
         self.assertEqual(code, 1)
-        # gamedev_3d is local_write, so the host floor asks for an approval first
-        # and there is no gate wired here: the run stops at needs_approval rather
-        # than pretending to build. Either way the exit code is not zero.
-        self.assertIn('"status": "needs_approval"', buffer.getvalue())
+
+    def test_an_input_that_is_not_an_object_exits_two(self):
+        import contextlib
+        import io
+
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = self.cli.agent_command(self.system(), "run", ["research", "[1, 2]"],
+                                          _Args(stage_root=self.stage))
+        self.assertEqual(code, 2)
+
+    def test_a_pipeline_step_that_is_not_an_object_exits_two(self):
+        import contextlib
+        import io
+
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = self.cli.agent_command(self.system(), "validate",
+                                          ['{"steps": ["web_research"]}'],
+                                          _Args(stage_root=self.stage))
+        self.assertEqual(code, 2)
 
     def test_a_pipeline_that_names_an_unknown_capability_is_refused(self):
         import contextlib
@@ -329,6 +381,8 @@ class _Args:
     def __init__(self, **kwargs: Any) -> None:
         self.stage_root = kwargs.get("stage_root")
         self.workspace_root = kwargs.get("workspace_root")
+        self.state_dir = kwargs.get("state_dir")
+        self.token_stdin = bool(kwargs.get("token_stdin", False))
 
 
 class TestAnApprovalSurvivesARestart(unittest.TestCase):
