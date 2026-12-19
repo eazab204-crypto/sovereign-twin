@@ -166,17 +166,11 @@ class CommsAgent:
             return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
                                status="failed", output={"operation": "", "read_only": False},
                                error="no operation was named")
-        chosen = OPERATIONS.get(operation)
-        if chosen is None:
-            return AgentResult(
-                ok=False, agent=MANIFEST.name, team=MANIFEST.team, status="failed",
-                output={"operation": operation, "read_only": False},
-                error=f"{operation!r} is not an operation this agent performs; it performs "
-                      f"{sorted(OPERATIONS)}")
         try:
-            # Defence in depth: the CLI and the bridge check this too, and the
-            # plugin checks it for itself, because a dispatch that named one
-            # capability and ran another would be audited under the wrong name.
+            # One refusal path, and one table. resolve_comms_capability refuses an
+            # operation it does not know, so there is no second lookup here that
+            # could disagree with it; it also checks the capability this dispatch
+            # was routed under, which the CLI and the bridge check too.
             resolve_comms_capability(operation,
                                      requested=getattr(context, "capability", "") or None,
                                      allowed=context.manifest.capabilities)
@@ -185,7 +179,7 @@ class CommsAgent:
                                status="failed",
                                output={"operation": operation, "read_only": False},
                                error=str(exc))
-        adapter_name, read_only, attribute, call = chosen
+        adapter_name, read_only, attribute, call = OPERATIONS[operation]
         target = str(inputs.get("target") or "")
         payload = dict(inputs.get("payload") or {})
         try:

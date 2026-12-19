@@ -1199,9 +1199,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'an unknown comms operation falls back to another service',
         'core/agents/teams/comms.py',
-        '        chosen = OPERATIONS.get(operation)',
-        '        chosen = OPERATIONS.get(operation) or ("telegram", False, "send_message",\n'
-        '                                                 OPERATIONS["send_telegram"][3])',
+        '    if name not in OPERATION_CAPABILITIES:',
+        '    if False:',
         'tests.test_phase5_02.TestTheFixesFromReview.test_an_unknown_operation_is_refused_and_names_what_it_can_do',
     ),
     (
@@ -1393,7 +1392,7 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'a capability that disagrees with the operation is accepted',
         'main.py',
         '        if operation in declared and operation != str(requested):',
-        '        if False:',
+        '        if False and operation != str(requested):',
         'tests.test_phase5_02.TestDiscoveryAndTheCLI'
         '.test_a_capability_that_disagrees_with_the_operation_is_refused',
     ),

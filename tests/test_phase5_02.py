@@ -680,14 +680,19 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
     def test_a_capability_that_disagrees_with_the_operation_is_refused(self):
         from core.agents.contract import ContractError
         from core.agents.teams.comms import CommsAgent
+        from core.agents.teams.research import ResearchAgent
 
-        # The operation is what runs; the capability is what the dispatch is
-        # audited and bound under. They cannot disagree.
+        # Comms goes through its own table; every other team goes through the
+        # generic rule, and both have to refuse the disagreement.
         with self.assertRaises(ContractError) as caught:
             self.cli._capability_for(CommsAgent().manifest,
                                      {"operation": "post_github", "target": "acme/repo"},
                                      "comms_read")
         self.assertIn("post_github", str(caught.exception))
+        with self.assertRaises(ContractError) as generic:
+            self.cli._capability_for(ResearchAgent().manifest,
+                                     {"operation": "fetch_page"}, "web_research")
+        self.assertIn("fetch_page", str(generic.exception))
         self.assertEqual(
             self.cli._capability_for(CommsAgent().manifest,
                                      {"operation": "post_github", "target": "acme/repo"},
@@ -1039,6 +1044,9 @@ class TestTheFixesFromReview(unittest.TestCase):
         result = CommsAgent().run(context(CommsAgent(), adapters={"telegram": Telegram()}),
                                   {"operation": "delete_everything"})
         self.assertEqual(result.status, "failed")
+        # The refusal has to be the plugin's own sentence and name what it can do,
+        # not a KeyError that happens to mention a service.
+        self.assertIn("is not an operation this agent performs", result.error)
         self.assertIn("send_email", result.error)
 
     def test_an_external_read_is_untrusted_and_a_write_is_not(self):
