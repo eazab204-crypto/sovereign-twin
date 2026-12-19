@@ -303,6 +303,92 @@ class TestTheCommsTeam(unittest.TestCase):
         self.assertEqual(result.status, "failed")
         self.assertIn("path", result.error)
 
+    def test_a_bridge_dispatch_under_the_wrong_capability_is_refused(self):
+        from core.agents.orchestrator import SubAgentBridge
+        from core.agents.registry import SubAgentRegistry
+
+        class Github:
+            def __init__(self) -> None:
+                self.calls: List[Any] = []
+
+            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
+                self.calls.append((method, path))
+                return {"ok": True}
+
+        class Audit:
+            def append(self, event: str, **fields: Any) -> None:
+                return None
+
+        class Runtime:
+            audit = Audit()
+
+        github = Github()
+        registry = SubAgentRegistry()
+        registry.register(CommsAgent())
+        # The approval is real and is for this exact mislabelled action: the plugin
+        # still refuses it, because the operation belongs to another capability.
+        import tempfile
+
+        from core.agents.orchestrator import approval_binding
+        from core.approval import DurableApprovalGate
+
+        root = Path(tempfile.mkdtemp(prefix="5a-cap-"))
+        self.addCleanup(shutil.rmtree, str(root), True)
+        gate = DurableApprovalGate(root / "gate.db")
+        self.addCleanup(gate.close)
+        labelled = {"operation": "post_github", "target": "acme/repo",
+                    "payload": {"path": "/repos/acme/repo/issues"}}
+        token = str(gate.issue(approval_binding(CommsAgent().manifest, "comms_read",
+                                                labelled)).token)
+        self.assertTrue(gate.grant(token))
+        bridge = SubAgentBridge(registry=registry, runtime=Runtime(),
+                                redactor=SecretRedactor({}), gate=gate)
+        result = bridge.run("comms_read",
+                            {"operation": "post_github", "target": "acme/repo",
+                             "payload": {"path": "/repos/acme/repo/issues"}},
+                            agent="comms", adapters={"github": github})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("post_github", result.error)
+        self.assertEqual(github.calls, [], "a write ran under a read's capability")
+
+    def test_a_plugin_run_under_the_wrong_capability_is_refused(self):
+        from core.agents.sandbox import AgentContext
+
+        class Github:
+            def __init__(self) -> None:
+                self.calls: List[Any] = []
+
+            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
+                self.calls.append((method, path))
+                return {"ok": True}
+
+        github = Github()
+        ctx = AgentContext(CommsAgent().manifest, adapters={"github": github},
+                           capability="comms_read")
+        result = CommsAgent().run(ctx, {"operation": "post_github", "target": "acme/repo",
+                                        "payload": {"path": "/repos/acme/repo/issues"}})
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(github.calls, [])
+
+    def test_a_github_read_cannot_be_sent_as_a_write(self):
+        class Github:
+            def __init__(self) -> None:
+                self.calls: List[Any] = []
+
+            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
+                self.calls.append((method, path))
+                return {"ok": True}
+
+        for operation, method in (("list_issues", "DELETE"), ("list_issues", "POST"),
+                                  ("post_github", "DELETE")):
+            github = Github()
+            result = CommsAgent().run(
+                context(CommsAgent(), adapters={"github": github}),
+                {"operation": operation, "target": "acme/repo",
+                 "payload": {"method": method, "path": "/repos/acme/repo/issues/1"}})
+            self.assertEqual(result.status, "failed", f"{operation} accepted {method}")
+            self.assertEqual(github.calls, [], f"{operation} sent {method} to the adapter")
+
     def test_a_list_answer_is_a_result_not_an_empty_object(self):
         class Github:
             def request(self, method: str, path: str, payload: Any = None) -> Any:
@@ -533,6 +619,45 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
             self.cli._capability_for(CommsAgent().manifest,
                                      {"operation": "post_github", "target": "acme/repo"},
                                      "post_github"), "post_github")
+
+    def test_a_comms_operation_is_refused_under_the_wrong_capability(self):
+        from core.agents.contract import ContractError
+        from core.agents.teams.comms import CommsAgent
+
+        manifest = CommsAgent().manifest
+        for requested, operation in (("comms_read", "delete_draft"),
+                                     ("comms_read", "create_draft"),
+                                     ("send_telegram", "create_draft"),
+                                     ("send_email", "list_issues")):
+            with self.assertRaises(ContractError) as caught:
+                self.cli._capability_for(manifest, {"operation": operation}, requested)
+            self.assertIn(operation, str(caught.exception))
+
+    def test_a_comms_operation_resolves_to_its_own_capability(self):
+        from core.agents.teams.comms import CommsAgent
+
+        manifest = CommsAgent().manifest
+        self.assertEqual(
+            self.cli._capability_for(manifest, {"operation": "delete_draft"}, None),
+            "send_email")
+        self.assertEqual(
+            self.cli._capability_for(manifest, {"operation": "list_issues"}, None),
+            "comms_read")
+
+    def test_the_comms_capabilities_are_derived_from_the_operation_table(self):
+        # A Telegram-only runtime has no read operation, so it does not advertise
+        # comms_read; a GitHub-only one does, and has no send_email.
+        from core.agents.teams.comms import MANIFEST
+
+        telegram = tuple(name for name in MANIFEST.capabilities
+                         if self.cli._comms_capability_is_reachable(name, ("telegram",)))
+        github = tuple(name for name in MANIFEST.capabilities
+                       if self.cli._comms_capability_is_reachable(name, ("github",)))
+        gmail = tuple(name for name in MANIFEST.capabilities
+                      if self.cli._comms_capability_is_reachable(name, ("gmail",)))
+        self.assertEqual(telegram, ("send_telegram",))
+        self.assertEqual(github, ("comms_read", "post_github"))
+        self.assertEqual(gmail, ("send_email",))
 
     def test_an_unknown_agent_exits_one_instead_of_raising(self):
         import contextlib

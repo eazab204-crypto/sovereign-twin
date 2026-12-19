@@ -47,7 +47,8 @@ class AgentContext:
                  audit: Any = None,
                  untrusted: bool = False,
                  inputs: Optional[Mapping[str, Any]] = None,
-                 workflow_id: str = "") -> None:
+                 workflow_id: str = "",
+                 capability: str = "") -> None:
         self.manifest = manifest
         # The manifest's declared domains travel with the context: a manifest that
         # names them and a plugin that never sees them is a permission nobody
@@ -63,6 +64,9 @@ class AgentContext:
         # validated against a schema that refuses extra keys, so a workflow id
         # cannot ride inside ``inputs``.
         self.workflow_id = str(workflow_id or "")
+        # The capability this dispatch was routed as: a plugin can check that the
+        # work it was asked for belongs to the name it is being run under.
+        self.capability = str(capability or "")
         self.stage_root = self._root(stage_root, "stage_root")
         self.workspace_root = self._root(workspace_root, "workspace_root")
 

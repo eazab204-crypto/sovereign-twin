@@ -55,11 +55,20 @@ MANIFEST = SubAgentManifest(
 #: An operation that is not in this table is refused: the previous version guessed
 #: the adapter from the operation's spelling and fell back to Telegram, which sent
 #: ``send_email`` to the wrong service.
-def _github(default_method: str) -> Any:
-    """A GitHub call: ``request(method, path, payload)``, the adapter's own shape."""
+def _github(default_method: str, *, allowed_methods: Any) -> Any:
+    """A GitHub call: ``request(method, path, payload)``, the adapter's own shape.
+
+    The method is not the caller's to choose freely: a read that could be sent as
+    DELETE is a write with a read's label on it. Each operation allows the methods
+    it is, and nothing else.
+    """
 
     def call(adapter: Any, target: str, payload: Dict[str, Any]) -> Any:
+        allowed = tuple(str(method).upper() for method in allowed_methods)
         method = str(payload.get("method") or default_method).upper()
+        if method not in allowed:
+            raise ValueError(
+                f"method {method!r} is not allowed for this operation; allowed: {list(allowed)}")
         path = str(payload.get("path") or "")
         if not path:
             raise ValueError("a github operation needs payload['path']; the adapter is called "
@@ -97,12 +106,53 @@ def _telegram(adapter: Any, target: str, payload: Dict[str, Any]) -> Any:
     return adapter.send_message(target, text)
 
 
+#: Which capability each operation belongs to. The CLI, the bridge and the plugin
+#: all read this one table, so a write cannot be audited, bound or approved under
+#: a read's name by naming the wrong one.
+OPERATION_CAPABILITIES: Dict[str, str] = {
+    "send_email": "send_email",
+    "create_draft": "send_email",
+    "delete_draft": "send_email",
+    "post_github": "post_github",
+    "list_issues": "comms_read",
+    "send_telegram": "send_telegram",
+}
+
+
+def resolve_comms_capability(operation: Any, requested: Any = None, *,
+                             allowed: Any = None) -> str:
+    """The capability this operation belongs to, refusing every disagreement.
+
+    ``requested`` is what a caller says it is doing; it has to be the truth.
+    ``allowed`` is the manifest's own list, so a runtime that only has some of the
+    connectors refuses an operation whose capability it cannot offer.
+    """
+    from core.agents.contract import ContractError
+
+    name = str(operation or "")
+    if not name:
+        raise ContractError("no operation was named")
+    if name not in OPERATION_CAPABILITIES:
+        raise ContractError(
+            f"{name!r} is not an operation this agent performs; it performs "
+            f"{sorted(OPERATION_CAPABILITIES)}")
+    required = OPERATION_CAPABILITIES[name]
+    if allowed is not None and required not in tuple(allowed):
+        raise ContractError(
+            f"{name!r} belongs to {required!r}, which this runtime does not offer; it offers "
+            f"{sorted(allowed)}")
+    if requested is not None and str(requested) != required:
+        raise ContractError(
+            f"{name!r} belongs to the capability {required!r}, not {str(requested)!r}")
+    return required
+
+
 OPERATIONS: Dict[str, Any] = {
     "send_email": ("gmail", False, "send_draft", _gmail_send),
     "create_draft": ("gmail", False, "create_draft", _gmail_create),
     "delete_draft": ("gmail", False, "delete_draft", _gmail_delete),
-    "post_github": ("github", False, "request", _github("POST")),
-    "list_issues": ("github", True, "request", _github("GET")),
+    "post_github": ("github", False, "request", _github("POST", allowed_methods=("POST",))),
+    "list_issues": ("github", True, "request", _github("GET", allowed_methods=("GET",))),
     "send_telegram": ("telegram", False, "send_message", _telegram),
 }
 
@@ -123,6 +173,18 @@ class CommsAgent:
                 output={"operation": operation, "read_only": False},
                 error=f"{operation!r} is not an operation this agent performs; it performs "
                       f"{sorted(OPERATIONS)}")
+        try:
+            # Defence in depth: the CLI and the bridge check this too, and the
+            # plugin checks it for itself, because a dispatch that named one
+            # capability and ran another would be audited under the wrong name.
+            resolve_comms_capability(operation,
+                                     requested=getattr(context, "capability", "") or None,
+                                     allowed=context.manifest.capabilities)
+        except Exception as exc:  # noqa: BLE001 - a refusal is a result
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed",
+                               output={"operation": operation, "read_only": False},
+                               error=str(exc))
         adapter_name, read_only, attribute, call = chosen
         target = str(inputs.get("target") or "")
         payload = dict(inputs.get("payload") or {})

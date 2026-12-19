@@ -305,7 +305,7 @@ class SubAgentBridge:
             chosen, tools=tools, adapters=adapters, stage_root=stage_root,
             workspace_root=workspace_root, redactor=self.redactor,
             audit=getattr(self.runtime, "audit", None), untrusted=untrusted,
-            inputs=dict(inputs), workflow_id=workflow_id)
+            inputs=dict(inputs), workflow_id=workflow_id, capability=str(task_type))
         plugin = self.registry.get(chosen.name)
         try:
             raw = plugin.run(context, dict(inputs))

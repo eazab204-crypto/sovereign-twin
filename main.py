@@ -494,14 +494,23 @@ def discover_agents(system: dict, *, stage_root: Any = None,
 
 
 def _comms_capability_is_reachable(capability: str, present: Any) -> bool:
-    """Whether a comms capability has a client behind it."""
-    needs = {
-        "send_email": "gmail", "list_messages": "gmail", "get_message": "gmail",
-        "post_github": "github", "list_issues": "github", "get_issue": "github",
-        "send_telegram": "telegram", "get_me": "telegram",
-    }
-    wanted = needs.get(capability)
-    return wanted is None or wanted in present
+    """Whether a comms capability has a client behind it.
+
+    Derived from the plugin's own tables: a capability is reachable when at least
+    one operation that belongs to it uses an adapter this runtime holds. A second
+    hardcoded map here is how a Telegram-only runtime came to advertise
+    ``comms_read`` with nothing behind it.
+    """
+    from core.agents.teams.comms import OPERATIONS, OPERATION_CAPABILITIES
+
+    present = tuple(present or ())
+    for operation, required in OPERATION_CAPABILITIES.items():
+        if required != capability:
+            continue
+        adapter_name = OPERATIONS[operation][0]
+        if adapter_name in present:
+            return True
+    return False
 
 
 class _CliAudit:
@@ -566,6 +575,14 @@ def _capability_for(manifest: Any, payload: dict, requested: Any) -> str:
 
     declared = tuple(sorted(manifest.capabilities))
     operation = str((payload or {}).get("operation") or "")
+    if getattr(manifest, "team", "") == "comms":
+        from core.agents.teams.comms import resolve_comms_capability
+
+        # One table decides this for the CLI, the bridge and the plugin. The
+        # generic rule below only knows capabilities, and comms has operations
+        # that belong to a capability without being one.
+        return resolve_comms_capability(operation, requested=requested or None,
+                                        allowed=declared)
     if requested:
         if str(requested) not in declared:
             raise ContractError(
