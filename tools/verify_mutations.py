@@ -645,8 +645,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'the guard runs after the request is sent',
         'core/connectors.py',
-        '        self.guard.check(url, service=service)',
-        '        pass',
+        '        pinned = self.guard.resolve(url, service=service)',
+        '        pinned = self.guard.resolver(urllib.parse.urlsplit(url).hostname)[0]',
         'tests.test_phase4d_02.TestTheTransportRefusesRedirects.test_the_guard_runs_before_the_request_is_made',
     ),
     (
