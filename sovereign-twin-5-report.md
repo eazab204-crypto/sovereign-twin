@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 5A, specialized sub-agent plugins
 
-Branch `feat/phase5-sub-agents`, on top of `4c232e0` (the Phase 4 promotion to main). This document covers 9 commits and this report, 1223 tests, 163 mutations, and the diff block below, which is `git diff --stat 4c232e0..febd726`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase5-sub-agents`, on top of `4c232e0` (the Phase 4 promotion to main). This document covers 24 commits and this report, 1247 tests, 176 mutations, and the diff block below, which is `git diff --stat 4c232e0..1068211`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
 
 ## What this phase was for
 
@@ -33,7 +33,22 @@ Phase 4 gave this project a runtime that can be trusted with a browser, a delive
 | `09922ac` | 5-6: an approval asked before a restart is spent after it | 1222 |
 | `4630769` | 5-7: the Phase 5A report builder and verifier | 1222 |
 | `febd726` | 5-6: three tests that could not tell the guard from its neighbour | 1223 |
-| this document | the report as it ships, and no test | 1223 |
+| `e32c183` | 5-7: the report's range ends at the last Phase 5 commit | 1223 |
+| `30371bc` | 5-7: the report and its verifier read the same item list | 1223 |
+| `122aac3` | 5-7: the report names its own branch, and the 4E verifier reads its own range | 1223 |
+| `0bc0b73` | 5A-fix-1: findings 1 and 2 - payload-bound approvals, audited refusals, table dispatch | 1231 |
+| `215b38b` | 5A-fix-2: a handoff pipeline is checked before it runs | 1234 |
+| `8371064` | 5A-fix-3: the agents CLI has a runtime, a gate and honest exit codes | 1237 |
+| `59f9a3e` | 5A-fix-4: the contract and team cleanups, each with the case that slips through | 1244 |
+| `a4f8255` | 5A-fix-5: real adapters, and two verifiers that read their own commit | 1246 |
+| `674274a` | 5A-fix-5: the report's range ends at the last 5A-fix code commit | 1246 |
+| `d147977` | 5A-fix-6: one --token-stdin, not two | 1246 |
+| `1937b86` | 5A-fix-7: the report's range ends at the CLI fix, not before it | 1246 |
+| `2780e60` | 5A-fix-8: the flags a saga step carries, and the mutations that prove them | 1246 |
+| `71da545` | 5A-fix-9: the suite total moves with the test that was added | 1247 |
+| `e0b210e` | 5A-fix-10: the report's range ends at the suite total it quotes | 1247 |
+| `1068211` | 5A-fix-11: the tree listing carries the same count as the prose | 1247 |
+| this document | the report as it ships, and no test | 1247 |
 
 ## The two runners
 
@@ -42,47 +57,33 @@ Both are the same halves of the same suite, run separately so one command never 
 The first runner (unittest), both halves:
 
 ```
-Ran 714 tests in 59.287s
+Ran 714 tests in 78.245s
 OK
 
-Ran 509 tests in 53.699s
+Ran 533 tests in 63.672s
 OK
 ```
 
 The second runner (pytest), the same halves:
 
 ```
-......................................................... [  7%]
-........................................................................ [ 18%]
-........................................................................ [ 28%]
-........................................................................ [ 38%]
-.................................................................... [ 47%]
-............................................................................ [ 58%]
-................................................................. [ 67%]
-.................................................................................................................... [ 83%]
 .................................................................... [ 93%]
 ................................................                         [100%]
-714 passed, 126 subtests passed in 58.36s
+714 passed, 126 subtests passed in 82.02s (0:01:22)
 
-........................................................................ [ 14%]
-........................................................................ [ 28%]
-........................................................................ [ 42%]
-................................................................... [ 55%]
-........................................................................ [ 69%]
-........................................................................ [ 83%]
-........................................................................ [ 98%]
-..........                                                               [100%]
+................................................................... [ 53%]
+........................................................................ [ 66%]
+........................................................................ [ 80%]
+........................................................................ [ 93%]
+..................................                                       [100%]
 =============================== warnings summary ===============================
-<frozen importlib._bootstrap>:283
-  <frozen importlib._bootstrap>:283: DeprecationWarning: the load_module() method is deprecated and slated for removal in Python 3.12; use exec_module() instead
-
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-509 passed, 1 warning, 5 subtests passed in 53.28s
+533 passed, 1 warning, 5 subtests passed in 64.80s (0:01:04)
 ```
 
 ## The mutation check
 
-163 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and fails with the guard broken, and when it actually ran.
+176 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and fails with the guard broken, and when it actually ran.
 
 ```
 OK       the origin guard reads the live page instead of the initial URL: ran 1, passes clean, fails when the guard is broken
@@ -248,6 +249,19 @@ OK       a plugin that needs a root is registered without one: ran 1, passes cle
 OK       comms declares adapters this runtime does not hold: ran 1, passes clean, fails when the guard is broken
 OK       the agents run command exits zero whatever the plugin returned: ran 1, passes clean, fails when the guard is broken
 OK       an approval from before the restart is not found again: ran 1, passes clean, fails when the guard is broken
+OK       an approval is bound to the plugin and not to the payload: ran 1, passes clean, fails when the guard is broken
+OK       a plugin error reaches the caller unredacted: ran 1, passes clean, fails when the guard is broken
+OK       an unknown comms operation falls back to another service: ran 1, passes clean, fails when the guard is broken
+OK       a comms read is treated as trusted: ran 1, passes clean, fails when the guard is broken
+OK       a handoff pipeline is built without checking its schemas: ran 1, passes clean, fails when the guard is broken
+OK       an external-write step is marked idempotent: ran 1, passes clean, fails when the guard is broken
+OK       an empty handoff falls back to the static inputs: ran 1, passes clean, fails when the guard is broken
+OK       negative triangles pass the 3D budget check: ran 1, passes clean, fails when the guard is broken
+OK       an unavailable 3D build reports itself as ok: ran 1, passes clean, fails when the guard is broken
+OK       staging with no delivery adapter reports completed: ran 1, passes clean, fails when the guard is broken
+OK       a boolean matches a numeric enum: ran 1, passes clean, fails when the guard is broken
+OK       a handoff step is not marked as an approval-gated pivot: ran 1, passes clean, fails when the guard is broken
+OK       a refused output is not audited: ran 1, passes clean, fails when the guard is broken
 ```
 
 ## What is not done
@@ -270,28 +284,30 @@ OK       an approval from before the restart is not found again: ran 1, passes c
 
 ## The diff
 
-The block below is `git diff --stat 4c232e0..febd726`, taken from git for that range, and it is the same range the diff handed over with this document covers: 19 files changed, 3132 insertions(+), 28 deletions(-). This document's own commits come after `febd726` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges.
+The block below is `git diff --stat 4c232e0..1068211`, taken from git for that range, and it is the same range the diff handed over with this document covers: 21 files changed, 4305 insertions(+), 33 deletions(-). This document's own commits come after `1068211` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges.
 
 ```
- README.md                        |   8 +-
- core/agents/__init__.py          |  20 ++
- core/agents/contract.py          | 364 ++++++++++++++++++++++++
- core/agents/orchestrator.py      | 237 ++++++++++++++++
- core/agents/registry.py          |  78 ++++++
- core/agents/sandbox.py           | 188 +++++++++++++
+ README.md                        |  14 +-
+ core/agents/__init__.py          |  20 +
+ core/agents/contract.py          | 378 ++++++++++++++++
+ core/agents/orchestrator.py      | 369 ++++++++++++++++
+ core/agents/registry.py          |  78 ++++
+ core/agents/sandbox.py           | 188 ++++++++
  core/agents/teams/__init__.py    |   8 +
- core/agents/teams/comms.py       |  97 +++++++
- core/agents/teams/engineering.py |  98 +++++++
- core/agents/teams/gamedev_3d.py  | 121 ++++++++
- core/agents/teams/media.py       | 112 ++++++++
- core/agents/teams/research.py    |  80 ++++++
- main.py                          | 132 +++++++++
- tests/test_phase5_01.py          | 581 +++++++++++++++++++++++++++++++++++++++
- tests/test_phase5_02.py          | 409 +++++++++++++++++++++++++++
+ core/agents/teams/comms.py       | 114 +++++
+ core/agents/teams/engineering.py |  98 +++++
+ core/agents/teams/gamedev_3d.py  | 128 ++++++
+ core/agents/teams/media.py       | 120 +++++
+ core/agents/teams/research.py    |  80 ++++
+ main.py                          | 194 ++++++++-
+ sovereign-twin-5-report.md       | 297 +++++++++++++
+ tests/test_phase5_01.py          | 581 +++++++++++++++++++++++++
+ tests/test_phase5_02.py          | 914 +++++++++++++++++++++++++++++++++++++++
  tools/build_4e_report.py         |  25 --
- tools/build_5_report.py          | 255 +++++++++++++++++
- tools/verify_5_report.py         | 164 +++++++++++
- tools/verify_mutations.py        | 183 ++++++++++++
- 19 files changed, 3132 insertions(+), 28 deletions(-)
+ tools/build_5_report.py          | 255 +++++++++++
+ tools/verify_4e_report.py        |  33 +-
+ tools/verify_5_report.py         | 164 +++++++
+ tools/verify_mutations.py        | 280 ++++++++++++
+ 21 files changed, 4305 insertions(+), 33 deletions(-)
 ```
 
