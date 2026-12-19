@@ -452,7 +452,9 @@ AGENT_COMMANDS = frozenset({"list", "run", "validate"})
 
 
 def discover_agents(system: dict, *, stage_root: Any = None,
-                    workspace_root: Any = None) -> Any:
+                    workspace_root: Any = None, education_root: Any = None,
+                    office_root: Any = None, marketing_root: Any = None,
+                    business_root: Any = None) -> Any:
     """The sub-agents this installation can actually build, and nothing invented.
 
     The same rule as ``workflow_adapters``: a plugin that needs a directory is
@@ -479,6 +481,25 @@ def discover_agents(system: dict, *, stage_root: Any = None,
             registry.register(ResearchAgent())
     if workspace_root is not None:
         registry.register(EngineeringAgent())
+    # A Wave-2 team appears only when the root it works inside was given, exactly
+    # like the first wave: none of these falls back to the working directory.
+    if education_root is not None:
+        from core.agents.teams.education import EducationAgent
+
+        registry.register(EducationAgent())
+    if office_root is not None:
+        from core.agents.teams.office import OfficeAgent
+
+        registry.register(OfficeAgent())
+    if marketing_root is not None:
+        from core.agents.teams.marketing import MarketingAgent, MarketingHandoffAgent
+
+        registry.register(MarketingAgent())
+        registry.register(MarketingHandoffAgent())
+    if business_root is not None:
+        from core.agents.teams.business import BusinessAgent
+
+        registry.register(BusinessAgent())
     present = tuple(name for name in ("github", "gmail", "telegram")
                     if isinstance(tools, dict) and tools.get(name) is not None)
     if present:
@@ -561,6 +582,45 @@ class _CliRuntime:
             self.state_lock = None
 
 
+#: Which payload field names the operation each team routes on, and where its
+#: resolver lives. One entry per team that has more than a name-to-name table.
+_OPERATION_FIELDS = {
+    "comms": ("operation", "core.agents.teams.comms", "resolve_comms_capability"),
+    "education": ("action", "core.agents.teams.education", "resolve_education_capability"),
+    "office": ("action", "core.agents.teams.office", "resolve_office_capability"),
+    "marketing": ("action", "core.agents.teams.marketing", "resolve_marketing_capability"),
+    "business": ("action", "core.agents.teams.business", "resolve_business_capability"),
+}
+
+
+#: The root each Wave-2 team works inside, and the CLI flag that sets it.
+_WAVE2_ROOTS = (("education", "education_root"), ("office", "office_root"),
+                ("marketing", "marketing_root"), ("business", "business_root"))
+
+
+def _extra_roots(args: Any) -> dict:
+    """The named roots this command was given, and only those.
+
+    A root that was not passed is absent, never the working directory: a team that
+    needs one reports unavailable instead of reading whatever happens to be here.
+    """
+    return {team: getattr(args, flag, None) for team, flag in _WAVE2_ROOTS
+            if getattr(args, flag, None) is not None}
+
+
+def _operation_resolver(manifest: Any) -> Any:
+    """The resolver for this team's operation table, or None for a single-capability team."""
+    entry = _OPERATION_FIELDS.get(getattr(manifest, "team", ""))
+    if entry is None:
+        return None
+    _field, module_name, attribute = entry
+    if tuple(manifest.capabilities) == ("marketing_handoff",):
+        return None
+    import importlib
+
+    return getattr(importlib.import_module(module_name), attribute)
+
+
 def _capability_for(manifest: Any, payload: dict, requested: Any) -> str:
     """Which of the plugin's capabilities this run is for.
 
@@ -573,15 +633,14 @@ def _capability_for(manifest: Any, payload: dict, requested: Any) -> str:
     from core.agents.contract import ContractError
 
     declared = tuple(sorted(manifest.capabilities))
-    operation = str((payload or {}).get("operation") or "")
-    if getattr(manifest, "team", "") == "comms":
-        from core.agents.teams.comms import resolve_comms_capability
-
-        # One table decides this for the CLI, the bridge and the plugin. The
-        # generic rule below only knows capabilities, and comms has operations
-        # that belong to a capability without being one.
-        return resolve_comms_capability(operation, requested=requested or None,
-                                        allowed=declared)
+    field = (_OPERATION_FIELDS.get(getattr(manifest, "team", "")) or ("operation",))[0]
+    operation = str((payload or {}).get(field) or "")
+    resolver = _operation_resolver(manifest)
+    if resolver is not None:
+        # One table per team decides this for the CLI, the bridge and the plugin.
+        # The generic rule below only knows capabilities, and a team with
+        # operations that are not one-to-one with its capabilities needs its own.
+        return resolver(operation, requested=requested or None, allowed=declared)
     if requested:
         if str(requested) not in declared:
             raise ContractError(
@@ -611,8 +670,13 @@ def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
     from core.agents.contract import ContractError
     from core.agents.orchestrator import SubAgentBridge, build_handoff_spec
 
+    extra_roots = _extra_roots(args)
     registry = discover_agents(system, stage_root=getattr(args, "stage_root", None),
-                               workspace_root=getattr(args, "workspace_root", None))
+                               workspace_root=getattr(args, "workspace_root", None),
+                               education_root=getattr(args, "education_root", None),
+                               office_root=getattr(args, "office_root", None),
+                               marketing_root=getattr(args, "marketing_root", None),
+                               business_root=getattr(args, "business_root", None))
     tools = system.get("tools") or {}
     if command == "list":
         for manifest in registry.manifests():
@@ -658,7 +722,8 @@ def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
                                 adapters={key: value for key, value in tools.items()
                                           if key in manifest.allowed_adapters},
                                 stage_root=getattr(args, "stage_root", None),
-                                workspace_root=getattr(args, "workspace_root", None))
+                                workspace_root=getattr(args, "workspace_root", None),
+                                extra_roots=extra_roots)
         except (ContractError, LookupError) as exc:
             print(f"refused: {exc}", file=sys.stderr)
             return 1
@@ -692,7 +757,8 @@ def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
             for step in steps:
                 bridge.router.route(str(step.get("task_type") or ""), agent=step.get("agent"))
             build_handoff_spec("validated", steps, bridge=bridge,
-                               stage_root=getattr(args, "stage_root", None))
+                               stage_root=getattr(args, "stage_root", None),
+                               extra_roots=extra_roots)
         except (ContractError, LookupError) as exc:
             print(f"refused: {exc}", file=sys.stderr)
             return 1
@@ -904,6 +970,14 @@ def main(argv: Optional[list] = None) -> int:
                         help="JSON file with the workflow context (or '-' for stdin)")
     parser.add_argument("--state-dir", help="directory holding the saga database")
     parser.add_argument("--stage-root", help="the delivery root a workflow may write inside")
+    parser.add_argument("--education-root", default=None,
+                        help="the root the education team may read and write inside")
+    parser.add_argument("--office-root", default=None,
+                        help="the root the office team may read and write inside")
+    parser.add_argument("--marketing-root", default=None,
+                        help="the root the marketing team may read and write inside")
+    parser.add_argument("--business-root", default=None,
+                        help="the root the business team may read and write inside")
     parser.add_argument("--workspace-root",
                         help="the directory a sub-agent may inspect; never defaults to the cwd")
     # One flag, shared: the workflow approve command and a gated sub-agent run both
