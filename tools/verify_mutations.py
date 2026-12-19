@@ -1103,8 +1103,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a gated plugin runs without an approval',
         'core/agents/orchestrator.py',
-        '        if chosen.needs_approval and not self._approved(',
-        '        if False and not self._approved(',
+        '        elif chosen.needs_approval and not self._approved(chosen, task_type, inputs,',
+        '        elif False and not self._approved(chosen, task_type, inputs,',
         'tests.test_phase5_01.TestTheBridge.test_an_external_write_without_an_approval_comes_back_as_needs_approval',
     ),
     (
