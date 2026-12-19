@@ -1275,6 +1275,115 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '            pass',
         'tests.test_phase5_02.TestTheFixesFromReview.test_a_refused_output_is_audited',
     ),
+
+    # --- the 5A-fix-2 pass: each guard below has a test that dies without it.
+    (
+        'a gated dispatch is recorded only after it has run',
+        'core/agents/orchestrator.py',
+        '        self._audit("subagent_dispatch", critical=chosen.needs_approval, decision="allow",',
+        '        self._audit("subagent_dispatch", decision="allow",',
+        'tests.test_phase5_02.TestAnApprovalSurvivesARestart'
+        '.test_a_gated_action_with_no_audit_log_does_not_run',
+    ),
+    (
+        'a token is granted before it is checked against the binding',
+        'core/agents/orchestrator.py',
+        '                    mine = pending(binding)\n'
+        '                    if mine is not None and str(mine) == str(token):\n'
+        '                        grant(str(token))',
+        '                    mine = pending(binding)\n'
+        '                    grant(str(token))',
+        'tests.test_phase5_02.TestAnApprovalSurvivesARestart'
+        '.test_a_token_for_one_action_does_not_approve_another',
+    ),
+    (
+        'a handoff is passed on whole and breaks the next strict schema',
+        'core/agents/orchestrator.py',
+        '                return project_handoff(manifest.input_schema,\n'
+        '                                       dict(context.get("__handoff__") or {}))',
+        '                return dict(context.get("__handoff__") or {})',
+        'tests.test_phase5_02.TestTheHandoffIsTyped'
+        '.test_the_second_step_runs_on_the_first_steps_output',
+    ),
+    (
+        'the workflow id never reaches the browser',
+        'core/agents/teams/research.py',
+        '            page = browser.fetch(url, workflow_id=str(getattr(context, "workflow_id", "") or ""))',
+        '            page = browser.fetch(url, workflow_id="")',
+        'tests.test_phase5_02.TestTheHandoffIsTyped.test_the_workflow_id_reaches_the_browser',
+    ),
+    (
+        'a run is dispatched under the first capability the plugin declares',
+        'main.py',
+        '    raise ContractError(\n'
+        '        f"{manifest.name} declares {list(declared)}; pass --capability to say which one this "\n'
+        '        "run is for")',
+        '    return declared[0]',
+        'tests.test_phase5_02.TestDiscoveryAndTheCLI'
+        '.test_a_run_without_a_capability_says_which_ones_it_could_be',
+    ),
+    (
+        'a list answer from a connector becomes an empty result',
+        'core/agents/teams/comms.py',
+        '        if isinstance(answer, Mapping):\n'
+        '            shaped = dict(answer)\n'
+        '        elif isinstance(answer, (list, tuple)):\n'
+        '            shaped = {"items": list(answer)}\n'
+        '        else:\n'
+        '            shaped = {"value": answer}',
+        '        shaped = dict(answer) if isinstance(answer, Mapping) else {}',
+        'tests.test_phase5_02.TestTheCommsTeam.test_a_list_answer_is_a_result_not_an_empty_object',
+    ),
+    (
+        'an explicit zero entry budget becomes the default',
+        'core/agents/teams/engineering.py',
+        '            limit = int(inputs["max_entries"]) if inputs.get("max_entries") is not None \\\n'
+        '                else DEFAULT_ENTRIES',
+        '            limit = int(inputs.get("max_entries") or DEFAULT_ENTRIES)',
+        'tests.test_phase5_02.TestTheEngineeringTeam.test_an_explicit_zero_budget_lists_nothing',
+    ),
+    (
+        'an explicit zero byte cap becomes the default',
+        'core/agents/teams/media.py',
+        '        max_bytes = int(inputs["max_bytes"]) if inputs.get("max_bytes") is not None \\\n'
+        '            else DEFAULT_MAX_BYTES',
+        '        max_bytes = int(inputs.get("max_bytes") or DEFAULT_MAX_BYTES)',
+        'tests.test_phase5_02.TestTheMediaTeam.test_an_explicit_zero_byte_cap_refuses_the_file',
+    ),
+    (
+        'a file is staged into the delivery root without being asked',
+        'core/agents/teams/media.py',
+        '        if inputs.get("stage") and delivery is not None:',
+        '        if delivery is not None:',
+        'tests.test_phase5_02.TestTheMediaTeam'
+        '.test_a_file_is_only_staged_when_staging_was_asked_for',
+    ),
+    (
+        'a wildcard is allowed in approval_tools',
+        'core/agents/contract.py',
+        '        for group, values in (("capabilities", self.capabilities),\n'
+        '                              ("allowed_tools", self.allowed_tools),\n'
+        '                              ("allowed_adapters", self.allowed_adapters),\n'
+        '                              ("allowed_domains", self.allowed_domains),\n'
+        '                              ("approval_tools", self.approval_tools)):',
+        '        for group, values in (("capabilities", self.capabilities),\n'
+        '                              ("allowed_tools", self.allowed_tools),\n'
+        '                              ("allowed_adapters", self.allowed_adapters),\n'
+        '                              ("allowed_domains", self.allowed_domains)):',
+        'tests.test_phase5_01.TestTheTwoSmallContractHoles'
+        '.test_a_wildcard_in_approval_tools_is_refused',
+    ),
+    (
+        'an output that is not an object is passed to dict()',
+        'core/agents/contract.py',
+        '    if not isinstance(result.output, Mapping):\n'
+        '        raise ContractError(\n'
+        '            f"{manifest.name} returned {type(result.output).__name__} as its output, not an object")',
+        '    # the output type is not checked',
+        'tests.test_phase5_01.TestTheTwoSmallContractHoles'
+        '.test_an_output_that_is_not_an_object_is_refused',
+    ),
+
 ]
 
 
