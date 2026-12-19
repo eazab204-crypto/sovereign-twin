@@ -618,7 +618,7 @@ class TestTheAnchorRejectsCorruptPins(AnchorCase):
         rewritten = FakeAudit([{"seq": 1, "entry_hash": "hash1", "prev_hash": "other"}])
         with self.assertRaises(RuntimeIntegrityError) as caught:
             store.check(rewritten)
-        self.assertIn("rewritten", str(caught.exception))
+        self.assertIn("the first entry was replaced", str(caught.exception))
 
     def test_a_genesis_pin_refuses_a_log_with_no_first_entry(self):
         store = self.store()

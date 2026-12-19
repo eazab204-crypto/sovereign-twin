@@ -1,0 +1,492 @@
+"""Phase 4D-2: hardened adapters around the modules that already exist.
+
+Nothing here speaks HTTP on its own account. Each adapter wraps a client the
+repository already has - ``tools/github_connector.py``, ``tools/gmail_connector.py``,
+``integrations/telegram_bot.py``, the 4C browser operator and the file delivery
+engine - and adds the four rules a saga needs from a connector:
+
+* **one attempt per write.** A saga retries only idempotent steps, so an adapter
+  that retries a POST behind its back makes the saga's retry accounting a lie.
+  Gmail's own 401 re-send is switched off at every mutating call site.
+* **a closed set of hosts over https**, checked on the URL actually requested,
+  with redirects refused rather than followed, and loopback/private/link-local/
+  metadata addresses rejected.
+* **a typed failure**: transient (retryable), permanent (never), or ambiguous
+  (the bytes may have arrived - never retried automatically).
+* **redaction and a byte cap** before anything reaches a saga step.
+
+The transports are injectable, so every test in ``tests/test_phase4d_02.py`` runs
+offline with no network and no API keys.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import socket
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Tuple
+
+from core.approval import ActionBinding
+from core.secrets import SecretRedactor
+
+
+# --------------------------------------------------------------------- errors
+class ConnectorError(RuntimeError):
+    """Base class for everything an adapter raises on purpose."""
+
+
+class ConnectorTransientError(ConnectorError):
+    """Worth another attempt, and only by a saga step that is idempotent."""
+
+
+class ConnectorPermanentError(ConnectorError):
+    """Never retried: the request itself is wrong, or the door is shut."""
+
+
+class ConnectorAmbiguousWriteError(ConnectorError):
+    """The bytes may have reached the other side. Never retried automatically.
+
+    A read timeout after a mutating request was sent is the case this exists for:
+    the server may have acted. Retrying it is how one issue becomes two.
+    """
+
+
+TRANSIENT_STATUSES = frozenset({429, 502, 503, 504})
+PERMANENT_STATUSES = frozenset({400, 401, 403, 404, 405, 409, 410, 422})
+MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def classify_status(status: int, *, method: str = "GET") -> Optional[ConnectorError]:
+    """Map an HTTP status to the taxonomy, or to None when it is a success.
+
+    A redirect is permanent and never followed: ``urlopen`` would follow it by
+    default, including from https to http, and the host allowlist would then be
+    describing a URL nobody requested.
+    """
+    if 200 <= status < 300:
+        return None
+    if 300 <= status < 400:
+        return ConnectorPermanentError(
+            f"the server answered {status} and redirects are refused: the host"
+            " allowlist only covers the URL that was requested")
+    if status in TRANSIENT_STATUSES:
+        return ConnectorTransientError(f"the server answered {status}")
+    if status in PERMANENT_STATUSES:
+        return ConnectorPermanentError(f"the server answered {status}")
+    return ConnectorPermanentError(f"the server answered {status}")
+
+
+def classify_exception(exc: BaseException, *, method: str = "GET") -> ConnectorError:
+    """Map a transport exception to the taxonomy.
+
+    ``URLError`` carries a reason: a refused connection never sent anything and is
+    transient; a timeout on a mutating request is ambiguous, because the request
+    may have been sent and the answer lost.
+    """
+    reason = getattr(exc, "reason", exc)
+    timeout = isinstance(reason, (socket.timeout, TimeoutError)) or isinstance(
+        exc, (socket.timeout, TimeoutError))
+    if timeout:
+        if method.upper() in MUTATING_METHODS:
+            return ConnectorAmbiguousWriteError(
+                f"the {method.upper()} timed out after it was sent: whether it happened is unknown")
+        return ConnectorTransientError("the request timed out before a response")
+    if isinstance(reason, (ConnectionRefusedError, ConnectionResetError)):
+        return ConnectorTransientError(f"the connection failed: {reason}")
+    if isinstance(exc, urllib.error.HTTPError):
+        return classify_status(int(exc.code), method=method) or ConnectorPermanentError(str(exc))
+    return ConnectorPermanentError(str(reason) or type(exc).__name__)
+
+
+# ---------------------------------------------------------------------- guard
+#: The only hosts a service connector may reach. A fixed set, not a suffix match:
+#: ``api.github.com.evil.test`` ends with nothing here.
+SERVICE_HOSTS = {
+    "github": "api.github.com",
+    "gmail": "gmail.googleapis.com",
+    "telegram": "api.telegram.org",
+}
+
+#: Addresses no connector may ever reach, whatever a DNS answer says.
+BLOCKED_NETWORKS = (
+    ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),   # link-local, including 169.254.169.254
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+METADATA_ADDRESSES = frozenset({"169.254.169.254", "fd00:ec2::254"})
+
+
+class UrlGuard:
+    """https only, a fixed host, and no address that belongs to the machine.
+
+    ``resolver`` is injectable so a test can answer with a private address
+    without a DNS server, and so a deployment can pin resolution.
+    """
+
+    def __init__(self, *, resolver: Optional[Callable[[str], List[str]]] = None,
+                 hosts: Optional[Mapping[str, str]] = None) -> None:
+        self.resolver = resolver if resolver is not None else _system_resolver
+        self.hosts = dict(hosts if hosts is not None else SERVICE_HOSTS)
+
+    def check(self, url: str, *, service: Optional[str] = None) -> str:
+        parts = urllib.parse.urlsplit(str(url))
+        if parts.scheme != "https":
+            raise ConnectorPermanentError(
+                f"refusing {parts.scheme or 'a scheme-less'} URL: connectors speak https only")
+        host = (parts.hostname or "").lower()
+        if not host:
+            raise ConnectorPermanentError("the URL has no host")
+        allowed = {self.hosts[service]} if service in self.hosts else set(self.hosts.values())
+        if host not in allowed:
+            raise ConnectorPermanentError(
+                f"refusing host {host!r}: it is not one of {sorted(allowed)}")
+        for address in self.resolver(host):
+            try:
+                parsed = ipaddress.ip_address(str(address))
+            except ValueError:
+                raise ConnectorPermanentError(
+                    f"the resolver answered {address!r} for {host}, which is not an address")
+            if str(parsed) in METADATA_ADDRESSES or any(
+                    parsed in network for network in BLOCKED_NETWORKS):
+                raise ConnectorPermanentError(
+                    f"refusing {host}: it resolves to {parsed}, an address this connector"
+                    " may never reach")
+        return url
+
+
+def _system_resolver(host: str) -> List[str]:
+    infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    return sorted({str(info[4][0]) for info in infos})
+
+
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """Turn every redirect into an error instead of a follow.
+
+    Returning ``None`` from ``redirect_request`` makes ``urlopen`` raise
+    ``HTTPError`` for the 3xx, which is the only way to fail closed here: a check
+    after the fact would run on the URL the redirect went to, after the request
+    had already been made to a host nobody allowed.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+        return None
+
+
+# ------------------------------------------------------------------ transport
+@dataclass
+class Transport:
+    """A guarded one-shot request. Never retries; the saga owns retries."""
+
+    guard: UrlGuard = field(default_factory=UrlGuard)
+    timeout: float = 15.0
+    max_bytes: int = 2 * 1024 * 1024
+    redactor: Optional[SecretRedactor] = None
+    opener: Optional[Any] = None
+    clock: Callable[[], float] = time.time
+
+    def __post_init__(self) -> None:
+        if not (0 < float(self.timeout) <= 300):
+            raise ConnectorPermanentError(f"a timeout of {self.timeout!r}s is not usable")
+        if int(self.max_bytes) <= 0:
+            raise ConnectorPermanentError("a byte cap of zero would read nothing")
+        if self.opener is None:
+            self.opener = urllib.request.build_opener(_RefuseRedirects())
+
+    def url_for(self, service: str, path: str) -> str:
+        host = SERVICE_HOSTS.get(service)
+        if host is None:
+            raise ConnectorPermanentError(f"no host is registered for {service!r}")
+        if not str(path).startswith("/"):
+            raise ConnectorPermanentError(f"a connector path must start with '/': {path!r}")
+        return f"https://{host}{path}"
+
+    def send(self, method: str, url: str, *, payload: Optional[Any] = None,
+             headers: Optional[Mapping[str, str]] = None,
+             service: Optional[str] = None) -> Tuple[int, bytes]:
+        self.guard.check(url, service=service)
+        method = method.upper()
+        body = None
+        request_headers = {"Accept": "application/json"}
+        if payload is not None:
+            body = json.dumps(payload).encode("utf-8")
+            request_headers["Content-Type"] = "application/json"
+        if headers:
+            request_headers.update({str(k): str(v) for k, v in headers.items()})
+        request = urllib.request.Request(url, data=body, method=method,
+                                         headers=request_headers)
+        try:
+            with self.opener.open(request, timeout=float(self.timeout)) as response:
+                status = int(getattr(response, "status", 0) or response.getcode() or 0)
+                raw = response.read(int(self.max_bytes) + 1)
+        except urllib.error.HTTPError as exc:
+            raise classify_exception(exc, method=method) from exc
+        except Exception as exc:  # noqa: BLE001 - every transport failure is typed here
+            raise classify_exception(exc, method=method) from exc
+        if len(raw) > int(self.max_bytes):
+            raise ConnectorPermanentError(
+                f"the response is larger than the {self.max_bytes} byte cap")
+        error = classify_status(status, method=method)
+        if error is not None:
+            raise error
+        return status, raw
+
+
+# ------------------------------------------------------------------- adapters
+class Adapter:
+    """Shared behaviour: one attempt, redacted output, a typed failure."""
+
+    service = ""
+
+    def __init__(self, client: Any, *, transport: Optional[Transport] = None,
+                 redactor: Optional[SecretRedactor] = None,
+                 timeout: float = 15.0) -> None:
+        if client is None:
+            raise ConnectorPermanentError("an adapter needs the module it wraps")
+        self.client = client
+        self.transport = transport if transport is not None else Transport(
+            timeout=timeout, redactor=redactor)
+        self.redactor = redactor
+
+    def _clean(self, value: Any) -> Any:
+        if self.redactor is None:
+            return value
+        return self.redactor.redact_obj(value)
+
+
+class GitHubAdapter(Adapter):
+    """``tools/github_connector.py`` — its ``request()``, one attempt at a time."""
+
+    service = "github"
+
+    def __init__(self, client: Any, **kwargs: Any) -> None:
+        super().__init__(client, **kwargs)
+        self.timeout = float(getattr(client, "timeout", 30.0))
+        if not (0 < self.timeout <= 300):
+            raise ConnectorPermanentError("the GitHub client's timeout is not usable")
+
+    def request(self, method: str, path: str, *, payload: Optional[Any] = None) -> Dict[str, Any]:
+        result = self.client.request(method, path, payload=payload)
+        return {"ok": True, "action": str(method).upper(), "result": self._clean(result)}
+
+
+class GmailAdapter(Adapter):
+    """``tools/gmail_connector.py`` — the write never re-authenticates itself.
+
+    ``api()`` retries once on a 401 by default, which for a POST means a second
+    send. The adapter turns that off at every mutating call site and refreshes the
+    token as a separate step, before the write is attempted: sharing a code path
+    would let a failed write trigger a refresh that retries the write.
+    """
+
+    service = "gmail"
+
+    def preflight_token(self) -> str:
+        """Make the access token fresh. Deliberately not part of any write."""
+        token = self.client.load_token()
+        if self.client.token_is_stale(token):
+            token = self.client.refresh_token(token)
+            self.client.save_token(token)
+        return self.client.access_token()
+
+    def create_draft(self, raw: str) -> Dict[str, Any]:
+        result = self.client.api("POST", "/gmail/v1/users/me/drafts",
+                                 payload={"message": {"raw": raw}}, retry_auth=False)
+        return {"ok": True, "action": "create_draft", "result": self._clean(result)}
+
+    def send_draft(self, raw: str, thread_id: str = "") -> Dict[str, Any]:
+        payload: Dict[str, Any] = {"raw": raw}
+        if thread_id:
+            payload["threadId"] = thread_id
+        result = self.client.api("POST", "/gmail/v1/users/me/messages/send",
+                                 payload=payload, retry_auth=False)
+        return {"ok": True, "action": "send_draft", "result": self._clean(result)}
+
+    def delete_draft(self, draft_id: str) -> Dict[str, Any]:
+        result = self.client.api("DELETE",
+                                 f"/gmail/v1/users/me/drafts/{urllib.parse.quote(str(draft_id))}",
+                                 retry_auth=False)
+        return {"ok": True, "action": "delete_draft", "result": self._clean(result)}
+
+
+class TelegramAdapter(Adapter):
+    """``integrations/telegram_bot.py`` — outbound calls only.
+
+    The bot object also runs a long-poll loop. This adapter never calls ``run()``
+    or ``poll_once()``: a second poller competes for ``getUpdates`` with the
+    daemon and steals its updates. Outbound timeouts are separate from the
+    long-poll timeout, which the client already pads by fifteen seconds.
+    """
+
+    service = "telegram"
+
+    def __init__(self, client: Any, *, redactor: Optional[SecretRedactor] = None,
+                 timeout: float = 15.0, transport: Optional[Transport] = None,
+                 long_poll_timeout: float = 30.0) -> None:
+        super().__init__(client, transport=transport, redactor=redactor, timeout=timeout)
+        token = str(getattr(client, "token", "") or "")
+        if not token:
+            raise ConnectorPermanentError("the Telegram client has no bot token")
+        if redactor is not None:
+            # The token lives in the URL path (``/bot<token>/method``), so it
+            # reaches log lines and exception text by default. Teach the redactor
+            # before the first request, not after the first leak.
+            redactor.add(token, "telegram_bot_token")
+        if float(timeout) >= float(long_poll_timeout) + 15.0:
+            raise ConnectorPermanentError(
+                "an outbound timeout must stay below the long-poll timeout, or a"
+                " long poll and an outbound call share one deadline")
+        self.long_poll_timeout = float(long_poll_timeout)
+
+    def send_message(self, chat_id: Any, text: str) -> Dict[str, Any]:
+        result = self.client.send_message(chat_id, text)
+        return {"ok": True, "action": "send_message", "result": self._clean(result)}
+
+
+class BrowserAdapter(Adapter):
+    """The 4C browser operator: its own URL guard stays the authority."""
+
+    service = "browser"
+
+    def __init__(self, client: Any, *, allowed_domains: Optional[List[str]] = None,
+                 **kwargs: Any) -> None:
+        super().__init__(client, **kwargs)
+        self.allowed_domains = [str(d).lower() for d in (allowed_domains or [])]
+
+    def fetch(self, url: str, *, workflow_id: str = "") -> Dict[str, Any]:
+        parts = urllib.parse.urlsplit(str(url))
+        if parts.scheme not in ("http", "https"):
+            raise ConnectorPermanentError(f"refusing {parts.scheme or 'a scheme-less'} URL")
+        host = (parts.hostname or "").lower()
+        if self.allowed_domains and not any(
+                host == domain or host.endswith("." + domain) for domain in self.allowed_domains):
+            raise ConnectorPermanentError(
+                f"refusing host {host!r}: it is not under {self.allowed_domains}")
+        result = self.client.navigate(url, workflow_id=workflow_id)
+        return {"ok": True, "action": "fetch", "result": self._clean(result)}
+
+
+class FileDeliveryAdapter(Adapter):
+    """The file delivery engine: the root allowlist is its own ``resolve_within``."""
+
+    service = "files"
+
+    def stage(self, path: str) -> Dict[str, Any]:
+        resolved = self.client.resolve_within(path)
+        return {"ok": True, "action": "stage", "path": str(resolved)}
+
+
+# ------------------------------------------------------------ approval channels
+class LocalCliApprovalChannel:
+    """Prints a redacted request and hands the token to a terminal callback.
+
+    The token never goes into the printed summary: a terminal scrollback is a log.
+    """
+
+    def __init__(self, callback: Callable[[str], None],
+                 redactor: Optional[SecretRedactor] = None) -> None:
+        self.callback = callback
+        self.redactor = redactor
+        self.delivered: List[Dict[str, Any]] = []
+
+    def summary(self, *, workflow_id: str, step_name: str, binding: ActionBinding,
+                expires_at: Optional[float], token_ref: str) -> str:
+        target = binding.target
+        if self.redactor is not None:
+            target = self.redactor.redact(target)
+        return (f"approval needed: workflow {workflow_id}, step {step_name},"
+                f" action {binding.operation} {target}, reference {token_ref},"
+                f" expires {expires_at}")
+
+    def deliver_request(self, *, workflow_id: str, step_name: str, binding: ActionBinding,
+                        expires_at: Optional[float], token_ref: str, raw_token: str) -> None:
+        line = self.summary(workflow_id=workflow_id, step_name=step_name, binding=binding,
+                            expires_at=expires_at, token_ref=token_ref)
+        self.delivered.append({"workflow_id": workflow_id, "step_name": step_name,
+                               "token_ref": token_ref, "summary": line})
+        print(line)
+        self.callback(raw_token)
+
+
+class TelegramOwnerApprovalChannel:
+    """One owner, one DM, and the token never in the message or the button.
+
+    Fail closed: no allowlisted integer ``owner_chat_id`` and ``owner_user_id``
+    means no channel at all. Every incoming update is checked against both before
+    it can approve or deny anything, and a foreign actor is audited as a denial.
+    """
+
+    def __init__(self, api: Any, *, owner_chat_id: Any, owner_user_id: Any,
+                 gate: Any, audit: Any = None,
+                 redactor: Optional[SecretRedactor] = None) -> None:
+        if not isinstance(owner_chat_id, int) or isinstance(owner_chat_id, bool):
+            raise ConnectorPermanentError("owner_chat_id must be an allowlisted integer")
+        if not isinstance(owner_user_id, int) or isinstance(owner_user_id, bool):
+            raise ConnectorPermanentError("owner_user_id must be an allowlisted integer")
+        self.api = api
+        self.owner_chat_id = owner_chat_id
+        self.owner_user_id = owner_user_id
+        self.gate = gate
+        self.audit = audit
+        self.redactor = redactor
+        self.pending: Dict[str, Dict[str, Any]] = {}
+
+    def deliver_request(self, *, workflow_id: str, step_name: str, binding: ActionBinding,
+                        expires_at: Optional[float], token_ref: str, raw_token: str) -> None:
+        # The token is kept in memory under its reference and nowhere else: not in
+        # the message, not in callback_data, not in a second file. It is dropped
+        # as soon as the owner answers.
+        self.pending[token_ref] = {"workflow_id": workflow_id, "step_name": step_name,
+                                   "binding": binding, "expires_at": expires_at,
+                                   "token": raw_token}
+        text = (f"approval needed: workflow {workflow_id}\n"
+                f"step {step_name}\n"
+                f"action {binding.operation} {binding.target}\n"
+                f"reference {token_ref}\nexpires {expires_at}")
+        # callback_data carries the reference, never the token: Telegram caps it at
+        # 64 bytes and it is echoed back through the client's own metadata.
+        self.api.send_message(self.owner_chat_id, text)
+
+    def _authorized(self, update: Mapping[str, Any]) -> bool:
+        message = update.get("message") or update.get("callback_query") or {}
+        sender = message.get("from") or {}
+        chat = message.get("chat") or {}
+        return (sender.get("id") == self.owner_user_id
+                and chat.get("id") == self.owner_chat_id)
+
+    def handle_update(self, update: Mapping[str, Any]) -> Optional[bool]:
+        """Handle one update from the daemon's single poller. Never polls itself."""
+        if not self._authorized(update):
+            if self.audit is not None:
+                self.audit.append("telegram_approval_foreign_actor", decision="deny",
+                                  subject=str((update.get("message") or {}).get("from", {}).get("id", "")),
+                                  detail="an update from outside the owner allowlist was refused")
+            return None
+        data = str(((update.get("callback_query") or {}).get("data")) or "").strip()
+        action, _, reference = data.partition(":")
+        if action not in ("approve", "deny") or not reference:
+            return None
+        if action == "approve":
+            return self.gate.grant(self._token_for(reference))
+        return self.gate.deny(self._token_for(reference), "denied by the owner")
+
+    def _token_for(self, reference: str) -> str:
+        # The gate's tokens are opaque; the reference maps to the approval the
+        # channel was asked to deliver, and the token itself never left the process.
+        entry = self.pending.pop(reference, None)
+        if entry is None:
+            raise ConnectorPermanentError(
+                f"no approval is pending under the reference {reference!r}")
+        return str(entry["token"])

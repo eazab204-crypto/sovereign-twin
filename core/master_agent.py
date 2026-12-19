@@ -171,10 +171,11 @@ class AuditAnchorStore:
                 raise RuntimeIntegrityError(
                     f"the anchor pins the empty log at {pinned.entry_hash} and the log has no"
                     " first entry: the log was truncated and renumbered")
-            if str(first["prev_hash"]) != pinned.entry_hash:
+            predecessor = first.get("prev_hash")
+            if str(predecessor) != pinned.entry_hash:
                 raise RuntimeIntegrityError(
-                    f"entry 1 chains from {first['prev_hash']} and the anchor pinned the empty"
-                    f" log at {pinned.entry_hash}: the log was rewritten")
+                    f"entry 1 chains from {predecessor!r} and the anchor pinned the empty log"
+                    f" at {pinned.entry_hash}: the first entry was replaced")
             return pinned
         for entry in audit.entries():
             if int(entry["seq"]) != pinned.seq:
