@@ -46,7 +46,8 @@ class AgentContext:
                  redactor: Any = None,
                  audit: Any = None,
                  untrusted: bool = False,
-                 inputs: Optional[Mapping[str, Any]] = None) -> None:
+                 inputs: Optional[Mapping[str, Any]] = None,
+                 workflow_id: str = "") -> None:
         self.manifest = manifest
         self._tools = dict(tools or {})
         self._adapters = dict(adapters or {})
@@ -54,6 +55,10 @@ class AgentContext:
         self.audit = audit
         self.untrusted = bool(untrusted)
         self.inputs = dict(inputs or {})
+        # The workflow a dispatch belongs to, as its own attribute: the payload is
+        # validated against a schema that refuses extra keys, so a workflow id
+        # cannot ride inside ``inputs``.
+        self.workflow_id = str(workflow_id or "")
         self.stage_root = self._root(stage_root, "stage_root")
         self.workspace_root = self._root(workspace_root, "workspace_root")
 

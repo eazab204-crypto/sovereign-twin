@@ -103,6 +103,7 @@ class SubAgentBridge:
         self.redactor = redactor if redactor is not None else getattr(runtime, "redactor", None)
         self.gate = gate if gate is not None else getattr(runtime, "gate", None)
         self.clock = clock or _time.time
+        self._anchor_reconciled = False
 
     def _redact(self, text: Any) -> str:
         redact = getattr(self.redactor, "redact", None)
@@ -177,8 +178,29 @@ class SubAgentBridge:
             self._audit("subagent_routing_refused", decision="deny",
                         subject=str(task_type), detail=str(exc))
             raise
-        self._audit("subagent_dispatch", decision="allow", subject=chosen.name,
-                    detail=f"{task_type} on team {chosen.team}")
+        # One lock around the whole dispatch. The audit record, the approval, the
+        # plugin run and the output check are a single state change: a second
+        # dispatch that could see half of it would be seeing a state this runtime
+        # never has, and an approval spent while the lock is not held can be spent
+        # twice.
+        with self._locked():
+            self._reconcile_anchor_once()
+            return self._dispatch(chosen, task_type, inputs, tools=tools, adapters=adapters,
+                                  stage_root=stage_root, workspace_root=workspace_root,
+                                  untrusted=untrusted, approval_token=approval_token,
+                                  workflow_id=workflow_id)
+
+    def _dispatch(self, chosen: SubAgentManifest, task_type: str,
+                  inputs: Mapping[str, Any], *, tools: Optional[Mapping[str, Any]],
+                  adapters: Optional[Mapping[str, Any]], stage_root: Any,
+                  workspace_root: Any, untrusted: bool,
+                  approval_token: Optional[str], workflow_id: str) -> AgentResult:
+        """The dispatch itself, always called with the state lock held."""
+        # The record comes first. For a gated plugin it is critical: if the audit
+        # log is missing or refuses the write, the action does not run and the
+        # approval is not spent finding that out afterwards.
+        self._audit("subagent_dispatch", critical=chosen.needs_approval, decision="allow",
+                    subject=chosen.name, detail=f"{task_type} on team {chosen.team}")
         try:
             validate_payload(chosen.input_schema, dict(inputs), path="input")
         except ContractError as exc:
@@ -200,11 +222,10 @@ class SubAgentBridge:
             chosen, tools=tools, adapters=adapters, stage_root=stage_root,
             workspace_root=workspace_root, redactor=self.redactor,
             audit=getattr(self.runtime, "audit", None), untrusted=untrusted,
-            inputs=dict(inputs))
+            inputs=dict(inputs), workflow_id=workflow_id)
         plugin = self.registry.get(chosen.name)
         try:
-            with self._locked():
-                raw = plugin.run(context, dict(inputs))
+            raw = plugin.run(context, dict(inputs))
         except ContractError as exc:
             detail = self._redact(str(exc))
             self._audit("subagent_failed", decision="deny", subject=chosen.name, detail=detail)
@@ -234,6 +255,29 @@ class SubAgentBridge:
                     subject=chosen.name, detail=result.status)
         return result
 
+    def _reconcile_anchor_once(self) -> None:
+        """Reconcile the audit anchor when the runtime offers it, once per bridge.
+
+        The CLI runtime has no anchor to reconcile and says so by not exposing the
+        method; a full runtime does, and a dispatch is a good moment to bring the
+        anchor up to date. A failure here is recorded rather than raised: the
+        anchor is the record of what happened, not permission to do it.
+        """
+        if self._anchor_reconciled:
+            return
+        self._anchor_reconciled = True
+        reconcile = getattr(self.runtime, "reconcile_anchor", None)
+        if not callable(reconcile):
+            return
+        try:
+            outcome = reconcile()
+        except Exception as exc:  # noqa: BLE001 - recorded, not swallowed silently
+            self._audit("subagent_anchor_reconcile_failed", decision="deny",
+                        detail=self._redact(f"{type(exc).__name__}: {exc}"))
+            return
+        self._audit("subagent_anchor_reconciled", decision="allow",
+                    detail=str(outcome))
+
     # -------------------------------------------------------------- approval
     def _approved(self, manifest: SubAgentManifest, task_type: str,
                   inputs: Mapping[str, Any], token: Optional[str],
@@ -248,8 +292,20 @@ class SubAgentBridge:
         # it is the gate's job - the bridge never holds a token of its own.
         if token:
             grant = getattr(self.gate, "grant", None)
+            pending = getattr(self.gate, "pending_token", None)
             if callable(grant):
-                grant(str(token))
+                if callable(pending):
+                    # A token is a yes for *one* action. Granting a token issued
+                    # for a different binding would approve that other action as a
+                    # side effect, so the token is only granted when the gate says
+                    # it is the pending one for this binding.
+                    mine = pending(binding)
+                    if mine is not None and str(mine) == str(token):
+                        grant(str(token))
+                else:
+                    # A gate with no token lookup keeps its old contract: it can
+                    # only be a test double, and the real gate always has one.
+                    grant(str(token))
         consume = getattr(self.gate, "consume", None)
         if callable(consume) and bool(consume(binding)):
             return True
@@ -290,6 +346,23 @@ def check_handoff(previous: SubAgentManifest, following: SubAgentManifest) -> No
                 f"{following.name} takes it as {(in_properties.get(name) or {}).get('type')!r}")
 
 
+def project_handoff(schema: Mapping[str, Any], payload: Mapping[str, Any]) -> Dict[str, Any]:
+    """The part of a handoff the next step declares, when its schema is strict.
+
+    A handoff is a validated output handed to the next step. A schema with
+    ``additionalProperties: False`` refuses keys it does not declare, so a
+    producer with a richer answer than the consumer's input would make a pipeline
+    that type-checks at build time refuse to run at the first handoff. The
+    payload is projected to what the next step declares; a missing required key
+    still fails that step's own validation, which is the check that matters.
+    """
+    given = dict(payload or {})
+    if schema.get("additionalProperties", True) is not False:
+        return given
+    declared = set(schema.get("properties") or {})
+    return {key: value for key, value in given.items() if key in declared}
+
+
 def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
                        bridge: SubAgentBridge, stage_root: Any = None,
                        workspace_root: Any = None,
@@ -324,13 +397,16 @@ def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
         label = str(step.get("name") or f"step{index}")
         manifest = manifests[index]
 
-        def execute(context: Dict[str, Any]) -> Dict[str, Any]:
+        def step_inputs(context: Dict[str, Any]) -> Dict[str, Any]:
             # ``in`` rather than a truthiness test: an upstream step that produced
             # an empty output must not silently fall back to the static inputs.
             if "__handoff__" in context:
-                inputs = dict(context.get("__handoff__") or {})
-            else:
-                inputs = dict(step.get("inputs") or {})
+                return project_handoff(manifest.input_schema,
+                                       dict(context.get("__handoff__") or {}))
+            return dict(step.get("inputs") or {})
+
+        def execute(context: Dict[str, Any]) -> Dict[str, Any]:
+            inputs = step_inputs(context)
             result = bridge.run(task_type, inputs, agent=agent,
                                 tools=tools, adapters=adapters,
                                 stage_root=stage_root, workspace_root=workspace_root,
@@ -349,20 +425,21 @@ def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
 
         def binding_for(context: Dict[str, Any]) -> Any:
             # The same inputs ``execute`` will use, so the approval is bound to the
-            # payload the step actually runs with and to nothing else.
-            if "__handoff__" in context:
-                bound = dict(context.get("__handoff__") or {})
-            else:
-                bound = dict(step.get("inputs") or {})
-            return approval_binding(manifest, task_type, bound)
+            # payload the step actually runs with and to nothing else - including
+            # the projection, which is part of what it runs with.
+            return approval_binding(manifest, task_type, step_inputs(context))
 
         # A step that writes outside this machine is a pivot: there is no honest
         # way to claim it was undone, and it is never retried on an ambiguous
         # answer. ``requires_approval`` is the manifest's host floor, not its claim,
         # and a gated step without a binding is refused by the saga itself - so the
         # binding is built here rather than left to whoever assembles the spec.
-        return SagaStep(label, execute, undo,
-                        idempotent=manifest.side_effects not in ("external_write", "destructive"),
+        # A step that writes outside this machine has no honest undo, so it is a
+        # pivot: the saga records that it cannot be reversed instead of calling a
+        # compensation that would report ``reversed: False`` as if it were one.
+        reversible = manifest.side_effects not in ("external_write", "destructive")
+        return SagaStep(label, execute, undo if reversible else None,
+                        idempotent=reversible,
                         requires_approval=manifest.needs_approval,
                         binding_for=binding_for if manifest.needs_approval else None)
 

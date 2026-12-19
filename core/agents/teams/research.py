@@ -55,7 +55,7 @@ class ResearchAgent:
         browser = context.adapter("browser")
         url = str(inputs["url"])
         try:
-            page = browser.fetch(url, workflow_id=str(context.inputs.get("workflow_id") or ""))
+            page = browser.fetch(url, workflow_id=str(getattr(context, "workflow_id", "") or ""))
         except Exception as exc:  # noqa: BLE001 - a failed fetch is a result, not a crash
             return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
                                status="failed", output={}, untrusted=True,

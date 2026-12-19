@@ -431,24 +431,68 @@ class TestAnApprovalSurvivesARestart(unittest.TestCase):
 
     def test_a_gated_action_with_no_audit_log_does_not_run(self):
         from core.agents.contract import ContractError
-        from core.agents.orchestrator import SubAgentBridge
+        from core.agents.orchestrator import SubAgentBridge, approval_binding
         from core.approval import DurableApprovalGate
-
-        from core.agents.orchestrator import approval_binding
 
         gate = DurableApprovalGate(self.db)
         self.addCleanup(gate.close)
         inputs = {"operation": "post_github", "target": "acme/repo"}
         manifest = self.registry().get("comms").manifest
+        binding = approval_binding(manifest, "post_github", inputs)
         # Approved first, so the run reaches the point where an allowed gated
         # action has to be recorded - which is the thing this test is about.
-        token = str(gate.issue(approval_binding(manifest, "post_github", inputs)).token)
+        token = str(gate.issue(binding).token)
         self.assertTrue(gate.grant(token))
+
+        class Spy:
+            # A spy, not ``object()``: the previous version passed an object with
+            # no post_github at all, so it could not tell whether the plugin had
+            # run before the audit record was written.
+            def __init__(self) -> None:
+                self.calls: List[Any] = []
+
+            def post_github(self, target: str, **payload: Any) -> Dict[str, Any]:
+                self.calls.append((target, payload))
+                return {"posted": target}
+
+        spy = Spy()
         bridge = SubAgentBridge(registry=self.registry(), gate=gate,
                                 redactor=SecretRedactor({}))
         with self.assertRaises(ContractError) as caught:
-            bridge.run("post_github", inputs, agent="comms", adapters={"github": object()})
+            bridge.run("post_github", inputs, agent="comms", adapters={"github": spy})
         self.assertIn("audit", str(caught.exception))
+        self.assertEqual(spy.calls, [], "the plugin ran before its audit record was written")
+        self.assertTrue(gate.consume(binding),
+                        "the approval was spent by a run that never happened")
+
+    def test_a_token_for_one_action_does_not_approve_another(self):
+        from core.agents.orchestrator import approval_binding
+        from core.approval import DurableApprovalGate
+
+        gate = DurableApprovalGate(self.db)
+        self.addCleanup(gate.close)
+        manifest = self.registry().get("comms").manifest
+        github_inputs = {"operation": "post_github", "target": "acme/repo"}
+        telegram_inputs = {"operation": "send_telegram", "target": "chat-1"}
+        github_binding = approval_binding(manifest, "post_github", github_inputs)
+        telegram_binding = approval_binding(manifest, "send_telegram", telegram_inputs)
+        github_token = str(gate.issue(github_binding).token)
+        gate.issue(telegram_binding)
+
+        class Telegram:
+            def send_message(self, target: str, **payload: Any) -> Dict[str, Any]:
+                return {"sent": target}
+
+        # The owner's yes was for the GitHub post. It arrives while the Telegram
+        # send is being dispatched, and it must not approve the GitHub action.
+        result = self.bridge(gate).run("send_telegram", telegram_inputs, agent="comms",
+                                       adapters={"telegram": Telegram()},
+                                       approval_token=github_token)
+        self.assertEqual(result.status, "needs_approval")
+        self.assertEqual(gate.pending_token(github_binding), github_token,
+                         "the other action's token was granted as a side effect")
+        self.assertFalse(gate.consume(github_binding),
+                         "the other action was approved by a token meant for this one")
 
     def test_a_gated_write_is_approved_after_a_restart(self):
         from core.agents.orchestrator import SubAgentBridge
@@ -710,6 +754,48 @@ class TestTheHandoffIsTyped(unittest.TestCase):
                                      bridge=self.bridge())
         self.assertFalse(writing.steps[0].idempotent)
         self.assertTrue(writing.steps[0].requires_approval)
+
+    def test_the_second_step_runs_on_the_first_steps_output(self):
+        from core.agents.orchestrator import build_handoff_spec
+
+        class Browser:
+            # The handoff used to type-check at build time and then be refused at
+            # run time: research produces five keys and fetch_page declares
+            # additionalProperties False. Building a pipeline nobody can run is
+            # not compatibility, so this test runs it.
+            def __init__(self) -> None:
+                self.urls: List[str] = []
+
+            def fetch(self, url: str, workflow_id: str = "") -> Dict[str, Any]:
+                self.urls.append(url)
+                return {"result": {"summary": "s", "pagination_status": "completed",
+                                   "complete": True, "artifact_path": ""}}
+
+        browser = Browser()
+        spec = build_handoff_spec("pipeline", [
+            {"task_type": "web_research", "inputs": {"url": "https://a.test"}},
+            {"task_type": "fetch_page"},
+        ], bridge=self.bridge(), adapters={"browser": browser})
+        first = spec.steps[0].execute({"workflow_id": "wf"})
+        second = spec.steps[1].execute(first)
+        self.assertEqual(browser.urls, ["https://a.test", "https://a.test"])
+        self.assertTrue(second["__handoff__"]["complete"])
+
+    def test_the_workflow_id_reaches_the_browser(self):
+        class Browser:
+            def __init__(self) -> None:
+                self.workflows: List[str] = []
+
+            def fetch(self, url: str, workflow_id: str = "") -> Dict[str, Any]:
+                self.workflows.append(workflow_id)
+                return {"result": {"summary": "s", "pagination_status": "completed",
+                                   "complete": True, "artifact_path": ""}}
+
+        browser = Browser()
+        self.bridge().run("web_research", {"url": "https://a.test"}, agent="research",
+                          adapters={"browser": browser}, workflow_id="wf-7")
+        self.assertEqual(browser.workflows, ["wf-7"],
+                         "the browser was not told which workflow it was fetching for")
 
     def test_an_empty_upstream_output_does_not_fall_back_to_static_inputs(self):
         from core.agents.contract import ContractError
