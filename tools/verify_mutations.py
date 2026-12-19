@@ -461,6 +461,55 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '        except BaseException as exc:  # noqa: BLE001 - a compensator may raise anything',
         'tests.test_phase4c_04.TestPartACleanups.test_a_keyboard_interrupt_in_a_compensator_leaves_it_compensating',
     ),
+    (
+        'an audit pin ahead of the head is accepted',
+        'core/master_agent.py',
+        '        if pinned.seq > seq:',
+        '        if False:',
+        'tests.test_phase4d_01.TestTheAnchorRefusals.test_a_pin_ahead_of_the_head_is_refused',
+    ),
+    (
+        'a rewritten audit entry is accepted',
+        'core/master_agent.py',
+        '            if str(entry["entry_hash"]) != pinned.entry_hash:',
+        '            if False:',
+        'tests.test_phase4d_01.TestTheAnchorRefusals.test_a_different_hash_at_the_pinned_sequence_is_refused',
+    ),
+    (
+        'the anchor pin may move backwards',
+        'core/master_agent.py',
+        '            if current is not None and seq < current.seq:',
+        '            if False:',
+        'tests.test_phase4d_01.TestTheAnchorRefusals.test_the_pin_never_moves_backwards',
+    ),
+    (
+        'a separate-file audit log is accepted',
+        'core/master_agent.py',
+        '    if audit is not None and Path(audit.path).resolve() != path:',
+        '    if False:',
+        'tests.test_phase4d_01.TestTheUnifiedRuntime.test_a_separate_file_audit_log_is_refused',
+    ),
+    (
+        'a credential-shaped context key is accepted',
+        'core/master_agent.py',
+        '    if offending:',
+        '    if False:',
+        'tests.test_phase4d_01.TestTheAgentFacade.test_a_credential_shaped_key_in_the_context_is_refused',
+    ),
+    (
+        'the approval token stays in the public view',
+        'core/master_agent.py',
+        '        view.pop("approval_token", None)',
+        '        pass',
+        'tests.test_phase4d_01.TestTheAgentFacade.test_the_token_is_delivered_once_and_never_returned',
+    ),
+    (
+        'a registry key may disagree with its spec name',
+        'core/master_agent.py',
+        '            if spec.name != name:',
+        '            if False:',
+        'tests.test_phase4d_01.TestTheSpecRegistry.test_a_key_that_disagrees_with_the_spec_name_is_refused',
+    ),
 ]
 
 

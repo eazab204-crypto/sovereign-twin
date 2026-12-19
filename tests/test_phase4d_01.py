@@ -1,0 +1,372 @@
+"""Phase 4D-1 tests: the unified runtime, the audit anchor and the spec registry.
+
+Every test here is offline: one temporary state directory, one fake clock, no
+network and no vault on disk. The failures that matter are the ones where a
+number or a record would claim something the store does not hold, so each
+refusal is driven from the store's own bytes rather than from a flag.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from core.approval import ActionBinding, AuditLog, DurableApprovalGate
+from core.master_agent import (
+    ANCHOR_FILENAME,
+    AuditAnchor,
+    AuditAnchorStore,
+    CredentialInContext,
+    MasterAgent,
+    RuntimeIntegrityError,
+    SpecRegistry,
+    build_runtime,
+)
+from core.saga import SAGA_COMPLETED, SagaSpec, SagaStep, SagaValidationError
+from core.secrets import SecretRedactor
+
+
+class Clock:
+    """A clock the test moves by hand, shared by every store in a runtime."""
+
+    def __init__(self, start: float = 1_000.0) -> None:
+        self.now = float(start)
+
+    def __call__(self) -> float:
+        return self.now
+
+    def tick(self, seconds: float = 1.0) -> None:
+        self.now += float(seconds)
+
+
+def plain_step(name: str = "work", *, calls: Optional[List[str]] = None) -> SagaStep:
+    def execute(context: Dict[str, Any]) -> Dict[str, Any]:
+        if calls is not None:
+            calls.append(name)
+        return {"did": name}
+
+    def undo(context: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
+        return {"undid": name}
+
+    return SagaStep(name=name, execute=execute, compensate=undo, idempotent=True)
+
+
+def approval_step(name: str = "send") -> SagaStep:
+    def execute(context: Dict[str, Any]) -> Dict[str, Any]:
+        return {"sent": True}
+
+    return SagaStep(
+        name=name,
+        execute=execute,
+        requires_approval=True,
+        binding_for=lambda context: ActionBinding(operation="send", target="owner"),
+    )
+
+
+class FakeChannel:
+    def __init__(self) -> None:
+        self.delivered: List[Dict[str, Any]] = []
+
+    def deliver_request(self, **kwargs: Any) -> None:
+        self.delivered.append(kwargs)
+
+
+class FakeAudit:
+    """Just enough of an AuditLog for the anchor's own refusals."""
+
+    def __init__(self, entries: List[Dict[str, Any]]) -> None:
+        self._entries = entries
+
+    def entries(self, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+        return list(self._entries)
+
+    def head_anchor(self):
+        if not self._entries:
+            return (0, "genesis")
+        last = self._entries[-1]
+        return (int(last["seq"]), str(last["entry_hash"]))
+
+
+class AnchorCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+
+    def store(self, name: str = ANCHOR_FILENAME) -> AuditAnchorStore:
+        return AuditAnchorStore(self.dir / name)
+
+
+class TestTheAnchorRefusals(AnchorCase):
+    def test_a_pin_ahead_of_the_head_is_refused(self):
+        store = self.store()
+        store.advance((5, "hash5"))
+        audit = FakeAudit([{"seq": 1, "entry_hash": "hash1"}, {"seq": 2, "entry_hash": "hash2"}])
+        with self.assertRaises(RuntimeIntegrityError) as caught:
+            store.check(audit)
+        # The reason matters: without it, the same test passes on the refusal
+        # meant for a missing entry and never proves the tail-deletion check.
+        self.assertIn("entries were removed", str(caught.exception))
+
+    def test_a_missing_entry_at_the_pinned_sequence_is_refused(self):
+        store = self.store()
+        store.advance((2, "hash2"))
+        audit = FakeAudit([{"seq": 1, "entry_hash": "hash1"}, {"seq": 3, "entry_hash": "hash3"}])
+        with self.assertRaises(RuntimeIntegrityError) as caught:
+            store.check(audit)
+        self.assertIn("truncated and renumbered", str(caught.exception))
+
+    def test_a_different_hash_at_the_pinned_sequence_is_refused(self):
+        store = self.store()
+        store.advance((2, "hash2"))
+        audit = FakeAudit([{"seq": 1, "entry_hash": "hash1"}, {"seq": 2, "entry_hash": "other"}])
+        with self.assertRaises(RuntimeIntegrityError) as caught:
+            store.check(audit)
+        self.assertIn("rewritten", str(caught.exception))
+
+    def test_the_pin_never_moves_backwards(self):
+        store = self.store()
+        store.advance((7, "hash7"))
+        with self.assertRaises(RuntimeIntegrityError):
+            store.advance((6, "hash6"))
+        self.assertEqual(store.read(), AuditAnchor(seq=7, entry_hash="hash7"))
+
+    def test_the_same_sequence_with_another_hash_is_refused(self):
+        store = self.store()
+        store.advance((7, "hash7"))
+        with self.assertRaises(RuntimeIntegrityError):
+            store.advance((7, "rewritten"))
+        self.assertEqual(store.read(), AuditAnchor(seq=7, entry_hash="hash7"))
+
+    def test_a_pin_that_is_not_a_pair_is_refused(self):
+        (self.dir / ANCHOR_FILENAME).write_text(json.dumps({"seq": 3}), encoding="utf-8")
+        with self.assertRaises(RuntimeIntegrityError):
+            self.store().read()
+
+    def test_an_anchor_that_was_never_written_is_not_an_error(self):
+        self.assertIsNone(self.store().read())
+
+
+class TestTheUnifiedRuntime(AnchorCase):
+    def test_a_separate_file_audit_log_is_refused(self):
+        audit = AuditLog(self.dir / "elsewhere.db")
+        self.addCleanup(audit.close)
+        with self.assertRaises(SagaValidationError):
+            build_runtime(self.dir / "state", audit=audit)
+
+    def test_a_separate_file_gate_is_refused(self):
+        gate = DurableApprovalGate(self.dir / "elsewhere.db")
+        self.addCleanup(gate.close)
+        with self.assertRaises(SagaValidationError):
+            build_runtime(self.dir / "state", gate=gate)
+
+    def test_a_gate_on_another_clock_is_refused(self):
+        clock = Clock()
+        other = Clock()
+        gate = DurableApprovalGate(self.dir / "state" / "saga.db", clock=other)
+        self.addCleanup(gate.close)
+        with self.assertRaises(SagaValidationError):
+            build_runtime(self.dir / "state", clock=clock, gate=gate)
+
+    def test_the_three_stores_share_one_resolved_file(self):
+        runtime = build_runtime(self.dir / "state", clock=Clock())
+        self.addCleanup(runtime.close)
+        self.assertEqual(runtime.store.path.resolve(), runtime.path)
+        self.assertEqual(runtime.audit.path.resolve(), runtime.path)
+        self.assertEqual(runtime.gate.path.resolve(), runtime.path)
+
+    def test_a_deleted_tail_is_refused_by_the_agent(self):
+        clock = Clock()
+        agent = MasterAgent.open(self.dir / "state", specs={"w": SagaSpec("w", (plain_step(),))},
+                                 clock=clock)
+        agent.submit("w", "wf", {})
+        agent.close()
+        connection = sqlite3.connect(str(self.dir / "state" / "saga.db"))
+        connection.execute("DELETE FROM audit_log WHERE seq = (SELECT MAX(seq) FROM audit_log)")
+        connection.commit()
+        connection.close()
+        with self.assertRaises(RuntimeIntegrityError):
+            MasterAgent.open(self.dir / "state", specs={"w": SagaSpec("w", (plain_step(),))},
+                             clock=clock)
+
+    def test_the_pin_advances_with_every_state_changing_call(self):
+        clock = Clock()
+        agent = MasterAgent.open(self.dir / "state", specs={"w": SagaSpec("w", (plain_step(),))},
+                                 clock=clock)
+        self.addCleanup(agent.close)
+        before = agent.runtime.anchor.read()
+        agent.submit("w", "wf", {})
+        after_submit = agent.runtime.anchor.read()
+        agent.run_or_resume("wf")
+        after_run = agent.runtime.anchor.read()
+        self.assertIsNotNone(after_submit)
+        self.assertGreater(after_submit.seq, before.seq if before else 0)
+        self.assertGreater(after_run.seq, after_submit.seq)
+
+
+class TestTheSpecRegistry(unittest.TestCase):
+    def test_a_registry_is_read_only(self):
+        registry = SpecRegistry({"w": SagaSpec("w", (plain_step(),))})
+        with self.assertRaises(TypeError):
+            registry._specs["x"] = SagaSpec("x", (plain_step(),))  # type: ignore[index]
+        self.assertFalse(hasattr(registry, "add"))
+        self.assertEqual(registry.names(), ("w",))
+
+    def test_a_key_that_disagrees_with_the_spec_name_is_refused(self):
+        with self.assertRaises(SagaValidationError):
+            SpecRegistry({"w": SagaSpec("other", (plain_step(),))})
+
+    def test_an_unknown_name_is_refused_with_the_known_names(self):
+        registry = SpecRegistry({"w": SagaSpec("w", (plain_step(),))})
+        with self.assertRaises(SagaValidationError) as caught:
+            registry.get("nope")
+        self.assertIn("w", str(caught.exception))
+
+    def test_an_empty_registry_is_refused(self):
+        with self.assertRaises(SagaValidationError):
+            SpecRegistry({})
+
+
+class TestTheAgentFacade(AnchorCase):
+    def agent(self, *, specs: Optional[Dict[str, SagaSpec]] = None,
+              channel: Optional[FakeChannel] = None, clock: Optional[Clock] = None) -> MasterAgent:
+        specs = specs if specs is not None else {"w": SagaSpec("w", (plain_step(),))}
+        agent = MasterAgent.open(self.dir / "state", specs=specs,
+                                 clock=clock if clock is not None else Clock(),
+                                 approval_channel=channel)
+        self.addCleanup(agent.close)
+        return agent
+
+    def test_a_credential_shaped_key_in_the_context_is_refused(self):
+        agent = self.agent()
+        for key in ("token", "github_token", "API_KEY", "password", "authorization"):
+            with self.assertRaises(CredentialInContext, msg=key):
+                agent.submit("w", f"wf-{key}", {key: "value"})
+
+    def test_an_unknown_workflow_name_is_refused_before_a_saga_exists(self):
+        agent = self.agent()
+        with self.assertRaises(SagaValidationError):
+            agent.submit("nope", "wf", {})
+        self.assertIsNone(agent.runtime.store.get("wf"))
+
+    def test_a_workflow_whose_name_left_the_registry_is_refused(self):
+        clock = Clock()
+        first = self.agent(clock=clock)
+        first.submit("w", "wf", {})
+        first.close()
+        narrow = MasterAgent.open(self.dir / "state",
+                                  specs={"other": SagaSpec("other", (plain_step("other"),))},
+                                  clock=clock)
+        self.addCleanup(narrow.close)
+        with self.assertRaises(SagaValidationError):
+            narrow.run_or_resume("wf")
+
+    def test_a_context_that_is_not_a_mapping_is_refused(self):
+        agent = self.agent()
+        with self.assertRaises(CredentialInContext):
+            agent.submit("w", "wf", ["token"])  # type: ignore[arg-type]
+
+    def test_a_restart_resumes_a_workflow_it_did_not_create(self):
+        clock = Clock()
+        first = self.agent(clock=clock)
+        first.submit("w", "wf", {})
+        first.close()
+        second = self.agent(clock=clock)
+        snapshot = second.run_or_resume("wf")
+        self.assertEqual(snapshot["status"], SAGA_COMPLETED)
+        self.assertEqual(snapshot["steps"][0]["result"], {"did": "work"})
+
+    def test_the_token_is_delivered_once_and_never_returned(self):
+        channel = FakeChannel()
+        agent = self.agent(specs={"w": SagaSpec("w", (approval_step(),))}, channel=channel)
+        agent.submit("w", "wf", {})
+        paused = agent.run_or_resume("wf")
+        self.assertEqual(paused["status"], "AWAITING_APPROVAL")
+        self.assertNotIn("approval_token", paused)
+        self.assertEqual(len(channel.delivered), 1)
+        self.assertEqual(channel.delivered[0]["workflow_id"], "wf")
+        self.assertTrue(channel.delivered[0]["raw_token"])
+        again = agent.run_or_resume("wf")
+        self.assertEqual(len(channel.delivered), 1, "the token was delivered twice")
+        self.assertNotIn("approval_token", again)
+
+    def test_a_second_approval_step_gets_its_own_delivery(self):
+        channel = FakeChannel()
+        second = SagaStep(
+            name="send-two",
+            execute=lambda context: {"sent": 2},
+            requires_approval=True,
+            binding_for=lambda context: ActionBinding(operation="send", target="second"),
+        )
+        agent = self.agent(specs={"w": SagaSpec("w", (approval_step(), second))}, channel=channel)
+        agent.submit("w", "wf", {})
+        first = agent.run_or_resume("wf", include_token=True)
+        agent.approve_by_token(first["approval_token"])
+        paused_again = agent.run_or_resume("wf")
+        self.assertEqual(paused_again["status"], "AWAITING_APPROVAL")
+        self.assertEqual(paused_again["current_step_index"], 1)
+        self.assertEqual(len(channel.delivered), 2, "the second approval step was never delivered")
+        self.assertEqual(channel.delivered[1]["step_name"], "send-two")
+        self.assertNotEqual(channel.delivered[0]["raw_token"], channel.delivered[1]["raw_token"])
+
+    def test_a_caller_that_asks_for_the_token_gets_it_once(self):
+        agent = self.agent(specs={"w": SagaSpec("w", (approval_step(),))})
+        agent.submit("w", "wf", {})
+        snapshot = agent.run_or_resume("wf", include_token=True)
+        self.assertTrue(snapshot["approval_token"])
+        self.assertTrue(agent.approve_by_token(snapshot["approval_token"]))
+        done = agent.run_or_resume("wf")
+        self.assertEqual(done["status"], SAGA_COMPLETED)
+
+    def test_status_reports_the_live_approval_and_no_token(self):
+        agent = self.agent(specs={"w": SagaSpec("w", (approval_step(),))})
+        agent.submit("w", "wf", {})
+        agent.run_or_resume("wf", include_token=True)
+        view = agent.status("wf")
+        self.assertNotIn("approval_token", view)
+        self.assertEqual(view["approval"]["state"], "pending")
+        self.assertEqual(view["approval"]["operation"], "send")
+        self.assertIn("token_ref", view["approval"])
+
+    def test_a_denied_approval_compensates_and_says_so(self):
+        agent = self.agent(specs={"w": SagaSpec("w", (plain_step(), approval_step()))})
+        agent.submit("w", "wf", {})
+        snapshot = agent.run_or_resume("wf", include_token=True)
+        self.assertTrue(agent.deny_by_token(snapshot["approval_token"], "not today"))
+        after = agent.run_or_resume("wf")
+        # Spending and revoking share consumed_at in this schema, so the honest
+        # word for the state is the one describe() uses. What must not happen is
+        # a clean ending: the step that needed the approval did not run.
+        self.assertEqual(after["status"], "COMPENSATED")
+        self.assertEqual(after["steps"][0]["status"], "COMPENSATED")
+        self.assertEqual(after["steps"][1]["status"], "FAILED")
+        self.assertIn("spent_or_revoked", after["steps"][1]["error"])
+
+    def test_verify_integrity_reports_the_head_and_the_pin(self):
+        agent = self.agent()
+        agent.submit("w", "wf", {})
+        report = agent.verify_integrity()
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["anchor"]["seq"], report["head"]["seq"])
+        self.assertEqual(report["anchor"]["entry_hash"], report["head"]["entry_hash"])
+
+
+class TestTheRedactorIsWired(AnchorCase):
+    def test_a_vault_secret_is_registered_and_scrubbed(self):
+        secret = "sk-live-abcdef1234567890"
+        redactor = SecretRedactor({})
+        agent = MasterAgent.open(self.dir / "state", specs={"w": SagaSpec("w", (plain_step(),))},
+                                 clock=Clock(), redactor=redactor)
+        self.addCleanup(agent.close)
+        redactor.add(secret, "github_token")
+        snapshot = agent.submit("w", "wf", {"note": f"the key is {secret}"})
+        self.assertNotIn(secret, json.dumps(snapshot))
+        self.assertIn("redacted", json.dumps(snapshot).lower())
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()
