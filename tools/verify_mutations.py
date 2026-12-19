@@ -761,6 +761,48 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '            path=f"{context.get(\'thread_id\', \'\')}",',
         'tests.test_phase4d.TestTheGmailWorkflow.test_the_binding_digest_changes_when_the_body_changes',
     ),
+    (
+        'a token may arrive as an argument',
+        'main.py',
+        '    if any(str(item) == "--token" or str(item).startswith("--token=") for item in argv):',
+        '    if False:',
+        'tests.test_phase4d_cli.TestTheTokenNeverTravelsInArgv.test_a_token_flag_is_refused_without_echoing_it',
+    ),
+    (
+        'the token may be read without the stdin flag',
+        'main.py',
+        '    if not getattr(args, "token_stdin", False):',
+        '    if False:',
+        'tests.test_phase4d_cli.TestTheTokenNeverTravelsInArgv.test_approve_without_the_stdin_flag_is_refused',
+    ),
+    (
+        'the stage root may default to the working directory',
+        'core/workflows.py',
+        '        if stage_root in (None, "", "."):',
+        '        if False:',
+        'tests.test_phase4d_cli.TestTheStageRootIsRequired.test_the_browser_workflow_refuses_without_a_stage_root',
+    ),
+    (
+        'a relative dot is a delivery root',
+        'core/workflows.py',
+        '    if root in (None, "", "."):',
+        '    if root is None:',
+        'tests.test_phase4d_cli.TestTheStageRootIsRequired.test_the_stage_dir_helper_refuses_a_dot_root',
+    ),
+    (
+        'a failed audit check exits zero',
+        'main.py',
+        '    except SagaError as exc:\n        print(f"refused: {exc}", file=sys.stderr)\n        return 1',
+        '    except SagaError as exc:\n        print(f"refused: {exc}", file=sys.stderr)\n        return 0',
+        'tests.test_phase4d_cli.TestTheWorkflowSubcommands.test_verify_audit_exits_non_zero_when_the_chain_does_not_verify',
+    ),
+    (
+        'check is no longer dispatched',
+        'main.py',
+        '    if args.check:',
+        '    if False:',
+        'tests.test_phase4d_cli.TestTheExistingFlagsStillWork.test_check_still_runs_and_returns_its_code',
+    ),
 ]
 
 

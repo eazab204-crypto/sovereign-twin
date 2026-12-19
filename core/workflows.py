@@ -66,6 +66,10 @@ def workflow_stage_dir(root: Any, workflow_id: str) -> Path:
     of ``../../etc`` must not become a path outside the root, and the check runs
     on the resolved path rather than on the string.
     """
+    if root in (None, "", "."):
+        raise ValueError(
+            "a stage root is required: staging under the process's working directory"
+            " puts downloads where nobody chose them")
     base = Path(root).resolve()
     candidate = (base / str(workflow_id)).resolve()
     if candidate == base or base not in candidate.parents:
@@ -91,6 +95,8 @@ def remove_staged_artifact(context: Mapping[str, Any], result: Mapping[str, Any]
     staged = result.get("staged_path")
     if not root or not staged:
         return {"removed": False, "reason": "nothing was staged"}
+    if root in (None, "", "."):
+        raise ValueError("a stage root is required to remove a staged artifact")
     base = Path(root).resolve()
     path = Path(str(staged)).resolve()
     if base not in path.parents:
@@ -131,7 +137,7 @@ def browser_research_and_deliver(*, browser: Any, delivery: Any, telegram: Any,
         stored per step, not merged - so the path has to be computable from the
         context alone, and computing it keeps every write inside the stage root.
         """
-        return str(workflow_stage_dir(context.get("stage_root", "."),
+        return str(workflow_stage_dir(context.get("stage_root"),
                                       str(context.get("workflow_id", ""))) / "artifact.bin")
 
     def stage(context: Dict[str, Any]) -> Dict[str, Any]:
@@ -175,6 +181,8 @@ def github_write_action(*, github: Any) -> SagaSpec:
             "kind": context.get("action_kind"),
             "body": context.get("body"),
             "target": context.get("target_ref"),
+            "method": context.get("http_method", "POST"),
+            "write_path": context.get("write_path", ""),
         })}
 
     def apply(context: Dict[str, Any]) -> Dict[str, Any]:
@@ -186,7 +194,16 @@ def github_write_action(*, github: Any) -> SagaSpec:
         return ActionBinding(
             operation=f"github.{context.get('action_kind', 'comment')}",
             target=str(context.get("repo", "")),
-            path=f"{context.get('target_ref', '')}:{canonical_sha256({'kind': context.get('action_kind'), 'body': context.get('body'), 'target': context.get('target_ref')})}",
+            path=(f"{context.get('target_ref', '')}:" + canonical_sha256({
+                "kind": context.get("action_kind"),
+                "body": context.get("body"),
+                "target": context.get("target_ref"),
+                # The method and the path are part of the action: without them an
+                # approval to comment could be spent on a delete of another path
+                # that happens to carry the same body.
+                "method": context.get("http_method", "POST"),
+                "write_path": context.get("write_path", ""),
+            })),
         )
 
     return SagaSpec("github_write_action", (
@@ -254,9 +271,12 @@ def build_workflows(*, browser: Any = None, delivery: Any = None, telegram: Any 
     """Every workflow this runtime can run, by name, for ``SpecRegistry``."""
     workflows: Dict[str, SagaSpec] = {}
     if browser is not None and delivery is not None and telegram is not None:
+        if stage_root in (None, "", "."):
+            raise ValueError(
+                "browser_research_and_deliver needs an explicit stage_root: the"
+                " process's working directory is not a delivery root")
         workflows["browser_research_and_deliver"] = browser_research_and_deliver(
-            browser=browser, delivery=delivery, telegram=telegram,
-            stage_root=stage_root or os.getcwd())
+            browser=browser, delivery=delivery, telegram=telegram, stage_root=stage_root)
     if github is not None:
         workflows["github_write_action"] = github_write_action(github=github)
     if gmail is not None:

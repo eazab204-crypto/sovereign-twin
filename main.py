@@ -448,7 +448,159 @@ def check_environment(system: Dict[str, Any]) -> int:
     return 0 if problems == 0 else 1
 
 
+WORKFLOW_COMMANDS = frozenset({"run", "resume", "approve", "deny", "resolve",
+                              "retry-comp", "status", "verify-audit"})
+
+
+def workflow_adapters(system: dict) -> dict:
+    """The adapters this installation can actually build, and nothing invented.
+
+    Each one is wrapped only if its client is present; a missing client means the
+    workflow that needs it is simply not registered, and asking for it fails with
+    the list of what this runtime knows.
+    """
+    from core.connectors import GmailAdapter, GitHubAdapter, TelegramAdapter
+
+    adapters: dict = {}
+    tools = system.get("tools") or {}
+    for name, key, factory in (
+        ("github", "github", lambda client: GitHubAdapter(client)),
+        ("gmail", "gmail", lambda client: GmailAdapter(client)),
+        ("telegram", "telegram", lambda client: TelegramAdapter(
+            client, redactor=system.get("redactor"))),
+    ):
+        client = tools.get(key) if isinstance(tools, dict) else None
+        if client is not None:
+            try:
+                adapters[name] = factory(client)
+            except Exception:  # noqa: BLE001 - an unusable client is simply absent
+                continue
+    return adapters
+
+
+def workflow_agent(system: dict, *, state_dir: Any = None, stage_root: Any = None,
+                   adapters: Optional[dict] = None, channel: Any = None) -> Any:
+    """A MasterAgent over the workflows this runtime can run.
+
+    ``stage_root`` is required for the browser workflow and has no default: the
+    process's working directory is not a delivery root, and a compensator that
+    unlinks a file under it would be deleting inside a directory nobody chose.
+    """
+    from core.master_agent import MasterAgent
+    from core.workflows import build_workflows
+
+    adapters = workflow_adapters(system) if adapters is None else adapters
+    specs = build_workflows(stage_root=stage_root, **adapters)
+    directory = Path(state_dir) if state_dir else Path("state")
+    return MasterAgent.open(directory, specs=specs,
+                            redactor=system.get("redactor"), approval_channel=channel)
+
+
+def workflow_command(system: dict, command: str, argv: list, args: Any) -> int:
+    """The workflow subcommands. Every failure exits non-zero and prints no secret."""
+    from core.saga import SagaError
+
+    def agent() -> Any:
+        return workflow_agent(system, state_dir=args.state_dir, stage_root=args.stage_root)
+
+    try:
+        if command == "run":
+            if not argv:
+                print("usage: run <spec> --workflow-id <id> --context-file <path>",
+                      file=sys.stderr)
+                return 2
+            spec_name = argv[0]
+            if not args.workflow_id:
+                print("run needs --workflow-id", file=sys.stderr)
+                return 2
+            context = _read_context(args.context_file)
+            context.setdefault("workflow_id", args.workflow_id)
+            if args.stage_root:
+                context.setdefault("stage_root", args.stage_root)
+            runner = agent()
+            runner.submit(spec_name, args.workflow_id, context)
+            print(json.dumps(runner.run_or_resume(args.workflow_id), indent=2,
+                             ensure_ascii=False, default=str))
+            return 0
+        if command == "resume":
+            runner = agent()
+            print(json.dumps(runner.run_or_resume(_require_id(args)), indent=2,
+                             ensure_ascii=False, default=str))
+            return 0
+        if command in ("approve", "deny"):
+            token = _read_token(args)
+            runner = agent()
+            if command == "approve":
+                return 0 if runner.approve_by_token(token) else 1
+            return 0 if runner.deny_by_token(token, args.reason) else 1
+        if command == "resolve":
+            if len(argv) < 3:
+                print("usage: resolve <workflow_id> <step_index> <succeeded|failed>",
+                      file=sys.stderr)
+                return 2
+            runner = agent()
+            runner.resolve_manual(argv[0], int(argv[1]), argv[2], args.note)
+            return 0
+        if command == "retry-comp":
+            runner = agent()
+            runner.retry_compensation(_require_id(args))
+            return 0
+        if command == "status":
+            runner = agent()
+            print(json.dumps(runner.status(_require_id(args)), indent=2,
+                             ensure_ascii=False, default=str))
+            return 0
+        if command == "verify-audit":
+            runner = agent()
+            report = runner.verify_integrity()
+            print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
+            return 0
+    except SagaError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    print(f"unknown workflow command {command!r}", file=sys.stderr)
+    return 2
+
+
+def _require_id(args: Any) -> str:
+    if not args.workflow_id:
+        raise ValueError("this subcommand needs --workflow-id")
+    return str(args.workflow_id)
+
+
+def _read_context(path: Optional[str]) -> dict:
+    if not path:
+        raise ValueError("run needs --context-file (a JSON file, or '-' for stdin)")
+    if path == "-":
+        return json.loads(sys.stdin.read() or "{}")
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _read_token(args: Any) -> str:
+    """The approval token, from stdin only.
+
+    There is no flag for it on purpose: ``ps`` shows every argument to every user
+    on the machine, and an approval token is a bearer credential.
+    """
+    if not getattr(args, "token_stdin", False):
+        raise ValueError("read the approval token from stdin: pass --token-stdin")
+    token = sys.stdin.readline().strip()
+    if not token:
+        raise ValueError("no token arrived on stdin")
+    return token
+
+
 def main(argv: Optional[list] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Refused before argparse sees it: argparse echoes an unrecognised value back
+    # in its error message, which would put the token itself on stderr.
+    if any(str(item) == "--token" or str(item).startswith("--token=") for item in argv):
+        print("refused: read the approval token from stdin with --token-stdin,"
+              " never as an argument", file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(description="sovereign-twin Stage 1 console")
     parser.add_argument("--goal", help="run one goal and exit")
     parser.add_argument("--session", default="default", help="session id for the transcript")
@@ -468,13 +620,27 @@ def main(argv: Optional[list] = None) -> int:
     )
     parser.add_argument(
         "command", nargs="*",
-        help="`vault list|get|set|export|init|migrate-env|status`",
+        help="`vault ...` or `run|resume|approve|deny|resolve|retry-comp|status|verify-audit`",
     )
+    # Workflow flags. There is deliberately no --token: an approval token is read
+    # from stdin only, because argv is visible to every process on the machine.
+    parser.add_argument("--workflow-id", help="the workflow id a subcommand acts on")
+    parser.add_argument("--context-file",
+                        help="JSON file with the workflow context (or '-' for stdin)")
+    parser.add_argument("--state-dir", help="directory holding the saga database")
+    parser.add_argument("--stage-root", help="the delivery root a workflow may write inside")
+    parser.add_argument("--token-stdin", action="store_true",
+                        help="read the approval token from stdin")
+    parser.add_argument("--reason", default="", help="why an approval was denied")
+    parser.add_argument("--note", default="", help="an operator note for resolve")
+    parser.add_argument("--outcome", default="succeeded", choices=("succeeded", "failed"))
     args = parser.parse_args(argv)
 
     settings = Settings.load()
     system = build_system(settings, session_id=args.session)
 
+    if args.command and args.command[0] in WORKFLOW_COMMANDS:
+        return workflow_command(system, args.command[0], args.command[1:], args)
     if args.command and args.command[0] == "vault":
         system["_out"] = args.out
         return vault_command(system, args.command[1:])
