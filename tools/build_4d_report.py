@@ -169,9 +169,9 @@ def build() -> str:
     # read the staged tree instead of the working tree: the report is a new file
     # and an unstaged diff would leave it out of its own block.
     if os.environ.get("STAGED"):
-        diffstat = git("diff", "--stat", "--cached", f"{BASE}").strip()
+        diffstat = git("diff", "--stat", "--cached", f"{BASE}").rstrip("\n")
     else:
-        diffstat = git("diff", "--stat", f"{BASE}").strip()
+        diffstat = git("diff", "--stat", f"{BASE}").rstrip("\n")
     used = f"--cached {BASE}" if os.environ.get("STAGED") else f"{BASE}"
     ok, why = check_diffstat(diffstat, named=f"{BASE}..HEAD", used=used)
     if not ok:

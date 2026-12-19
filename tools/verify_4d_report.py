@@ -83,10 +83,13 @@ def main(argv: List[str] | None = None) -> int:
 
     section = text.split("## The diff")[1]
     blockstat = re.search(r"```\n(.*?)\n```", section, re.S)
-    measured = git("diff", "--stat", f"{BASE}..{head}").strip()
-    check("the diff block is git's own output for the range it names",
-          bool(blockstat) and blockstat.group(1).strip() == measured,
-          "identical" if blockstat and blockstat.group(1).strip() == measured else "differs")
+    # Raw bytes, not stripped text: a comparison that normalises away a leading
+    # space cannot notice one, and the difference it is here to find is exactly
+    # that kind of difference.
+    measured = git("diff", "--stat", f"{BASE}..{head}").rstrip("\n")
+    same = bool(blockstat) and blockstat.group(1) == measured
+    check("the diff block is git's own output for the range it names", same,
+          "identical" if same else "differs")
     named = re.search(r"`git diff --stat ([0-9a-f]{7}\.\.[A-Za-z0-9]+)`", text)
     check("the document names the range the block is taken over",
           bool(named) and named.group(1) == f"{BASE}..{head}",
