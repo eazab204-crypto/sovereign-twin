@@ -509,6 +509,25 @@ class TestTheDiffstatCheck(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("not git's output", why)
 
+    def test_a_header_that_names_another_range_is_refused(self):
+        from tools.verify_diffstat import check
+
+        ok, why = check(self.BLOCK, range_named="0c7d3cc..HEAD", range_used="0c7d3cc..abc1234")
+        self.assertFalse(ok)
+        self.assertIn("names", why)
+        ok, why = check(self.BLOCK, range_named="0c7d3cc..HEAD", range_used="0c7d3cc..HEAD")
+        self.assertTrue(ok, why)
+
+    def test_the_block_and_the_range_it_names_have_to_be_one_claim(self):
+        # The defect this closes: the block was git's output for one commit while
+        # the header named the previous one, so the command a reviewer would run
+        # returned a different file count from the block in front of him.
+        from tools.verify_diffstat import check
+
+        ok, why = check(self.BLOCK, expected=self.BLOCK, range_named="a..HEAD",
+                        range_used="a..593ef6a")
+        self.assertFalse(ok)
+
     def test_a_block_with_no_totals_line_is_refused(self):
         from tools.verify_diffstat import check
 

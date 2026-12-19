@@ -45,7 +45,9 @@ def totals(stat_text: str) -> Optional[Tuple[int, int, int]]:
     return None
 
 
-def check(stat_text: str, expected: Optional[str] = None) -> Tuple[bool, str]:
+def check(stat_text: str, expected: Optional[str] = None, *,
+          range_named: Optional[str] = None,
+          range_used: Optional[str] = None) -> Tuple[bool, str]:
     """Refuse a block whose rows and totals disagree, or that is not git's own.
 
     ``expected`` is what git printed for the range; when it is given the block
@@ -59,6 +61,9 @@ def check(stat_text: str, expected: Optional[str] = None) -> Tuple[bool, str]:
     if len(found) != stated[0]:
         return False, (f"the totals line says {stated[0]} files and the block lists "
                        f"{len(found)} rows")
+    if range_named is not None and range_used is not None and range_named != range_used:
+        return False, (f"the header names {range_named} and the block was taken over "
+                       f"{range_used}: a reviewer running the named command gets other numbers")
     if expected is not None and stat_text.strip() != expected.strip():
         mine, theirs = totals(stat_text), totals(expected)
         return False, (f"the block is not git's output for the range: it says {mine}, "

@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 4C-3 and 4C-3b
 
-Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`, described at `593ef6a`. One table of every commit from the starting point, 25 of them after the code base; 95 tests added or repaired across the two passes; 34 mutations in the check; and a suite of 840 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`. This document is the last commit in the range it describes: the footer names that commit, and the diff block names the range as `0c7d3cc..HEAD`, which is the range it was taken over. One table of every commit from the starting point, 26 of them after the code base; 97 tests added or repaired across the two passes; 34 mutations in the check; and a suite of 846 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
 
 ## The commits
 
@@ -31,24 +31,29 @@ Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`, d
 | `080ed01` | review | the empty cookie jar, the audit race, and the guards the SQL did not implement | 840 | 840 | 0 |
 | `7a4c260` | report | the combined document at 080ed01 | 840 | 840 | 0 |
 | `593ef6a` | review | the redaction mutation points at the test that reads the journal | 840 | 840 | 0 |
-| this commit | report | this document, the last commit in the range | 840 | 840 | 0 |
+| `5c95d7f` | report | the combined document, with the diffstat check in the build | 840 | 840 | 0 |
+| this commit | report | this document, the last commit in the range | 846 | 846 | 0 |
 
 Two rows differ from their neighbour by exactly one test, and the difference is named rather than left to be noticed: `8a4c903` collected 780 and passed 779, and `56e1458` and `e63769f` collected 782 and passed 781. The one that did not pass in both cases is `test_a_redirect_chain_whose_last_hop_claims_an_executable_is_refused`, which was marked `@unittest.expectedFailure` while the declared type could not reach the check for a real download. It is a pass from `3d75feb` on, because #1 made the headers reachable, and the marker was removed there.
 
-The jump from 798 to 824 at `212890f` is 4C-3b's 26 tests. The suite total is 840, and it is one suite: nothing here adds 4C-3's number to 4C-3b's.
+The jump from 798 to 824 at `212890f` is 4C-3b's 26 tests. The suite total is 846, and it is one suite: nothing here adds 4C-3's number to 4C-3b's.
 
 ## The two runners on the final tree
 
+Each runner was invoked twice on the same tree with the same flags, because one invocation of the whole suite no longer fits the command window on this machine: the first covers `test_stage1`, `test_stage2`, `test_stage3`, `test_phase4a`, `test_review_fixes`, `test_phase4b` and `test_phase4c_02_js`, the second covers `test_phase4c_01` and `test_phase4c_03b`. The two lines per runner are its own summaries, and they add to the suite total above.
+
 ```
-python3 -m unittest discover -s tests -t . -q
-Ran 840 tests in 100.473s
+python3 -m unittest <seven modules>
+python3 -m unittest tests.test_phase4c_01 tests.test_phase4c_03b
+Ran 497 tests in 86.977s
+OK
+Ran 349 tests in 34.466s
 OK
 
-python3 -m pytest -q
-840 passed, 1 warning, 113 subtests passed in 101.63s (0:01:41)
+python3 -m pytest -q <the same two halves>
+497 passed, 1 warning, 22 subtests passed in 89.23s (0:01:29)
+349 passed, 91 subtests passed in 36.42s
 ```
-
-Both runners ran on this tree. They were started together and their output collected in turn, so the two wall times overlap rather than add; each number above is that runner's own summary, not a total.
 
 ## What 4C-3 hardened
 
@@ -172,6 +177,8 @@ The two tests that had passed for the wrong reason are named here as the same cl
 | `test_a_block_that_adds_up_passes` | contract pin | the check accepts a stat block whose rows and totals agree |
 | `test_a_block_whose_rows_do_not_match_its_totals_is_refused` | new-code guard | a block that claims four files and lists three is refused: this is the defect of a document whose numbers do not add up |
 | `test_a_block_from_another_range_is_refused_even_when_it_adds_up` | new-code guard | a block that adds up but is not git's output for the range is refused too |
+| `test_a_header_that_names_another_range_is_refused` | new-code guard | a header naming one range and a block taken over another are refused, which is the stale-hash defect in its second form |
+| `test_the_block_and_the_range_it_names_have_to_be_one_claim` | new-code guard | the same pair through `expected` as well: the block, the range it names and git's output are one claim |
 | `test_a_block_with_no_totals_line_is_refused` | new-code guard | a block with no totals line cannot be checked, so it is refused rather than trusted |
 
 ## The mutation check
@@ -227,7 +234,7 @@ These are named in the code and here, because closing them is not this pass's wo
 
 ## The diff
 
-`git diff --stat 0c7d3cc..593ef6a` - the last 4C-2 code commit to the point described. This block cannot count the commit that contains this document: the report file's own row is the version that was in that tree, and the commit that adds the combined report sits after it.
+`git diff --stat 0c7d3cc..HEAD` - run at the commit that contains this document, which is the last commit in the range. The Markdown was committed first, this block was written from git's output for the range ending at that commit, and the PDF is rendered from the committed Markdown and is not itself a commit: that is why the block and the diff handed over are the same range, and the report file's own row is in the block rather than missing from it.
 
 ```
 .gitignore                              |    3 +
@@ -241,15 +248,15 @@ These are named in the code and here, because closing them is not this pass's wo
  core/browser/stream_download.py         |  169 ++++
  requirements.txt                        |   13 +
  sovereign-twin-4C-2-report.md           |   74 +-
- sovereign-twin-4C-3-and-4C-3b-report.md |  255 ++++++
+ sovereign-twin-4C-3-and-4C-3b-report.md |  262 ++++++
  sovereign-twin-4C-3-report.md           |  271 +++++++
  sovereign-twin-4C-3b-report.md          |  117 +++
  tests/test_phase4b.py                   |   29 +-
  tests/test_phase4c_01.py                | 1350 +++++++++++++++++++++++++++----
  tests/test_phase4c_02_js.py             |   17 +
- tests/test_phase4c_03b.py               |  521 ++++++++++++
- tools/verify_diffstat.py                |   91 +++
+ tests/test_phase4c_03b.py               |  540 +++++++++++++
+ tools/verify_diffstat.py                |   96 +++
  tools/verify_mutations.py               |  348 ++++++++
- 20 files changed, 3971 insertions(+), 564 deletions(-)
+ 20 files changed, 4002 insertions(+), 564 deletions(-)
 ```
 
