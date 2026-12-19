@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 4D, the master agent
 
-Branch `feat/phase4-web-operator`, on top of `fa082d4` (the last 4C-4 commit). This document covers the whole phase: 12 commits and this report, 1071 tests, 110 mutations, and the diff block below, which is `git diff --stat fa082d4..HEAD`. Every number here is read from the artefact it describes when this document is built, and the build stops if two of them disagree. `0c7d3cc..HEAD` is the phase in context, and its totals are not a claim about this one.
+Branch `feat/phase4-web-operator`, on top of `fa082d4` (the last 4C-4 commit). This document covers the whole phase: 14 commits and this report, 1071 tests, 110 mutations, and the diff block below, which is `git diff --stat fa082d4..HEAD`. Every number here is read from the artefact it describes when this document is built, and the build stops if two of them disagree. `0c7d3cc..HEAD` is the phase in context, and its totals are not a claim about this one.
 
 ## The commits
 
@@ -18,6 +18,8 @@ Branch `feat/phase4-web-operator`, on top of `fa082d4` (the last 4C-4 commit). T
 | `0f98c1f` | 4D report: six commits, every number read from the artefact that owns it | 1069 |
 | `815e1bf` | 4D report: the numbers from the final tree, and a table that ends with this document | 1071 |
 | `1981802` | 4D report: the runner commands are wrapped, not clipped | 1071 |
+| `1115450` | 4D report: the pytest invocations are wrapped too | 1071 |
+| `aa4c3e7` | 4C-4 report: the row for the tree it ships with, at 1071 tests | 1071 |
 | this document | the report, which adds no test | 1071 |
 
 The suite at this commit is **1071** tests, run as two invocations of one runner (a single command here is capped at 120 seconds) and cross-checked by a second runner over the same halves. Both are printed verbatim below.
@@ -66,6 +68,8 @@ python3 -m pytest -q tests/test_phase4c_02_js.py tests/test_phase4c_03b.py \
 | `0f98c1f` | 4D | 4D report: six commits, every number read from the artefact that owns it |
 | `815e1bf` | 4D | 4D report: the numbers from the final tree, and a table that ends with this document |
 | `1981802` | 4D | 4D report: the runner commands are wrapped, not clipped |
+| `1115450` | 4D | 4D report: the pytest invocations are wrapped too |
+| `aa4c3e7` | 4C-4 doc | 4C-4 report: the row for the tree it ships with, at 1071 tests |
 
 ## The 4D test files
 
@@ -221,7 +225,7 @@ These are limits of the code in this phase, stated here so that the document doe
 
 ## The diff
 
-The block below is `git diff --stat fa082d4..HEAD`, taken from the working tree at the commit that contains this document. The whole phase in context is `0c7d3cc..HEAD`: 37 files changed, 12457 insertions(+), 561 deletions(-).
+The block below is `git diff --stat fa082d4..HEAD`, taken from the working tree at the commit that contains this document. The whole phase in context is `0c7d3cc..HEAD`: 37 files changed, 12469 insertions(+), 561 deletions(-).
 
 ```
 README.md                     |  10 +-
@@ -230,7 +234,7 @@ README.md                     |  10 +-
  core/workflows.py             | 286 ++++++++++++++++++
  main.py                       | 177 ++++++++++-
  sovereign-twin-4C-4-report.md |  14 +-
- sovereign-twin-4D-report.md   | 245 +++++++++++++++
+ sovereign-twin-4D-report.md   | 249 ++++++++++++++++
  tests/test_phase4d.py         | 326 ++++++++++++++++++++
  tests/test_phase4d_01.py      | 657 +++++++++++++++++++++++++++++++++++++++++
  tests/test_phase4d_02.py      | 490 ++++++++++++++++++++++++++++++
@@ -240,6 +244,6 @@ README.md                     |  10 +-
  tools/verify_4c4_report.py    |  44 ++-
  tools/verify_4d_report.py     | 118 ++++++++
  tools/verify_mutations.py     | 342 +++++++++++++++++++++
- 16 files changed, 4636 insertions(+), 36 deletions(-)
+ 16 files changed, 4640 insertions(+), 36 deletions(-)
 ```
 
