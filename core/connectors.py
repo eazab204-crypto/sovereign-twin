@@ -21,9 +21,11 @@ offline with no network and no API keys.
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import socket
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -141,7 +143,44 @@ class UrlGuard:
         self.resolver = resolver if resolver is not None else _system_resolver
         self.hosts = dict(hosts if hosts is not None else SERVICE_HOSTS)
 
+    def resolve(self, url: str, *, service: Optional[str] = None) -> str:
+        """The address the URL may be connected to, chosen and validated once.
+
+        Every answer is checked; the one returned is the address the connection
+        must use. Returning it rather than the URL is the whole point: a caller
+        that resolves the name again at connect time reopens the window this
+        exists to close. Exactly one lookup happens here, which is what the test
+        for this asserts.
+        """
+        host = self._check_strings(url, service)
+        return self._validated_addresses(host)[0]
+
+    def _validated_addresses(self, host: str) -> List[str]:
+        """Resolve once and return every answer, refusing if any is internal."""
+        answers = list(self.resolver(host))
+        if not answers:
+            raise ConnectorPermanentError(f"refusing {host}: the resolver answered nothing")
+        validated: List[str] = []
+        for address in answers:
+            try:
+                parsed = ipaddress.ip_address(str(address))
+            except ValueError:
+                raise ConnectorPermanentError(
+                    f"the resolver answered {address!r} for {host}, which is not an address")
+            if str(parsed) in METADATA_ADDRESSES or any(
+                    parsed in network for network in BLOCKED_NETWORKS):
+                raise ConnectorPermanentError(
+                    f"refusing {host}: it resolves to {parsed}, an address this connector"
+                    " may never reach")
+            validated.append(str(parsed))
+        return validated
+
     def check(self, url: str, *, service: Optional[str] = None) -> str:
+        self._validated_addresses(self._check_strings(url, service))
+        return url
+
+    def _check_strings(self, url: str, service: Optional[str]) -> str:
+        """Everything that can be decided without asking a resolver."""
         parts = urllib.parse.urlsplit(str(url))
         if parts.scheme != "https":
             raise ConnectorPermanentError(
@@ -153,18 +192,7 @@ class UrlGuard:
         if host not in allowed:
             raise ConnectorPermanentError(
                 f"refusing host {host!r}: it is not one of {sorted(allowed)}")
-        for address in self.resolver(host):
-            try:
-                parsed = ipaddress.ip_address(str(address))
-            except ValueError:
-                raise ConnectorPermanentError(
-                    f"the resolver answered {address!r} for {host}, which is not an address")
-            if str(parsed) in METADATA_ADDRESSES or any(
-                    parsed in network for network in BLOCKED_NETWORKS):
-                raise ConnectorPermanentError(
-                    f"refusing {host}: it resolves to {parsed}, an address this connector"
-                    " may never reach")
-        return url
+        return host
 
 
 def _system_resolver(host: str) -> List[str]:
@@ -185,6 +213,29 @@ class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """An https connection to an address that was checked, not to a name.
+
+    ``HTTPSConnection(host)`` is given the *name*, so the ``Host`` header, the
+    SNI and the certificate check are all about the name - while ``connect()``
+    goes to the address the guard validated. There is no second lookup: the
+    socket is created from an IP literal, so ``getaddrinfo`` is never called on
+    the connect path.
+    """
+
+    def __init__(self, host: str, pinned_ip: str, **kwargs: Any) -> None:
+        super().__init__(host, **kwargs)
+        self._pinned_ip = str(pinned_ip)
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
+        if self._tunnel_host:  # pragma: no cover - this transport never tunnels
+            self._tunnel()
+        context = self._context if getattr(self, "_context", None) is not None else \
+            ssl.create_default_context()
+        self.sock = context.wrap_socket(self.sock, server_hostname=self.host)
+
+
 # ------------------------------------------------------------------ transport
 @dataclass
 class Transport:
@@ -196,14 +247,19 @@ class Transport:
     redactor: Optional[SecretRedactor] = None
     opener: Optional[Any] = None
     clock: Callable[[], float] = time.time
+    tls_context: Optional[ssl.SSLContext] = None
 
     def __post_init__(self) -> None:
         if not (0 < float(self.timeout) <= 300):
             raise ConnectorPermanentError(f"a timeout of {self.timeout!r}s is not usable")
         if int(self.max_bytes) <= 0:
             raise ConnectorPermanentError("a byte cap of zero would read nothing")
-        if self.opener is None:
-            self.opener = urllib.request.build_opener(_RefuseRedirects())
+        if self.tls_context is None:
+            # Certificate checking and hostname checking stay on: the pin changes
+            # where the bytes go, not what the certificate has to prove.
+            self.tls_context = ssl.create_default_context()
+            self.tls_context.check_hostname = True
+            self.tls_context.verify_mode = ssl.CERT_REQUIRED
 
     def url_for(self, service: str, path: str) -> str:
         host = SERVICE_HOSTS.get(service)
@@ -216,8 +272,12 @@ class Transport:
     def send(self, method: str, url: str, *, payload: Optional[Any] = None,
              headers: Optional[Mapping[str, str]] = None,
              service: Optional[str] = None) -> Tuple[int, bytes]:
-        self.guard.check(url, service=service)
+        pinned = self.guard.resolve(url, service=service)
         method = method.upper()
+        parts = urllib.parse.urlsplit(url)
+        path = parts.path or "/"
+        if parts.query:
+            path = f"{path}?{parts.query}"
         body = None
         request_headers = {"Accept": "application/json"}
         if payload is not None:
@@ -225,12 +285,26 @@ class Transport:
             request_headers["Content-Type"] = "application/json"
         if headers:
             request_headers.update({str(k): str(v) for k, v in headers.items()})
-        request = urllib.request.Request(url, data=body, method=method,
-                                         headers=request_headers)
         try:
-            with self.opener.open(request, timeout=float(self.timeout)) as response:
-                status = int(getattr(response, "status", 0) or response.getcode() or 0)
-                raw = response.read(int(self.max_bytes) + 1)
+            if self.opener is not None:
+                # An injected opener is the offline test path: it stands in for
+                # the network and is given the request it would have sent.
+                request = urllib.request.Request(url, data=body, method=method,
+                                                 headers=request_headers)
+                with self.opener.open(request, timeout=float(self.timeout)) as response:
+                    status = int(getattr(response, "status", 0) or response.getcode() or 0)
+                    raw = response.read(int(self.max_bytes) + 1)
+            else:
+                connection = PinnedHTTPSConnection(
+                    parts.hostname or "", pinned, timeout=float(self.timeout),
+                    context=self.tls_context)
+                try:
+                    connection.request(method, path, body=body, headers=request_headers)
+                    response = connection.getresponse()
+                    status = int(response.status)
+                    raw = response.read(int(self.max_bytes) + 1)
+                finally:
+                    connection.close()
         except urllib.error.HTTPError as exc:
             raise self._typed(exc, method) from exc
         except Exception as exc:  # noqa: BLE001 - every transport failure is typed here

@@ -803,6 +803,36 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '    if False:',
         'tests.test_phase4d_cli.TestTheExistingFlagsStillWork.test_check_still_runs_and_returns_its_code',
     ),
+    (
+        'the pinned connection dials the name instead of the checked address',
+        'core/connectors.py',
+        '        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)',
+        '        self.sock = socket.create_connection((self.host, self.port), self.timeout)',
+        'tests.test_phase4d_02.TestTheConnectionIsPinned.test_the_connection_goes_to_the_checked_address_and_nowhere_else',
+    ),
+    (
+        'the transport resolves the name a second time at send',
+        'core/connectors.py',
+        '        pinned = self.guard.resolve(url, service=service)',
+        '        self.guard.check(url, service=service)\n'
+        '        pinned = self.guard.resolver(urllib.parse.urlsplit(url).hostname)[0]',
+        'tests.test_phase4d_02.TestTheConnectionIsPinned.test_no_second_lookup_happens_on_the_connect_path',
+    ),
+    (
+        'SNI carries the address instead of the name',
+        'core/connectors.py',
+        '        self.sock = context.wrap_socket(self.sock, server_hostname=self.host)',
+        '        self.sock = context.wrap_socket(self.sock, server_hostname=self._pinned_ip)',
+        'tests.test_phase4d_02.TestTheConnectionIsPinned.test_the_hostname_is_kept_for_sni',
+    ),
+    (
+        'a resolved address is used without being checked',
+        'core/connectors.py',
+        '            if str(parsed) in METADATA_ADDRESSES or any(\n'
+        '                    parsed in network for network in BLOCKED_NETWORKS):',
+        '            if False:',
+        'tests.test_phase4d_02.TestTheConnectionIsPinned.test_a_resolution_with_no_usable_answer_is_refused',
+    ),
 ]
 
 

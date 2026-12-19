@@ -13,9 +13,11 @@ import socket
 import tempfile
 import unittest
 import urllib.error
+from unittest import mock
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
+import core.connectors as connectors
 from core.approval import ActionBinding
 from core.connectors import (
     BLOCKED_NETWORKS,
@@ -488,3 +490,98 @@ class TestTheWrappingAdapters(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class TestTheConnectionIsPinned(unittest.TestCase):
+    """The address that was checked is the address that is connected to."""
+
+    def transport(self, mapping: Mapping[str, List[str]]) -> Transport:
+        return Transport(guard=UrlGuard(resolver=resolver_for(mapping)), timeout=5.0)
+
+    def test_the_connection_goes_to_the_checked_address_and_nowhere_else(self):
+        seen: List[Any] = []
+
+        def fake_connect(address: Any, timeout: Any = None) -> Any:
+            seen.append(address)
+            raise OSError("refused by the test")
+
+        with mock.patch.object(connectors.socket, "create_connection", fake_connect):
+            with self.assertRaises(ConnectorError):
+                self.transport({"api.github.com": ["93.184.216.34"]}).send(
+                    "GET", "https://api.github.com/repos")
+        self.assertEqual(seen, [("93.184.216.34", 443)])
+
+    def test_no_second_lookup_happens_on_the_connect_path(self):
+        calls: List[str] = []
+
+        def counting_resolver(host: str) -> List[str]:
+            calls.append(host)
+            return ["93.184.216.34"]
+
+        def fake_connect(address: Any, timeout: Any = None) -> Any:
+            raise OSError("refused by the test")
+
+        transport = Transport(guard=UrlGuard(resolver=counting_resolver), timeout=5.0)
+        with mock.patch.object(connectors.socket, "create_connection", fake_connect):
+            with mock.patch.object(connectors.socket, "getaddrinfo",
+                                   side_effect=AssertionError("getaddrinfo was called")):
+                with self.assertRaises(ConnectorError):
+                    transport.send("GET", "https://api.github.com/repos")
+        self.assertEqual(calls, ["api.github.com"], "the name was resolved more than once")
+
+    def test_a_resolver_that_switches_answers_cannot_move_the_connection(self):
+        answers = iter([["93.184.216.34"], ["10.0.0.7"], ["10.0.0.7"]])
+        seen: List[Any] = []
+
+        def switching(host: str) -> List[str]:
+            return next(answers)
+
+        def fake_connect(address: Any, timeout: Any = None) -> Any:
+            seen.append(address)
+            raise OSError("refused by the test")
+
+        transport = Transport(guard=UrlGuard(resolver=switching), timeout=5.0)
+        with mock.patch.object(connectors.socket, "create_connection", fake_connect):
+            with self.assertRaises(ConnectorError):
+                transport.send("GET", "https://api.github.com/repos")
+        self.assertEqual(seen[0], ("93.184.216.34", 443),
+                         "the connection moved to the second answer")
+
+    def test_the_hostname_is_kept_for_sni(self):
+        recorded: Dict[str, Any] = {}
+
+        class FakeSocket:
+            pass
+
+        def fake_connect(address: Any, timeout: Any = None) -> Any:
+            recorded["address"] = address
+            return FakeSocket()
+
+        def fake_wrap(self: Any, sock: Any, server_hostname: Any = None, **kwargs: Any) -> Any:
+            recorded["server_hostname"] = server_hostname
+            raise OSError("the handshake is not part of this test")
+
+        with mock.patch.object(connectors.socket, "create_connection", fake_connect):
+            with mock.patch.object(connectors.ssl.SSLContext, "wrap_socket", fake_wrap):
+                with self.assertRaises(ConnectorError):
+                    self.transport({"api.github.com": ["93.184.216.34"]}).send(
+                        "GET", "https://api.github.com/repos")
+        self.assertEqual(recorded["address"], ("93.184.216.34", 443))
+        self.assertEqual(recorded["server_hostname"], "api.github.com",
+                         "SNI must carry the name, not the address")
+
+    def test_the_host_header_is_the_name(self):
+        connection = connectors.PinnedHTTPSConnection("api.github.com", "93.184.216.34")
+        self.assertEqual(connection.host, "api.github.com")
+        self.assertEqual(connection._pinned_ip, "93.184.216.34")
+
+    def test_a_resolution_with_no_usable_answer_is_refused(self):
+        transport = Transport(guard=UrlGuard(resolver=resolver_for(
+            {"api.github.com": ["10.0.0.7", "169.254.169.254"]})), timeout=5.0)
+        with self.assertRaises(ConnectorPermanentError):
+            transport.send("GET", "https://api.github.com/repos")
+
+    def test_the_tls_context_still_checks_the_certificate(self):
+        transport = Transport(guard=UrlGuard(resolver=resolver_for({})), timeout=5.0)
+        self.assertTrue(transport.tls_context.check_hostname)
+        self.assertEqual(transport.tls_context.verify_mode, connectors.ssl.CERT_REQUIRED)
