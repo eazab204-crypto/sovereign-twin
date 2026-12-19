@@ -818,6 +818,38 @@ class StubDownloadPage:
         return StubDownloadContext(StubDownload(self._source, self._name, self._url))
 
 
+class MethodSequenceDownloadPage(StubDownloadPage):
+    """A page that reports the requests the browser made for the download URL.
+
+    Two requests for one URL with different methods is what a redirect chain
+    leaves behind: a form POST to /export, a 303, and a GET of the same /export.
+    The driver cannot see which of them produced the bytes, so it has to refuse
+    rather than replay whichever request happened to fire last.
+    """
+
+    def __init__(self, source: Path, name: str, url: str, methods: List[str]) -> None:
+        super().__init__(source, name, url=url)
+        self._methods = list(methods)
+        self._listeners: List[Any] = []
+
+    def on(self, event: str, handler: Any) -> None:
+        if event == "request":
+            self._listeners.append(handler)
+
+    def remove_listener(self, event: str, handler: Any) -> None:
+        if handler in self._listeners:
+            self._listeners.remove(handler)
+
+    def expect_download(self) -> Any:
+        from types import SimpleNamespace
+
+        for method in self._methods:
+            request = SimpleNamespace(url=self._url, method=method)
+            for handler in list(self._listeners):
+                handler(request)
+        return super().expect_download()
+
+
 class DeclaringDownloadPage(StubDownloadPage):
     """A page whose download declares a Content-Type, as a real server does.
 
@@ -937,6 +969,37 @@ class TestDownloadHardening(unittest.TestCase):
         )
         with self.assertRaises(TransferRefused):
             asyncio.run(driver.download("#go", max_bytes=10**6, destination=str(self.root / "out")))
+
+    def test_one_url_asked_for_with_two_methods_is_refused(self):
+        # POST /export, 303, GET /export. The method map used to keep whichever
+        # request fired last, so the driver claimed to know the download's method
+        # when it had seen two, and re-fetched it as a GET.
+        from core.browser.driver import DownloadRefused
+
+        url = download_server().publish(b"%PDF-1.4\nhello", "application/pdf")
+        driver = PlaywrightPageDriver(
+            MethodSequenceDownloadPage(self.source(b"%PDF-1.4\nhello"), "report.pdf",
+                                       url, ["POST", "GET"]),
+            action_timeout_ms=1000,
+        )
+        with self.assertRaises(DownloadRefused) as caught:
+            asyncio.run(driver.download("#go", max_bytes=10**6,
+                                        destination=str(self.root / "out")))
+        self.assertIn("more than one method", str(caught.exception))
+        self.assertIn("GET, POST", str(caught.exception))
+
+    def test_one_url_asked_for_twice_with_the_same_method_still_downloads(self):
+        # The refusal above is about an ambiguity, not about seeing two requests:
+        # a page that fetched the same URL twice with GET has one known method.
+        url = download_server().publish(b"%PDF-1.4\nhello", "application/pdf")
+        driver = PlaywrightPageDriver(
+            MethodSequenceDownloadPage(self.source(b"%PDF-1.4\nhello"), "report.pdf",
+                                       url, ["GET", "GET"]),
+            action_timeout_ms=1000,
+        )
+        result = asyncio.run(driver.download("#go", max_bytes=10**6,
+                                             destination=str(self.root / "out")))
+        self.assertEqual(Path(result.path).read_bytes(), b"%PDF-1.4\nhello")
 
     def test_the_redirect_chain_is_on_the_result(self):
         # #4a claimed the chain is what the check reads. Nothing asserted that the
@@ -2676,6 +2739,13 @@ class TestBoundedDownload(unittest.IsolatedAsyncioTestCase):
                     self.send_header("Location", "/elsewhere")
                     self.end_headers()
                     return
+                if path == "/tofile":
+                    # A redirect out of http entirely, which only a per-hop scheme
+                    # check can refuse.
+                    self.send_response(302)
+                    self.send_header("Location", "file:///etc/passwd")
+                    self.end_headers()
+                    return
                 self.send_response(404)
                 self.end_headers()
 
@@ -2749,15 +2819,17 @@ class TestBoundedDownload(unittest.IsolatedAsyncioTestCase):
         leftovers = list((await self.scratch()).iterdir())
         self.assertEqual([p.name for p in leftovers], [])
 
-    def test_an_ipv6_origin_keeps_its_brackets(self):
-        # httpx.URL.host drops the brackets, so the origin built from it was
-        # "http://::1:8080" - not an origin any cookie jar matches, which meant a
-        # download from an IPv6 host was fetched with no cookies at all.
-        from core.browser.stream_download import _origin
+    async def test_a_redirect_to_a_file_url_is_refused_without_a_hop_check(self):
+        # The scheme check used to run once, on the URL the caller passed, so a
+        # caller that supplied no hop check followed a 302 straight to file:// and
+        # handed the scheme to httpx. It is judged on every hop now.
+        from core.browser.stream_download import DownloadRefused
 
-        self.assertEqual(_origin("http://[::1]:8080/x"), "http://[::1]:8080")
-        self.assertEqual(_origin("https://[2001:db8::1]/x"), "https://[2001:db8::1]:443")
-        self.assertEqual(_origin("http://example.com/x"), "http://example.com:80")
+        with self.assertRaises(DownloadRefused) as caught:
+            await self.fetch("/tofile")
+        self.assertIn("file:", str(caught.exception))
+        self.assertIn("redirect", str(caught.exception))
+        self.assertEqual(list((await self.scratch()).iterdir()), [])
 
     async def test_a_post_download_is_refused_by_name(self):
         from core.browser.stream_download import DownloadRefused
@@ -3468,7 +3540,17 @@ class TestReviewCoverage(unittest.TestCase):
         from core.browser.extract import _check_pattern
 
         budget = 0.02  # seconds; a linear scan of a thousand characters is microseconds
+        # "a" * 1000 + "!" was the subject for every family, so the two families
+        # that can only match a tab or a NUL failed at character 0 and the scan
+        # never reached the repeat. Those two get a subject made of what their
+        # pattern matches, with a terminator that cannot match.
         subject = "a" * 1000 + "!"  # the last character cannot match
+        # A subject the pattern actually matches, so the repeat is reached and
+        # the engine has to do the work the timing is supposed to measure.
+        subjects = {
+            r"(\t+\t)+$": "\t" * 500,
+            r"(\0+\x00)+$": "\x00" * 500,
+        }
         families = [
             r"(a+)+$", r"(a|aa)+$", r"((a+))+$", r"(a+a)+$", r"([\w]+)+$", r"([^x]+a)+$",
             r"(a+.)+$", r"(a+[ab])+$", r"(a+(a))+$", r"(?i)(a+A)+$", r"(\w+é)+$",
@@ -3481,8 +3563,12 @@ class TestReviewCoverage(unittest.TestCase):
             with self.subTest(pattern=pattern):
                 compiled = _check_pattern(pattern)
                 started = _time.perf_counter()
-                compiled.search(subject)
+                found = compiled.search(subjects.get(pattern, subject))
                 elapsed = _time.perf_counter() - started
+                if pattern in subjects:
+                    # Proof the family was exercised rather than passed at
+                    # character zero: the match has to be there.
+                    self.assertIsNotNone(found, f"{pattern} did not match its own subject")
                 if elapsed >= budget:
                     slow.append((pattern, round(elapsed, 3)))
         self.assertEqual(slow, [], f"patterns that measured slow: {slow}")
@@ -4484,6 +4570,22 @@ class TestExtraction(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(memory.looked_up, ["example.com"])
         # A walk that ended where it should is a success for the hint it used.
         self.assertEqual(memory.recorded, [("example.com", True)])
+
+    async def test_a_trailing_dot_host_is_looked_up_under_the_stored_key(self):
+        # urlsplit keeps the trailing dot - "Example.COM." is a legal absolute
+        # name - while the store keys on the normalised host, so the lookup missed
+        # a record that had been stored under "example.com" and the hint was never
+        # used on any site a caller reached by a dotted name.
+        page = self.page_with(url="https://Example.COM./list")
+        self.scripted(page, {"records": [{"title": "A", "price": 1}], "visited": 1,
+                             "next_href": None})
+        operator = self.operator_with(page, allowed_domains=["example.com"])
+        await operator.observe(include_screenshot=False)
+        memory = RecordingMemory({"pagination_selector": ".next-page"})
+        operator.memory = memory
+        result = await operator.extract_records_paginated(self.SCHEMA, mode="next", max_pages=2)
+        self.assertEqual(memory.looked_up, ["example.com"])
+        self.assertEqual(result["stop_reason"], "no_next")
 
     async def test_an_explicit_next_selector_wins_over_a_stored_hint(self):
         page = self.page_with()

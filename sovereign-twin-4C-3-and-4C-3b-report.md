@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 4C-3 and 4C-3b
 
-Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`. This document is the last commit in the range it describes: the footer names that commit, and the diff block names the range as `0c7d3cc..HEAD`, which is the range it was taken over. One table of every commit from the starting point, 26 of them after the code base; 97 tests added or repaired across the two passes; 34 mutations in the check; and a suite of 846 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`. This document is the last commit in the range it describes: the footer names that commit, and the diff block names the range as `0c7d3cc..HEAD`, which is the range it was taken over. One table of every commit from the starting point, 27 of them after the code base; 116 tests added or repaired across the two passes; 41 mutations in the check; and a suite of 865 tests. Every number here is read from the file it describes when this document is built, and the build stops if two of them disagree.
 
 ## The commits
 
@@ -32,11 +32,12 @@ Branch `feat/phase4-web-operator`, code base `0c7d3cc`, report base `2f1d0f6`. T
 | `7a4c260` | report | the combined document at 080ed01 | 840 | 840 | 0 |
 | `593ef6a` | review | the redaction mutation points at the test that reads the journal | 840 | 840 | 0 |
 | `5c95d7f` | report | the combined document, with the diffstat check in the build | 840 | 840 | 0 |
-| this commit | report | this document, the last commit in the range | 846 | 846 | 0 |
+| `61c20ee` | report | the combined document, with its own row derived from the suite total | 846 | 846 | 0 |
+| this commit | report | this document, the last commit in the range | 865 | 865 | 0 |
 
 Two rows differ from their neighbour by exactly one test, and the difference is named rather than left to be noticed: `8a4c903` collected 780 and passed 779, and `56e1458` and `e63769f` collected 782 and passed 781. The one that did not pass in both cases is `test_a_redirect_chain_whose_last_hop_claims_an_executable_is_refused`, which was marked `@unittest.expectedFailure` while the declared type could not reach the check for a real download. It is a pass from `3d75feb` on, because #1 made the headers reachable, and the marker was removed there.
 
-The jump from 798 to 824 at `212890f` is 4C-3b's 26 tests. The suite total is 846, and it is one suite: nothing here adds 4C-3's number to 4C-3b's.
+The jump from 798 to 824 at `212890f` is 4C-3b's 26 tests. The suite total is 865, and it is one suite: nothing here adds 4C-3's number to 4C-3b's.
 
 ## The two runners on the final tree
 
@@ -45,23 +46,27 @@ Each runner was invoked twice on the same tree with the same flags, because one 
 ```
 python3 -m unittest <seven modules>
 python3 -m unittest tests.test_phase4c_01 tests.test_phase4c_03b
-Ran 497 tests in 86.977s
+Ran 497 tests in 89.504s
 OK
-Ran 349 tests in 34.466s
+
+Ran 368 tests in 34.974s
 OK
 
 python3 -m pytest -q <the same two halves>
-497 passed, 1 warning, 22 subtests passed in 89.23s (0:01:29)
-349 passed, 91 subtests passed in 36.42s
+497 passed, 1 warning, 22 subtests passed in 88.32s (0:01:28)
+
+368 passed, 91 subtests passed in 36.86s
 ```
 
 ## What 4C-3 hardened
 
 Priority 0 replaced the hand-written pattern scanner with `google-re2` at a pinned version, with explicit options, no fallback and no stdlib engine behind it: a pattern the linear engine refuses is refused, and the patterns the old heuristic rejected are measured rather than assumed. Priority 1 wired the site memory into the walk: a stored pagination hint is consulted when the caller names none and is treated as untrusted data; a restored session raises instead of looking empty; an `allowed_extensions` list can only narrow, never widen.
 
-Priority 2 ran the ten Chromium tests that had always skipped, which found four defects in the test code and two real defects in the product - a consent banner inside an open shadow root was invisible to the detector, and a button inside one could not be clicked - both fixed, both with a mutation. #1 replaced the finished-file download with a counted stream, so the byte limit applies to every chunk before it is written, redirects are followed one hop at a time with per-origin cookies, and a POST, `blob:` or `data:` download is refused by name. #4a made the declared type of a redirected download reach the check.
+Priority 2 ran the ten Chromium tests that had always skipped, which found four defects in the test code and two real defects in the product - a consent banner inside an open shadow root was invisible to the detector, and a button inside one could not be clicked - both fixed, both with a mutation. #1 replaced the finished-file download with a counted stream, so the byte limit applies to every chunk before it is written, redirects are followed one hop at a time with cookies asked for with each hop's own full URL, and a POST, `blob:` or `data:` download is refused by name. #4a made the declared type of a redirected download reach the check.
 
-The cleanup commits then closed what the reviews found: the download's method was fail-open and is now obeyed when the browser names it and refused when a request cannot be attributed; the dead response listener went; the hop check compares each hop with the hop before it; an empty allowlist no longer widens a configured one; `_origin` keeps IPv6 brackets; a quarantine survives a recorded success; and the mutation check refuses to count an exit code as a kill, which is how one entry had printed OK without running its test.
+The cleanup commits then closed what the reviews found: the download's method was fail-open and is now obeyed when the browser names it and refused when a request cannot be attributed; the dead response listener went; the hop check compares each hop with the hop before it; an empty allowlist no longer widens a configured one; a quarantine survives a recorded success; and the mutation check refuses to count an exit code as a kill, which is how one entry had printed OK without running its test.
+
+The last cleanup pass closed what the fourth review found, and it is worth naming that the first item was a checker that could not pass: `tools/verify_diffstat.py --diff` compared a one-line summary with a whole block and so always failed, its row sum was never checked, git's exit code was ignored, and a hunk content line beginning with three marks was counted as a header. Every one of those is fixed and every fix is exercised through the tool's own command line, because the unit tests that called `check()` directly are why the broken mode went unnoticed. In `core/approval.py`, `get()` reads under the gate's lock, `busy_timeout` is set before `journal_mode`, a failed `COMMIT` no longer raises "no transaction is active" over the real error, `deny()` redacts its reason and now documents the fail-closed revocation it actually performs, and `consume()` tells an expired grant apart from one that was never granted. In the browser layer the dead `_origin()` is gone, the scheme check runs on every hop so a redirect to `file://` is refused even with no hop check, a cancelled download no longer leaves its staging directory behind, and a URL the browser asked for with two methods is refused instead of being replayed as one of them.
 
 ## What 4C-3b adds, and deliberately does not
 
@@ -83,7 +88,7 @@ The two tests that had passed for the wrong reason are named here as the same cl
 
 | Test | Label | What it proves |
 | --- | --- | --- |
-| `test_the_engine_is_linear_on_every_family` | new-code guard | 22 shapes, each under 20 ms on a 1000-character subject; the old engine took 2.18 s to 16.67 s at 200 characters and did not finish at 1000 |
+| `test_the_engine_is_linear_on_every_family` | new-code guard | 22 shapes, each under 20 ms on a 1000-character subject; the two families that can only match a tab or a NUL get a subject their pattern matches, so the repeat is reached instead of failing at character zero; the old engine took 2.18 s to 16.67 s at 200 characters and did not finish at 1000 |
 | `test_the_engine_refuses_what_it_cannot_match_linearly` | guard-proving | mutation 2 compiles a refused pattern anyway; the engine refuses backreferences, lookarounds, {1001} and the escapes it cannot take |
 | `test_the_ten_families_compile_and_match_quickly` | new-code guard | the ten families the old heuristic refused are allowed now, and each matches a 1000-character subject in under 20 ms |
 | `test_the_engine_refuses_every_pattern_when_it_is_missing` | guard-proving | mutation 5 falls back to the backtracking engine when re2 is absent; this is the zero-fallback sentinel |
@@ -93,12 +98,15 @@ The two tests that had passed for the wrong reason are named here as the same cl
 | `test_a_post_download_is_refused_because_the_browser_named_its_method` | guard-proving | mutation 20 assumes the method is GET; a form POST download would then be fetched again as a GET, which is the same form submitted twice |
 | `test_a_link_download_reports_no_request_event_and_a_post_reports_one` | contract pin | the measurement the method rule rests on: a link download emits no request event for its own URL and a POST download emits one naming POST |
 | `test_a_mixed_case_content_type_after_a_redirect_is_read` | new-code guard | the last hop spells the header cOnTeNt-TyPe; CSV bytes declared image/png are refused, which needs the header read from the hop that carried the file |
-| `test_the_redirect_chain_is_on_the_result` | guard-proving | mutation 25 drops the chain from DownloadResult; the two-hop fetch records 302 then 200 with the last hop's type |
+| `test_a_redirect_to_a_file_url_is_refused_without_a_hop_check` | guard-proving | mutation 34 drops the per-hop scheme check and a caller with no hop check follows a 302 to file://; the stream now judges every hop |
+| `test_one_url_asked_for_with_two_methods_is_refused` | guard-proving | mutation 35 accepts a URL the browser asked for with two methods; a POST that a 303 turns into a GET is refused by name rather than replayed as a GET |
+| `test_one_url_asked_for_twice_with_the_same_method_still_downloads` | contract pin | the refusal is about an ambiguity, not about two requests: the same URL fetched twice with GET still downloads |
+| `test_a_trailing_dot_host_is_looked_up_under_the_stored_key` | guard-proving | mutation 36 looks the hint up under the host urlsplit returns, so Example.COM. misses the record stored under example.com |
+| `test_the_redirect_chain_is_on_the_result` | guard-proving | mutation 24 drops the chain from DownloadResult; the two-hop fetch records 302 then 200 with the last hop's type |
 | `test_a_downgrade_between_two_hops_is_refused` | guard-proving | mutation 21 compares every hop with the page instead of the hop before it, and http -> https -> http then passes |
 | `test_an_upgrade_from_the_page_is_still_allowed` | new-code guard | the previous-hop rule does not over-refuse: an http to https upgrade from the page's own URL still goes through |
-| `test_an_ipv6_origin_keeps_its_brackets` | guard-proving | mutation 23 drops the brackets and the origin becomes http://::1:8080, which no cookie jar matches |
 | `test_a_real_store_with_no_master_key_refuses_to_restore` | new-code guard | the real SiteMemory, not the double: no master key, no plaintext fallback, and the refusal reaches the caller |
-| `test_three_failures_through_the_real_store_quarantine_the_hint` | guard-proving | mutation 24 lets a recorded success lift the quarantine; three failures demote the hint in the real store and a later success does not revive it |
+| `test_three_failures_through_the_real_store_quarantine_the_hint` | guard-proving | mutation 23 lets a recorded success lift the quarantine; three failures demote the hint in the real store and a later success does not revive it |
 | `test_an_upload_with_the_real_store_attached_still_holds_the_allowlist` | new-code guard | the real store attached changes nothing about the allowlist: a PNG is refused against [.pdf] and a PDF is accepted |
 | `test_a_download_carries_the_session_cookies` | new-code guard | two cookies set on the context arrive at the server on the download; the jar was empty for every download before this |
 | `test_a_download_into_a_symlinked_directory_is_refused` | new-code guard | install() is back in the download path: a symlinked destination is refused and nothing lands through it |
@@ -139,14 +147,14 @@ The two tests that had passed for the wrong reason are named here as the same cl
 | `test_allowlist_matches_key_and_purpose` | contract pin | the allowlist still matches on key and, when it has any, on purpose |
 | `test_callback_gate_denies_when_the_callback_raises` | contract pin | a broken approver still denies rather than allowing |
 | `test_require_raises_when_the_answer_is_no` | contract pin | `require()` still raises `ApprovalDenied` on a no |
-| `test_an_approval_cannot_be_spent_on_another_action` | guard-proving | mutation 26 makes the digest independent of the action; an approval for one target or path is then spendable on another |
+| `test_an_approval_cannot_be_spent_on_another_action` | guard-proving | mutation 25 makes the digest independent of the action; an approval for one target or path is then spendable on another |
 | `test_the_digest_is_over_the_action_and_nothing_else` | contract pin | the same action hashes the same twice, the digest is 64 hex characters, and a trailing space is a different action |
-| `test_a_second_consume_is_refused` | guard-proving | mutation 27 spends without checking, and one approval is then good for every later call |
-| `test_two_callers_cannot_spend_one_approval` | new-code guard | two gates on the same file: the first spend wins and the second is refused, because the check and the update are one statement |
+| `test_a_second_consume_is_refused` | guard-proving | mutation 26 spends without checking, and one approval is then good for every later call |
+| `test_two_callers_cannot_spend_one_approval` | new-code guard | two gates on the same file: the first spend wins and the second is refused, because the spend is a SELECT then a conditional UPDATE inside BEGIN IMMEDIATE, and the UPDATE repeats every condition the SELECT used |
 | `test_an_approval_that_was_never_granted_cannot_be_spent` | new-code guard | issuing is not granting: a pending approval is refused |
 | `test_granting_twice_is_refused` | new-code guard | a second yes on the same token is refused and recorded |
 | `test_a_denied_approval_cannot_be_spent` | new-code guard | a denied approval is spent at the denial and cannot be used afterwards |
-| `test_an_expired_approval_cannot_be_spent` | guard-proving | mutation 28 drops the expiry check and an approval outlives its TTL |
+| `test_an_expired_approval_cannot_be_spent` | guard-proving | mutation 27 drops the expiry check and an approval outlives its TTL |
 | `test_an_expired_approval_cannot_be_granted` | new-code guard | the TTL is enforced at the yes as well as at the spend |
 | `test_the_boundary_is_the_expiry_not_a_guess` | contract pin | at exactly `expires_at` the approval is already gone: `<=`, not a half-second of grace |
 | `test_an_approval_issued_before_a_restart_can_be_spent_after_it` | new-code guard | close and reopen the store: the approval is still there and still spendable, which is the whole point |
@@ -154,36 +162,52 @@ The two tests that had passed for the wrong reason are named here as the same cl
 | `test_require_passes_only_with_a_granted_approval_for_that_request` | new-code guard | the `ApprovalGate` contract: the key name is the operation and the purpose is the target, and one approval serves one call |
 | `test_every_decision_is_recorded_in_order` | contract pin | issue, grant, consume and a refusal are four entries, in order, with their decisions |
 | `test_the_chain_verifies_and_starts_at_the_genesis_hash` | contract pin | a clean log verifies and its first entry chains from the genesis hash |
-| `test_an_edited_entry_breaks_the_chain` | guard-proving | mutation 31 makes the verifier accept what it is shown; an edited row is then invisible |
+| `test_an_edited_entry_breaks_the_chain` | guard-proving | mutation 30 makes the verifier accept what it is shown; an edited row is then invisible |
 | `test_a_deleted_entry_breaks_the_chain` | new-code guard | a removed row is caught by the sequence number before the hash is even recomputed |
-| `test_a_rehashed_entry_still_breaks_the_link` | guard-proving | mutation 29 leaves the previous hash out of the hash input, so an edited row with a recomputed hash stops being detectable |
+| `test_a_rehashed_entry_still_breaks_the_link` | guard-proving | mutation 28 leaves the previous hash out of the hash input, so an edited row with a recomputed hash stops being detectable |
 | `test_a_secret_never_reaches_the_disk_or_the_hash` | new-code guard | the audit entries carry no secret, and the database and its journal are read for the bytes |
-| `test_a_direct_append_is_redacted_too` | guard-proving | mutation 32 stops the log redacting what it is given directly, which the gate's own cleaning had been hiding |
+| `test_a_direct_append_is_redacted_too` | guard-proving | mutation 31 stops the log redacting what it is given directly, which the gate's own cleaning had been hiding |
 | `test_the_hash_is_over_the_redacted_text` | new-code guard | a clean log verifies with a redactor attached, which is only true if the hash was taken after redaction |
 | `test_workflow_and_step_are_stored_on_the_approval_and_the_audit_entry` | new-code guard | both schemas carry `workflow_id` and `step_index` from the first day, and both are optional |
 | `test_an_unknown_token_is_refused_without_raising` | new-code guard | an unknown token is a refusal, not an exception |
 | `test_nan_inf_and_bool_are_refused_by_the_constructor` | new-code guard | nan, inf, True, 0, a negative and a string are all refused by the constructor |
 | `test_nan_inf_and_bool_are_refused_by_issue` | new-code guard | the same six are refused by `issue()`, which used to check only `<= 0` and let nan and inf through |
 | `test_the_action_is_redacted_in_the_store_and_the_digest_is_not` | new-code guard | the columns hold the redacted action, the digest is still over what was asked for, and the approval still spends |
-| `test_the_secret_is_not_in_the_database_files` | guard-proving | mutation 30 writes before redacting; the old test read only the main file while the rows sat in -wal, so this one reads the database and its journal |
-| `test_parallel_appends_from_two_logs_lose_nothing` | guard-proving | mutation 33 appends without the write lock; two logs on one file pick the same sequence number and the second insert dies |
+| `test_the_secret_is_not_in_the_database_files` | guard-proving | mutation 29 writes before redacting; the old test read only the main file while the rows sat in -wal, so this one reads the database and its journal |
+| `test_parallel_appends_from_two_logs_lose_nothing` | guard-proving | mutation 32 appends without the write lock; two logs on one file pick the same sequence number and the second insert dies |
 | `test_two_gates_spend_one_approval_once_in_parallel` | new-code guard | two gates and two threads spend the same approval: exactly one wins |
 | `test_a_pending_approval_does_not_shadow_a_granted_one` | new-code guard | a newer pending approval for the same action no longer hides a granted one from the spend |
 | `test_a_limit_of_zero_returns_nothing` | new-code guard | `entries(limit=0)` is empty; `rows[-0:]` used to be the whole log |
 | `test_closing_a_gate_does_not_close_a_shared_log` | new-code guard | a gate closes the log it created and not one it was handed |
 | `test_the_audit_carries_a_reference_and_not_the_token` | new-code guard | the log records a digest of the token, never the token or its nonce |
 | `test_the_workflow_is_on_every_event` | new-code guard | issue, grant and consume all carry the same workflow_id and step_index |
-| `test_a_failed_audit_write_rolls_the_approval_back` | guard-proving | mutation 34 commits the approval and the audit separately, so a decision that cannot be recorded still happens |
+| `test_a_failed_audit_write_rolls_the_approval_back` | guard-proving | mutation 33 commits the approval and the audit separately, so a decision that cannot be recorded still happens |
+| `test_a_pending_approval_is_revoked` | new-code guard | deny() on a pending approval stops it: it cannot be granted afterwards and cannot be spent |
+| `test_a_granted_approval_is_revoked_before_it_is_spent` | new-code guard | the fail-closed contract: a yes that has not been spent can be withdrawn, and the audit entry says it revoked a granted approval |
+| `test_an_expired_grant_is_revoked_and_says_so` | new-code guard | an expired grant is marked revoked and the entry names the state, rather than being reported as if it were live |
+| `test_a_spent_approval_cannot_be_revoked` | new-code guard | an approval that has already been used returns False and the entry says it was already spent |
+| `test_an_unknown_token_is_recorded_and_refused` | new-code guard | a token that names nothing is refused and recorded, not raised |
+| `test_the_reason_is_redacted_when_the_shared_log_has_no_redactor` | guard-proving | mutation 37 hands the reason to the log unredacted; with a shared AuditLog that has no redactor of its own the secret reached the table |
+| `test_a_grant_that_expired_is_reported_as_expired` | guard-proving | mutation 38 reports an expired grant as never granted; the audit entry has to name the state the approval was in |
+| `test_a_request_nobody_granted_is_reported_as_never_granted` | contract pin | the other side of the same diagnostic: a pending approval that was never granted still says so |
+| `test_nothing_on_file_is_reported_as_no_live_approval` | contract pin | and an action with no approval at all says that, not one of the other two |
+| `test_issue_get_grant_and_consume_run_concurrently_on_one_gate` | new-code guard | eight threads issue, read, grant and deny on one gate: every read is under the lock the writes take, and the chain still verifies |
 | `test_a_block_that_adds_up_passes` | contract pin | the check accepts a stat block whose rows and totals agree |
 | `test_a_block_whose_rows_do_not_match_its_totals_is_refused` | new-code guard | a block that claims four files and lists three is refused: this is the defect of a document whose numbers do not add up |
 | `test_a_block_from_another_range_is_refused_even_when_it_adds_up` | new-code guard | a block that adds up but is not git's output for the range is refused too |
 | `test_a_header_that_names_another_range_is_refused` | new-code guard | a header naming one range and a block taken over another are refused, which is the stale-hash defect in its second form |
 | `test_the_block_and_the_range_it_names_have_to_be_one_claim` | new-code guard | the same pair through `expected` as well: the block, the range it names and git's output are one claim |
+| `test_the_diff_mode_accepts_a_block_that_matches_the_diff` | guard-proving | mutation 40 counts a hunk content line that begins with three marks as a header; the command is run through its own entry point, which is how the build calls it |
+| `test_the_diff_mode_refuses_a_block_that_does_not_match_the_diff` | new-code guard | a block that is self-consistent and still not what the diff counts is refused: summary line against summary line |
+| `test_a_tampered_row_is_refused_when_the_file_count_and_totals_agree` | guard-proving | mutation 39 drops the row sum; one row's number can then be changed while the file count and the totals still agree |
+| `test_the_range_mode_takes_gits_own_output` | new-code guard | the block has to be exactly git's output for the range, not merely a block that adds up |
+| `test_the_range_mode_fails_when_git_fails` | guard-proving | mutation 41 ignores git's exit code; an unresolvable range then compares the block with empty output |
+| `test_the_range_named_must_be_the_range_the_block_was_taken_over` | new-code guard | the range in the header and the range the block was taken over must be the same, through the command line |
 | `test_a_block_with_no_totals_line_is_refused` | new-code guard | a block with no totals line cannot be checked, so it is refused rather than trusted |
 
 ## The mutation check
 
-All 34 entries. Each one runs its test on a clean copy first - it has to exist and pass, which is the proof the id resolves - and only then applies the break, so a non-zero exit code alone is never accepted as a kill:
+All 41 entries. Each one runs its test on a clean copy first - it has to exist and pass, which is the proof the id resolves - and only then applies the break, so a non-zero exit code alone is never accepted as a kill:
 
 ```
 OK       the origin guard reads the live page instead of the initial URL: ran 1, passes clean, fails when the guard is broken
@@ -208,18 +232,25 @@ OK       a store from another schema is opened anyway: ran 1, passes clean, fail
 OK       the download's method is assumed to be GET: ran 1, passes clean, fails when the guard is broken
 OK       the hop check compares every hop with the page, not with the hop before it: ran 1, passes clean, fails when the guard is broken
 OK       an empty allowlist widens the configured one back to the denylist: ran 1, passes clean, fails when the guard is broken
-OK       an IPv6 origin loses its brackets: ran 1, passes clean, fails when the guard is broken
 OK       a success lifts a quarantine: ran 1, passes clean, fails when the guard is broken
 OK       the redirect chain is not kept on the result: ran 1, passes clean, fails when the guard is broken
 OK       an approval is not bound to the action it was granted for: ran 1, passes clean, fails when the guard is broken
 OK       a spent approval can be spent again: ran 1, passes clean, fails when the guard is broken
 OK       an expired approval is accepted: ran 1, passes clean, fails when the guard is broken
 OK       the audit hash does not cover the entry before it: ran 1, passes clean, fails when the guard is broken
-OK       the audit text is stored before it is redacted: ran 1, passes clean, fails when the guard is broken
+OK       the approval row is stored before it is redacted: ran 1, passes clean, fails when the guard is broken
 OK       the chain verifier accepts what it is shown: ran 1, passes clean, fails when the guard is broken
 OK       a directly appended entry is stored unredacted: ran 1, passes clean, fails when the guard is broken
 OK       the audit append takes no write lock: ran 1, passes clean, fails when the guard is broken
 OK       the approval and its audit entry commit separately: ran 1, passes clean, fails when the guard is broken
+OK       a redirect to a scheme other than http is followed: ran 1, passes clean, fails when the guard is broken
+OK       one URL asked for with two methods is replayed as one of them: ran 1, passes clean, fails when the guard is broken
+OK       the pagination hint is looked up under a dotted host: ran 1, passes clean, fails when the guard is broken
+OK       the denial reason skips the gate's redactor: ran 1, passes clean, fails when the guard is broken
+OK       an expired grant is reported as never granted: ran 1, passes clean, fails when the guard is broken
+OK       a stat block's rows do not have to add up: ran 1, passes clean, fails when the guard is broken
+OK       a diff counts a content line that begins with three marks as a header: ran 1, passes clean, fails when the guard is broken
+OK       a git that fails is treated as an empty expectation: ran 1, passes clean, fails when the guard is broken
 ```
 
 ## What is not proven
@@ -239,24 +270,24 @@ These are named in the code and here, because closing them is not this pass's wo
 ```
 .gitignore                              |    3 +
  README.md                               |   14 +-
- core/approval.py                        |  513 +++++++++++-
+ core/approval.py                        |  574 +++++++++++-
  core/browser/consent.py                 |   11 +-
- core/browser/driver.py                  |  174 ++--
+ core/browser/driver.py                  |  194 +++--
  core/browser/extract.py                 |  337 ++------
- core/browser/operator.py                |  218 ++++-
+ core/browser/operator.py                |  221 ++++-
  core/browser/site_memory.py             |   10 +-
- core/browser/stream_download.py         |  169 ++++
+ core/browser/stream_download.py         |  159 ++++
  requirements.txt                        |   13 +
  sovereign-twin-4C-2-report.md           |   74 +-
- sovereign-twin-4C-3-and-4C-3b-report.md |  262 ++++++
- sovereign-twin-4C-3-report.md           |  271 +++++++
+ sovereign-twin-4C-3-and-4C-3b-report.md |  293 +++++++
+ sovereign-twin-4C-3-report.md           |  271 ++++++
  sovereign-twin-4C-3b-report.md          |  117 +++
  tests/test_phase4b.py                   |   29 +-
- tests/test_phase4c_01.py                | 1350 +++++++++++++++++++++++++++----
+ tests/test_phase4c_01.py                | 1442 +++++++++++++++++++++++++++----
  tests/test_phase4c_02_js.py             |   17 +
- tests/test_phase4c_03b.py               |  540 +++++++++++++
- tools/verify_diffstat.py                |   96 +++
- tools/verify_mutations.py               |  348 ++++++++
- 20 files changed, 4002 insertions(+), 564 deletions(-)
+ tests/test_phase4c_03b.py               |  784 +++++++++++++++++
+ tools/verify_diffstat.py                |  179 ++++
+ tools/verify_mutations.py               |  385 +++++++++
+ 20 files changed, 4567 insertions(+), 560 deletions(-)
 ```
 

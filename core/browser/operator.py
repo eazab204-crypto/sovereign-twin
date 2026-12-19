@@ -2102,7 +2102,10 @@ class BrowserOperator:
         hint_used = False
         if self.memory is not None and mode == "next" and not next_selector:
             try:
-                hint_host = urlsplit(str((await self.page()).url)).hostname or ""
+                # The same key the store writes: _host_key lower-cases and drops a
+                # trailing dot, which urlsplit keeps, so "Example.COM." looked up a
+                # record that had been stored under "example.com".
+                hint_host = _host_key(str((await self.page()).url))
             except Exception:  # noqa: BLE001 - a page without a URL has no hint
                 hint_host = ""
             stored = None

@@ -51,21 +51,6 @@ class DownloadRefused(RuntimeError):
     """A download this code will not fetch again, with the reason named."""
 
 
-def _origin(url: str) -> str:
-    """The exact origin a hop's cookies may be sent to.
-
-    An IPv6 literal has to keep its brackets: ``httpx.URL.host`` drops them, and
-    ``http://::1:8080`` is not an origin any cookie jar will match, so the jar
-    would come back empty for a v6 host and the download would be fetched with
-    no cookies at all.
-    """
-    parts = httpx.URL(url)
-    host = str(parts.host or "")
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    return f"{parts.scheme}://{host}:{parts.port or (443 if parts.scheme == 'https' else 80)}"
-
-
 def _cookie_header(cookies: Sequence[Dict[str, Any]]) -> str:
     pairs = []
     for cookie in cookies:
@@ -97,9 +82,6 @@ async def fetch_bounded(
         raise DownloadRefused(
             f"a download a {str(method).upper()} produced is refused: fetching it again "
             "could submit the request twice")
-    if scheme not in ("http", "https"):
-        raise DownloadRefused(f"a {scheme}: URL is not a download this code can fetch")
-
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     limit = int(max_bytes)
@@ -108,6 +90,14 @@ async def fetch_bounded(
     factory = client_factory or httpx.AsyncClient
 
     for hop in range(MAX_REDIRECTS + 1):
+        # Judged for every hop, not just the first: a 302 to file:// or to
+        # javascript: used to be caught only when the caller passed a hop check,
+        # so a direct caller followed the redirect and handed the scheme to httpx.
+        hop_scheme = str(current).split(":", 1)[0].lower()
+        if hop_scheme not in ("http", "https"):
+            raise DownloadRefused(
+                f"a {hop_scheme}: URL is not a download this code can fetch"
+                + (" (a redirect led there)" if hop else ""))
         if hop_check is not None:
             await hop_check(current)
         headers = {"Accept-Encoding": "identity", "Accept": "*/*"}

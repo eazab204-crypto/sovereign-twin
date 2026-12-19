@@ -287,8 +287,12 @@ class AuditLog:
         self._lock = threading.Lock()
         self._db = sqlite3.connect(str(self.path), timeout=5.0, check_same_thread=False,
                                    isolation_level=None)
-        self._db.execute("PRAGMA journal_mode=WAL")
+        # The timeout has to be in place before the first statement that can
+        # block. Setting journal_mode writes to the file, so with the pragmas in
+        # the other order a second opener waited zero milliseconds on a lock the
+        # first one held and died with "database is locked" instead of waiting.
         self._db.execute("PRAGMA busy_timeout=5000")
+        self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS audit_log ("
@@ -352,9 +356,19 @@ class AuditLog:
                     workflow_id=workflow_id, step_index=step_index)
                 self._db.execute("COMMIT")
             except BaseException:
-                self._db.execute("ROLLBACK")
+                self._rollback()
                 raise
         return stored
+
+    def _rollback(self) -> None:
+        """Undo the open transaction, if there is one.
+
+        SQLite rolls back by itself when ``COMMIT`` fails, so a bare
+        ``ROLLBACK`` in the handler then raises "no transaction is active" and
+        the caller sees that instead of the failure that actually happened.
+        """
+        if self._db.in_transaction:
+            self._db.execute("ROLLBACK")
 
     # ------------------------------------------------------------------- read
     def entries(self, limit: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -430,8 +444,9 @@ class DurableApprovalGate(ApprovalGate):
         self._lock = threading.Lock()
         self._db = sqlite3.connect(str(self.path), timeout=5.0, check_same_thread=False,
                                    isolation_level=None)
-        self._db.execute("PRAGMA journal_mode=WAL")
+        # busy_timeout first, for the reason spelled out in AuditLog.__init__.
         self._db.execute("PRAGMA busy_timeout=5000")
+        self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS approvals ("
@@ -444,6 +459,11 @@ class DurableApprovalGate(ApprovalGate):
         self._same_file = (Path(self.audit.path).resolve() == self.path.resolve())
 
     # ---------------------------------------------------------------- helpers
+    def _rollback(self) -> None:
+        """Undo the open transaction, if there is one; see AuditLog._rollback."""
+        if self._db.in_transaction:
+            self._db.execute("ROLLBACK")
+
     def _clean(self, value: Any) -> str:
         text = "" if value is None else str(value)
         redactor = self.redactor if self.redactor is not None else self.audit.redactor
@@ -501,10 +521,11 @@ class DurableApprovalGate(ApprovalGate):
                              detail=f"{target} {path}".strip(), workflow_id=flow,
                              step_index=step)
                 self._db.execute("COMMIT")
+                stored = self._read_locked(self._db, token)
             except BaseException:
-                self._db.execute("ROLLBACK")
+                self._rollback()
                 raise
-        return self.get(token)
+        return stored
 
     def grant(self, token: str) -> bool:
         """The human's yes. Only a pending, unexpired approval can be granted."""
@@ -538,30 +559,51 @@ class DurableApprovalGate(ApprovalGate):
                              step_index=row[4] if row else None)
                 self._db.execute("COMMIT")
             except BaseException:
-                self._db.execute("ROLLBACK")
+                self._rollback()
                 raise
         return not reason
 
     def deny(self, token: str, reason: str = "") -> bool:
-        """Refuse a pending approval by name. Recorded like every other decision."""
+        """Revoke an approval by name, in whatever state it is still in.
+
+        This is the fail-closed contract, and it is the one written here rather
+        than "pending only": a person who grants an approval and then changes
+        their mind has to be able to stop it, so a granted but unspent approval
+        is revoked too, and so is one that expired unspent - there is nothing
+        live left in that case, and marking it revoked says so in the log.
+        Only an approval that was already spent cannot be revoked, because it
+        has already been used; ``deny()`` then returns ``False`` and records
+        that it refused. Every call is recorded, with the state it revoked.
+        """
         now = float(self.clock())
         reference = token_reference(token)
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 row = self._db.execute(
-                    "SELECT workflow_id, step_index FROM approvals WHERE token = ?",
-                    (str(token),)).fetchone()
+                    "SELECT workflow_id, step_index, approved_at, expires_at"
+                    " FROM approvals WHERE token = ?", (str(token),)).fetchone()
+                if row is None:
+                    state = "there was no approval with that token"
+                elif float(row[3]) <= now:
+                    state = "revoked an expired approval"
+                elif row[2] is not None:
+                    state = "revoked a granted approval before it was spent"
+                else:
+                    state = "revoked a pending approval"
                 updated = self._db.execute(
                     "UPDATE approvals SET consumed_at = ? WHERE token = ? AND consumed_at IS NULL",
                     (now, str(token))).rowcount
+                if row is not None and updated != 1:
+                    state = "the approval was already spent, so it was not revoked"
+                detail = self._clean(reason) or "denied by the approver"
                 self._record("deny", decision="deny", subject=reference,
-                             detail=reason or "denied by the approver",
+                             detail=f"{detail} ({state})",
                              workflow_id=str(row[0]) if row else "",
                              step_index=row[1] if row else None)
                 self._db.execute("COMMIT")
             except BaseException:
-                self._db.execute("ROLLBACK")
+                self._rollback()
                 raise
         return updated == 1
 
@@ -583,11 +625,25 @@ class DurableApprovalGate(ApprovalGate):
                     " AND expires_at > ? ORDER BY issued_at DESC LIMIT 1",
                     (digest, now)).fetchone()
                 if row is None:
+                    # Three states look identical from here and the audit entry
+                    # has to name the one it was: a grant that expired unspent, a
+                    # request nobody ever granted, and nothing on file at all.
+                    expired = self._db.execute(
+                        "SELECT expires_at FROM approvals WHERE digest = ?"
+                        " AND consumed_at IS NULL AND approved_at IS NOT NULL"
+                        " AND expires_at <= ? ORDER BY expires_at DESC LIMIT 1",
+                        (digest, now)).fetchone()
                     pending = self._db.execute(
-                        "SELECT 1 FROM approvals WHERE digest = ? AND consumed_at IS NULL LIMIT 1",
+                        "SELECT 1 FROM approvals WHERE digest = ? AND consumed_at IS NULL"
+                        " AND approved_at IS NULL LIMIT 1",
                         (digest,)).fetchone()
-                    reason = ("the approval for this action was never granted" if pending
-                              else "no live approval for this action")
+                    if expired is not None:
+                        reason = ("the approval for this action was granted and then expired "
+                                  f"at {float(expired[0])} before it was spent")
+                    elif pending:
+                        reason = "the approval for this action was never granted"
+                    else:
+                        reason = "no live approval for this action"
                 else:
                     # The UPDATE repeats every condition the SELECT used: an
                     # approval that expired between the two statements, or was
@@ -606,7 +662,7 @@ class DurableApprovalGate(ApprovalGate):
                              step_index=row[4] if row else None)
                 self._db.execute("COMMIT")
             except BaseException:
-                self._db.execute("ROLLBACK")
+                self._rollback()
                 raise
         return not reason
 
@@ -624,7 +680,12 @@ class DurableApprovalGate(ApprovalGate):
 
     # ------------------------------------------------------------------- read
     def get(self, token: str) -> Optional[DurableApproval]:
-        row = self._db.execute(
+        """Read one approval. The connection is shared, so the read is under the lock."""
+        with self._lock:
+            return self._read_locked(self._db, token)
+
+    def _read_locked(self, db: sqlite3.Connection, token: str) -> Optional[DurableApproval]:
+        row = db.execute(
             "SELECT token, digest, nonce, operation, target, path, issued_at, expires_at,"
             " approved_at, consumed_at, workflow_id, step_index FROM approvals WHERE token = ?",
             (str(token),)).fetchone()

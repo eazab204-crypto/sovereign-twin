@@ -8,10 +8,14 @@ of every decision that can be checked afterwards.
 from __future__ import annotations
 
 import concurrent.futures
+import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Optional
 
 from core.approval import (
     ActionBinding,
@@ -468,6 +472,121 @@ class TestTheReadPaths(GateFixture):
         self.assertTrue(self.gate.consume(binding), "the approval was spent anyway")
 
 
+class TestTheDenyContract(GateFixture):
+    """deny() is the fail-closed revocation contract, tested as that contract.
+
+    The docstring used to say "refuse a pending approval" while the SQL revoked
+    anything unconsumed. One of the two had to move. Revocation is the safer
+    reading and the one a person needs - a yes that can be withdrawn before it is
+    spent - so the code kept its behaviour and the contract is now written down
+    and tested in each state an approval can be in.
+    """
+
+    BINDING = ActionBinding("pay", "acme", "/invoices/7")
+
+    def last(self, event: str):
+        return [entry for entry in self.gate.audit.entries() if entry["event"] == event][-1]
+
+    def test_a_pending_approval_is_revoked(self):
+        approval = self.gate.issue(self.BINDING)
+        self.assertTrue(self.gate.deny(approval.token, "no"))
+        self.assertFalse(self.gate.grant(approval.token))
+        self.assertFalse(self.gate.consume(self.BINDING))
+        self.assertIn("pending", self.last("deny")["detail"])
+
+    def test_a_granted_approval_is_revoked_before_it_is_spent(self):
+        approval = self.granted(self.gate, self.BINDING)
+        self.assertTrue(self.gate.deny(approval.token, "I changed my mind"))
+        self.assertFalse(self.gate.consume(self.BINDING),
+                         "a withdrawn approval was spent")
+        self.assertIn("granted", self.last("deny")["detail"])
+        self.assertIn("I changed my mind", self.last("deny")["detail"])
+
+    def test_an_expired_grant_is_revoked_and_says_so(self):
+        approval = self.granted(self.gate, self.BINDING, ttl_s=60)
+        self.now += 61
+        self.assertTrue(self.gate.deny(approval.token, "too late"))
+        self.assertIn("expired", self.last("deny")["detail"])
+
+    def test_a_spent_approval_cannot_be_revoked(self):
+        approval = self.granted(self.gate, self.BINDING)
+        self.assertTrue(self.gate.consume(self.BINDING))
+        self.assertFalse(self.gate.deny(approval.token, "after the fact"))
+        self.assertIn("already spent", self.last("deny")["detail"])
+
+    def test_an_unknown_token_is_recorded_and_refused(self):
+        self.assertFalse(self.gate.deny("sha256:nothing:here", "no such approval"))
+        self.assertIn("no approval with that token", self.last("deny")["detail"])
+
+    def test_the_reason_is_redacted_when_the_shared_log_has_no_redactor(self):
+        # The gate holds the redactor and the shared log does not, so the reason
+        # reached the table unredacted: _record() hands the text to the log's own
+        # _clean, which has nothing to redact with.
+        secret = "sk-live-abcdefghijklmnopqrstuvwxyz"
+        log = AuditLog(self.root / "shared-deny.db")
+        self.addCleanup(log.close)
+        gate = self.open_gate("shared-deny.db", audit=log,
+                              redactor=SecretRedactor({"token": secret}))
+        approval = gate.issue(ActionBinding("pay", "acme", "/invoices/7"))
+        self.assertTrue(gate.deny(approval.token, f"the key was {secret}"))
+        detail = [entry for entry in log.entries() if entry["event"] == "deny"][-1]["detail"]
+        self.assertNotIn(secret, str(detail))
+        self.assertIn("[REDACTED]", str(detail))
+
+
+class TestTheConsumeDiagnostic(GateFixture):
+    """The audit entry has to name the state the approval was actually in."""
+
+    BINDING = ActionBinding("pay", "acme", "/invoices/7")
+
+    def last_consume(self):
+        return [entry for entry in self.gate.audit.entries()
+                if entry["event"] == "consume"][-1]["detail"]
+
+    def test_a_grant_that_expired_is_reported_as_expired(self):
+        self.granted(self.gate, self.BINDING, ttl_s=60)
+        self.now += 61
+        self.assertFalse(self.gate.consume(self.BINDING))
+        detail = self.last_consume()
+        self.assertIn("expired", detail)
+        self.assertNotIn("never granted", detail)
+
+    def test_a_request_nobody_granted_is_reported_as_never_granted(self):
+        self.gate.issue(self.BINDING)
+        self.assertFalse(self.gate.consume(self.BINDING))
+        self.assertIn("never granted", self.last_consume())
+
+    def test_nothing_on_file_is_reported_as_no_live_approval(self):
+        self.assertFalse(self.gate.consume(self.BINDING))
+        self.assertIn("no live approval", self.last_consume())
+
+
+class TestParallelUseAcrossEveryMethod(GateFixture):
+    def test_issue_get_grant_and_consume_run_concurrently_on_one_gate(self):
+        # The connection is shared between threads (check_same_thread=False), so
+        # every read has to be under the same lock the writes take. A read outside
+        # it could see a half-written statement from another thread.
+        bindings = [ActionBinding("pay", "acme", f"/invoices/{index}") for index in range(8)]
+        tokens = [self.gate.issue(binding).token for binding in bindings]
+
+        def work(item):
+            index, token = item
+            seen = self.gate.get(token)
+            if index % 3 == 0:
+                return ("grant", self.gate.grant(token))
+            if index % 3 == 1:
+                return ("deny", self.gate.deny(token, "no"))
+            return ("read", seen is not None)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(work, list(enumerate(tokens))))
+        self.assertEqual(len(results), len(bindings))
+        for token in tokens:
+            self.assertIsNotNone(self.gate.get(token))
+        ok, why = self.gate.audit.verify_chain()
+        self.assertTrue(ok, why)
+
+
 class TestTheDiffstatCheck(unittest.TestCase):
     """The check that a stat block and the diff beside it describe one range.
 
@@ -527,6 +646,131 @@ class TestTheDiffstatCheck(unittest.TestCase):
         ok, why = check(self.BLOCK, expected=self.BLOCK, range_named="a..HEAD",
                         range_used="a..593ef6a")
         self.assertFalse(ok)
+
+    # ---------------------------------------------------------- the command line
+    #
+    # Every check above calls check() as a function, which is exactly why the
+    # --diff mode could compare a summary line with a whole block for as long as
+    # it did: nobody ran the tool the way the build runs it. These tests call the
+    # script through its own entry point, with the same flags.
+
+    SCRIPT = Path(__file__).resolve().parent.parent / "tools" / "verify_diffstat.py"
+
+    DIFF = (
+        "diff --git a/notes.md b/notes.md\n"
+        "index 1111111..2222222 100644\n"
+        "--- a/notes.md\n"
+        "+++ b/notes.md\n"
+        "@@ -1,2 +1,4 @@\n"
+        " keep\n"
+        "+--- a rule the change added\n"
+        "++++ a line the change added\n"
+        "-old\n"
+    )
+    #: 1 file, 2 added, 1 removed - counted from the hunk, content lines that
+    #: begin with three marks included.
+    DIFF_BLOCK = (
+        " notes.md | 3 +-\n"
+        " 1 file changed, 2 insertions(+), 1 deletions(-)\n"
+    )
+
+    def cli(self, *args: str, cwd: Optional[Path] = None):
+        return subprocess.run([sys.executable, str(self.SCRIPT), *args],
+                              cwd=str(cwd or tempfile.gettempdir()),
+                              capture_output=True, text=True)
+
+    def write(self, name: str, text: str) -> str:
+        path = Path(tempfile.mkdtemp(prefix="diffstat-")) / name
+        self.addCleanup(shutil.rmtree, str(path.parent), True)
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def git(self, cwd: Path, *args: str) -> str:
+        done = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def repo(self) -> Path:
+        if shutil.which("git") is None:
+            self.skipTest("git is not installed")
+        root = Path(tempfile.mkdtemp(prefix="diffstat-repo-"))
+        self.addCleanup(shutil.rmtree, str(root), True)
+        self.git(root, "init", "-q")
+        self.git(root, "config", "user.email", "t@example.com")
+        self.git(root, "config", "user.name", "t")
+        (root / "a.txt").write_text("one\n", encoding="utf-8")
+        self.git(root, "add", "a.txt")
+        self.git(root, "commit", "-qm", "one")
+        (root / "a.txt").write_text("one\ntwo\n", encoding="utf-8")
+        self.git(root, "add", "a.txt")
+        self.git(root, "commit", "-qm", "two")
+        return root
+
+    def test_the_diff_mode_accepts_a_block_that_matches_the_diff(self):
+        done = self.cli(self.write("stat.txt", self.DIFF_BLOCK),
+                        "--diff", self.write("change.diff", self.DIFF))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("OK", done.stdout)
+        self.assertIn("1 files, 2 insertions, 1 deletions", done.stdout)
+
+    def test_the_diff_mode_refuses_a_block_that_does_not_match_the_diff(self):
+        # Self-consistent on its own - one row, three changed, three insertions -
+        # and still not what the diff counts, which is the only thing that catches
+        # a block and a diff taken over different ranges.
+        block = (" notes.md | 3 +-\n"
+                 " 1 file changed, 3 insertions(+), 0 deletions(-)\n")
+        done = self.cli(self.write("stat.txt", block),
+                        "--diff", self.write("change.diff", self.DIFF))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("the diff counts", done.stdout)
+
+    def test_a_tampered_row_is_refused_when_the_file_count_and_totals_agree(self):
+        # Three rows, three files, and totals that match the block's own row
+        # count: the only thing wrong is that one row's number was changed, which
+        # the file-count check alone cannot see.
+        honest = (
+            " a.py | 10 +++++-----\n"
+            " b.py | 10 +++++-----\n"
+            " c.py |  2 ++\n"
+            " 3 files changed, 14 insertions(+), 8 deletions(-)\n"
+        )
+        ok = self.cli(self.write("honest.txt", honest))
+        self.assertEqual(ok.returncode, 0, ok.stdout)
+        tampered = honest.replace(" c.py |  2 ++", " c.py |  1 +")
+        done = self.cli(self.write("tampered.txt", tampered))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("the rows add to", done.stdout)
+
+    def test_the_range_mode_takes_gits_own_output(self):
+        root = self.repo()
+        stat = self.git(root, "diff", "--stat", "HEAD~1..HEAD")
+        done = self.cli(self.write("stat.txt", stat), "--range", "HEAD~1..HEAD", cwd=root)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        other = self.write("other.txt", self.DIFF_BLOCK)
+        done = self.cli(other, "--range", "HEAD~1..HEAD", cwd=root)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("not git's output", done.stdout)
+
+    def test_the_range_mode_fails_when_git_fails(self):
+        # A git that cannot resolve the range prints nothing on stdout, and the
+        # old code compared the block with that empty string - or with anything,
+        # since the return code was never read.
+        root = self.repo()
+        done = self.cli(self.write("stat.txt", self.DIFF_BLOCK), "--range",
+                        "no-such-revision..HEAD", cwd=root)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("exited", done.stdout)
+
+    def test_the_range_named_must_be_the_range_the_block_was_taken_over(self):
+        root = self.repo()
+        stat = self.write("stat.txt", self.git(root, "diff", "--stat", "HEAD~1..HEAD"))
+        good = self.cli(stat, "--range", "HEAD~1..HEAD", "--range-named", "HEAD~1..HEAD",
+                        cwd=root)
+        self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+        bad = self.cli(stat, "--range", "HEAD~1..HEAD", "--range-named", "HEAD~2..HEAD",
+                       cwd=root)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("names", bad.stdout)
 
     def test_a_block_with_no_totals_line_is_refused(self):
         from tools.verify_diffstat import check

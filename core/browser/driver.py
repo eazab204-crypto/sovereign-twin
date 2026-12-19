@@ -625,13 +625,19 @@ class PlaywrightPageDriver:
         # URL (both halves are tests in TestRealChromium4C3Smoke). The map is
         # therefore empty for the ordinary case and carries the method for the
         # case that matters.
-        methods: Dict[str, str] = {}
+        #: Every method the browser used for a URL, in the order it used them.
+        #: A map of one method per URL lost that order: a POST that a 303 turns
+        #: into a GET on the same URL ended up holding whichever request fired
+        #: last, and the re-fetch then claimed to know which request made the
+        #: file when it did not.
+        methods: Dict[str, List[str]] = {}
 
         def remember_request(request: Any) -> None:
             try:
                 url = str(getattr(request, "url", "") or "")
                 if url:
-                    methods[url] = str(getattr(request, "method", "") or "")
+                    seen = methods.setdefault(url, [])
+                    seen.append(str(getattr(request, "method", "") or "").upper())
             except Exception:  # noqa: BLE001 - a listener must never break the download
                 return
 
@@ -662,7 +668,17 @@ class PlaywrightPageDriver:
         # that has no record at all is the plain link download, which is
         # measured to emit no request event; that measurement is a test, so if
         # it stops being true the test fails rather than this line going quiet.
-        recorded = str(methods.get(download_url) or "").strip().upper()
+        used = [m for m in methods.get(download_url) or [] if m]
+        distinct = set(used)
+        if len(distinct) > 1:
+            # POST /export then 303 then GET /export: both requests named the same
+            # URL, and which one produced the bytes is not something this code can
+            # see. Refused by name rather than replayed as a GET.
+            raise DownloadRefused(
+                "the browser requested " + download_url + " with more than one method "
+                "(" + ", ".join(sorted(distinct)) + ") during this click, so which request "
+                "produced the file is unknown; it is refused rather than fetched again")
+        recorded = used[-1] if used else ""
         if recorded:
             method = recorded
         elif methods:
@@ -708,7 +724,9 @@ class PlaywrightPageDriver:
                 declared_mime=str(fetched.get("content_type") or "") or None,
                 allowed_extensions=allowed_extensions,
             )
-        except Exception:
+        except BaseException:
+            # BaseException, like the stream above it: a CancelledError is not an
+            # Exception, and it used to leave this call's staging directory behind.
             shutil.rmtree(staging, ignore_errors=True)
             raise
         try:

@@ -6,7 +6,21 @@ names. A document that carries a block from one range next to a diff from
 another is the defect this file exists to catch - the numbers look right and are
 thirty lines apart.
 
-Run it as a check:  python3 tools/verify_diffstat.py STAT_FILE [--diff FILE]
+Three modes, and every one of them is exercised through this file's own command
+line, because a check that is only ever called as a function is a check whose
+argument handling nobody has run:
+
+    python3 tools/verify_diffstat.py STAT_FILE --diff DIFF_FILE
+    python3 tools/verify_diffstat.py STAT_FILE --range A..B [--range-named A..HEAD]
+    python3 tools/verify_diffstat.py STAT_FILE --range-named A..HEAD --range-used A..B
+
+``--diff`` counts the diff itself and compares its summary line with the block's
+totals line, so a block and a diff that disagree are refused. ``--range`` takes
+git's own output for the range and requires the block to be exactly that text;
+a git that exits non-zero is a failure here, not an empty expectation.
+``--range-named`` is the range a header tells a reviewer to run, and
+``--range-used`` is the one the block was actually taken over - when they differ,
+the command in the document returns other numbers and the pair is refused.
 """
 from __future__ import annotations
 
@@ -45,14 +59,54 @@ def totals(stat_text: str) -> Optional[Tuple[int, int, int]]:
     return None
 
 
+def summary_line(stated: Tuple[int, int, int]) -> str:
+    """The totals as git writes them, so two summaries can be compared as text."""
+    files, insertions, deletions = stated
+    return (f"{files} files changed, {insertions} insertions(+), "
+            f"{deletions} deletions(-)")
+
+
+def diff_summary(diff_text: str) -> str:
+    """What the diff itself says: files, added lines and removed lines.
+
+    Only lines inside a hunk are counted. A hunk's content line can begin with
+    ``+++`` or ``---`` - a Markdown rule, a YAML document marker, a diff quoted
+    inside a diff - and dropping every line that starts with three marks threw
+    those away, so the count was short whenever the change added one. Hunk state
+    is tracked instead: the file header lines come before the first ``@@`` of
+    their file and are the only ones skipped.
+    """
+    files = 0
+    added = 0
+    removed = 0
+    in_hunk = False
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            files += 1
+            in_hunk = False
+            continue
+        if line.startswith("@@"):
+            in_hunk = True
+            continue
+        if not in_hunk:
+            continue
+        if line.startswith("+"):
+            added += 1
+        elif line.startswith("-"):
+            removed += 1
+    return summary_line((files, added, removed))
+
+
 def check(stat_text: str, expected: Optional[str] = None, *,
+          expected_summary: Optional[str] = None,
           range_named: Optional[str] = None,
           range_used: Optional[str] = None) -> Tuple[bool, str]:
     """Refuse a block whose rows and totals disagree, or that is not git's own.
 
     ``expected`` is what git printed for the range; when it is given the block
     has to be that text, because a block that merely adds up can still describe
-    a different range.
+    a different range. ``expected_summary`` is the same claim in one line, which
+    is what a diff can be counted into.
     """
     stated = totals(stat_text)
     if stated is None:
@@ -61,9 +115,17 @@ def check(stat_text: str, expected: Optional[str] = None, *,
     if len(found) != stated[0]:
         return False, (f"the totals line says {stated[0]} files and the block lists "
                        f"{len(found)} rows")
+    changed = sum(row[1] for row in found)
+    if changed != stated[1] + stated[2]:
+        return False, (f"the rows add to {changed} changed lines and the totals line says "
+                       f"{stated[1]} insertions and {stated[2]} deletions, which is "
+                       f"{stated[1] + stated[2]}: one row does not say what it changed")
     if range_named is not None and range_used is not None and range_named != range_used:
         return False, (f"the header names {range_named} and the block was taken over "
                        f"{range_used}: a reviewer running the named command gets other numbers")
+    if expected_summary is not None and summary_line(stated) != expected_summary.strip():
+        return False, (f"the block's totals line is not what the diff counts: it says "
+                       f"{summary_line(stated)}, the diff says {expected_summary.strip()}")
     if expected is not None and stat_text.strip() != expected.strip():
         mine, theirs = totals(stat_text), totals(expected)
         return False, (f"the block is not git's output for the range: it says {mine}, "
@@ -71,23 +133,44 @@ def check(stat_text: str, expected: Optional[str] = None, *,
     return True, f"{stated[0]} files, {stated[1]} insertions, {stated[2]} deletions"
 
 
+def _option(argv: List[str], name: str) -> Optional[str]:
+    if name not in argv:
+        return None
+    position = argv.index(name)
+    if position + 1 >= len(argv):
+        raise SystemExit(f"{name} needs a value")
+    return argv[position + 1]
+
+
 def main(argv: List[str]) -> int:
-    if not argv:
-        print("usage: verify_diffstat.py STAT_FILE [--diff DIFF_FILE | --range A..B]")
+    if not argv or argv[0].startswith("--"):
+        print("usage: verify_diffstat.py STAT_FILE [--diff DIFF_FILE] "
+              "[--range A..B] [--range-named A..B] [--range-used A..B]")
         return 2
     stat_text = Path(argv[0]).read_text(encoding="utf-8")
-    expected = None
-    if "--diff" in argv:
-        diff = Path(argv[argv.index("--diff") + 1]).read_text(encoding="utf-8")
-        added = sum(1 for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++"))
-        removed = sum(1 for line in diff.splitlines() if line.startswith("-") and not line.startswith("---"))
-        files = sum(1 for line in diff.splitlines() if line.startswith("diff --git"))
-        expected = f"{files} files changed, {added} insertions(+), {removed} deletions(-)"
-    elif "--range" in argv:
-        spec = argv[argv.index("--range") + 1]
-        expected = subprocess.run(["git", "diff", "--stat", spec], capture_output=True,
-                                  text=True).stdout.strip()
-    ok, why = check(stat_text, expected)
+    expected: Optional[str] = None
+    expected_summary: Optional[str] = None
+    range_named = _option(argv, "--range-named")
+    range_used = _option(argv, "--range-used")
+    diff_path = _option(argv, "--diff")
+    range_spec = _option(argv, "--range")
+    if diff_path is not None:
+        diff_text = Path(diff_path).read_text(encoding="utf-8")
+        expected_summary = diff_summary(diff_text)
+    elif range_spec is not None:
+        done = subprocess.run(["git", "diff", "--stat", range_spec],
+                              capture_output=True, text=True)
+        if done.returncode != 0:
+            # A git that could not run is not an empty expectation: the old code
+            # took its empty stdout and compared the block with nothing.
+            print(f"FAILED  git diff --stat {range_spec} exited {done.returncode}: "
+                  + (done.stderr.strip() or "no message"))
+            return 1
+        expected = done.stdout.strip()
+        if range_used is None:
+            range_used = range_spec
+    ok, why = check(stat_text, expected, expected_summary=expected_summary,
+                    range_named=range_named, range_used=range_used)
     print(("OK      " if ok else "FAILED  ") + why)
     return 0 if ok else 1
 
