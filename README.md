@@ -150,7 +150,7 @@ sovereign-twin/
 │   ├── test_stage3.py       connectors, container sandbox, daemon: 108 unit tests
 │   ├── test_phase4a.py      vault, redactor, approval gate: 59 unit tests
 │   ├── test_phase4b.py      browser operator, delivery, DNS guard, real Chromium: 85 unit tests
-│   ├── test_phase4c_01.py   4C-0 security fixes, 4C-1 frames/dialogs/pointer, 4C-2 extraction, recovery, site memory, transfers: 310 unit tests
+│   ├── test_phase4c_01.py   4C-0 security fixes, 4C-1 frames/dialogs/pointer, 4C-2 extraction, recovery, site memory, transfers: 311 unit tests
 │   ├── test_phase4c_02_js.py the in-page JavaScript, executed in Node: 62 tests
 │   ├── test_phase4c_03b.py durable approval gate, hash-chained audit log: 65 unit tests
 │   ├── test_phase4c_04.py durable saga orchestrator: 56 unit tests
@@ -675,10 +675,10 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-1107 tests, no network and no API keys: 59 for the core, 80 for the studio and
+1108 tests, no network and no API keys: 59 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 59 for the
 Stage 4 vault, the redactor and the approval gate, 85 for the browser operator,
-file delivery and the DNS guard, 310 for the Phase 4C-0 fixes and Phase 4C-1
+file delivery and the DNS guard, 311 for the Phase 4C-0 fixes and Phase 4C-1
 (iframes, open shadow DOM, native dialogs, keyboard, pointer and visual
 grounding), 65 for the durable approval gate, the hash-chained audit log and the diffstat check, 56 for the saga orchestrator, 56 for the Phase 4D unified runtime, the audit anchor and the spec registry, 51 for the connector guards and the pinned transport, 27 for the pinned fetch and the pinned browser launch, 20 for the three canonical workflows, 25 for the workflow CLI, and
 62 that execute the in-page JavaScript in Node against jsdom or

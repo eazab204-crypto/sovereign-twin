@@ -2749,6 +2749,23 @@ class TestBoundedDownload(unittest.IsolatedAsyncioTestCase):
                         self.wfile.write(TestBoundedDownload.big[:4096])
                         self.wfile.flush()
                     return
+                if path == "/chunked-framed":
+                    # 4E Gap 2: real chunk framing, not a close-delimited body.
+                    # HTTP/1.1 with Transfer-Encoding: chunked, sixteen frames of
+                    # 4096 bytes each, terminated by the zero-length chunk. The cap
+                    # has to be applied to the decoded bytes as they arrive.
+                    self.protocol_version = "HTTP/1.1"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/pdf")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    frame = TestBoundedDownload.big[:4096]
+                    for _ in range(16):
+                        self.wfile.write(b"%x\r\n" % len(frame) + frame + b"\r\n")
+                        self.wfile.flush()
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                    return
                 if path == "/redirect":
                     self.send_response(302)
                     self.send_header("Location", "/elsewhere")
@@ -2819,6 +2836,17 @@ class TestBoundedDownload(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(Path(fetched["path"]).stat().st_size, 4096)
         leftovers = [p.name for p in (await self.scratch()).iterdir()]
         self.assertEqual([n for n in leftovers if n.startswith(".part-")], [])
+
+    async def test_a_really_chunked_response_is_cut_off_mid_stream(self):
+        # Gap 2, closed: this one is Transfer-Encoding: chunked with real chunk
+        # framing over HTTP/1.1, so the cap is proven against the framing the
+        # previous test only claimed to cover.
+        from core.browser.stream_download import DownloadTooLarge
+
+        with self.assertRaises(DownloadTooLarge):
+            await self.fetch("/chunked-framed", max_bytes=4096)
+        leftovers = list((await self.scratch()).iterdir())
+        self.assertEqual([n.name for n in leftovers if n.name.startswith(".part-")], [])
 
     async def test_a_chunked_response_is_cut_off_mid_stream(self):
         # Named for what it is: this server sends HTTP/1.0 with no Content-Length

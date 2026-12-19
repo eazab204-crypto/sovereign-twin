@@ -924,6 +924,13 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '            "complete": True,',
         'tests.test_phase4d.TestTheBrowserWorkflow.test_the_pagination_status_is_carried_and_never_says_complete_for_no_next',
     ),
+    (
+        'the byte cap is not applied to a chunked body',
+        'core/browser/stream_download.py',
+        '                            if total > limit:',
+        '                            if False:',
+        'tests.test_phase4c_01.TestBoundedDownload.test_a_really_chunked_response_is_cut_off_mid_stream',
+    ),
 ]
 
 
