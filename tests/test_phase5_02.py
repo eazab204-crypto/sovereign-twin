@@ -1023,7 +1023,11 @@ class TestTheHandoffIsTyped(unittest.TestCase):
         self.assertTrue(second["__handoff__"]["complete"])
 
     def test_a_gated_step_runs_once_the_saga_holds_the_approval(self):
+        import tempfile
+
+        from core.agents.contract import ContractError
         from core.agents.orchestrator import build_handoff_spec
+        from core.saga import SagaOrchestrator, SagaStore
 
         class Github:
             def __init__(self) -> None:
@@ -1041,12 +1045,27 @@ class TestTheHandoffIsTyped(unittest.TestCase):
                                      "payload": {"path": "/repos/acme/repo/issues"}}}],
             bridge=self.bridge(), adapters={"github": github})
         self.assertTrue(spec.steps[0].requires_approval)
-        # The saga asked for this approval and spent it before calling the step.
-        # The step used to call the bridge with no token, so the bridge asked a
-        # second time and the whole pipeline died on needs_approval.
-        result = spec.steps[0].execute({"workflow_id": "wf"})
-        self.assertEqual(github.calls, ["/repos/acme/repo/issues"])
-        self.assertEqual(result["__handoff__"]["operation"], "post_github")
+
+        # Outside a saga there is no receipt, so the step asks instead of running.
+        with self.assertRaises(ContractError):
+            spec.steps[0].execute({"workflow_id": "wf"})
+        self.assertEqual(github.calls, [], "a gated step ran outside the saga that gates it")
+
+        root = Path(tempfile.mkdtemp(prefix="5a-saga-"))
+        self.addCleanup(shutil.rmtree, str(root), True)
+        store = SagaStore(root / "saga.db")
+        self.addCleanup(store.close)
+        orch = SagaOrchestrator(store)
+        orch.create("wf", spec, {"workflow_id": "wf"})
+        paused = orch.resume("wf", spec)
+        self.assertEqual(paused["status"], "AWAITING_APPROVAL")
+        self.assertEqual(github.calls, [], "the write ran before the owner answered")
+
+        self.assertTrue(store.gate.grant(str(paused["approval_token"])))
+        done = orch.resume("wf", spec)
+        self.assertEqual(done["status"], "COMPLETED")
+        self.assertEqual(github.calls, ["/repos/acme/repo/issues"],
+                         "the step ran once, on the approval the saga spent")
 
     def test_a_gated_dispatch_nobody_claims_still_asks(self):
         self.registry.register(CommsAgent())
@@ -1197,6 +1216,99 @@ class TestTheContractCleanups(unittest.TestCase):
         self.assertFalse(out.ok)
 
 
+class TestTheConsumedApproval(unittest.TestCase):
+    """The receipt a saga leaves for the step it spent an approval on."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="5a-receipt-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+
+    def bridge(self) -> Any:
+        from core.agents.orchestrator import SubAgentBridge
+        from core.agents.registry import SubAgentRegistry
+
+        class Audit:
+            def append(self, event: str, **fields: Any) -> None:
+                return None
+
+        class Runtime:
+            audit = Audit()
+
+        registry = SubAgentRegistry()
+        registry.register(CommsAgent())
+        return SubAgentBridge(registry=registry, runtime=Runtime(),
+                              redactor=SecretRedactor({}))
+
+    def inputs(self) -> Dict[str, Any]:
+        return {"operation": "post_github", "target": "acme/repo",
+                "payload": {"path": "/repos/acme/repo/issues"}}
+
+    def test_a_receipt_is_spent_once(self):
+        from core.agents.orchestrator import ConsumedApproval
+
+        receipt = ConsumedApproval._issue("a" * 64, "saga step one")
+        receipt.claim("a" * 64)
+        with self.assertRaises(Exception) as caught:
+            receipt.claim("a" * 64)
+        self.assertIn("single use", str(caught.exception))
+
+    def test_a_receipt_for_one_binding_does_not_claim_another(self):
+        from core.agents.orchestrator import ConsumedApproval
+
+        receipt = ConsumedApproval._issue("a" * 64, "saga step one")
+        with self.assertRaises(Exception) as caught:
+            receipt.claim("b" * 64)
+        self.assertIn("does not approve", str(caught.exception))
+
+    def test_a_string_is_not_a_receipt(self):
+        from core.agents.contract import ContractError
+
+        with self.assertRaises(ContractError) as caught:
+            self.bridge().run("post_github", self.inputs(), agent="comms",
+                              approval_receipt="saga step one")  # type: ignore[arg-type]
+        self.assertIn("receipt", str(caught.exception))
+
+    def test_a_duck_typed_object_is_not_a_receipt(self):
+        from core.agents.contract import ContractError
+
+        class Fake:
+            binding_digest = "a" * 64
+            issuer = "saga step one"
+
+            def claim(self, digest: str) -> None:
+                return None
+
+        with self.assertRaises(ContractError):
+            self.bridge().run("post_github", self.inputs(), agent="comms",
+                              approval_receipt=Fake())  # type: ignore[arg-type]
+
+    def test_a_receipt_for_this_binding_lets_the_dispatch_through(self):
+        from core.agents.orchestrator import approval_binding, receipt_for
+
+        manifest = CommsAgent().manifest
+        digest = approval_binding(manifest, "post_github", self.inputs()).digest()
+
+        class Github:
+            def __init__(self) -> None:
+                self.calls: List[str] = []
+
+            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
+                self.calls.append(path)
+                return {"ok": True}
+
+        github = Github()
+        with receipt_for(digest, "saga step one"):
+            from core.agents.orchestrator import active_receipt
+
+            # What build_handoff_spec's step does: the receipt the saga left for
+            # this call, forwarded as it is.
+            result = self.bridge().run("post_github", self.inputs(), agent="comms",
+                                       adapters={"github": github},
+                                       approval_receipt=active_receipt())
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(github.calls, ["/repos/acme/repo/issues"])
+
+
 class TestAgainstTheRealAdapters(unittest.TestCase):
     """Finding 6: the plugins driven through the Phase 4 adapters, not stand-ins."""
 
@@ -1220,6 +1332,17 @@ class TestAgainstTheRealAdapters(unittest.TestCase):
             registry.register(agent)
         return SubAgentBridge(registry=registry, runtime=Runtime(),
                               redactor=SecretRedactor({}))
+
+    def approving_gate(self, manifest: Any, task_type: str, inputs: Dict[str, Any]) -> Any:
+        """A gate with this exact action already approved, as the owner would leave it."""
+        from core.agents.orchestrator import approval_binding
+        from core.approval import DurableApprovalGate
+
+        gate = DurableApprovalGate(self.root / "gate.db")
+        self.addCleanup(gate.close)
+        token = str(gate.issue(approval_binding(manifest, task_type, inputs)).token)
+        self.assertTrue(gate.grant(token))
+        return gate
 
     def test_research_through_the_real_browser_adapter(self):
         from core.connectors import BrowserAdapter
@@ -1253,12 +1376,12 @@ class TestAgainstTheRealAdapters(unittest.TestCase):
                 return {"ok": True, "number": 7}
 
         client = Client()
-        result = self.bridge(CommsAgent()).run(
-            "post_github",
-            {"operation": "post_github", "target": "acme/repo",
-             "payload": {"path": "/repos/acme/repo/issues", "payload": {"title": "hi"}}},
-            agent="comms", adapters={"github": GitHubAdapter(client)},
-            gate_cleared_by="test: the adapter wiring")
+        inputs = {"operation": "post_github", "target": "acme/repo",
+                  "payload": {"path": "/repos/acme/repo/issues", "payload": {"title": "hi"}}}
+        bridge = self.bridge(CommsAgent())
+        bridge.gate = self.approving_gate(CommsAgent().manifest, "post_github", inputs)
+        result = bridge.run("post_github", inputs, agent="comms",
+                            adapters={"github": GitHubAdapter(client)})
         self.assertEqual(result.status, "completed")
         self.assertEqual(client.calls,
                          [("POST", "/repos/acme/repo/issues", {"title": "hi"})])
@@ -1276,12 +1399,12 @@ class TestAgainstTheRealAdapters(unittest.TestCase):
                 return {"id": "msg-1"}
 
         client = Client()
-        result = self.bridge(CommsAgent()).run(
-            "send_email",
-            {"operation": "send_email", "target": "owner@example.test",
-             "payload": {"raw": "From: a\n\nhello"}},
-            agent="comms", adapters={"gmail": GmailAdapter(client)},
-            gate_cleared_by="test: the adapter wiring")
+        inputs = {"operation": "send_email", "target": "owner@example.test",
+                  "payload": {"raw": "From: a\n\nhello"}}
+        bridge = self.bridge(CommsAgent())
+        bridge.gate = self.approving_gate(CommsAgent().manifest, "send_email", inputs)
+        result = bridge.run("send_email", inputs, agent="comms",
+                            adapters={"gmail": GmailAdapter(client)})
         self.assertEqual(result.status, "completed")
         self.assertEqual(client.calls[0][0:2], ("POST", "/gmail/v1/users/me/messages/send"))
         self.assertEqual(client.calls[0][2], {"raw": "From: a\n\nhello"})
@@ -1301,11 +1424,12 @@ class TestAgainstTheRealAdapters(unittest.TestCase):
                 return {"ok": True}
 
         client = Client()
-        result = self.bridge(CommsAgent()).run(
-            "send_telegram",
-            {"operation": "send_telegram", "target": "chat-1", "payload": {"text": "hello"}},
-            agent="comms", adapters={"telegram": TelegramAdapter(client)},
-            gate_cleared_by="test: the adapter wiring")
+        inputs = {"operation": "send_telegram", "target": "chat-1",
+                  "payload": {"text": "hello"}}
+        bridge = self.bridge(CommsAgent())
+        bridge.gate = self.approving_gate(CommsAgent().manifest, "send_telegram", inputs)
+        result = bridge.run("send_telegram", inputs, agent="comms",
+                            adapters={"telegram": TelegramAdapter(client)})
         self.assertEqual(result.status, "completed")
         self.assertEqual(client.calls, [("chat-1", "hello")])
 

@@ -847,7 +847,17 @@ class SagaOrchestrator:
             row = self.store._get_locked(row.workflow_id)
             step_row = row.step(index)
             try:
-                outcome = step.execute(dict(row.context()))
+                if step.requires_approval:
+                    # The approval was spent a moment ago, for this binding. The
+                    # step's plugin gets a receipt for it, and only for as long as
+                    # this call: it is not stored, so a restart cannot replay it.
+                    from core.agents.orchestrator import receipt_for
+
+                    digest = self._binding(step, row.context(), index).digest()
+                    with receipt_for(digest, f"saga step {step.name}"):
+                        outcome = step.execute(dict(row.context()))
+                else:
+                    outcome = step.execute(dict(row.context()))
             except Exception as exc:  # noqa: BLE001 - a step may raise anything
                 reason = self.store._clean(f"{type(exc).__name__}: {exc}")
                 retryable = (step.idempotent and bool(step.retryable(exc))

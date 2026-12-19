@@ -89,6 +89,71 @@ def approval_binding(manifest: SubAgentManifest, task_type: str,
                          path=f"{manifest.side_effects}:{payload}")
 
 
+#: The receipt a saga leaves behind for the step it has just spent an approval
+#: for. It is a ContextVar rather than an entry in the saga's context: that dict
+#: is persisted as JSON, and a live object in it would be a receipt a restart
+#: could resurrect.
+import contextvars as _contextvars
+
+_ACTIVE_RECEIPT: "contextvars.ContextVar[Optional[ConsumedApproval]]" = _contextvars.ContextVar(
+    "subagent_approval_receipt", default=None)
+
+
+class ConsumedApproval:
+    """A single-use proof that one approval was spent, for one binding.
+
+    The bridge does not take a string that says "approved": a string is what the
+    previous version took, and any caller could pass one. This object can only be
+    made by the code that has just spent an approval, it names the binding it was
+    spent for, and it can be claimed once.
+    """
+
+    __slots__ = ("binding_digest", "issuer", "_used")
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        raise TypeError(
+            "a ConsumedApproval is issued by the saga after it spends an approval; "
+            "there is no public constructor")
+
+    @classmethod
+    def _issue(cls, binding_digest: str, issuer: str) -> "ConsumedApproval":
+        if not str(binding_digest or "").strip():
+            raise ContractError("a receipt needs the binding it was spent for")
+        receipt = object.__new__(cls)
+        receipt.binding_digest = str(binding_digest)
+        receipt.issuer = str(issuer or "unknown")
+        receipt._used = False
+        return receipt
+
+    def claim(self, expected_digest: str) -> None:
+        """Spend this receipt for the action being dispatched, once."""
+        if self._used:
+            raise ContractError(
+                f"this approval was already spent on {self.binding_digest[:32]}; a receipt is "
+                "single use")
+        if str(expected_digest) != self.binding_digest:
+            raise ContractError(
+                f"the receipt is for {self.binding_digest[:32]} and this dispatch is "
+                f"{str(expected_digest)[:32]}: an approval for one action does not approve "
+                "another")
+        self._used = True
+
+
+def active_receipt() -> Optional["ConsumedApproval"]:
+    """The receipt for the step running right now, or None outside a saga."""
+    return _ACTIVE_RECEIPT.get()
+
+
+@contextmanager
+def receipt_for(binding_digest: str, issuer: str) -> Any:
+    """Hold a fresh receipt for one step's execution, and clear it afterwards."""
+    token = _ACTIVE_RECEIPT.set(ConsumedApproval._issue(binding_digest, issuer))
+    try:
+        yield
+    finally:
+        _ACTIVE_RECEIPT.reset(token)
+
+
 class SubAgentBridge:
     """Runs one plugin task through the runtime's own durability and audit."""
 
@@ -171,7 +236,7 @@ class SubAgentBridge:
             untrusted: bool = False,
             approval_token: Optional[str] = None,
             workflow_id: str = "",
-            gate_cleared_by: str = "") -> AgentResult:
+            approval_receipt: Optional["ConsumedApproval"] = None) -> AgentResult:
         """Route, validate, gate, run, validate the answer, audit it."""
         try:
             chosen = self.router.route(task_type, agent=agent)
@@ -189,14 +254,15 @@ class SubAgentBridge:
             return self._dispatch(chosen, task_type, inputs, tools=tools, adapters=adapters,
                                   stage_root=stage_root, workspace_root=workspace_root,
                                   untrusted=untrusted, approval_token=approval_token,
-                                  workflow_id=workflow_id, gate_cleared_by=gate_cleared_by)
+                                  workflow_id=workflow_id,
+                                  approval_receipt=approval_receipt)
 
     def _dispatch(self, chosen: SubAgentManifest, task_type: str,
                   inputs: Mapping[str, Any], *, tools: Optional[Mapping[str, Any]],
                   adapters: Optional[Mapping[str, Any]], stage_root: Any,
                   workspace_root: Any, untrusted: bool,
                   approval_token: Optional[str], workflow_id: str,
-                  gate_cleared_by: str = "") -> AgentResult:
+                  approval_receipt: Optional["ConsumedApproval"] = None) -> AgentResult:
         """The dispatch itself, always called with the state lock held."""
         # The record comes first. For a gated plugin it is critical: if the audit
         # log is missing or refuses the write, the action does not run and the
@@ -212,14 +278,19 @@ class SubAgentBridge:
 
         # A saga step carries the host's own approval: the saga asked for it, bound
         # it to this exact payload through binding_for, and spent it before it
-        # called this step. Asking a second time would either fail with
-        # needs_approval or issue a duplicate request for an action the owner has
-        # already allowed. Whoever claims that has to say so, and it is recorded.
-        if chosen.needs_approval and gate_cleared_by:
+        # called this step. The proof is a receipt, not a string: it names the
+        # binding it was spent for and it can be claimed once, so a caller cannot
+        # talk its way past the gate and a receipt cannot be reused.
+        if approval_receipt is not None:
+            if not isinstance(approval_receipt, ConsumedApproval):
+                raise ContractError(
+                    "an approval receipt has to be the one the saga issued for a spent "
+                    f"approval, not {type(approval_receipt).__name__}")
+            digest = approval_binding(chosen, task_type, inputs).digest()
+            approval_receipt.claim(digest)
             self._audit("subagent_gate_cleared", critical=True, decision="allow",
                         subject=chosen.name,
-                        detail=f"{gate_cleared_by}: "
-                               f"{approval_binding(chosen, task_type, inputs).digest()[:32]}")
+                        detail=f"{approval_receipt.issuer}: {digest[:32]}")
         elif chosen.needs_approval and not self._approved(chosen, task_type, inputs,
                                                           approval_token, workflow_id):
             self._audit("subagent_approval_required", decision="deny", subject=chosen.name,
@@ -431,8 +502,7 @@ def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
                                 stage_root=stage_root, workspace_root=workspace_root,
                                 untrusted=bool(context.get("untrusted")),
                                 workflow_id=str(context.get("workflow_id") or ""),
-                                gate_cleared_by=(f"saga step {label}"
-                                                 if manifest.needs_approval else ""))
+                                approval_receipt=active_receipt())
             payload = {"__handoff__": dict(result.output),
                        "untrusted": bool(result.untrusted or context.get("untrusted")),
                        "status": result.status}

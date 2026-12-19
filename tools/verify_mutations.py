@@ -1398,9 +1398,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a gated step does not say who cleared its gate',
         'core/agents/orchestrator.py',
-        '                                gate_cleared_by=(f"saga step {label}"\n'
-        '                                                 if manifest.needs_approval else ""))',
-        '                                gate_cleared_by="")',
+        '                                approval_receipt=active_receipt())',
+        '                                approval_receipt=None)',
         'tests.test_phase5_02.TestTheHandoffIsTyped'
         '.test_a_gated_step_runs_once_the_saga_holds_the_approval',
     ),
