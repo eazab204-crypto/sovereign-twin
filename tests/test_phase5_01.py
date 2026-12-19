@@ -11,7 +11,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from core.agents.contract import (
     AgentResult,
@@ -362,3 +362,199 @@ class TestTheSandbox(unittest.TestCase):
 
         with self.assertRaises(PermissionDenied):
             contain_artifact(self.context(), "../outside.pdf")
+
+
+class FakeAudit:
+    def __init__(self) -> None:
+        self.events: List[Dict[str, Any]] = []
+
+    def append(self, event: str, **fields: Any) -> None:
+        self.events.append({"event": event, **fields})
+
+
+class FakeRuntime:
+    def __init__(self) -> None:
+        self.audit = FakeAudit()
+
+
+class FakeGate:
+    """The durable gate's two behaviours that matter here: issue and consume."""
+
+    def __init__(self) -> None:
+        self.issued: List[Any] = []
+        self.approved: List[str] = []
+        self.consumed: List[str] = []
+
+    def issue(self, binding: Any, *, workflow_id: str = "", step_index: Any = None) -> Any:
+        token = f"tok-{len(self.issued)}"
+        self.issued.append({"binding": binding, "token": token})
+        return type("Issued", (), {"token": token})()
+
+    def live_token(self, binding: Any, *, token_ref: Any = None) -> Optional[str]:
+        for entry in self.issued:
+            if entry["binding"].digest() == binding.digest() and entry["token"] in self.approved:
+                return entry["token"]
+        return None
+
+    def consume(self, binding: Any, token: str) -> bool:
+        for entry in self.issued:
+            if entry["binding"].digest() == binding.digest() and entry["token"] == token:
+                self.consumed.append(token)
+                return True
+        return False
+
+
+def plugin(name: str = "research", team: str = "research",
+           capabilities: Tuple[str, ...] = ("web_research",), **overrides: Any) -> Any:
+    class Plugin:
+        manifest = None
+
+        def run(self, context: Any, inputs: Dict[str, Any]) -> AgentResult:
+            return AgentResult(ok=True, agent=name, team=team, status="completed",
+                               output={"summary": "read " + str(inputs.get("url", ""))},
+                               untrusted=True)
+
+    Plugin.manifest = manifest(name=name, team=team, capabilities=capabilities, **overrides)
+    return Plugin()
+
+
+class TestRouting(unittest.TestCase):
+    def registry(self, *plugins: Any) -> SubAgentRegistry:
+        registry = SubAgentRegistry()
+        for entry in plugins:
+            registry.register(entry)
+        return registry
+
+    def test_one_claimant_routes(self):
+        from core.agents.orchestrator import AgentRouter
+
+        router = AgentRouter(self.registry(plugin()))
+        self.assertEqual(router.route("web_research").name, "research")
+
+    def test_an_unknown_capability_fails_closed_and_lists_what_exists(self):
+        from core.agents.orchestrator import AgentRouter, UnknownCapability
+
+        router = AgentRouter(self.registry(plugin()))
+        with self.assertRaises(UnknownCapability) as caught:
+            router.route("telepathy")
+        self.assertIn("web_research", str(caught.exception))
+
+    def test_an_ambiguous_capability_fails_closed_rather_than_picking_one(self):
+        from core.agents.orchestrator import AgentRouter, AmbiguousCapability
+
+        registry = self.registry(plugin(), plugin(name="research2"))
+        with self.assertRaises(AmbiguousCapability) as caught:
+            AgentRouter(registry).route("web_research")
+        self.assertIn("research2", str(caught.exception))
+
+    def test_an_explicit_agent_resolves_the_ambiguity(self):
+        from core.agents.orchestrator import AgentRouter
+
+        registry = self.registry(plugin(), plugin(name="research2"))
+        self.assertEqual(AgentRouter(registry).route("web_research", agent="research2").name,
+                         "research2")
+
+    def test_naming_an_agent_that_does_not_claim_the_capability_is_refused(self):
+        from core.agents.orchestrator import AgentRouter, UnknownCapability
+
+        registry = self.registry(plugin())
+        with self.assertRaises(UnknownCapability):
+            AgentRouter(registry).route("code_review", agent="research")
+
+
+class TestTheBridge(unittest.TestCase):
+    def bridge(self, *plugins: Any, gate: Any = None) -> Any:
+        from core.agents.orchestrator import SubAgentBridge
+
+        registry = SubAgentRegistry()
+        for entry in plugins:
+            registry.register(entry)
+        return SubAgentBridge(registry=registry, runtime=FakeRuntime(), gate=gate,
+                              redactor=SecretRedactor({"K": "ghp_" + "d" * 30}))
+
+    def test_a_run_is_dispatched_audited_and_validated(self):
+        bridge = self.bridge(plugin())
+        result = bridge.run("web_research", {"url": "https://a.test"})
+        self.assertEqual(result.status, "completed")
+        events = [event["event"] for event in bridge.runtime.audit.events]
+        self.assertEqual(events, ["subagent_dispatch", "subagent_completed"])
+
+    def test_an_input_that_does_not_match_the_schema_is_refused_before_the_plugin_runs(self):
+        bridge = self.bridge(plugin())
+        with self.assertRaises(ContractError):
+            bridge.run("web_research", {"url": 5})
+        self.assertIn("subagent_contract_refused",
+                      [event["event"] for event in bridge.runtime.audit.events])
+
+    def test_an_external_write_without_an_approval_comes_back_as_needs_approval(self):
+        bridge = self.bridge(plugin(name="comms", team="comms",
+                                    capabilities=("send_email",),
+                                    side_effects="external_write",
+                                    requires_approval=True), gate=FakeGate())
+        result = bridge.run("send_email", {"url": "https://a.test"})
+        self.assertEqual(result.status, "needs_approval")
+        self.assertFalse(result.ok)
+        self.assertTrue(result.untrusted)
+
+    def test_an_approved_external_write_runs(self):
+        gate = FakeGate()
+        bridge = self.bridge(plugin(name="comms", team="comms",
+                                    capabilities=("send_email",),
+                                    side_effects="external_write",
+                                    requires_approval=True), gate=gate)
+        bridge.run("send_email", {"url": "https://a.test"})  # issues the approval
+        token = gate.issued[0]["token"]
+        gate.approved.append(token)
+        result = bridge.run("send_email", {"url": "https://a.test"})
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(gate.consumed, [token])
+
+    def test_a_plugin_that_raises_comes_back_as_failed_not_as_an_exception(self):
+        class Broken:
+            manifest = manifest()
+
+            def run(self, context: Any, inputs: Dict[str, Any]) -> AgentResult:
+                raise RuntimeError("boom")
+
+        bridge = self.bridge(Broken())
+        result = bridge.run("web_research", {"url": "https://a.test"})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("boom", result.error)
+
+    def test_taint_survives_into_the_result(self):
+        bridge = self.bridge(plugin())
+        result = bridge.run("web_research", {"url": "https://a.test"}, untrusted=True)
+        self.assertTrue(result.untrusted)
+
+    def test_a_handoff_carries_the_output_and_the_taint(self):
+        from core.agents.orchestrator import build_handoff_spec
+
+        seen: List[Dict[str, Any]] = []
+
+        class Second:
+            # Its input is the previous step's output, and the schema says so: the
+            # handoff is typed, not a dictionary passed along on trust.
+            manifest = manifest(name="media", team="media", capabilities=("deliver",),
+                                input_schema={"type": "object",
+                                              "properties": {"summary": {"type": "string"}},
+                                              "required": ["summary"]},
+                                output_schema={"type": "object",
+                                               "properties": {"summary": {"type": "string"}}})
+
+            def run(self, context: Any, inputs: Dict[str, Any]) -> AgentResult:
+                seen.append({"inputs": dict(inputs), "untrusted": context.untrusted})
+                return AgentResult(ok=True, agent="media", team="media", status="completed",
+                                   output={"summary": "delivered"}, untrusted=context.untrusted)
+
+        bridge = self.bridge(plugin(), Second())
+        spec = build_handoff_spec("pipeline", [
+            {"name": "read", "task_type": "web_research",
+             "inputs": {"url": "https://a.test"}},
+            {"name": "deliver", "task_type": "deliver"},
+        ], bridge=bridge, stage_root=None)
+        steps = list(spec.steps)
+        self.assertEqual(len(steps), 2)
+        first = steps[0].execute({"workflow_id": "wf"})
+        second = steps[1].execute({"workflow_id": "wf", **first})
+        self.assertTrue(second["untrusted"], "taint was dropped between the two steps")
+        self.assertEqual(second["status"], "completed")

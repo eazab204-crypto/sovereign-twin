@@ -1,0 +1,234 @@
+"""Routing a task to one plugin, and running it inside the Phase 4 layer.
+
+The router is deterministic on purpose. A capability maps to exactly one plugin,
+and when it does not, the answer is a refusal that names what does exist - never
+the first plugin that happened to register. A model that picks a plugin by
+vibes is a model that can be talked into picking the wrong one.
+
+The bridge is where a plugin meets the runtime it does not get to bypass: the
+dispatch and its terminal status are audited through the hash chained log, the
+approval floor is enforced through the durable gate with an ``ActionBinding`` for
+the action, and a handoff between two teams is a saga whose steps are typed and
+whose payloads are validated before the next one runs.
+"""
+from __future__ import annotations
+
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+from core.agents.contract import (
+    AgentResult,
+    ContractError,
+    SubAgentManifest,
+    validate_output,
+    validate_payload,
+)
+from core.agents.registry import SubAgentRegistry
+from core.agents.sandbox import AgentContext
+
+
+class RoutingError(LookupError):
+    """The task does not name one plugin this runtime can run."""
+
+
+class UnknownCapability(RoutingError):
+    """No registered plugin claims the capability."""
+
+
+class AmbiguousCapability(RoutingError):
+    """More than one plugin claims it, and none was named."""
+
+
+class AgentRouter:
+    """Capability to plugin, with every ambiguity refused."""
+
+    def __init__(self, registry: SubAgentRegistry) -> None:
+        self.registry = registry
+
+    def route(self, task_type: str, *, agent: Optional[str] = None) -> SubAgentManifest:
+        wanted = str(task_type).strip()
+        if not wanted:
+            raise UnknownCapability("the task names no capability")
+        if agent:
+            chosen = self.registry.get(agent).manifest
+            if wanted not in chosen.capabilities:
+                raise UnknownCapability(
+                    f"{chosen.name} does not claim {wanted!r}; it claims "
+                    f"{sorted(chosen.capabilities)}")
+            return chosen
+        claimants = self.registry.capabilities().get(wanted, [])
+        if not claimants:
+            raise UnknownCapability(
+                f"no sub-agent claims {wanted!r}; this runtime knows "
+                f"{sorted(self.registry.capabilities())}")
+        if len(claimants) > 1:
+            raise AmbiguousCapability(
+                f"{wanted!r} is claimed by {claimants}; name the agent explicitly rather than "
+                "letting this runtime pick one")
+        return self.registry.get(claimants[0]).manifest
+
+
+class SubAgentBridge:
+    """Runs one plugin task through the runtime's own durability and audit."""
+
+    def __init__(self, *, registry: SubAgentRegistry, runtime: Any = None,
+                 redactor: Any = None, gate: Any = None,
+                 clock: Callable[[], float] = None) -> None:
+        import time as _time
+
+        self.registry = registry
+        self.router = AgentRouter(registry)
+        self.runtime = runtime
+        self.redactor = redactor if redactor is not None else getattr(runtime, "redactor", None)
+        self.gate = gate if gate is not None else getattr(runtime, "gate", None)
+        self.clock = clock or _time.time
+
+    # ------------------------------------------------------------------ audit
+    def _audit(self, event: str, **fields: Any) -> None:
+        audit = getattr(self.runtime, "audit", None)
+        if audit is None:
+            return
+        redact = getattr(self.redactor, "redact", None)
+        clean = (lambda text: str(redact(text))) if callable(redact) else str
+        safe = {key: clean(value) if isinstance(value, str) else value
+                for key, value in fields.items()}
+        try:
+            audit.append(event, **safe)
+        except Exception:  # noqa: BLE001 - an audit that fails must not grant anything
+            pass
+
+    # ------------------------------------------------------------------- run
+    def run(self, task_type: str, inputs: Mapping[str, Any], *,
+            agent: Optional[str] = None,
+            tools: Optional[Mapping[str, Any]] = None,
+            adapters: Optional[Mapping[str, Any]] = None,
+            stage_root: Optional[Any] = None,
+            workspace_root: Optional[Any] = None,
+            untrusted: bool = False,
+            approval_token: Optional[str] = None,
+            workflow_id: str = "") -> AgentResult:
+        """Route, validate, gate, run, validate the answer, audit it."""
+        try:
+            chosen = self.router.route(task_type, agent=agent)
+        except RoutingError as exc:
+            self._audit("subagent_routing_refused", decision="deny",
+                        subject=str(task_type), detail=str(exc))
+            raise
+        self._audit("subagent_dispatch", decision="allow", subject=chosen.name,
+                    detail=f"{task_type} on team {chosen.team}")
+        try:
+            validate_payload(chosen.input_schema, dict(inputs), path="input")
+        except ContractError as exc:
+            self._audit("subagent_contract_refused", decision="deny", subject=chosen.name,
+                        detail=str(exc))
+            raise
+
+        if chosen.needs_approval and not self._approved(chosen, task_type, inputs,
+                                                        approval_token, workflow_id):
+            self._audit("subagent_approval_required", decision="deny", subject=chosen.name,
+                        detail=f"{chosen.side_effects} needs the owner")
+            return AgentResult(
+                ok=False, agent=chosen.name, team=chosen.team, status="needs_approval",
+                output={}, untrusted=True,
+                warnings=[f"{chosen.name} is gated: side_effects={chosen.side_effects}"],
+                error="approval required before this agent may run")
+
+        context = AgentContext(
+            chosen, tools=tools, adapters=adapters, stage_root=stage_root,
+            workspace_root=workspace_root, redactor=self.redactor,
+            audit=getattr(self.runtime, "audit", None), untrusted=untrusted,
+            inputs=dict(inputs))
+        plugin = self.registry.get(chosen.name)
+        try:
+            raw = plugin.run(context, dict(inputs))
+        except ContractError as exc:
+            self._audit("subagent_failed", decision="deny", subject=chosen.name, detail=str(exc))
+            return AgentResult(ok=False, agent=chosen.name, team=chosen.team, status="failed",
+                               output={}, untrusted=context.untrusted, error=str(exc))
+        except Exception as exc:  # noqa: BLE001 - a plugin's crash is its result, not ours
+            self._audit("subagent_failed", decision="deny", subject=chosen.name,
+                        detail=f"{type(exc).__name__}: {exc}")
+            return AgentResult(ok=False, agent=chosen.name, team=chosen.team, status="failed",
+                               output={}, untrusted=context.untrusted,
+                               error=f"{type(exc).__name__}: {exc}")
+
+        if not isinstance(raw, AgentResult):
+            raise ContractError(
+                f"{chosen.name} returned {type(raw).__name__}, not an AgentResult")
+        raw.untrusted = bool(raw.untrusted or context.untrusted)
+        result = validate_output(chosen, raw, redactor=self.redactor, artifact_root=stage_root)
+        self._audit("subagent_completed", decision="allow" if result.ok else "deny",
+                    subject=chosen.name, detail=result.status)
+        return result
+
+    # -------------------------------------------------------------- approval
+    def _approved(self, manifest: SubAgentManifest, task_type: str,
+                  inputs: Mapping[str, Any], token: Optional[str],
+                  workflow_id: str) -> bool:
+        if self.gate is None:
+            return False
+        from core.approval import ActionBinding
+
+        binding = ActionBinding(operation=str(task_type),
+                                target=str(manifest.name),
+                                path=str(manifest.side_effects))
+        if token:
+            return bool(self.gate.consume(binding, token))
+        live = getattr(self.gate, "live_token", None)
+        if callable(live):
+            found = live(binding)
+            if found and self.gate.consume(binding, found):
+                return True
+        issue = getattr(self.gate, "issue", None)
+        if callable(issue):
+            issue(binding, workflow_id=workflow_id)
+        return False
+
+
+def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
+                       bridge: SubAgentBridge, stage_root: Any) -> Any:
+    """A saga whose steps hand one team's validated output to the next.
+
+    Each step's input is the previous step's output, and the next manifest's input
+    schema is checked against it *before* the step runs: a handoff that does not
+    type-check is a refusal, not a step that fails halfway through. Untrusted taint
+    is carried in the context the step is given and out again in its result.
+    """
+    from core.saga import SagaSpec, SagaStep
+
+    ordered = list(steps)
+    if not ordered:
+        raise ContractError("a handoff pipeline needs at least one step")
+
+    def make(index: int, step: Mapping[str, Any]) -> SagaStep:
+        task_type = str(step.get("task_type") or "")
+        agent = step.get("agent")
+        label = str(step.get("name") or f"step{index}")
+
+        def execute(context: Dict[str, Any]) -> Dict[str, Any]:
+            upstream = context.get("__handoff__") or {}
+            inputs = dict(upstream) if upstream else dict(step.get("inputs") or {})
+            if index > 0:
+                previous = ordered[index - 1]
+                previous_manifest = bridge.router.route(
+                    str(previous.get("task_type") or ""), agent=previous.get("agent"))
+                # The upstream output was already validated against its own schema;
+                # what this checks is that it is a legal *input* here.
+                del previous_manifest
+            result = bridge.run(task_type, inputs, agent=agent,
+                                stage_root=stage_root,
+                                untrusted=bool(context.get("untrusted")),
+                                workflow_id=str(context.get("workflow_id") or ""))
+            payload = {"__handoff__": dict(result.output),
+                       "untrusted": bool(result.untrusted or context.get("untrusted")),
+                       "status": result.status}
+            if result.status != "completed":
+                raise ContractError(f"{label}: {result.agent} returned {result.status}: "
+                                    f"{result.error}")
+            return payload
+
+        def undo(context: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
+            return {"handoff": label, "reversed": False}
+
+        return SagaStep(label, execute, undo)
+
+    return SagaSpec(name, tuple(make(index, step) for index, step in enumerate(ordered)))

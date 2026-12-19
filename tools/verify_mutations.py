@@ -1086,6 +1086,34 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '            if False:',
         'tests.test_phase5_01.TestTheSandbox.test_taint_is_sticky_through_a_result',
     ),
+    (
+        'an ambiguous capability silently picks the first claimant',
+        'core/agents/orchestrator.py',
+        '        if len(claimants) > 1:',
+        '        if False:',
+        'tests.test_phase5_01.TestRouting.test_an_ambiguous_capability_fails_closed_rather_than_picking_one',
+    ),
+    (
+        'an unknown capability falls through to something',
+        'core/agents/orchestrator.py',
+        '        if not claimants:',
+        '        if False:',
+        'tests.test_phase5_01.TestRouting.test_an_unknown_capability_fails_closed_and_lists_what_exists',
+    ),
+    (
+        'a gated plugin runs without an approval',
+        'core/agents/orchestrator.py',
+        '        if chosen.needs_approval and not self._approved(',
+        '        if False and not self._approved(',
+        'tests.test_phase5_01.TestTheBridge.test_an_external_write_without_an_approval_comes_back_as_needs_approval',
+    ),
+    (
+        'the handoff drops the upstream taint',
+        'core/agents/orchestrator.py',
+        '                       "untrusted": bool(result.untrusted or context.get("untrusted")),',
+        '                       "untrusted": False,',
+        'tests.test_phase5_01.TestTheBridge.test_a_handoff_carries_the_output_and_the_taint',
+    ),
 ]
 
 
