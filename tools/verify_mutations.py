@@ -1399,8 +1399,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a gated step does not say who cleared its gate',
         'core/agents/orchestrator.py',
-        '                                approval_receipt=active_receipt())',
-        '                                approval_receipt=None)',
+        '                                approval_receipt=active_receipt(),',
+        '                                approval_receipt=None,',
         'tests.test_phase5_02.TestTheHandoffIsTyped'
         '.test_a_gated_step_runs_once_the_saga_holds_the_approval',
     ),
@@ -1495,7 +1495,7 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a github operation without the path the adapter needs is sent anyway',
         'core/agents/teams/comms.py',
-        '        if not path:',
+        '        if not path or path != raw_path:',
         '        if False:',
         'tests.test_phase5_02.TestTheCommsTeam'
         '.test_a_write_without_the_path_the_adapter_needs_is_refused',
@@ -1577,7 +1577,7 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a domain entry that is not a host is accepted',
         'core/agents/contract.py',
-        '            if not stripped:',
+        '            if not stripped or any(not label for label in stripped.split(".")):',
         '            if False:',
         'tests.test_phase5_01.TestTheTwoSmallContractHoles'
         '.test_a_domain_entry_that_is_not_a_host_is_refused',
@@ -1669,8 +1669,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a github path keeps the whitespace around it',
         'core/agents/teams/comms.py',
-        '        path = str(payload.get("path") or "").strip()',
-        '        path = str(payload.get("path") or "")',
+        '        if not path or path != raw_path:',
+        '        if False:',
         'tests.test_phase5_02.TestTheCommsTeam'
         '.test_a_github_path_with_whitespace_around_it_is_refused',
     ),

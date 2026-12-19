@@ -95,9 +95,8 @@ class AgentContext:
         return path.resolve()
 
     def root(self, label: str) -> Path:
-        chosen = {"stage": self.stage_root, "workspace": self.workspace_root}.get(label)
-        if chosen is None:
-            chosen = self.extra_roots.get(str(label))
+        chosen = ({"stage": self.stage_root, "workspace": self.workspace_root}.get(label)
+                  or self.extra_roots.get(str(label)))
         if chosen is None:
             raise PermissionDenied(
                 f"this agent has no {label}_root; a directory is passed in explicitly and is "

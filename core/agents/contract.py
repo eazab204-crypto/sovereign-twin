@@ -256,9 +256,12 @@ class SubAgentManifest:
             # A domain entry is a host, not a URL and not a pattern. "." passed the
             # wildcard check and then matched nothing anybody meant.
             stripped = str(domain).strip().strip(".")
-            if not stripped:
+            # "." and "a..b" are the same defect: a label that is not there. One
+            # guard for both, because two meant a mutation on either one survived.
+            if not stripped or any(not label for label in stripped.split(".")):
                 raise ManifestError(
-                    f"{self.name}: allowed_domains holds {domain!r}, which is not a host")
+                    f"{self.name}: allowed_domains holds {domain!r}, which is not a host: "
+                    "every label has to be non-empty")
             if any(character.isspace() for character in str(domain)):
                 raise ManifestError(
                     f"{self.name}: allowed_domains holds {domain!r}, which has whitespace in it")
@@ -270,9 +273,6 @@ class SubAgentManifest:
                 raise ManifestError(
                     f"{self.name}: allowed_domains holds {domain!r}; a host has no userinfo, "
                     "port, query or fragment")
-            if any(not label for label in str(domain).strip(".").split(".")):
-                raise ManifestError(
-                    f"{self.name}: allowed_domains holds {domain!r}, which has an empty label")
         if not _is_number(self.timeout_s) or not _finite(float(self.timeout_s)):
             raise ManifestError(f"{self.name}: timeout_s must be a finite number")
         if not (0 < float(self.timeout_s) <= MAX_TIMEOUT_S):
