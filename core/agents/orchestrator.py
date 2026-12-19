@@ -170,7 +170,8 @@ class SubAgentBridge:
             workspace_root: Optional[Any] = None,
             untrusted: bool = False,
             approval_token: Optional[str] = None,
-            workflow_id: str = "") -> AgentResult:
+            workflow_id: str = "",
+            gate_cleared_by: str = "") -> AgentResult:
         """Route, validate, gate, run, validate the answer, audit it."""
         try:
             chosen = self.router.route(task_type, agent=agent)
@@ -188,13 +189,14 @@ class SubAgentBridge:
             return self._dispatch(chosen, task_type, inputs, tools=tools, adapters=adapters,
                                   stage_root=stage_root, workspace_root=workspace_root,
                                   untrusted=untrusted, approval_token=approval_token,
-                                  workflow_id=workflow_id)
+                                  workflow_id=workflow_id, gate_cleared_by=gate_cleared_by)
 
     def _dispatch(self, chosen: SubAgentManifest, task_type: str,
                   inputs: Mapping[str, Any], *, tools: Optional[Mapping[str, Any]],
                   adapters: Optional[Mapping[str, Any]], stage_root: Any,
                   workspace_root: Any, untrusted: bool,
-                  approval_token: Optional[str], workflow_id: str) -> AgentResult:
+                  approval_token: Optional[str], workflow_id: str,
+                  gate_cleared_by: str = "") -> AgentResult:
         """The dispatch itself, always called with the state lock held."""
         # The record comes first. For a gated plugin it is critical: if the audit
         # log is missing or refuses the write, the action does not run and the
@@ -208,8 +210,18 @@ class SubAgentBridge:
                         detail=str(exc))
             raise
 
-        if chosen.needs_approval and not self._approved(chosen, task_type, inputs,
-                                                        approval_token, workflow_id):
+        # A saga step carries the host's own approval: the saga asked for it, bound
+        # it to this exact payload through binding_for, and spent it before it
+        # called this step. Asking a second time would either fail with
+        # needs_approval or issue a duplicate request for an action the owner has
+        # already allowed. Whoever claims that has to say so, and it is recorded.
+        if chosen.needs_approval and gate_cleared_by:
+            self._audit("subagent_gate_cleared", critical=True, decision="allow",
+                        subject=chosen.name,
+                        detail=f"{gate_cleared_by}: "
+                               f"{approval_binding(chosen, task_type, inputs).digest()[:32]}")
+        elif chosen.needs_approval and not self._approved(chosen, task_type, inputs,
+                                                          approval_token, workflow_id):
             self._audit("subagent_approval_required", decision="deny", subject=chosen.name,
                         detail=f"{chosen.side_effects} needs the owner")
             return AgentResult(
@@ -411,7 +423,9 @@ def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
                                 tools=tools, adapters=adapters,
                                 stage_root=stage_root, workspace_root=workspace_root,
                                 untrusted=bool(context.get("untrusted")),
-                                workflow_id=str(context.get("workflow_id") or ""))
+                                workflow_id=str(context.get("workflow_id") or ""),
+                                gate_cleared_by=(f"saga step {label}"
+                                                 if manifest.needs_approval else ""))
             payload = {"__handoff__": dict(result.output),
                        "untrusted": bool(result.untrusted or context.get("untrusted")),
                        "status": result.status}

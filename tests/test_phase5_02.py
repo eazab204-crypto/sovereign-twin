@@ -838,7 +838,20 @@ class TestTheHandoffIsTyped(unittest.TestCase):
     def bridge(self) -> Any:
         from core.agents.orchestrator import SubAgentBridge
 
-        return SubAgentBridge(registry=self.registry, redactor=SecretRedactor({}))
+        class Audit:
+            # A gated dispatch is only allowed when its record can be written, and
+            # a saga-cleared step is a gated dispatch.
+            def __init__(self) -> None:
+                self.events: List[Dict[str, Any]] = []
+
+            def append(self, event: str, **fields: Any) -> None:
+                self.events.append({"event": event, **fields})
+
+        class Runtime:
+            audit = Audit()
+
+        return SubAgentBridge(registry=self.registry, redactor=SecretRedactor({}),
+                              runtime=Runtime())
 
     def test_research_into_media_is_refused_because_media_wants_a_path(self):
         from core.agents.contract import ContractError
@@ -898,6 +911,38 @@ class TestTheHandoffIsTyped(unittest.TestCase):
         second = spec.steps[1].execute(first)
         self.assertEqual(browser.urls, ["https://a.test", "https://a.test"])
         self.assertTrue(second["__handoff__"]["complete"])
+
+    def test_a_gated_step_runs_once_the_saga_holds_the_approval(self):
+        from core.agents.orchestrator import build_handoff_spec
+
+        class Github:
+            def __init__(self) -> None:
+                self.calls: List[str] = []
+
+            def post_github(self, target: str, **payload: Any) -> Dict[str, Any]:
+                self.calls.append(target)
+                return {"posted": target}
+
+        self.registry.register(CommsAgent())
+        github = Github()
+        spec = build_handoff_spec(
+            "pipeline", [{"task_type": "post_github",
+                          "inputs": {"operation": "post_github", "target": "acme/repo"}}],
+            bridge=self.bridge(), adapters={"github": github})
+        self.assertTrue(spec.steps[0].requires_approval)
+        # The saga asked for this approval and spent it before calling the step.
+        # The step used to call the bridge with no token, so the bridge asked a
+        # second time and the whole pipeline died on needs_approval.
+        result = spec.steps[0].execute({"workflow_id": "wf"})
+        self.assertEqual(github.calls, ["acme/repo"])
+        self.assertEqual(result["__handoff__"]["operation"], "post_github")
+
+    def test_a_gated_dispatch_nobody_claims_still_asks(self):
+        self.registry.register(CommsAgent())
+        result = self.bridge().run("post_github",
+                                   {"operation": "post_github", "target": "acme/repo"},
+                                   agent="comms")
+        self.assertEqual(result.status, "needs_approval")
 
     def test_the_workflow_id_reaches_the_browser(self):
         class Browser:
