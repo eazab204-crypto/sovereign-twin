@@ -63,9 +63,6 @@ OPERATIONS = {
     "get_me": ("telegram", "get_me", True),
 }
 
-#: The operations that only read. Everything else is a write and is gated.
-READ_ONLY = tuple(name for name, (_adapter, _method, read) in OPERATIONS.items() if read)
-
 
 class CommsAgent:
     manifest = MANIFEST

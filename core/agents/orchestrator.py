@@ -347,11 +347,23 @@ def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
         def undo(context: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
             return {"handoff": label, "reversed": False}
 
+        def binding_for(context: Dict[str, Any]) -> Any:
+            # The same inputs ``execute`` will use, so the approval is bound to the
+            # payload the step actually runs with and to nothing else.
+            if "__handoff__" in context:
+                bound = dict(context.get("__handoff__") or {})
+            else:
+                bound = dict(step.get("inputs") or {})
+            return approval_binding(manifest, task_type, bound)
+
         # A step that writes outside this machine is a pivot: there is no honest
         # way to claim it was undone, and it is never retried on an ambiguous
-        # answer. ``requires_approval`` is the manifest's host floor, not its claim.
+        # answer. ``requires_approval`` is the manifest's host floor, not its claim,
+        # and a gated step without a binding is refused by the saga itself - so the
+        # binding is built here rather than left to whoever assembles the spec.
         return SagaStep(label, execute, undo,
                         idempotent=manifest.side_effects not in ("external_write", "destructive"),
-                        requires_approval=manifest.needs_approval)
+                        requires_approval=manifest.needs_approval,
+                        binding_for=binding_for if manifest.needs_approval else None)
 
     return SagaSpec(name, tuple(make(index, step) for index, step in enumerate(ordered)))

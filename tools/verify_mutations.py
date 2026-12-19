@@ -1145,8 +1145,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a comms write is reported as a read',
         'core/agents/teams/comms.py',
-        '        read_only = operation in READ_ONLY',
-        '        read_only = True',
+        '        adapter_name, method_name, read_only = chosen',
+        '        adapter_name, method_name, read_only = chosen[0], chosen[1], True',
         'tests.test_phase5_02.TestTheCommsTeam.test_a_write_is_marked_as_one',
     ),
     (
@@ -1220,14 +1220,14 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'core/agents/orchestrator.py',
         '                        idempotent=manifest.side_effects not in ("external_write", "destructive"),',
         '                        idempotent=True,',
-        'tests.test_phase5_02.TestTheHandoffIsTyped.test_a_compatible_pipeline_is_built',
+        'tests.test_phase5_02.TestTheHandoffIsTyped.test_a_compatible_pipeline_is_built_and_carries_its_flags',
     ),
     (
         'an empty handoff falls back to the static inputs',
         'core/agents/orchestrator.py',
         '            if "__handoff__" in context:',
         '            if context.get("__handoff__"):',
-        'tests.test_phase5_02.TestTheHandoffIsTyped.test_an_empty_upstream_output_does_not_fall_back_to_static_inputs',
+        'tests.test_phase5_02.TestTheHandoffIsTyped.test_an_empty_handoff_does_not_run_the_step_on_the_static_inputs',
     ),
     (
         'negative triangles pass the 3D budget check',
@@ -1263,9 +1263,9 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a handoff step is not marked as an approval-gated pivot',
         'core/agents/orchestrator.py',
-        '                        requires_approval=manifest.needs_approval)',
-        '                        requires_approval=False)',
-        'tests.test_phase5_02.TestTheHandoffIsTyped.test_a_compatible_pipeline_is_built',
+        '                        requires_approval=manifest.needs_approval,',
+        '                        requires_approval=False,',
+        'tests.test_phase5_02.TestTheHandoffIsTyped.test_a_compatible_pipeline_is_built_and_carries_its_flags',
     ),
     (
         'a refused output is not audited',

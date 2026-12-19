@@ -689,7 +689,7 @@ class TestTheHandoffIsTyped(unittest.TestCase):
             ], bridge=self.bridge())
         self.assertIn("path", str(caught.exception))
 
-    def test_a_compatible_pipeline_is_built(self):
+    def test_a_compatible_pipeline_is_built_and_carries_its_flags(self):
         from core.agents.orchestrator import build_handoff_spec
 
         spec = build_handoff_spec("pipeline", [
@@ -697,6 +697,19 @@ class TestTheHandoffIsTyped(unittest.TestCase):
             {"task_type": "fetch_page", "inputs": {"url": "https://a.test"}},
         ], bridge=self.bridge())
         self.assertEqual(len(spec.steps), 2)
+        # A read-only step may be retried and needs no owner. Both flags are read
+        # from that step's own manifest.
+        self.assertTrue(spec.steps[0].idempotent)
+        self.assertFalse(spec.steps[0].requires_approval)
+
+        # comms writes outside this machine: not retryable, and the host floor
+        # puts the owner in front of it. A constant in the builder would satisfy
+        # the read-only case above and fail this one.
+        self.registry.register(CommsAgent())
+        writing = build_handoff_spec("pipeline", [{"task_type": "post_github"}],
+                                     bridge=self.bridge())
+        self.assertFalse(writing.steps[0].idempotent)
+        self.assertTrue(writing.steps[0].requires_approval)
 
     def test_an_empty_upstream_output_does_not_fall_back_to_static_inputs(self):
         from core.agents.contract import ContractError
@@ -710,6 +723,40 @@ class TestTheHandoffIsTyped(unittest.TestCase):
         # must not be used again, and an empty payload fails the input schema.
         with self.assertRaises(ContractError):
             step.execute({"workflow_id": "wf", "__handoff__": {}})
+
+    def test_an_empty_handoff_does_not_run_the_step_on_the_static_inputs(self):
+        from core.agents.contract import ContractError
+        from core.agents.orchestrator import build_handoff_spec
+
+        # The step below would *succeed* on its static inputs, so a refusal can
+        # only come from the empty handoff. Without this the previous test passed
+        # for the wrong reason: research with no browser is unavailable, which
+        # raises whether or not the static inputs were used.
+        recorder = _RecordingAgent()
+        self.registry.register(recorder)
+        spec = build_handoff_spec("pipeline", [
+            {"task_type": "record", "inputs": {"url": "https://a.test"}},
+        ], bridge=self.bridge())
+        with self.assertRaises(ContractError) as caught:
+            spec.steps[0].execute({"workflow_id": "wf", "__handoff__": {}})
+        self.assertIn("url", str(caught.exception))
+        self.assertEqual(recorder.calls, [], "the step ran on the static inputs")
+
+
+class _RecordingAgent:
+    """A plugin that always completes, and remembers every payload it was given."""
+
+    def __init__(self) -> None:
+        self.calls: List[Dict[str, Any]] = []
+        self.manifest = _manifest(
+            name="recorder", capabilities=("record",),
+            input_schema={"type": "object", "properties": {"url": {"type": "string"}},
+                          "required": ["url"], "additionalProperties": False})
+
+    def run(self, context: Any, inputs: Dict[str, Any]) -> AgentResult:
+        self.calls.append(dict(inputs))
+        return AgentResult(ok=True, agent="recorder", team="research", status="completed",
+                           output={"summary": "done"})
 
 
 def _manifest(**overrides: Any) -> Any:
