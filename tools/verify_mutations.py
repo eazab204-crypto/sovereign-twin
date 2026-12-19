@@ -1149,6 +1149,28 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '        read_only = True',
         'tests.test_phase5_02.TestTheCommsTeam.test_a_write_is_marked_as_one',
     ),
+    (
+        'a plugin that needs a root is registered without one',
+        'main.py',
+        '    if stage_root is not None:\n        registry.register(ResearchAgent())',
+        '    if True:\n        registry.register(ResearchAgent())',
+        'tests.test_phase5_02.TestDiscoveryAndTheCLI.test_nothing_is_registered_without_a_root',
+    ),
+    (
+        'comms declares adapters this runtime does not hold',
+        'main.py',
+        '    present = tuple(name for name in ("github", "gmail", "telegram")\n'
+        '                    if isinstance(tools, dict) and tools.get(name) is not None)',
+        '    present = ("github", "gmail", "telegram")',
+        'tests.test_phase5_02.TestDiscoveryAndTheCLI.test_comms_appears_only_when_a_client_is_present',
+    ),
+    (
+        'the agents run command exits zero whatever the plugin returned',
+        'main.py',
+        '        return 0 if result.status == "completed" else 1',
+        '        return 0',
+        'tests.test_phase5_02.TestDiscoveryAndTheCLI.test_the_cli_exits_non_zero_when_a_plugin_is_unavailable',
+    ),
 ]
 
 

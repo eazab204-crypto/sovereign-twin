@@ -219,3 +219,106 @@ class TestTheCommsTeam(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class TestDiscoveryAndTheCLI(unittest.TestCase):
+    """5-5: a plugin appears only when the thing it needs was given."""
+
+    def setUp(self) -> None:
+        import main as cli
+
+        self.cli = cli
+        self.stage = Path(tempfile.mkdtemp(prefix="5a-cli-stage-"))
+        self.workspace = Path(tempfile.mkdtemp(prefix="5a-cli-ws-"))
+        self.addCleanup(shutil.rmtree, str(self.stage), True)
+        self.addCleanup(shutil.rmtree, str(self.workspace), True)
+
+    def system(self, **tools: Any) -> Dict[str, Any]:
+        return {"tools": tools, "redactor": SecretRedactor({})}
+
+    def test_nothing_is_registered_without_a_root(self):
+        registry = self.cli.discover_agents(self.system())
+        self.assertEqual(registry.names(), [])
+
+    def test_a_stage_root_registers_the_three_that_need_one(self):
+        registry = self.cli.discover_agents(self.system(), stage_root=self.stage)
+        self.assertEqual(registry.names(), ["gamedev_3d", "media", "research"])
+
+    def test_a_workspace_root_registers_engineering(self):
+        registry = self.cli.discover_agents(self.system(), workspace_root=self.workspace)
+        self.assertEqual(registry.names(), ["engineering"])
+
+    def test_comms_appears_only_when_a_client_is_present(self):
+        self.assertNotIn("comms", self.cli.discover_agents(self.system()).names())
+        registry = self.cli.discover_agents(self.system(github=object()))
+        self.assertIn("comms", registry.names())
+        manifest = registry.get("comms").manifest
+        self.assertEqual(tuple(manifest.allowed_adapters), ("github",))
+        self.assertNotIn("send_email", manifest.capabilities)
+
+    def test_the_cli_lists_what_is_registered(self):
+        import contextlib
+        import io
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = self.cli.agent_command(self.system(), "list", [], _Args(stage_root=self.stage))
+        self.assertEqual(code, 0)
+        self.assertIn("research", buffer.getvalue())
+        self.assertIn("approval=", buffer.getvalue())
+
+    def test_the_cli_runs_a_research_task_through_the_bridge(self):
+        import contextlib
+        import io
+
+        class Browser:
+            def fetch(self, url: str, *, workflow_id: str = "") -> Dict[str, Any]:
+                return {"ok": True, "result": {"summary": "a page",
+                                               "pagination_status": "no_next",
+                                               "complete": False}}
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = self.cli.agent_command(self.system(browser=Browser()), "run",
+                                          ["research", '{"url": "https://a.test"}'],
+                                          _Args(stage_root=self.stage))
+        self.assertEqual(code, 0)
+        self.assertIn('"complete": false', buffer.getvalue())
+
+    def test_the_cli_exits_non_zero_when_a_plugin_is_unavailable(self):
+        import contextlib
+        import io
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
+            code = self.cli.agent_command(self.system(), "run", ["research", "{}"],
+                                          _Args(stage_root=self.stage))
+        self.assertNotEqual(code, 0)
+
+    def test_a_pipeline_that_names_an_unknown_capability_is_refused(self):
+        import contextlib
+        import io
+
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = self.cli.agent_command(
+                self.system(), "validate",
+                ['{"steps": [{"task_type": "telepathy"}]}'], _Args(stage_root=self.stage))
+        self.assertEqual(code, 1)
+
+    def test_a_pipeline_that_routes_is_validated(self):
+        import contextlib
+        import io
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = self.cli.agent_command(
+                self.system(), "validate",
+                ['{"steps": [{"task_type": "web_research"}]}'], _Args(stage_root=self.stage))
+        self.assertEqual(code, 0)
+        self.assertIn("validated", buffer.getvalue())
+
+
+class _Args:
+    def __init__(self, **kwargs: Any) -> None:
+        self.stage_root = kwargs.get("stage_root")
+        self.workspace_root = kwargs.get("workspace_root")

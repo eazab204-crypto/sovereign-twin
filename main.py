@@ -448,6 +448,133 @@ def check_environment(system: Dict[str, Any]) -> int:
     return 0 if problems == 0 else 1
 
 
+AGENT_COMMANDS = frozenset({"list", "run", "validate"})
+
+
+def discover_agents(system: dict, *, stage_root: Any = None,
+                    workspace_root: Any = None) -> Any:
+    """The sub-agents this installation can actually build, and nothing invented.
+
+    The same rule as ``workflow_adapters``: a plugin that needs a directory is
+    registered only when that directory was given explicitly, and never with the
+    working directory standing in for one. ``comms`` is registered only when at
+    least one connector client is present, and it declares only the adapters that
+    are.
+    """
+    from core.agents.registry import SubAgentRegistry
+    from core.agents.teams.comms import CommsAgent, MANIFEST as COMMS
+    from core.agents.teams.engineering import EngineeringAgent
+    from core.agents.teams.gamedev_3d import GameDev3DAgent
+    from core.agents.teams.media import MediaAgent
+    from core.agents.teams.research import ResearchAgent
+
+    registry = SubAgentRegistry()
+    tools = system.get("tools") or {}
+    if stage_root is not None:
+        registry.register(ResearchAgent())
+        registry.register(MediaAgent())
+        registry.register(GameDev3DAgent())
+    if workspace_root is not None:
+        registry.register(EngineeringAgent())
+    present = tuple(name for name in ("github", "gmail", "telegram")
+                    if isinstance(tools, dict) and tools.get(name) is not None)
+    if present:
+        # A comms plugin that declares an adapter this runtime lacks would fail at
+        # the first call; declaring only what is here is the honest registration.
+        manifest = COMMS.__class__(**{**COMMS.__dict__,
+                                      "allowed_adapters": present,
+                                      "capabilities": tuple(
+                                          capability for capability in COMMS.capabilities
+                                          if _comms_capability_is_reachable(capability, present))})
+        agent = CommsAgent()
+        agent.manifest = manifest
+        registry.register(agent)
+    return registry
+
+
+def _comms_capability_is_reachable(capability: str, present: Any) -> bool:
+    """Whether a comms capability has a client behind it."""
+    needs = {
+        "send_email": "gmail", "list_messages": "gmail", "get_message": "gmail",
+        "post_github": "github", "list_issues": "github", "get_issue": "github",
+        "send_telegram": "telegram", "get_me": "telegram",
+    }
+    wanted = needs.get(capability)
+    return wanted is None or wanted in present
+
+
+def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
+    """The sub-agent subcommands. Every refusal exits non-zero."""
+    import json as _json
+
+    from core.agents.contract import ContractError
+    from core.agents.orchestrator import SubAgentBridge, build_handoff_spec
+
+    registry = discover_agents(system, stage_root=getattr(args, "stage_root", None),
+                               workspace_root=getattr(args, "workspace_root", None))
+    tools = system.get("tools") or {}
+    if command == "list":
+        for manifest in registry.manifests():
+            print(f"{manifest.name}\t{manifest.team}\t{manifest.side_effects}\t"
+                  f"approval={manifest.needs_approval}\t"
+                  f"capabilities={','.join(sorted(manifest.capabilities))}")
+        if not len(registry):
+            print("no sub-agents are registered: pass --stage-root or --workspace-root")
+        return 0
+    if command == "run":
+        if not argv:
+            print("usage: agents run <agent> <json-input>", file=sys.stderr)
+            return 2
+        name = argv[0]
+        try:
+            payload = _json.loads(argv[1]) if len(argv) > 1 else {}
+        except ValueError as exc:
+            print(f"the input is not JSON: {exc}", file=sys.stderr)
+            return 2
+        bridge = SubAgentBridge(registry=registry, runtime=None,
+                                redactor=system.get("redactor"))
+        manifest = registry.get(name).manifest
+        capability = sorted(manifest.capabilities)[0]
+        try:
+            result = bridge.run(capability, payload, agent=name,
+                                adapters={key: value for key, value in tools.items()
+                                          if key in manifest.allowed_adapters},
+                                stage_root=getattr(args, "stage_root", None),
+                                workspace_root=getattr(args, "workspace_root", None))
+        except (ContractError, LookupError) as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 1
+        print(_json.dumps(result.as_dict(), indent=2, sort_keys=True))
+        return 0 if result.status == "completed" else 1
+    if command == "validate":
+        if not argv:
+            print("usage: agents validate <json-pipeline>", file=sys.stderr)
+            return 2
+        try:
+            plan = _json.loads(argv[0])
+        except ValueError as exc:
+            print(f"the pipeline is not JSON: {exc}", file=sys.stderr)
+            return 2
+        steps = plan.get("steps") if isinstance(plan, dict) else plan
+        if not isinstance(steps, list) or not steps:
+            print("a pipeline needs a non-empty steps list", file=sys.stderr)
+            return 2
+        bridge = SubAgentBridge(registry=registry, runtime=None,
+                                redactor=system.get("redactor"))
+        try:
+            for step in steps:
+                bridge.router.route(str(step.get("task_type") or ""), agent=step.get("agent"))
+            build_handoff_spec("validated", steps, bridge=bridge,
+                               stage_root=getattr(args, "stage_root", None))
+        except (ContractError, LookupError) as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 1
+        print(f"{len(steps)} step(s) validated")
+        return 0
+    print(f"unknown agents command {command!r}", file=sys.stderr)
+    return 2
+
+
 WORKFLOW_COMMANDS = frozenset({"run", "resume", "approve", "deny", "resolve",
                               "retry-comp", "status", "verify-audit"})
 
@@ -650,6 +777,8 @@ def main(argv: Optional[list] = None) -> int:
                         help="JSON file with the workflow context (or '-' for stdin)")
     parser.add_argument("--state-dir", help="directory holding the saga database")
     parser.add_argument("--stage-root", help="the delivery root a workflow may write inside")
+    parser.add_argument("--workspace-root",
+                        help="the directory a sub-agent may inspect; never defaults to the cwd")
     parser.add_argument("--token-stdin", action="store_true",
                         help="read the approval token from stdin")
     parser.add_argument("--reason", default="", help="why an approval was denied")
@@ -662,6 +791,9 @@ def main(argv: Optional[list] = None) -> int:
 
     if args.command and args.command[0] in WORKFLOW_COMMANDS:
         return workflow_command(system, args.command[0], args.command[1:], args)
+    if args.command and args.command[0] == "agents":
+        return agent_command(system, args.command[1] if len(args.command) > 1 else "list",
+                             args.command[2:], args)
     if args.command and args.command[0] == "vault":
         system["_out"] = args.out
         return vault_command(system, args.command[1:])
