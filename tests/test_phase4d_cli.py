@@ -293,6 +293,24 @@ class TestTheAdaptersAreDiscoveredNotInvented(unittest.TestCase):
         self.assertIn("gmail", adapters)
         self.assertNotIn("github", adapters)
 
+    def test_the_browser_and_delivery_adapters_are_discovered_too(self):
+        # 4E: symmetric discovery. With a stage root given, the two adapters that
+        # need a directory are found the same way the three service clients are.
+        browser, delivery = object(), object()
+        adapters = cli.workflow_adapters(
+            {"tools": {"browser": browser, "delivery": delivery}},
+            stage_root="/tmp/stage")
+        self.assertIs(adapters.get("browser"), browser)
+        self.assertIs(adapters.get("delivery"), delivery)
+
+    def test_without_a_stage_root_they_are_not_discovered(self):
+        # The asymmetry that remains, and why: a directory nobody chose is not a
+        # delivery root, so these two stay absent until a caller names one.
+        adapters = cli.workflow_adapters(
+            {"tools": {"browser": object(), "delivery": object()}})
+        self.assertNotIn("browser", adapters)
+        self.assertNotIn("delivery", adapters)
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

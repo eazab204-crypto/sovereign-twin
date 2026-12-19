@@ -452,12 +452,18 @@ WORKFLOW_COMMANDS = frozenset({"run", "resume", "approve", "deny", "resolve",
                               "retry-comp", "status", "verify-audit"})
 
 
-def workflow_adapters(system: dict) -> dict:
+def workflow_adapters(system: dict, *, stage_root: Any = None) -> dict:
     """The adapters this installation can actually build, and nothing invented.
 
     Each one is wrapped only if its client is present; a missing client means the
     workflow that needs it is simply not registered, and asking for it fails with
     the list of what this runtime knows.
+
+    The browser and delivery adapters are discovered the same way as the three
+    service ones, but only when a stage root is given: those two need a directory
+    somebody chose, and the stage root is that choice. Without one they are
+    absent, which is the same answer a missing client gives - never a directory
+    this code picked for itself.
     """
     from core.connectors import GmailAdapter, GitHubAdapter, TelegramAdapter
 
@@ -475,6 +481,11 @@ def workflow_adapters(system: dict) -> dict:
                 adapters[name] = factory(client)
             except Exception:  # noqa: BLE001 - an unusable client is simply absent
                 continue
+    if stage_root is not None:
+        for name in ("browser", "delivery"):
+            client = tools.get(name) if isinstance(tools, dict) else None
+            if client is not None:
+                adapters[name] = client
     return adapters
 
 
@@ -489,7 +500,8 @@ def workflow_agent(system: dict, *, state_dir: Any = None, stage_root: Any = Non
     from core.master_agent import MasterAgent
     from core.workflows import build_workflows
 
-    adapters = workflow_adapters(system) if adapters is None else adapters
+    adapters = (workflow_adapters(system, stage_root=stage_root)
+                if adapters is None else adapters)
     specs = build_workflows(stage_root=stage_root, **adapters)
     directory = Path(state_dir) if state_dir else Path("state")
     return MasterAgent.open(directory, specs=specs,

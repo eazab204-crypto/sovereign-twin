@@ -157,7 +157,7 @@ sovereign-twin/
 │   ├── test_phase4d_01.py unified runtime, audit anchor, spec registry: 56 unit tests
 │   ├── test_phase4d_02.py connector guards, error taxonomy, approval channels, pinned transport: 51 unit tests
 │   ├── test_phase4d.py    the three canonical workflows: 20 unit tests
-│   ├── test_phase4d_cli.py the workflow CLI: 25 unit tests
+│   ├── test_phase4d_cli.py the workflow CLI: 27 unit tests
 │   └── test_phase4e_01.py pinned connector transport, pinned download fetch, pinned browser launch, 31 unit tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
@@ -675,12 +675,12 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-1112 tests, no network and no API keys: 59 for the core, 80 for the studio and
+1114 tests, no network and no API keys: 59 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 59 for the
 Stage 4 vault, the redactor and the approval gate, 85 for the browser operator,
 file delivery and the DNS guard, 311 for the Phase 4C-0 fixes and Phase 4C-1
 (iframes, open shadow DOM, native dialogs, keyboard, pointer and visual
-grounding), 65 for the durable approval gate, the hash-chained audit log and the diffstat check, 56 for the saga orchestrator, 56 for the Phase 4D unified runtime, the audit anchor and the spec registry, 51 for the connector guards and the pinned transport, 31 for the pinned fetch and the pinned browser launch, 20 for the three canonical workflows, 25 for the workflow CLI, and
+grounding), 65 for the durable approval gate, the hash-chained audit log and the diffstat check, 56 for the saga orchestrator, 56 for the Phase 4D unified runtime, the audit anchor and the spec registry, 51 for the connector guards and the pinned transport, 31 for the pinned fetch and the pinned browser launch, 20 for the three canonical workflows, 27 for the workflow CLI, and
 62 that execute the in-page JavaScript in Node against jsdom or
 a purpose-built stub - those 62 skip on a machine with no Node or no jsdom, and
 `TestNodeReallyRuns` fails rather than skips when Node is there and jsdom is not.
