@@ -52,7 +52,15 @@ class ResearchAgent:
     manifest = MANIFEST
 
     def run(self, context: Any, inputs: Dict[str, Any]) -> AgentResult:
-        browser = context.adapter("browser")
+        try:
+            browser = context.adapter("browser")
+        except Exception as exc:  # noqa: BLE001 - a missing adapter is reported, not raised
+            # A dependency that is not there is "unavailable", the same word the
+            # other four teams use. Raising here reached the bridge as a failure,
+            # which reads as "the research was tried and went wrong".
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="unavailable", output={}, untrusted=True,
+                               error=f"no browser adapter here: {exc}")
         url = str(inputs["url"])
         try:
             page = browser.fetch(url, workflow_id=str(getattr(context, "workflow_id", "") or ""))

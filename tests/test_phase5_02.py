@@ -398,6 +398,32 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("does not declare", errors.getvalue())
 
+    def test_a_state_dir_given_as_a_string_works(self):
+        import contextlib
+        import io
+
+        # argparse hands agent_command a str. Every other CLI test passes a Path,
+        # which is how a str-only bug in the runtime survived: this one passes the
+        # str, and the run has to reach the plugin and report it as unavailable
+        # rather than crash on str / str.
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
+            code = self.cli.agent_command(self.system(), "run",
+                                          ["research", '{"url": "https://a.test"}'],
+                                          _Args(stage_root=str(self.stage),
+                                                state_dir=str(self.stage / "state-str"),
+                                                capability="web_research"))
+        self.assertEqual(code, 1)
+        self.assertIn('"status": "unavailable"', buffer.getvalue())
+        self.assertTrue((self.stage / "state-str" / "agents-audit.db").exists())
+
+    def test_a_missing_browser_adapter_is_unavailable_not_failed(self):
+        from core.agents.teams.research import ResearchAgent
+
+        result = ResearchAgent().run(context(ResearchAgent()), {"url": "https://a.test"})
+        self.assertEqual(result.status, "unavailable")
+        self.assertIn("browser", result.error)
+
     def test_the_cli_audit_log_is_the_hash_chained_one(self):
         import contextlib
         import io

@@ -364,7 +364,12 @@ def validate_output(manifest: SubAgentManifest, result: AgentResult, *,
     if not isinstance(result.output, Mapping):
         raise ContractError(
             f"{manifest.name} returned {type(result.output).__name__} as its output, not an object")
-    validate_payload(manifest.output_schema, dict(result.output), path="output")
+    # Only a completed answer is held to the output schema. A plugin that is
+    # unavailable or refused never produced the answer the schema describes, and
+    # demanding it there turned "no browser adapter here" into "summary is
+    # missing", which is a refusal about the wrong thing.
+    if result.status == "completed":
+        validate_payload(manifest.output_schema, dict(result.output), path="output")
     offending = credential_keys(result.output)
     if offending:
         raise ContractError(
