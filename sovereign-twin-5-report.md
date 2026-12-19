@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 5A, specialized sub-agent plugins
 
-Branch `feat/phase5-sub-agents`, on top of `4c232e0` (the Phase 4 promotion to main). This document covers 32 commits and this report, 1260 tests, 187 mutations, and the diff block below, which is `git diff --stat 4c232e0..438d88d`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase5-sub-agents`, on top of `4c232e0` (the Phase 4 promotion to main). This document covers 44 commits and this report, 1279 tests, 201 mutations, and the diff block below, which is `git diff --stat 4c232e0..c5291aa`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
 
 ## What this phase was for
 
@@ -56,7 +56,19 @@ Phase 4 gave this project a runtime that can be trusted with a browser, a delive
 | `0f47084` | 5A-fix2-4: eleven mutations for the guards this pass added | 1260 |
 | `8dd5d58` | 5A-fix2-5: the report's range ends at the last 5A-fix-2 code commit | 1260 |
 | `438d88d` | 5A-fix2-6: the idempotent mutation names the line it now guards | 1260 |
-| this document | the report as it ships, and no test | 1260 |
+| `68f3dbc` | 5A-fix2-7: the report's range ends at the last mutation fix | 1260 |
+| `96b1584` | 5A-fix2-8: the report as it ships, rebuilt from this tree | 1260 |
+| `9cd5c24` | 5A-fix2-9: the runner block keeps the run, not the library's warning | 1260 |
+| `f157404` | 5A-fix3-1: an absent adapter is unavailable, and only a completed answer is validated | 1262 |
+| `4256c52` | 5A-fix3-2: a gated step runs on the approval the saga already holds | 1264 |
+| `41230a7` | 5A-fix3-3: the capability has to be the one the operation belongs to | 1265 |
+| `66f3b44` | 5A-fix3-4: the small holes, each with the case that slips through it | 1274 |
+| `19095c5` | 5A-fix3-5: allowed_domains is enforced, and the timeout is named where it is not | 1275 |
+| `0caeb1e` | 5A-fix3-6: the report's verifiers read the mutation list at the commit they describe | 1275 |
+| `7840edb` | 5A-fix3-7: the comms operations are the adapters that exist | 1279 |
+| `1e21ef6` | 5A-fix3-8: fourteen mutations for the guards this pass added | 1279 |
+| `c5291aa` | 5A-fix3-9: the approval mutation names the branch it now guards | 1279 |
+| this document | the report as it ships, and no test | 1279 |
 
 ## The two runners
 
@@ -65,10 +77,10 @@ Both are the same halves of the same suite, run separately so one command never 
 The first runner (unittest), both halves:
 
 ```
-Ran 714 tests in 64.577s
+Ran 714 tests in 72.210s
 OK
 
-Ran 546 tests in 59.297s
+Ran 565 tests in 62.947s
 OK
 ```
 
@@ -77,14 +89,14 @@ The second runner (pytest), the same halves:
 ```
 .................................................................... [ 93%]
 ................................................                         [100%]
-714 passed, 126 subtests passed in 68.12s (0:01:08)
+714 passed, 126 subtests passed in 79.35s (0:01:19)
 
-546 passed, 1 warning, 5 subtests passed in 60.63s (0:01:00)
+565 passed, 1 warning, 5 subtests passed in 67.75s (0:01:07)
 ```
 
 ## The mutation check
 
-187 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and fails with the guard broken, and when it actually ran.
+201 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and fails with the guard broken, and when it actually ran.
 
 ```
 OK       the origin guard reads the live page instead of the initial URL: ran 1, passes clean, fails when the guard is broken
@@ -274,6 +286,20 @@ OK       an explicit zero byte cap becomes the default: ran 1, passes clean, fai
 OK       a file is staged into the delivery root without being asked: ran 1, passes clean, fails when the guard is broken
 OK       a wildcard is allowed in approval_tools: ran 1, passes clean, fails when the guard is broken
 OK       an output that is not an object is passed to dict(): ran 1, passes clean, fails when the guard is broken
+OK       a capability that disagrees with the operation is accepted: ran 1, passes clean, fails when the guard is broken
+OK       a gated step does not say who cleared its gate: ran 1, passes clean, fails when the guard is broken
+OK       a url outside the declared domains is fetched anyway: ran 1, passes clean, fails when the guard is broken
+OK       the output schema is applied to an answer that never happened: ran 1, passes clean, fails when the guard is broken
+OK       a result from another team is accepted: ran 1, passes clean, fails when the guard is broken
+OK       a value JSON cannot carry reaches the serialiser: ran 1, passes clean, fails when the guard is broken
+OK       a manifest does not list the domains and tools it declares: ran 1, passes clean, fails when the guard is broken
+OK       a secret in a key is written out in the clear: ran 1, passes clean, fails when the guard is broken
+OK       a boolean is written as a triangle count: ran 1, passes clean, fails when the guard is broken
+OK       a negative entry budget returns an empty listing: ran 1, passes clean, fails when the guard is broken
+OK       staging that cannot happen reports success: ran 1, passes clean, fails when the guard is broken
+OK       an absolute path is refused without a record: ran 1, passes clean, fails when the guard is broken
+OK       a required input that is only an optional output passes the build: ran 1, passes clean, fails when the guard is broken
+OK       a github operation without the path the adapter needs is sent anyway: ran 1, passes clean, fails when the guard is broken
 ```
 
 ## What is not done
@@ -292,34 +318,36 @@ OK       an output that is not an object is passed to dict(): ran 1, passes clea
 
 - **TLS is proven against a local self-signed certificate**, not a public chain, on both the connector transport and the browser launch pin. The suite makes no network calls.
 
+- **`timeout_s` is declared and checked but not enforced.** Every manifest has one, the manifest refuses a value outside its range, and nothing in Phase 5A interrupts a plugin that runs past it: the bridge calls `plugin.run()` synchronously. `allowed_domains` is enforced, by the context and by the research team's own URL check; the timeout is not, and this document says so rather than implying the cap runs.
+
 - **`tools/smoke_live_connectors.py` has never made a live call in this repository.** It needs real keys and exits 2 when none are configured, so a run that did not happen cannot read as a pass.
 
 ## The diff
 
-The block below is `git diff --stat 4c232e0..438d88d`, taken from git for that range, and it is the same range the diff handed over with this document covers: 21 files changed, 4768 insertions(+), 33 deletions(-). This document's own commits come after `438d88d` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges.
+The block below is `git diff --stat 4c232e0..c5291aa`, taken from git for that range, and it is the same range the diff handed over with this document covers: 21 files changed, 5373 insertions(+), 33 deletions(-). This document's own commits come after `c5291aa` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges.
 
 ```
  README.md                        |   14 +-
  core/agents/__init__.py          |   20 +
- core/agents/contract.py          |  382 +++++++++++++
- core/agents/orchestrator.py      |  446 ++++++++++++++++
+ core/agents/contract.py          |  402 ++++++++++++
+ core/agents/orchestrator.py      |  467 +++++++++++++
  core/agents/registry.py          |   78 +++
- core/agents/sandbox.py           |  193 +++++++
+ core/agents/sandbox.py           |  199 ++++++
  core/agents/teams/__init__.py    |    8 +
- core/agents/teams/comms.py       |  122 +++++
- core/agents/teams/engineering.py |  100 ++++
- core/agents/teams/gamedev_3d.py  |  128 +++++
- core/agents/teams/media.py       |  124 +++++
- core/agents/teams/research.py    |   80 +++
- main.py                          |  235 +++++++-
- sovereign-twin-5-report.md       |  313 +++++++++++
- tests/test_phase5_01.py          |  600 +++++++++++++++++++++
- tests/test_phase5_02.py          | 1092 ++++++++++++++++++++++++++++++++++++++
+ core/agents/teams/comms.py       |  172 +++++
+ core/agents/teams/engineering.py |  107 +++
+ core/agents/teams/gamedev_3d.py  |  130 ++++
+ core/agents/teams/media.py       |  133 ++++
+ core/agents/teams/research.py    |   99 +++
+ main.py                          |  247 ++++++-
+ sovereign-twin-5-report.md       |  325 +++++++++
+ tests/test_phase5_01.py          |  631 ++++++++++++++++++
+ tests/test_phase5_02.py          | 1345 ++++++++++++++++++++++++++++++++++++++
  tools/build_4e_report.py         |   25 -
- tools/build_5_report.py          |  255 +++++++++
+ tools/build_5_report.py          |  279 ++++++++
  tools/verify_4e_report.py        |   33 +-
- tools/verify_5_report.py         |  164 ++++++
- tools/verify_mutations.py        |  389 ++++++++++++++
- 21 files changed, 4768 insertions(+), 33 deletions(-)
+ tools/verify_5_report.py         |  186 ++++++
+ tools/verify_mutations.py        |  506 ++++++++++++++
+ 21 files changed, 5373 insertions(+), 33 deletions(-)
 ```
 
