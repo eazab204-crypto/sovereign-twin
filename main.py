@@ -83,6 +83,9 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         skill_evolver=skills,
         sandbox=sandbox,
         session_id=session_id,
+        # Retrieval partitions on this, so the memory of one project does not leak
+        # into another. The working directory is the project the operator is in.
+        project=Path.cwd().name,
     )
     return {
         "settings": settings,
@@ -249,6 +252,9 @@ def run_telegram(system: Dict[str, Any], *, state_dir: Any = None) -> int:
     # to a workflow's approval question. Without this the daemon asks nothing and
     # the question a workflow delivered is answerable only from the shell.
     bot.approval_channel = telegram_approval_channel(system, state_dir)
+    # The daemon is the one process that can hear an approval answer, so it is the
+    # one that must hand its channel to the tool that asks the question.
+    wire_teams(system, None, channel=bot.approval_channel, state_dir=state_dir)
     if not bot.configured():
         print("telegram: TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_IDS must both be set.")
         print("          The daemon will not start with an open allowlist.")
@@ -862,6 +868,45 @@ def telegram_approval_channel(system: dict, state_dir: Any) -> Any:
     )
 
 
+def wire_teams(system: dict, args: Any = None, *, channel: Any = None,
+               state_dir: Any = None) -> int:
+    """Hand the planner the teams this installation can actually build.
+
+    The dispatch tool is registered at boot with nothing in it, because the roots
+    are arguments and the gate lives on the state file. Without this call the
+    model is shown a tool that can only refuse, which costs a round trip and
+    teaches it nothing - so this runs on every path that can reach the loop.
+    """
+    from core.approval import DurableApprovalGate
+
+    orchestrator = system.get("orchestrator")
+    if orchestrator is None:
+        return 0
+    roots = {
+        "stage": getattr(args, "stage_root", None),
+        "workspace": getattr(args, "workspace_root", None),
+        "extra": _extra_roots(args) if args is not None else {},
+    }
+    registry = discover_agents(
+        system,
+        stage_root=roots["stage"],
+        workspace_root=roots["workspace"],
+        education_root=getattr(args, "education_root", None),
+        office_root=getattr(args, "office_root", None),
+        marketing_root=getattr(args, "marketing_root", None),
+        business_root=getattr(args, "business_root", None),
+    )
+    directory = Path(state_dir) if state_dir else Path("state")
+    gate = None
+    if channel is not None:
+        gate = getattr(channel, "gate", None)
+    if gate is None:
+        gate = DurableApprovalGate(directory / "saga.db",
+                                   redactor=system.get("redactor"))
+    orchestrator.configure_teams(registry=registry, roots=roots, channel=channel, gate=gate)
+    return len(registry)
+
+
 def workflow_agent(system: dict, *, state_dir: Any = None, stage_root: Any = None,
                    adapters: Optional[dict] = None, channel: Any = None) -> Any:
     """A MasterAgent over the workflows this runtime can run.
@@ -1093,6 +1138,7 @@ def main(argv: Optional[list] = None) -> int:
         print(describe_tools(system))
         return 0
     if args.goal:
+        wire_teams(system, args, state_dir=args.state_dir)
         try:
             report = system["orchestrator"].run_goal_sync(args.goal)
         except (OrchestratorError, BrainError) as exc:
@@ -1104,6 +1150,7 @@ def main(argv: Optional[list] = None) -> int:
             _print_run(report)
         return 0 if report.get("ok") else 1
 
+    wire_teams(system, args, state_dir=args.state_dir)
     return repl(system)
 
 

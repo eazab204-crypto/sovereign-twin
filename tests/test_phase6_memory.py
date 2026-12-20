@@ -253,9 +253,6 @@ class TestTheOwnerApprovalLeavesATrace(MemoryCase):
         self.assertEqual(self.memory.recent_runs(5), [])
 
 
-if __name__ == "__main__":  # pragma: no cover
-    unittest.main()
-
 
 class TestSummarisation(MemoryCase):
     """Old turns are condensed, not dropped, and the loop sees the result."""
@@ -313,7 +310,7 @@ class _RecordingBrain:
         return None
 
     async def aplan_tool_call(self, *, goal, context, tools, observations, history=None,
-                              mode=None, tier=None):
+                              mode=None, tier=None, max_output_tokens=None):
         self.seen.append({"context": context, "history": list(history or []), "goal": goal})
         return {"type": "final", "content": "noted"}
 
@@ -488,3 +485,6 @@ class TestKnownDefectTheGoalIsDuplicated(unittest.TestCase):
         occurrences = ([turn["content"] for turn in messages["history"]].count("the same goal")
                        + (1 if messages["goal"] == "the same goal" else 0))
         self.assertEqual(occurrences, 2)
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

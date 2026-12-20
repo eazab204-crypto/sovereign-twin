@@ -23,6 +23,39 @@ PLACEHOLDERS = ("as an ai language model", "i cannot help with that", "i can't h
 _URL_RE = re.compile(r"https?://[^\s)\]\"']+", re.IGNORECASE)
 
 
+#: Words in a goal that ask for judgement rather than a lookup. A task that asks
+#: for one of these cannot be answered in a line, so a line is rejected.
+JUDGEMENT_MARKERS = ("design", "review", "debug", "compare", "explain", "analyse",
+                     "analyze", "plan", "prove", "trade-off", "tradeoff", "evaluate",
+                     "assess", "architect", "critique", "why")
+#: Words that ask for evidence. An answer to one of these needs a source.
+SOURCE_MARKERS = ("source", "sources", "cite", "citation", "reference", "evidence",
+                  "link", "url", "proof")
+#: How long an answer to a judgement task has to be before it can be a real one.
+JUDGEMENT_MIN_CHARS = 200
+
+
+def goal_requirements(goal: str) -> Dict[str, Any]:
+    """What the goal itself demands of an answer, read from the goal.
+
+    The loop knows the goal and passes it; without this, the critic was handed a
+    goal it never read and approved "Friday" for "design, review and debug the
+    payment pipeline". These are the two demands a goal can make in plain words:
+    it asks for judgement, or it asks for evidence.
+    """
+    lowered = str(goal or "").lower()
+    judgement = [word for word in JUDGEMENT_MARKERS if word in lowered]
+    sources = [word for word in SOURCE_MARKERS if word in lowered]
+    requirements: Dict[str, Any] = {"reasons": []}
+    if judgement:
+        requirements["min_chars"] = JUDGEMENT_MIN_CHARS
+        requirements["reasons"].append(f"the goal asks for judgement ({judgement[0]})")
+    if sources:
+        requirements["must_cite"] = True
+        requirements["reasons"].append(f"the goal asks for evidence ({sources[0]})")
+    return requirements
+
+
 @dataclass(frozen=True)
 class Check:
     name: str
@@ -61,6 +94,14 @@ def critique_answer(
     text = str(answer or "")
     stripped = text.strip()
     checks: List[Check] = []
+    # The goal decides what the answer has to carry, unless the caller said
+    # otherwise. This is what makes the critic able to fail a wrong answer rather
+    # than only an empty one.
+    derived = goal_requirements(goal)
+    if not min_chars:
+        min_chars = int(derived.get("min_chars") or 0)
+    if not must_cite:
+        must_cite = bool(derived.get("must_cite"))
 
     checks.append(Check("not empty", bool(stripped),
                         "" if stripped else "the answer is empty"))
@@ -90,31 +131,3 @@ def critique_answer(
                             "" if share <= max_repeated_lines
                             else f"{share:.0%} of the answer is one repeated line"))
     return Critique(ok=all(check.ok for check in checks), checks=checks)
-
-
-def revise(
-    produce: Callable[[Optional[Critique]], str],
-    *,
-    rounds: int = 1,
-    critique: Callable[[str], Critique] = critique_answer,
-    goal: str = "",
-) -> Dict[str, Any]:
-    """Produce, critique, and revise at most ``rounds`` times.
-
-    ``produce`` is called once with no critique and then once per revision with
-    the critique that failed, so a producer can act on the specific problem
-    instead of being asked to "try again". The bound is a bound: a producer that
-    never satisfies the critic is called ``rounds + 1`` times and the result says
-    plainly that it did not pass, because a loop that cannot fail is a loop that
-    cannot be trusted.
-    """
-    limit = max(0, int(rounds))
-    answer = produce(None)
-    verdict = critique(answer)
-    attempts = 0
-    while not verdict.ok and attempts < limit:
-        attempts += 1
-        answer = produce(verdict)
-        verdict = critique(answer)
-    return {"answer": answer, "critique": verdict, "rounds": attempts,
-            "passed": verdict.ok}

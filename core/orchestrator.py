@@ -356,6 +356,9 @@ class SovereignOrchestrator:
         session_id = session_id or self.session_id
 
         self.router.require_provider()
+        dispatch = self._resolve_tool("dispatch_team")
+        if dispatch is not None and hasattr(dispatch, "reset_run"):
+            dispatch.reset_run()
         self.memory.add_message(session_id, "user", goal)
 
         context = self._build_context(goal)
@@ -380,6 +383,7 @@ class SovereignOrchestrator:
                     # refactor review, and the reasons are kept for the report.
                     mode=tier.tier.mode,
                     tier=tier.tier.name,
+                    max_output_tokens=tier.tier.max_output_tokens,
                 )
             except BrainError as exc:
                 report = {
@@ -419,6 +423,7 @@ class SovereignOrchestrator:
                             history=history,
                             mode=tier.tier.mode,
                             tier=tier.tier.name,
+                            max_output_tokens=tier.tier.max_output_tokens,
                         )
                     except BrainError:
                         break

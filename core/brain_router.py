@@ -214,15 +214,21 @@ class BrainRouter:
         # asked. Each tier model is added as a spec of the same kind and key as the
         # first provider, so "deep" really is a different model rather than a
         # different budget for the same one.
+        #: The tier's own spec, kept beside the chain rather than appended to it:
+        #: `providers` is the configured fallback chain and a pinned test asserts
+        #: exactly that list, so adding to it would silently change what the chain
+        #: means. A tier model the chain does not carry gets a spec of the same kind
+        #: and key as the first provider.
+        self.tier_specs: Dict[str, ProviderSpec] = {}
         if self.tier_models and self.providers:
             template = self.providers[0]
             known = {spec.model for spec in self.providers}
             for model in dict.fromkeys(self.tier_models.values()):
                 if model and model not in known:
-                    self.providers.append(ProviderSpec(
+                    self.tier_specs[model] = ProviderSpec(
                         name=template.name, kind=template.kind, model=model,
                         api_key=template.api_key, base_url=template.base_url,
-                        extra_headers=dict(template.extra_headers)))
+                        extra_headers=dict(template.extra_headers))
         self.last_errors: List[str] = []
         self.last_provider: Optional[str] = None
 
@@ -238,6 +244,8 @@ class BrainRouter:
         if not wanted:
             return list(self.providers)
         preferred = [spec for spec in self.providers if spec.model == wanted]
+        if not preferred and wanted in self.tier_specs:
+            preferred = [self.tier_specs[wanted]]
         rest = [spec for spec in self.providers if spec.model != wanted]
         return preferred + rest
 
@@ -637,6 +645,7 @@ class BrainRouter:
         history: Optional[Iterable[Dict[str, str]]] = None,
         mode: Optional[str] = "precise",
         tier: Optional[str] = None,
+        max_output_tokens: int = 2048,
     ) -> Dict[str, Any]:
         """Async twin of :meth:`plan_tool_call`, at the tier the task earned."""
         prompt = self._planning_prompt(goal, context, tools or [], observations)
@@ -645,7 +654,7 @@ class BrainRouter:
             system=PLANNING_SYSTEM_PROMPT,
             history=history,
             temperature=0.1,
-            max_output_tokens=2048,
+            max_output_tokens=int(max_output_tokens),
             mode=mode,
             tier=tier,
         )

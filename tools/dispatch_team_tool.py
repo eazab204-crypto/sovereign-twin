@@ -94,6 +94,15 @@ class DispatchTeamTool(BaseTool):
                               redactor=getattr(runtime, "redactor", None),
                               memory=self.memory)
 
+    def reset_run(self) -> None:
+        """A new turn starts with a fresh budget.
+
+        The budget is per run, not per process: a daemon that dispatched three
+        teams this morning must still be able to dispatch one this afternoon.
+        """
+        self.dispatched = 0
+        self.depth = 0
+
     # ------------------------------------------------------------------- calls
     async def execute(self, **kwargs: Any) -> Dict[str, Any]:
         action = str(kwargs.get("action") or "list")
@@ -101,6 +110,11 @@ class DispatchTeamTool(BaseTool):
             return self._list()
         if action != "run":
             raise ToolError(f"unknown dispatch_team action {action!r}")
+        if self.depth > 0:
+            # A team running its own goal must not dispatch another team: the
+            # budget bounds a run, and this bounds the recursion inside it.
+            return {"ok": False, "status": "refused", "untrusted": False,
+                    "error": "a team cannot dispatch another team from inside its own run"}
         if self.dispatched >= self.budget:
             return {"ok": False, "status": "refused", "untrusted": False,
                     "error": f"this run has already dispatched {self.dispatched} teams "

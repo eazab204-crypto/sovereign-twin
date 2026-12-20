@@ -36,6 +36,55 @@ ROOT = Path(__file__).resolve().parent.parent
 
 MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
+        'phase 6: the run log accepts a blank kind',
+        'core/memory_engine.py',
+        '        if not name:\n            raise ValueError("record_run needs a kind")',
+        '        if False:\n            raise ValueError("record_run needs a kind")',
+        'tests.test_phase6_memory.TestTheRunLog.test_a_blank_kind_is_refused_rather_than_stored',
+    ),
+    (
+        'phase 6: the critic stops noticing an empty answer',
+        'core/critic.py',
+        '    checks.append(Check("not empty", bool(stripped),',
+        '    checks.append(Check("not empty", True,',
+        'tests.test_phase6_routing.TestTheCriticCanSayNo.test_an_empty_answer_fails',
+    ),
+    (
+        "phase 6: the critic stops reading the goal's demands",
+        'core/critic.py',
+        '    if not min_chars:\n        min_chars = int(derived.get("min_chars") or 0)',
+        '    if False:\n        min_chars = int(derived.get("min_chars") or 0)',
+        'tests.test_phase6_routing.TestTheCriticReadsTheGoal.test_a_one_word_answer_to_a_design_task_is_rejected',
+    ),
+    (
+        'phase 6: the dispatch budget is not enforced',
+        'tools/dispatch_team_tool.py',
+        '        if self.dispatched >= self.budget:',
+        '        if False:',
+        'tests.test_phase6_dispatch.TestTheBudget.test_the_fourth_dispatch_is_refused',
+    ),
+    (
+        'phase 6: the prose may claim more than the claim table supports',
+        'core/research.py',
+        '    if not findings:',
+        '    if True:',
+        'tests.test_phase6_research.TestTheProseCannotClaimMore.test_a_report_that_picks_one_value_is_withheld',
+    ),
+    (
+        'phase 6: a tier no longer chooses its model',
+        'core/brain_router.py',
+        '        wanted = self.tier_models.get(str(tier or ""))\n        if not wanted:\n            return list(self.providers)',
+        '        wanted = self.tier_models.get(str(tier or ""))\n        if True:\n            return list(self.providers)',
+        'tests.test_phase6_routing.TestTheTierChoosesTheModel.test_a_light_task_asks_the_light_model',
+    ),
+    (
+        'phase 6: the second research hop is refused for space again',
+        'tools/research_tutor.py',
+        '        total_cap = min(8, limit + 2)',
+        '        total_cap = limit',
+        'tests.test_phase6_research.TestMultiHop.test_the_hops_are_bounded_and_the_second_hop_still_fetches',
+    ),
+    (
         'the origin guard reads the live page instead of the initial URL',
         'core/browser/operator.py',
         '            if not _same_origin(initial_url, str(attempt_page.url)):',

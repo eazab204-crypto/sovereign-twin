@@ -164,7 +164,7 @@ class _DispatchRouter:
         return None
 
     async def aplan_tool_call(self, *, goal, context, tools, observations, history=None,
-                              mode=None, tier=None):
+                              mode=None, tier=None, max_output_tokens=None):
         self.calls += 1
         return {"type": "tool_call", "tool": "dispatch_team",
                 "arguments": {"action": "run", "team": "writer", "capability": "do",
@@ -196,3 +196,52 @@ class TestTheTurnEndsCleanly(DispatchCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class TestTheProductWiresTheTeams(unittest.TestCase):
+    """The reviewer's finding: the tool was registered and never configured."""
+
+    def test_wire_teams_fills_the_tool_on_the_real_path(self):
+        import argparse
+        import main as cli
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "workspace").mkdir()
+        (root / "workspace" / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+        settings = Settings(data_dir=root)
+        system = cli.build_system(settings)
+        self.addCleanup(system["memory"].close)
+        args = argparse.Namespace(workspace_root=str(root / "workspace"), stage_root=None,
+                                  education_root=None, office_root=None,
+                                  marketing_root=None, business_root=None)
+        installed = cli.wire_teams(system, args, state_dir=root)
+        self.assertGreaterEqual(installed, 1)
+        tool = system["orchestrator"]._resolve_tool("dispatch_team")
+        listed = asyncio.run(tool.execute(action="list"))
+        names = {entry["team"] for entry in listed["teams"]}
+        self.assertIn("engineering", names, "the planner was shown a tool with no teams")
+
+    def test_a_dispatch_through_the_wired_tool_reaches_a_real_team(self):
+        import argparse
+        import main as cli
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "workspace").mkdir()
+        (root / "workspace" / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+        settings = Settings(data_dir=root)
+        system = cli.build_system(settings)
+        self.addCleanup(system["memory"].close)
+        args = argparse.Namespace(workspace_root=str(root / "workspace"), stage_root=None,
+                                  education_root=None, office_root=None,
+                                  marketing_root=None, business_root=None)
+        cli.wire_teams(system, args, state_dir=root)
+        tool = system["orchestrator"]._resolve_tool("dispatch_team")
+        result = asyncio.run(tool.execute(action="run", team="engineering",
+                                          capability="code_inspect",
+                                          inputs={"action": "tree"}))
+        self.assertIn(result["status"], ("completed", "needs_approval"),
+                      f"the wired tool could not reach the team: {result.get('error')}")

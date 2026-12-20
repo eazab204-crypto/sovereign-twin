@@ -27,7 +27,6 @@ TRIVIAL_MARKERS = ("what time", "what day", "how many", "yes or no", "translate"
                    "what is the capital", "define")
 
 #: The tier boundaries on the 0..1 score.
-LIGHT_ABOVE = 0.0
 STANDARD_ABOVE = 0.35
 DEEP_ABOVE = 0.7
 

@@ -323,9 +323,14 @@ class ResearchTutorTool(BaseTool):
         claims: List[Any] = []
         chain: List[Dict[str, Any]] = []
 
-        async def read(urls: List[str]) -> None:
+        #: Hop one fills ``limit``; hop two may add two more, because a follow-up
+        #: that is refused for space is not a second hop at all. The overall cap is
+        #: still bounded and stated.
+        total_cap = min(8, limit + 2)
+
+        async def read(urls: List[str], cap: int) -> None:
             for url in urls:
-                if len(sources) >= limit:
+                if len(sources) >= cap:
                     return
                 if any(source["url"] == url for source in sources):
                     continue
@@ -338,12 +343,12 @@ class ResearchTutorTool(BaseTool):
 
         if explicit:
             chain.append({"hop": 1, "query": "", "urls": explicit[:limit]})
-            await read(explicit[:limit])
+            await read(explicit[:limit], limit)
         else:
             found = await self.search(query, limit=limit)
             chain.append({"hop": 1, "query": query,
                           "urls": [row["url"] for row in found][:limit]})
-            await read([row["url"] for row in found])
+            await read([row["url"] for row in found], limit)
 
         if not sources:
             return {"ok": False, "action": "multi_hop", "query": query,
@@ -359,8 +364,10 @@ class ResearchTutorTool(BaseTool):
                     chain.append({"hop": 2, "query": follow_up, "urls": [], "error": "search failed"})
                     continue
                 urls = [row["url"] for row in found][:2]
-                chain.append({"hop": 2, "query": follow_up, "urls": urls})
-                await read(urls)
+                before = len(sources)
+                await read(urls, total_cap)
+                chain.append({"hop": 2, "query": follow_up, "urls": urls,
+                              "fetched": [source["url"] for source in sources[before:]]})
             groups = cross_check(claims)
 
         table = render_claims(groups)

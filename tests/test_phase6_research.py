@@ -140,10 +140,16 @@ class TestMultiHop(unittest.TestCase):
         self.assertIn("Acme Pro", result["chain"][1]["query"])
         self.assertEqual(result["source_count"], 3)
 
-    def test_the_hops_are_bounded(self):
+    def test_the_hops_are_bounded_and_the_second_hop_still_fetches(self):
         result = self.run_tool(self.tool(), hops=5, max_sources=2)
-        self.assertLessEqual(result["source_count"], 2)
-        self.assertLessEqual(len([step for step in result["chain"] if step["hop"] == 2]), 2)
+        # Hop one fills max_sources; hop two may add two more, and the total stays
+        # under the stated cap of eight. A second hop that is refused for space is
+        # not a second hop, which is the defect this test now pins.
+        self.assertLessEqual(result["source_count"], 4)
+        second = [step for step in result["chain"] if step["hop"] == 2]
+        self.assertLessEqual(len(second), 2)
+        self.assertTrue(any(step.get("fetched") for step in second),
+                        "the second hop fetched nothing")
 
     def test_a_report_that_resolves_the_conflict_is_replaced_by_the_table(self):
         tool = self.tool(report="Acme Pro costs 1200 USD per year.")

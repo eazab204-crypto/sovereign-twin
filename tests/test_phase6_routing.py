@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 from config.settings import Settings
-from core.critic import critique_answer, revise
+from core.critic import critique_answer
 from core.memory_engine import MemoryEngine
 from core.orchestrator import SovereignOrchestrator
 from core.tiering import TIERS, estimate
@@ -86,7 +86,7 @@ class _Router:
         return None
 
     async def aplan_tool_call(self, *, goal, context, tools, observations, history=None,
-                              mode=None, tier=None):
+                              mode=None, tier=None, max_output_tokens=None):
         self.calls += 1
         self.last_prompt = context
         answer = self.answers.pop(0) if self.answers else self.answers_last
@@ -133,9 +133,6 @@ class TestTheLoopRevises(unittest.TestCase):
         self.assertTrue(report["tier"]["reasons"])
 
 
-if __name__ == "__main__":  # pragma: no cover
-    unittest.main()
-
 
 class TestTheTierChoosesTheModel(unittest.TestCase):
     """A tier that does not change which model is asked is only a token budget."""
@@ -168,7 +165,9 @@ class TestTheTierChoosesTheModel(unittest.TestCase):
         self.assertEqual(router.asked, ["gemini-pro"])
 
     def test_an_unconfigured_tier_falls_back_to_the_chain(self):
+        # No tier models configured at all: the chain order, unchanged.
         router = self.router({})
+        router.tier_models = {}
         asyncio.run(router.aplan_tool_call(goal="anything", tier="deep"))
         self.assertEqual(router.asked, ["gemini-pro"], "the chain order, unchanged")
 
@@ -178,3 +177,62 @@ class TestTheTierChoosesTheModel(unittest.TestCase):
         answer = asyncio.run(router.aplan_tool_call(goal="review this", tier="deep"))
         self.assertEqual(router.asked, ["gemini-pro", "gemini-flash"])
         self.assertEqual(answer["content"], "ok")
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()
+
+
+class TestTheShippedRuntimeTiers(unittest.TestCase):
+    """The reviewer's finding: on a real boot nothing configured the tiers."""
+
+    def test_settings_alone_give_the_router_its_tiers(self):
+        from core.brain_router import BrainRouter
+
+        router = BrainRouter(Settings())
+        self.assertEqual(router.tier_models["light"], Settings().gemini_light_model)
+        self.assertEqual(router.tier_models["deep"], Settings().gemini_deep_model)
+
+    def test_the_tier_budget_reaches_the_call(self):
+        from core.brain_router import BrainRouter, ProviderSpec
+
+        router = BrainRouter(Settings(),
+                             providers=[ProviderSpec(name="g", kind="gemini",
+                                                     model="m", api_key="k")])
+        seen = {}
+
+        async def fake_acomplete(prompt, **kwargs):
+            seen.update(kwargs)
+            return '{"type": "final", "content": "ok"}'
+
+        router.acomplete = fake_acomplete
+        asyncio.run(router.aplan_tool_call(goal="a deep design review", tier="deep",
+                                           max_output_tokens=2048))
+        self.assertEqual(seen["tier"], "deep")
+        self.assertEqual(seen["max_output_tokens"], 2048)
+
+
+class TestTheCriticReadsTheGoal(unittest.TestCase):
+    """The reviewer's probe, kept as a test: a one-word answer to a design task."""
+
+    def test_a_one_word_answer_to_a_design_task_is_rejected(self):
+        verdict = critique_answer("Friday",
+                                 goal="design, review and debug the whole payment pipeline")
+        self.assertFalse(verdict.ok)
+        self.assertTrue(any("characters" in problem for problem in verdict.problems))
+
+    def test_the_same_answer_to_a_what_day_question_is_accepted(self):
+        self.assertTrue(critique_answer("Friday", goal="what day is it?").ok)
+
+    def test_a_goal_that_asks_for_evidence_requires_a_source(self):
+        verdict = critique_answer("It costs about 20 dollars.",
+                                  goal="find the price with a source")
+        self.assertFalse(verdict.ok)
+        self.assertTrue(any("source" in problem for problem in verdict.problems))
+
+    def test_the_loop_revises_when_the_goal_makes_the_answer_too_thin(self):
+        router = _Router(["Friday", "The payment pipeline needs three changes: ..."])
+        orchestrator = TestTheLoopRevises.orchestrator(self, router)
+        report = asyncio.run(orchestrator.run_goal(
+            "design, review and debug the whole payment pipeline"))
+        self.assertEqual(report["review"]["revisions"], 1)
+        self.assertTrue(report["answer"].startswith("The payment pipeline"))
