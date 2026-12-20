@@ -26,6 +26,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import List, Tuple
@@ -1910,7 +1911,7 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     ('a Wave-2 artifact is checked against no root',
      'core/agents/orchestrator.py',
      '        artifact_root = (named_root(roots, chosen.team) or stage_root or workspace_root)',
-     '        artifact_root = (roots.get(f"{chosen.team}_root")',
+     '        artifact_root = (stage_root or workspace_root)',
      'tests.test_phase5b_01.TestTheOfficeTeam.test_a_wave_2_artifact_is_checked_against_its_own_root'),
     ('a write is allowed an extension the action does not declare',
      'core/agents/teams/_common.py',
@@ -2000,7 +2001,7 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     ('the carried taint is dropped when the step does not repeat it',
      'core/agents/orchestrator.py',
      '            carried[(workflow, index + 1)] = (dict(result.output),\n                                              bool(result.untrusted or tainted))',
-     '            carried[(workflow, index + 1)] = (dict(result.output),\n                                              bool(result.untrusted or tainted))',
+     '            carried[(workflow, index + 1)] = (dict(result.output),\n                                              bool(result.untrusted))',
      'tests.test_phase5b_02.TestWhatThePipelineCarries.test_the_taint_survives_a_step_that_does_not_mention_it'),
     ('a .csv deck is read as Markdown',
      'core/agents/teams/education.py',
@@ -2050,6 +2051,25 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
 ]
 
 
+def failed_test(output: str) -> str:
+    """The test id unittest printed a FAIL line for, or "" when nothing failed.
+
+    A non-zero exit is not a kill. An import error, a SyntaxError in the mutated
+    module or a collection failure also exits non-zero, and two entries in this
+    list were counted as kills for exactly that reason: one of them mutated
+    nothing, the other produced code that could not be parsed. A kill is the
+    named test failing on its own assertion, and nothing else counts.
+    """
+    found = re.search(r"^FAIL: (\S+) \((\S+)\)", output, re.M)
+    return f"{found.group(2)}.{found.group(1)}" if found else ""
+
+
+def errored_test(output: str) -> str:
+    """The test id unittest printed an ERROR line for, or "" when none errored."""
+    found = re.search(r"^ERROR: (\S+) \((\S+)\)", output, re.M)
+    return f"{found.group(2)}.{found.group(1)}" if found else ""
+
+
 def tests_run(output: str) -> int:
     """How many tests the runner says it executed, or 0 when it says nothing.
 
@@ -2066,9 +2086,14 @@ def _run_test(cwd: Path, test: str) -> subprocess.CompletedProcess:
         ["python3", "-m", "unittest", test, "-q"], cwd=cwd, capture_output=True, text=True)
 
 
-def run() -> int:
+def run(start: int = 0, end: int = None) -> int:
+    """Check the entries in ``MUTATIONS[start:end]``, all of them by default.
+
+    A slice runs the same code as a full pass, so a long list can be checked in
+    parts without a second implementation of the rule.
+    """
     failures = 0
-    for name, path, old, new, test in MUTATIONS:
+    for name, path, old, new, test in MUTATIONS[start:end]:
         with tempfile.TemporaryDirectory() as scratch:
             copy = Path(scratch) / "repo"
             shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", "__pycache__"))
@@ -2101,6 +2126,18 @@ def run() -> int:
             elif done.returncode == 0:
                 print(f"MISMATCH {name}: the test still passes with the guard broken")
                 failures += 1
+            elif errored_test(done.stdout + done.stderr):
+                # An error is not a kill: the mutated tree did not fail an
+                # assertion, it failed to run. Counted as a failure of this entry.
+                print(f"MISMATCH {name}: the mutated tree raised "
+                      f"{errored_test(done.stdout + done.stderr)} instead of failing the "
+                      "named test; an error is not a kill")
+                failures += 1
+            elif failed_test(done.stdout + done.stderr) != test:
+                print(f"MISMATCH {name}: the mutated tree failed "
+                      f"{failed_test(done.stdout + done.stderr) or 'no test'}, not {test}; "
+                      "a kill has to be this entry's own test")
+                failures += 1
             else:
                 print(f"OK       {name}: ran {ran}, passes clean, fails when the guard "
                       "is broken")
@@ -2108,4 +2145,7 @@ def run() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(1 if run() else 0)
+    args = sys.argv[1:]
+    start = int(args[args.index("--start") + 1]) if "--start" in args else 0
+    end = int(args[args.index("--end") + 1]) if "--end" in args else None
+    raise SystemExit(1 if run(start, end) else 0)
