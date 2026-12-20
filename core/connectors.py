@@ -408,6 +408,17 @@ class GmailAdapter(Adapter):
                                  payload=payload, retry_auth=False)
         return {"ok": True, "action": "send_draft", "result": self._clean(result)}
 
+    def commit_draft(self, draft_id: str) -> Dict[str, Any]:
+        """Send the draft that already exists, and remove it from Drafts.
+
+        ``POST /drafts/send`` with the draft's id is the only call that sends the
+        message the person saw in Drafts; ``/messages/send`` with the raw payload
+        would send a second message and leave the draft where it was.
+        """
+        result = self.client.api("POST", "/gmail/v1/users/me/drafts/send",
+                                 payload={"id": str(draft_id)}, retry_auth=False)
+        return {"ok": True, "action": "commit_draft", "result": self._clean(result)}
+
     def delete_draft(self, draft_id: str) -> Dict[str, Any]:
         result = self.client.api("DELETE",
                                  f"/gmail/v1/users/me/drafts/{urllib.parse.quote(str(draft_id))}",

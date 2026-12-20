@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional
 
@@ -263,12 +264,38 @@ def gmail_draft_and_send(*, gmail: Any) -> SagaSpec:
                 "subject_sha256": canonical_sha256({"subject": context.get("subject", "")}),
                 "read_ok": True, "detail_keys": sorted((detail.get("data") or {}).keys())}
 
+    def draft_id_path(context: Dict[str, Any]) -> Path:
+        """Where this workflow records the id of the draft it created.
+
+        A step never sees the previous step's result - the engine hands each one a
+        fresh copy of the creation context - so the id has to be written somewhere
+        the next step can derive. The path is a function of the context alone: the
+        workflow id when the caller supplied one, the thread and the message always.
+        That makes a resume in another process find the same file, and it keeps two
+        sagas with different bodies apart when a caller built the context by hand
+        and left the workflow id out. The digest is the directory name, so nothing
+        caller-supplied becomes a path component.
+        """
+        key = hashlib.sha256(canonical_sha256({
+            "workflow_id": str(context.get("workflow_id", "")),
+            "thread_id": str(context.get("thread_id", "")),
+            "raw": str(context.get("raw_message", "")),
+        }).encode("utf-8")).hexdigest()
+        return Path(tempfile.gettempdir()) / "sovereign-twin-gmail" / key / "draft_id"
+
     def create_draft(context: Dict[str, Any]) -> Dict[str, Any]:
         # Not idempotent and no retries: a crash here must halt for a person
         # rather than create a second draft behind the first.
         created = gmail.create_draft(str(context.get("raw_message", "")))
         draft_id = str(((created.get("result") or {}).get("data") or {}).get("id", ""))
-        return {"draft_id": draft_id,
+        if not draft_id:
+            raise ValueError(
+                "the draft was created without an id, so the send step could not "
+                "commit it and would send a fresh message instead")
+        path = draft_id_path(context)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(draft_id, encoding="utf-8")
+        return {"draft_id": draft_id, "draft_id_path": str(path),
                 "payload_sha256": canonical_sha256({"raw": context.get("raw_message", "")})}
 
     def delete_draft(context: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
@@ -276,11 +303,32 @@ def gmail_draft_and_send(*, gmail: Any) -> SagaSpec:
         if not draft_id:
             return {"deleted": False, "reason": "no draft id in the step result"}
         gmail.delete_draft(draft_id)
+        path = draft_id_path(context)
+        if path.exists():
+            path.unlink()
         return {"deleted": True, "draft_id": draft_id}
 
     def send(context: Dict[str, Any]) -> Dict[str, Any]:
-        return gmail.send_draft(str(context.get("raw_message", "")),
-                                str(context.get("thread_id", "")))
+        """Commit the draft the previous step created, and nothing else.
+
+        Sending the raw message again would be a second message and would leave
+        the draft behind, so the id is read from where the draft step wrote it and
+        the send is refused when it is not there: a fresh message that nobody
+        drafted is worse than a step that stops.
+        """
+        path = draft_id_path(context)
+        try:
+            draft_id = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            draft_id = ""
+        if not draft_id:
+            raise ValueError(
+                f"no draft id at {path}: this step commits the draft the previous "
+                "step created, and there is none to commit")
+        sent = gmail.commit_draft(draft_id)
+        if path.exists():
+            path.unlink()
+        return sent
 
     def binding_for(context: Dict[str, Any]) -> ActionBinding:
         return ActionBinding(

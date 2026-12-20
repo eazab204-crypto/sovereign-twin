@@ -2084,6 +2084,22 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'tests.test_phase4d.TestTheBrowserWorkflow.'
         'test_the_whole_workflow_runs_to_completion_after_an_approval',
     ),
+    (
+        'the send step sends the raw message instead of committing the draft',
+        'core/workflows.py',
+        '        sent = gmail.commit_draft(draft_id)',
+        '        sent = gmail.send_draft(str(context.get("raw_message", "")),'
+        ' str(context.get("thread_id", "")))',
+        'tests.test_phase4d.TestTheGmailWorkflow.'
+        'test_the_send_step_commits_the_draft_and_leaves_nothing_in_drafts',
+    ),
+    (
+        'a send with no draft to commit sends the raw message anyway',
+        'core/workflows.py',
+        '        if not draft_id:\n            raise ValueError(\n                f"no draft id at {path}: this step commits the draft the previous "',
+        '        if False:\n            raise ValueError(\n                f"no draft id at {path}: this step commits the draft the previous "',
+        'tests.test_phase4d.TestTheGmailWorkflow.test_a_send_with_no_draft_to_commit_is_refused',
+    ),
 ]
 
 

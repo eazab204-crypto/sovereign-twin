@@ -94,6 +94,7 @@ class FakeGmail:
         self.created: List[str] = []
         self.sent: List[str] = []
         self.deleted: List[str] = []
+        self.committed: List[str] = []
 
     def create_draft(self, raw: str) -> Dict[str, Any]:
         self.created.append(raw)
@@ -104,6 +105,14 @@ class FakeGmail:
     def send_draft(self, raw: str, thread_id: str = "") -> Dict[str, Any]:
         self.sent.append(raw)
         return {"ok": True, "action": "send_draft", "result": {}}
+
+    def commit_draft(self, draft_id: str) -> Dict[str, Any]:
+        """Send the draft that already exists, the way the Gmail API does it."""
+        self.committed.append(draft_id)
+        index = int(str(draft_id).rsplit("-", 1)[-1]) - 1
+        if 0 <= index < len(self.created):
+            self.sent.append(self.created[index])
+        return {"ok": True, "action": "commit_draft", "result": {"data": {"id": "msg-1"}}}
 
     def delete_draft(self, draft_id: str) -> Dict[str, Any]:
         self.deleted.append(draft_id)
@@ -186,6 +195,32 @@ class TestTheGmailWorkflow(WorkflowCase):
         self.assertEqual(after["status"], "COMPENSATED")
         self.assertEqual(gmail.deleted, ["draft-1"], "the draft was left behind")
 
+    def test_the_send_step_commits_the_draft_and_leaves_nothing_in_drafts(self):
+        gmail = FakeGmail()
+        agent = self.agent({"gmail_draft_and_send": gmail_draft_and_send(gmail=gmail)})
+        agent.submit("gmail_draft_and_send", "wf", {
+            "thread_id": "t1", "recipient": "owner@example.com", "raw_message": "hello"})
+        paused = agent.run_or_resume("wf", include_token=True)
+        self.assertTrue(agent.approve_by_token(paused["approval_token"]))
+        done = agent.run_or_resume("wf")
+        self.assertEqual(done["status"], SAGA_COMPLETED)
+        # The id that went to /drafts/send is the id the draft step got back, so
+        # the message the person saw in Drafts is the message that went out.
+        self.assertEqual(gmail.committed, ["draft-1"])
+        self.assertEqual(gmail.sent, ["hello"])
+        self.assertEqual(gmail.deleted, [], "the committed draft was also deleted")
+
+    def test_a_send_with_no_draft_to_commit_is_refused(self):
+        # No draft id on disk means the draft step never ran: sending the raw
+        # message then would be a message nobody drafted.
+        gmail = FakeGmail()
+        spec = gmail_draft_and_send(gmail=gmail)
+        with self.assertRaises(ValueError):
+            spec.step_at(2).execute({"thread_id": "t1", "raw_message": "hello",
+                                     "workflow_id": "nothing-was-drafted"})
+        self.assertEqual(gmail.committed, [])
+        self.assertEqual(gmail.sent, [])
+
     def test_the_binding_digest_changes_when_the_body_changes(self):
         spec = gmail_draft_and_send(gmail=FakeGmail())
         binding_for = spec.step_at(2).binding_for
@@ -213,6 +248,11 @@ class TestTheGmailWorkflow(WorkflowCase):
         self.assertTrue(agent.approve_by_token(paused["approval_token"]))
         agent.run_or_resume("wf-a")
         self.assertEqual(len(gmail.sent), 1, "a second send happened")
+        # The send commits the draft the previous step created, so the message in
+        # Drafts is the message that went out and no draft is left behind.
+        self.assertEqual(gmail.committed, ["draft-1"])
+        self.assertEqual(gmail.sent, [context["raw_message"]])
+        self.assertEqual(gmail.deleted, [])
         self.assertNotIn("hellp", gmail.sent)
         self.assertEqual(agent.status("wf-b")["approval"]["state"], "pending")
 
