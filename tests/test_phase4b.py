@@ -1198,6 +1198,86 @@ class TestGuardrails(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
 # ---------------------------------------------------------------------------
 # 5. File delivery and the download bridge
 # ---------------------------------------------------------------------------
+class TestTheNetworkLog(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
+    """Who the browser talked to, and who it was stopped from talking to."""
+
+    async def test_an_allowed_subresource_is_recorded_with_its_host_and_kind(self):
+        from core.browser.driver import RequestCheck
+
+        operator = self.operator()
+        allowed = await operator._check_request(RequestCheck(
+            url="https://other.test/app.js", is_navigation=False,
+            is_main_frame=False, resource_type="script"))
+        self.assertTrue(allowed)
+        log = operator.network_log()
+        self.assertEqual(len(log), 1)
+        self.assertEqual(log[0]["host"], "other.test")
+        self.assertEqual(log[0]["resource_type"], "script")
+        self.assertFalse(log[0]["navigation"])
+        self.assertTrue(log[0]["allowed"])
+
+    async def test_a_private_address_is_recorded_as_refused(self):
+        from core.browser.driver import RequestCheck
+
+        operator = self.operator()
+        allowed = await operator._check_request(RequestCheck(
+            url="http://10.0.0.7/secret", is_navigation=False,
+            is_main_frame=False, resource_type="image"))
+        self.assertFalse(allowed)
+        log = operator.network_log()
+        self.assertEqual(len(log), 1)
+        self.assertEqual(log[0]["host"], "10.0.0.7")
+        self.assertFalse(log[0]["allowed"])
+        self.assertIn("guard", log[0]["reason"])
+
+    async def test_a_navigation_outside_the_allowlist_is_recorded_as_refused(self):
+        from core.browser.driver import RequestCheck
+
+        operator = self.operator(policy=BrowserPolicy(gate=AllowAllGate(),
+                                                      allowed_domains=["example.com"]))
+        allowed = await operator._check_request(RequestCheck(
+            url="https://other.test/page", is_navigation=True,
+            is_main_frame=True, resource_type="document"))
+        self.assertFalse(allowed)
+        log = operator.network_log()
+        self.assertEqual(log[0]["host"], "other.test")
+        self.assertFalse(log[0]["allowed"])
+        self.assertIn("allowlist", log[0]["reason"])
+
+    async def test_the_log_only_holds_what_the_guard_judged(self):
+        """The honest limit: a refusal below the guard leaves no entry here.
+
+        A DNS-level refusal, or a connection the browser drops before routing,
+        never reaches this log, so an empty log is not proof that the browser
+        stayed silent. The live CDN run is where that limit showed up: the guard
+        recorded allowed for a host the launch pin then refused to resolve.
+        """
+        from core.browser.driver import RequestCheck
+
+        operator = self.operator()
+        self.assertEqual(operator.network_log(), [])
+        await operator._check_request(RequestCheck(
+            url="https://example.com/", is_navigation=True,
+            is_main_frame=True, resource_type="document"))
+        self.assertEqual(len(operator.network_log()), 1,
+                         "one judged request, one entry - nothing the guard never saw")
+
+    async def test_the_log_is_bounded_and_copies_on_read(self):
+        from core.browser.driver import RequestCheck
+
+        operator = self.operator()
+        operator._request_log_limit = 3
+        for index in range(5):
+            await operator._check_request(RequestCheck(
+                url=f"https://example.com/{index}.js", is_navigation=False,
+                is_main_frame=False, resource_type="script"))
+        log = operator.network_log()
+        self.assertEqual(len(log), 3, "the oldest entries are dropped, not the newest")
+        log.clear()
+        self.assertEqual(len(operator.network_log()), 3,
+                         "network_log() hands out copies, not its own list")
+
+
 class TestFileDelivery(Phase4BMixin, unittest.TestCase):
     def write(self, name: str, data: bytes) -> Path:
         path = self.workspace / name

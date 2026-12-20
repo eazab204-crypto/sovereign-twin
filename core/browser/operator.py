@@ -1088,6 +1088,9 @@ class BrowserOperator:
         try:
             await self.guardrail.acheck(url, resolve=True)
         except BrowserPolicyError:
+            # A refusal is the interesting half of the log: "who did it talk to"
+            # includes the hosts it was stopped from talking to.
+            self._log_request(url, request, allowed=False, reason="refused by the url guard")
             return False
         if request.is_navigation and request.is_main_frame:
             if not self.policy.domain_allowed(host_of(url)):
