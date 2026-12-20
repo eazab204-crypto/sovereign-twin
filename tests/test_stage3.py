@@ -1670,7 +1670,7 @@ class TestStage3Wiring(Stage3Mixin, unittest.TestCase):
         self.assertEqual(
             names,
             ["code_sandbox", "doc_architect", "game_3d_studio", "media_bridge",
-             "code_map", "research_tutor"],
+             "code_map", "dispatch_team", "research_tutor"],
         )
         self.assertEqual(system["orchestrator"].tool_errors, [])
 
