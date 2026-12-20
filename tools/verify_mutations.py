@@ -786,8 +786,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a relative dot is a delivery root',
         'core/workflows.py',
-        '    if root in (None, "", "."):\n        raise ValueError("a stage root is required to remove a staged artifact")',
-        '    if root is None:\n        raise ValueError("a stage root is required to remove a staged artifact")',
+        '    """\n    if root in (None, "", "."):\n        raise ValueError(',
+        '    """\n    if root is None:\n        raise ValueError(',
         'tests.test_phase4d_cli.TestTheStageRootIsRequired.test_the_stage_dir_helper_refuses_a_dot_root',
     ),
     (
@@ -1155,8 +1155,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a plugin that needs a root is registered without one',
         'main.py',
-        '    if stage_root is not None:\n        for name in ("browser", "delivery"):',
-        '    if True:\n        for name in ("browser", "delivery"):',
+        '    if stage_root is not None:\n        registry.register(MediaAgent())',
+        '    if True:\n        registry.register(MediaAgent())',
         'tests.test_phase5_02.TestDiscoveryAndTheCLI.test_nothing_is_registered_without_a_root',
     ),
     (
@@ -2050,7 +2050,7 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
      'tests.test_phase5b_01.TestTheExtraRoots.test_a_root_is_found_under_either_key'),
     ('a date is compared as text',
      'core/agents/teams/business.py',
-     '        return date(int(parts[0]), int(parts[1]), int(parts[2])).isoformat()',
+     '        return date(year, month, day).isoformat()',
      '        return text',
      'tests.test_phase5b_02.TestTheBusinessTeam.test_a_date_is_compared_as_a_date'),
     ('two undated rows match on the date',
