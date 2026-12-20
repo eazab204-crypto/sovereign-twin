@@ -31,7 +31,7 @@ try:
 except Exception:  # pragma: no cover
     _HAS_BS4 = False
 
-ACTIONS = ("deep_research", "pro_tutor")
+ACTIONS = ("deep_research", "multi_hop", "pro_tutor")
 
 DEFAULT_SEARCH_ENDPOINT = "https://html.duckduckgo.com/html/"
 DEFAULT_USER_AGENT = (
@@ -98,6 +98,10 @@ class ResearchTutorTool(BaseTool):
                 "description": "Optional explicit sources; skips the web search.",
             },
             "focus": {"type": "string", "description": "Angle to emphasise in the report."},
+            "hops": {
+                "type": "integer",
+                "description": "Follow-up hops for multi_hop (default 2, max 2).",
+            },
         },
         "required": ["action"],
     }
@@ -128,6 +132,8 @@ class ResearchTutorTool(BaseTool):
             )
         if action == "deep_research":
             return await self._deep_research(kwargs)
+        if action == "multi_hop":
+            return await self._multi_hop(kwargs)
         return await self._pro_tutor(kwargs)
 
     # --------------------------------------------------------------- brain
@@ -291,6 +297,108 @@ class ResearchTutorTool(BaseTool):
             "source_count": len(sources),
             "provider": getattr(self.router, "last_provider", None),
         }
+
+    # --------------------------------------------------------- multi hop
+    async def _multi_hop(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        """Research in hops, and verify each claim against independent sources.
+
+        Hop one answers the question from the pages it can find. The claims those
+        pages make are grouped and compared by :mod:`core.research`, and anything
+        that rests on a single page or contradicts another becomes the seed of hop
+        two: a follow-up query about the unresolved name. The model then writes the
+        report from the claim table - and if the prose claims more than the table
+        supports, the table is delivered instead and the report says why.
+        """
+        from core.research import (cross_check, extract_claims, follow_up_query,
+                                   render_claims, unresolved_entities, verified_report)
+
+        query = str(kwargs.get("query") or "").strip()
+        if not query:
+            raise ToolError("research_tutor: multi_hop needs a 'query'")
+        hops = max(1, min(int(kwargs.get("hops") or 2), 2))
+        limit = max(1, min(int(kwargs.get("max_sources") or 6), 8))
+        explicit = [str(url).strip() for url in (kwargs.get("urls") or []) if str(url).strip()]
+
+        sources: List[Dict[str, Any]] = []
+        claims: List[Any] = []
+        chain: List[Dict[str, Any]] = []
+
+        async def read(urls: List[str]) -> None:
+            for url in urls:
+                if len(sources) >= limit:
+                    return
+                if any(source["url"] == url for source in sources):
+                    continue
+                try:
+                    text = await self.fetch_page(url)
+                except Exception:  # noqa: BLE001 - one dead page is not a failed hop
+                    continue
+                sources.append({"url": url, "title": url, "text": text})
+                claims.extend(extract_claims(text, url=url))
+
+        if explicit:
+            chain.append({"hop": 1, "query": "", "urls": explicit[:limit]})
+            await read(explicit[:limit])
+        else:
+            found = await self.search(query, limit=limit)
+            chain.append({"hop": 1, "query": query,
+                          "urls": [row["url"] for row in found][:limit]})
+            await read([row["url"] for row in found])
+
+        if not sources:
+            return {"ok": False, "action": "multi_hop", "query": query,
+                    "error": "no readable sources were found for this query"}
+
+        groups = cross_check(claims)
+        if hops > 1:
+            for entity in unresolved_entities(groups, limit=2):
+                follow_up = follow_up_query(entity, query)
+                try:
+                    found = await self.search(follow_up, limit=2)
+                except Exception:  # noqa: BLE001 - a failed hop is recorded, not fatal
+                    chain.append({"hop": 2, "query": follow_up, "urls": [], "error": "search failed"})
+                    continue
+                urls = [row["url"] for row in found][:2]
+                chain.append({"hop": 2, "query": follow_up, "urls": urls})
+                await read(urls)
+            groups = cross_check(claims)
+
+        table = render_claims(groups)
+        blocks = []
+        for index, source in enumerate(sources, start=1):
+            blocks.append(f"[{index}] {source['url']}\n"
+                          f"{(source.get('text') or '')[: self.page_chars]}")
+        focus = str(kwargs.get("focus") or "").strip()
+        prompt = (
+            f"Research question: {query}\n"
+            + (f"Emphasis: {focus}\n" if focus else "")
+            + "\nThe claims below were extracted and compared by code. A CONFLICTING "
+              "claim must be reported as a conflict with both values; a single-source "
+              "claim must be labelled as resting on one source. Do not resolve a "
+              "conflict and do not upgrade a single source.\n\n"
+            + table
+            + "\n\nExcerpts:\n\n" + "\n\n".join(blocks)
+            + "\n\nWrite the report now: a short direct answer, the evidence with [n] "
+              "citations, the conflicts and the single-source claims named as such, and "
+              "the Sources list."
+        )
+        public_sources = [{"title": source["url"], "url": source["url"]} for source in sources]
+        try:
+            report = await self._complete(prompt, RESEARCH_SYSTEM, mode="precise")
+        except Exception as exc:  # noqa: BLE001 - the table is still the answer
+            return {"ok": True, "action": "multi_hop", "query": query,
+                    "report": table, "claims": table,
+                    "claim_groups": [group.as_dict() for group in groups],
+                    "rejected": False, "findings": [],
+                    "note": f"the prose could not be written ({exc}); the claim table is the report",
+                    "sources": public_sources, "source_count": len(sources), "chain": chain}
+        outcome = verified_report(report, groups)
+        return {"ok": True, "action": "multi_hop", "query": query,
+                "report": outcome["report"], "claims": table,
+                "claim_groups": [group.as_dict() for group in groups],
+                "rejected": outcome["rejected"], "findings": outcome["findings"],
+                "sources": public_sources, "source_count": len(sources), "chain": chain,
+                "provider": getattr(self.router, "last_provider", None)}
 
     # ---------------------------------------------------------- pro tutor
     async def _pro_tutor(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
