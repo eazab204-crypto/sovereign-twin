@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 5B, the second wave of teams
 
-Branch `feat/phase5b-teams`, on top of `b103cfb` (the Phase 5A report tip, left as it shipped). This document covers 12 commits and this report, 1363 tests, 249 mutations, and the diff block below, which is `git diff --stat b103cfb..e1d5714`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase5b-teams`, on top of `b103cfb` (the Phase 5A report tip, left as it shipped). This document covers 19 commits and this report, 1388 tests, 279 mutations, and the diff block below, which is `git diff --stat b103cfb..4c93990`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
 
 ## What this phase was for
 
@@ -22,6 +22,11 @@ Phase 5A put five specialists on the Phase 4 runtime. Phase 5B adds the four tea
 | 5B-6, the tests that found the handoff defect | closed | `b202b98` | the step after a handoff now receives it, and the handoff refuses what its own enum does not name |
 | 5B-7, the Phase 5B guards | closed | `2e49b3d` | twenty-five mutations, two of which found a test that did not prove its own name |
 | 5B-8, one refusal path per rule | closed | `e1d5714` | three guards that had a second check beside them, merged so a mutation on the guard kills |
+| 5B-fix1-1, a null cash flow and files nobody read whole | closed | `c0eec97` | the schema can carry a null, a burn that rounds away still has a runway, and every team refuses a file over the cap |
+| 5B-fix1-2, a plan that adds up | closed | `2a3a27e` | a topic's quarter-hour slots are divided across its days, and a quiz keeps its choice text |
+| 5B-fix1-3, a table read as written and a body that arrives | closed | `cceac50` | duplicate headers refused, header-only files keep their columns, the cap applies after filter and sort, and a GitHub post carries its body |
+| 5B-fix1-4, the shared writer and the ledger | closed | `08273c6` | an absolute or climbing path refused before disk, symlink components checked, a deck that round-trips, an anchored currency |
+| 5B-fix1-5, four mutation entries follow their lines | closed | `587aac4` | the entries whose guarded line moved now name the new line, and still kill |
 | the report and its verifier | closed | `-` | every number here is re-derived by `tools/verify_5b_report.py`, which fails on the first disagreement |
 
 ## The commits
@@ -40,7 +45,14 @@ Phase 5A put five specialists on the Phase 4 runtime. Phase 5B adds the four tea
 | `b202b98` | 5B-6: the marketing and business teams, the handoff, and the saga that runs it | 1363 |
 | `2e49b3d` | 5B-7: the Phase 5B guards, each one held to a test that dies when it breaks | 1363 |
 | `e1d5714` | 5B-8: one refusal path per rule, in the three places that had two | 1363 |
-| this document | the report as it ships, and no test | 1363 |
+| `0ff2b83` | 5B-9: the Phase 5B report and its verifier | 1363 |
+| `c0eec97` | 5B-fix1-1: a null cash flow, a burn that rounds away, and files nobody read whole | 1372 |
+| `2a3a27e` | 5B-fix1-2: a plan that adds up, and a quiz with the words in it | 1372 |
+| `cceac50` | 5B-fix1-3: a table that is read as written, a body that reaches the adapter | 1381 |
+| `08273c6` | 5B-fix1-4: the last of the polish, in the shared machinery and the ledger | 1388 |
+| `587aac4` | 5B-fix1-5: four mutation entries follow the lines they guard | 1388 |
+| `4c93990` | 5B-fix1-5: the taint mutation follows the line it guards too | 1388 |
+| this document | the report as it ships, and no test | 1388 |
 
 ## The two runners
 
@@ -49,24 +61,24 @@ Both are the same halves of the same suite, run separately so one command never 
 The first runner (unittest), both halves:
 
 ```
-Ran 792 tests in 65.663s
+Ran 792 tests in 66.105s
 OK
 
-Ran 571 tests in 60.260s
+Ran 596 tests in 56.381s
 OK
 ```
 
 The second runner (pytest), the same halves:
 
 ```
-792 passed, 1 warning, 126 subtests passed in 74.87s (0:01:14)
+792 passed, 1 warning, 126 subtests passed in 69.32s (0:01:09)
 
-571 passed, 1 warning, 5 subtests passed in 63.97s (0:01:03)
+596 passed, 1 warning, 5 subtests passed in 55.65s
 ```
 
 ## The mutation check
 
-249 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and fails with the guard broken, and when it actually ran.
+279 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and fails with the guard broken, and when it actually ran.
 
 ```
 OK       the origin guard reads the live page instead of the initial URL: ran 1, passes clean, fails when the guard is broken
@@ -318,6 +330,36 @@ OK       a ledger accepts an entry in another currency: ran 1, passes clean, fai
 OK       a ledger accepts the same ref twice: ran 1, passes clean, fails when the guard is broken
 OK       the handoff is not carried to the step after it: ran 1, passes clean, fails when the guard is broken
 OK       a Wave-2 team is registered without the root it works in: ran 1, passes clean, fails when the guard is broken
+OK       a Phase 5A team's resolver entry defaults to an empty string: ran 1, passes clean, fails when the guard is broken
+OK       a positive cash flow is held to a schema that cannot carry a null: ran 1, passes clean, fails when the guard is broken
+OK       a burn that rounds to zero is reported with no runway: ran 1, passes clean, fails when the guard is broken
+OK       a financial file over the read cap is half read: ran 1, passes clean, fails when the guard is broken
+OK       a cash flow read from a file is not marked untrusted: ran 1, passes clean, fails when the guard is broken
+OK       a ledger read from files is not marked untrusted: ran 1, passes clean, fails when the guard is broken
+OK       a quiz file over the read cap is half read: ran 1, passes clean, fails when the guard is broken
+OK       a table file over the read cap is half read: ran 1, passes clean, fails when the guard is broken
+OK       a copy file over the read cap is linted anyway: ran 1, passes clean, fails when the guard is broken
+OK       a handoff body over the read cap is forwarded: ran 1, passes clean, fails when the guard is broken
+OK       a topic spanning several days gets its whole allocation on each: ran 1, passes clean, fails when the guard is broken
+OK       a quiz choice keeps only its key: ran 1, passes clean, fails when the guard is broken
+OK       a table with duplicate headers is accepted: ran 1, passes clean, fails when the guard is broken
+OK       a row with more fields than headers drops the extra ones: ran 1, passes clean, fails when the guard is broken
+OK       the row cap is not applied: ran 1, passes clean, fails when the guard is broken
+OK       break even divides through a float: ran 1, passes clean, fails when the guard is broken
+OK       the carried handoff ignores the workflow it belongs to: ran 1, passes clean, fails when the guard is broken
+OK       a Wave-2 artifact is checked against no root: ran 1, passes clean, fails when the guard is broken
+OK       a write is allowed an extension the action does not declare: ran 1, passes clean, fails when the guard is broken
+OK       a sponsored post with custom terms gets no disclosure check: ran 1, passes clean, fails when the guard is broken
+OK       a currency may carry a trailing newline: ran 1, passes clean, fails when the guard is broken
+OK       a post_github body is parked where the adapter never looks: ran 1, passes clean, fails when the guard is broken
+OK       a singular artifact is not checked against its root: ran 1, passes clean, fails when the guard is broken
+OK       a symlink under the root is written through: ran 1, passes clean, fails when the guard is broken
+OK       a file of exactly the cap reads as truncated: ran 1, passes clean, fails when the guard is broken
+OK       a deck export joins its cells by hand: ran 1, passes clean, fails when the guard is broken
+OK       a deck import reads its own header as a card: ran 1, passes clean, fails when the guard is broken
+OK       a currency may carry a trailing newline: ran 1, passes clean, fails when the guard is broken
+OK       an empty currency in a row defaults to the reconciliation's: ran 1, passes clean, fails when the guard is broken
+OK       a ledger mismatch does not say why it is one: ran 1, passes clean, fails when the guard is broken
 ```
 
 ## What is not done
@@ -346,28 +388,31 @@ OK       a Wave-2 team is registered without the root it works in: ran 1, passes
 
 ## The diff
 
-The block below is `git diff --stat b103cfb..e1d5714`, taken from git for that range, and it is the same range the diff handed over with this document covers: 19 files changed, 3058 insertions(+), 57 deletions(-). This document's own commits come after `e1d5714` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges.
+The block below is `git diff --stat b103cfb..4c93990`, taken from git for that range, and it is the same range the diff handed over with this document covers: 22 files changed, 4556 insertions(+), 61 deletions(-). This document's own commits come after `4c93990` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges. The report file has a row of its own in the block, and that row is its line count at the commit the range ends on, not at this printing.
 
 ```
  README.md                        |  10 +-
- core/agents/contract.py          |  11 +-
- core/agents/orchestrator.py      |  82 ++++--
+ core/agents/contract.py          |  18 +-
+ core/agents/orchestrator.py      |  98 ++++--
  core/agents/sandbox.py           |  24 +-
- core/agents/teams/_common.py     | 185 ++++++++++++++
- core/agents/teams/business.py    | 342 +++++++++++++++++++++++++
+ core/agents/teams/_common.py     | 201 ++++++++++++
+ core/agents/teams/business.py    | 380 +++++++++++++++++++++
  core/agents/teams/comms.py       |  12 +-
- core/agents/teams/education.py   | 376 +++++++++++++++++++++++++++
+ core/agents/teams/education.py   | 418 ++++++++++++++++++++++++
  core/agents/teams/engineering.py |  11 +-
  core/agents/teams/gamedev_3d.py  |   8 +
- core/agents/teams/marketing.py   | 414 ++++++++++++++++++++++++++++++
+ core/agents/teams/marketing.py   | 447 +++++++++++++++++++++++++
  core/agents/teams/media.py       |   6 +-
- core/agents/teams/office.py      | 301 ++++++++++++++++++++++
- main.py                          | 106 +++++++-
+ core/agents/teams/office.py      | 322 ++++++++++++++++++
+ main.py                          | 106 +++++-
+ sovereign-twin-5b-report.md      | 373 +++++++++++++++++++++
  tests/test_phase5_01.py          |   4 +-
- tests/test_phase5_02.py          |  73 +++++-
- tests/test_phase5b_01.py         | 390 ++++++++++++++++++++++++++++
- tests/test_phase5b_02.py         | 538 +++++++++++++++++++++++++++++++++++++++
- tools/verify_mutations.py        | 222 +++++++++++++++-
- 19 files changed, 3058 insertions(+), 57 deletions(-)
+ tests/test_phase5_02.py          |  73 ++++-
+ tests/test_phase5b_01.py         | 558 +++++++++++++++++++++++++++++++
+ tests/test_phase5b_02.py         | 688 +++++++++++++++++++++++++++++++++++++++
+ tools/build_5b_report.py         | 294 +++++++++++++++++
+ tools/verify_5b_report.py        | 192 +++++++++++
+ tools/verify_mutations.py        | 374 ++++++++++++++++++++-
+ 22 files changed, 4556 insertions(+), 61 deletions(-)
 ```
 

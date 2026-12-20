@@ -17,7 +17,7 @@ REPORT = ROOT / "sovereign-twin-5b-report.md"
 BASE = "b103cfb"
 #: The commit the document describes, pinned in the builder too: the last code
 #: commit of the phase, so committing the document cannot move its own numbers.
-REPORT_HEAD = "e1d5714"
+REPORT_HEAD = "4c93990"
 
 FAILED: List[str] = []
 

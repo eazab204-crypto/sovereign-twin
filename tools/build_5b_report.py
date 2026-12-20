@@ -28,7 +28,7 @@ BASE = "b103cfb"
 #: report's own commits are not part of the range it describes, so the numbers do
 #: not move when the document is committed - the same reason the 4D and 4E documents pin
 #: their ranges.
-REPORT_HEAD = "e1d5714"
+REPORT_HEAD = "4c93990"
 
 def git(*args: str) -> str:
     done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
@@ -205,7 +205,8 @@ def build() -> str:
         "range, and it is the same range the diff handed over with this document covers: "
         f"{code_stat}. This document's own commits come after `{end}` and are not in it, "
         "so the block and the handed-over diff describe the same code and nobody has to "
-        "reconcile two ranges.\n")
+        "reconcile two ranges. The report file has a row of its own in the block, and that "
+        "row is its line count at the commit the range ends on, not at this printing.\n")
     add("```")
     add(diffstat)
     add("```\n")
@@ -243,6 +244,16 @@ ITEMS: List[Tuple[str, str, str, str]] = [
      "twenty-five mutations, two of which found a test that did not prove its own name"),
     ("5B-8, one refusal path per rule", "closed", "5B-8:",
      "three guards that had a second check beside them, merged so a mutation on the guard kills"),
+    ("5B-fix1-1, a null cash flow and files nobody read whole", "closed", "5B-fix1-1:",
+     "the schema can carry a null, a burn that rounds away still has a runway, and every team refuses a file over the cap"),
+    ("5B-fix1-2, a plan that adds up", "closed", "5B-fix1-2:",
+     "a topic's quarter-hour slots are divided across its days, and a quiz keeps its choice text"),
+    ("5B-fix1-3, a table read as written and a body that arrives", "closed", "5B-fix1-3:",
+     "duplicate headers refused, header-only files keep their columns, the cap applies after filter and sort, and a GitHub post carries its body"),
+    ("5B-fix1-4, the shared writer and the ledger", "closed", "5B-fix1-4:",
+     "an absolute or climbing path refused before disk, symlink components checked, a deck that round-trips, an anchored currency"),
+    ("5B-fix1-5, four mutation entries follow their lines", "closed", "5B-fix1-5:",
+     "the entries whose guarded line moved now name the new line, and still kill"),
     ("the report and its verifier", "closed", "",
      "every number here is re-derived by `tools/verify_5b_report.py`, which fails on the first disagreement"),
 ]
