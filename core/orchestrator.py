@@ -18,6 +18,8 @@ from typing import Any, Dict, List, Optional
 
 from config.settings import Settings
 from core.brain_router import BrainError, BrainRouter
+from core.critic import critique_answer
+from core.tiering import estimate
 from core.creative_director import CreativeDirector
 from core.memory_engine import MemoryEngine
 from core.skill_evolver import SkillEvolver, SkillValidationError
@@ -75,7 +77,10 @@ class SovereignOrchestrator:
         self.session_id = session_id
         #: The partition retrieval reads from. Empty means every project's memory,
         #: which is the right default for a machine that mostly runs one of them.
-        self.project = str(project or "") or "default"
+        self.project = str(project or "")
+        #: How many times one answer may be revised before it is delivered as it
+        #: is. One by default: a second opinion, not a spinning loop.
+        self.critic_rounds = 1 or "default"
         self.max_self_heal_retries = max(0, int(settings.max_self_heal_retries))
         self.director = CreativeDirector()
         self.tool_errors: List[Dict[str, str]] = []
@@ -317,6 +322,7 @@ class SovereignOrchestrator:
         context = self._build_context(goal)
         history = self._history(session_id)
         tools = self.available_tools()
+        tier = estimate(goal, context=context, history=history, tool_count=len(tools))
         observations: List[str] = []
         steps: List[Dict[str, Any]] = []
         promotions: List[Dict[str, Any]] = []
@@ -330,6 +336,10 @@ class SovereignOrchestrator:
                     tools=tools,
                     observations=observations,
                     history=history,
+                    # Which tier this task earned, decided from the task itself.
+                    # A short factual question does not need the same budget as a
+                    # refactor review, and the reasons are kept for the report.
+                    mode=tier.tier.mode,
                 )
             except BrainError as exc:
                 report = {
@@ -338,6 +348,9 @@ class SovereignOrchestrator:
                     "error": f"brain unavailable: {exc}",
                     "errors": getattr(exc, "errors", []),
                     "steps": steps,
+                    "tier": tier.as_dict(),
+                    "review": {"passed": verdict.ok, "revisions": revisions,
+                               "problems": verdict.problems},
                     "skills_promoted": promotions,
                 }
                 self.last_run = report
@@ -345,6 +358,31 @@ class SovereignOrchestrator:
 
             if decision.get("type") != "tool_call":
                 answer = str(decision.get("content") or "").strip()
+                # Self-review before delivery: the cheap half of it, which is the
+                # half that is visible in the text. Bounded, and it says in the
+                # report whether the answer passed or was delivered anyway.
+                verdict = critique_answer(answer, goal=goal)
+                revisions = 0
+                while not verdict.ok and revisions < self.critic_rounds:
+                    revisions += 1
+                    try:
+                        retry = await self.router.aplan_tool_call(
+                            goal=goal,
+                            context=context + "\n\nYour previous answer was rejected by "
+                                              "review:\n" + "\n".join(
+                                                  f"- {problem}" for problem in verdict.problems)
+                                              + "\nFix exactly those problems.",
+                            tools=tools,
+                            observations=observations,
+                            history=history,
+                            mode=tier.tier.mode,
+                        )
+                    except BrainError:
+                        break
+                    candidate = str(retry.get("content") or "").strip()
+                    if candidate:
+                        answer = candidate
+                    verdict = critique_answer(answer, goal=goal)
                 self.memory.add_message(session_id, "assistant", answer)
                 report = {
                     "ok": True,
@@ -352,6 +390,9 @@ class SovereignOrchestrator:
                     "answer": answer,
                     "thought": decision.get("thought", ""),
                     "steps": steps,
+                    "tier": tier.as_dict(),
+                    "review": {"passed": verdict.ok, "revisions": revisions,
+                               "problems": verdict.problems},
                     "skills_promoted": promotions,
                     "duration_seconds": round(
                         (datetime.now(timezone.utc) - started).total_seconds(), 3

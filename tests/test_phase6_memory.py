@@ -312,7 +312,8 @@ class _RecordingBrain:
     def require_provider(self) -> None:
         return None
 
-    async def aplan_tool_call(self, *, goal, context, tools, observations, history=None):
+    async def aplan_tool_call(self, *, goal, context, tools, observations, history=None,
+                              mode=None):
         self.seen.append({"context": context, "history": list(history or []), "goal": goal})
         return {"type": "final", "content": "noted"}
 

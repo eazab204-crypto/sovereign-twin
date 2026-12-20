@@ -1,0 +1,137 @@
+"""Phase 6 item 3: tiered routing and a critic that can say no.
+
+Two failures this file exists to catch: a tier that is really just a constant,
+and a critic that always approves - which looks like review and is not.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+
+from config.settings import Settings
+from core.critic import critique_answer, revise
+from core.memory_engine import MemoryEngine
+from core.orchestrator import SovereignOrchestrator
+from core.tiering import TIERS, estimate
+
+
+class TestTiering(unittest.TestCase):
+    def test_a_short_fact_is_the_light_tier(self):
+        verdict = estimate("what time is it in Cairo?")
+        self.assertEqual(verdict.tier.name, "light")
+        self.assertTrue(verdict.reasons)
+
+    def test_a_task_that_names_steps_and_asks_for_judgement_is_not_light(self):
+        verdict = estimate(
+            "review this refactor, explain why the tests fail, then propose a fix "
+            "and compare the trade-offs of each option")
+        self.assertIn(verdict.tier.name, ("standard", "deep"))
+        self.assertGreater(verdict.score, 0.35)
+
+    def test_every_signal_is_named_in_the_reasons(self):
+        verdict = estimate("design a plan, then explain the trade-offs",
+                           context="x" * 2000, history=[{}, {}, {}, {}, {}], tool_count=12)
+        joined = " ".join(verdict.reasons)
+        for word in ("steps", "judgement", "tools", "history"):
+            self.assertIn(word, joined)
+
+    def test_a_long_task_reaches_the_deep_tier(self):
+        verdict = estimate(
+            "design and review this, debug it, compare the trade-offs, prove the "
+            "result step by step, and explain each choice " + "context " * 150,
+            tool_count=12)
+        self.assertEqual(verdict.tier.name, "deep")
+        self.assertEqual(verdict.tier.max_output_tokens, TIERS["deep"].max_output_tokens)
+
+    def test_the_same_task_always_gets_the_same_tier(self):
+        prompt = "explain why this fails and then fix it"
+        self.assertEqual(estimate(prompt).as_dict(), estimate(prompt).as_dict())
+
+
+class TestTheCriticCanSayNo(unittest.TestCase):
+    def test_an_empty_answer_fails(self):
+        self.assertFalse(critique_answer("").ok)
+
+    def test_a_placeholder_fails_and_is_named(self):
+        verdict = critique_answer("TODO: write the report")
+        self.assertFalse(verdict.ok)
+        self.assertTrue(any("todo" in problem for problem in verdict.problems))
+
+    def test_a_missing_piece_the_caller_asked_for_fails(self):
+        verdict = critique_answer("here is a summary", required=["source", "date"])
+        self.assertFalse(verdict.ok)
+        self.assertIn("missing", " ".join(verdict.problems))
+
+    def test_a_claim_with_no_source_fails_when_a_source_was_required(self):
+        self.assertFalse(critique_answer("it costs 20 dollars", must_cite=True).ok)
+        self.assertTrue(critique_answer("it costs 20 dollars https://example.com/x",
+                                        must_cite=True).ok)
+
+    def test_a_real_answer_passes(self):
+        self.assertTrue(critique_answer("The suite is green: 1493 tests, no failures.").ok)
+
+
+class _Router:
+    """A planner that answers, and can be made to answer badly first."""
+
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.calls = 0
+        self.last_prompt = ""
+
+    def require_provider(self):
+        return None
+
+    async def aplan_tool_call(self, *, goal, context, tools, observations, history=None,
+                              mode=None):
+        self.calls += 1
+        self.last_prompt = context
+        answer = self.answers.pop(0) if self.answers else self.answers_last
+        self.answers_last = answer
+        return {"type": "final", "content": answer}
+
+
+class TestTheLoopRevises(unittest.TestCase):
+    def orchestrator(self, router):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        memory = MemoryEngine(Path(tmp.name) / "memory.db")
+        self.addCleanup(memory.close)
+        return SovereignOrchestrator(settings=Settings(), router=router, memory=memory,
+                                     session_id="probe")
+
+    def test_a_rejected_answer_is_revised_and_the_report_says_so(self):
+        router = _Router(["TODO: write the answer", "The suite is green."])
+        report = asyncio.run(self.orchestrator(router).run_goal("summarise the test run"))
+        self.assertEqual(report["answer"], "The suite is green.")
+        self.assertTrue(report["review"]["passed"])
+        self.assertEqual(report["review"]["revisions"], 1)
+        self.assertEqual(router.calls, 2, "the critic rejected and the loop asked again")
+        self.assertIn("rejected", router.last_prompt, "the retry carried the problem")
+
+    def test_the_loop_is_bounded_and_says_it_did_not_pass(self):
+        router = _Router(["TODO: still not done"] * 5)
+        report = asyncio.run(self.orchestrator(router).run_goal("summarise the test run"))
+        self.assertFalse(report["review"]["passed"])
+        self.assertEqual(report["review"]["revisions"], 1, "one revision, then stop")
+        self.assertEqual(router.calls, 2)
+        self.assertTrue(report["review"]["problems"])
+
+    def test_an_answer_that_passes_is_not_asked_for_twice(self):
+        router = _Router(["The suite is green."])
+        report = asyncio.run(self.orchestrator(router).run_goal("summarise the test run"))
+        self.assertEqual(report["review"]["revisions"], 0)
+        self.assertEqual(router.calls, 1)
+
+    def test_the_report_carries_the_tier_it_chose(self):
+        router = _Router(["The suite is green."])
+        report = asyncio.run(self.orchestrator(router).run_goal("what time is it?"))
+        self.assertEqual(report["tier"]["tier"], "light")
+        self.assertTrue(report["tier"]["reasons"])
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()
