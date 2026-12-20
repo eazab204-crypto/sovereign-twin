@@ -172,7 +172,11 @@ def _margin(inputs: Mapping[str, Any]) -> Dict[str, Any]:
             raise ContractError(f"units has to be a positive integer, not {units!r}")
     gross = revenue - cogs
     operating = gross - opex
-    tax = (operating * tax_rate).quantize(CENT, rounding=ROUND_HALF_UP)
+    # A loss carries no tax credit here: this plugin models an operating period,
+    # not a tax return, and a negative tax would raise net_profit above the loss
+    # the period actually made. No test or spec asked for a credit.
+    tax = ((operating * tax_rate) if operating > 0 else Decimal("0")).quantize(
+        CENT, rounding=ROUND_HALF_UP)
     net = operating - tax
     output = {"action": "margin_calc", "currency": currency,
               "gross_profit": money_str(gross),

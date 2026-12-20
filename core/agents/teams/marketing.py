@@ -227,9 +227,17 @@ def _content_calendar(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]
     limits = inputs.get("channel_limits") or {}
     if not isinstance(limits, Mapping):
         raise ContractError("channel_limits has to be an object")
+    # Normalised the way a duplicate title already is: "Email" and "email" are the
+    # same channel, so two keys that normalise to the same name are a collision
+    # rather than two limits on one channel.
+    normalised: Dict[str, int] = {}
     for channel, limit in limits.items():
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
             raise ContractError(f"channel_limits[{channel!r}] has to be an integer >= 0")
+        key = str(channel).strip().lower()
+        if key in normalised:
+            raise ContractError(f"channel_limits names {key!r} twice: {sorted(limits)}")
+        normalised[key] = limit
     seen = set()
     cleaned: List[Dict[str, Any]] = []
     counts: Dict[str, int] = {}
@@ -246,9 +254,13 @@ def _content_calendar(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]
         if key in seen:
             raise ContractError(f"entry {index} repeats {title!r} on {channel} on {when}")
         seen.add(key)
-        counts[channel] = counts.get(channel, 0) + 1
-        if channel in limits and counts[channel] > int(limits[channel]):
-            raise ContractError(f"channel {channel!r} is over its limit of {limits[channel]}")
+        # Counted under the normalised name: a limit on "Email" that ignores an
+        # entry posted to "EMAIL" is not a limit.
+        counted = channel.lower()
+        counts[counted] = counts.get(counted, 0) + 1
+        cap = normalised.get(counted)
+        if cap is not None and counts[counted] > cap:
+            raise ContractError(f"channel {channel!r} is over its limit of {cap}")
         item: Dict[str, Any] = {"date": when.isoformat(), "channel": channel, "title": title,
                                 "copy": copy}
         if entry.get("asset_path") is not None:

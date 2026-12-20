@@ -25,7 +25,7 @@ from core.agents.contract import (
     validate_payload,
 )
 from core.agents.registry import SubAgentRegistry
-from core.agents.sandbox import AgentContext
+from core.agents.sandbox import AgentContext, named_root
 
 
 class RoutingError(LookupError):
@@ -349,8 +349,7 @@ class SubAgentBridge:
         # actually wrote into. Without this, a Wave-2 team with only its own root
         # and no stage or workspace root had its artifacts checked against nothing.
         roots = dict(extra_roots or {})
-        artifact_root = (roots.get(chosen.team) or roots.get(f"{chosen.team}_root")
-                         or stage_root or workspace_root)
+        artifact_root = (named_root(roots, chosen.team) or stage_root or workspace_root)
         try:
             result = validate_output(chosen, raw, redactor=self.redactor,
                                      artifact_root=artifact_root)

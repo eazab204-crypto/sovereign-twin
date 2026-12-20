@@ -30,6 +30,19 @@ from core.agents.contract import (
 )
 
 
+def named_root(roots: Any, label: str) -> Any:
+    """One rule for looking a named root up, used by the context and the bridge.
+
+    A caller may key its roots by team ("education") or by flag ("education_root"),
+    and the two used to be read differently in the two places that look: the
+    context saw only the first, the bridge's artifact check both. One rule now, so
+    a root that is found for one is found for the other.
+    """
+    if not isinstance(roots, Mapping):
+        return None
+    return roots.get(str(label)) or roots.get(f"{label}_root")
+
+
 class AgentContext:
     """The scoped world one invocation sees.
 
@@ -96,7 +109,7 @@ class AgentContext:
 
     def root(self, label: str) -> Path:
         chosen = ({"stage": self.stage_root, "workspace": self.workspace_root}.get(label)
-                  or self.extra_roots.get(str(label)))
+                  or named_root(self.extra_roots, label))
         if chosen is None:
             raise PermissionDenied(
                 f"this agent has no {label}_root; a directory is passed in explicitly and is "

@@ -218,6 +218,26 @@ class TestTheExtraRoots(unittest.TestCase):
             ctx.root("education")
         self.assertEqual(ctx.extra_roots, {})
 
+    def test_a_root_is_found_under_either_key(self):
+        from core.agents.sandbox import AgentContext, named_root
+        from core.secrets import SecretRedactor
+
+        class Agent:
+            class manifest:
+                name = "a"
+                team = "education"
+                allowed_tools = ()
+                allowed_adapters = ()
+
+        for key in ("education", "education_root"):
+            self.assertEqual(named_root({key: self.root}, "education"), self.root, key)
+            ctx = AgentContext(Agent.manifest, redactor=SecretRedactor({}),
+                               extra_roots={key: self.root})
+            # The context and the bridge's artifact check read the same rule now,
+            # so a root the bridge can see is a root the plugin can reach.
+            self.assertEqual(ctx.root("education"), self.root, key)
+        self.assertIsNone(named_root({}, "education"))
+
     def test_the_context_description_carries_no_secret(self):
         described = context(extra_roots={"education": self.root}).as_dict()
         self.assertIn("education", described["extra_roots"])

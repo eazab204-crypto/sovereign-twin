@@ -98,6 +98,21 @@ class TestTheMarketingTeam(unittest.TestCase):
             self.assertEqual(self.run_action("content_calendar", inputs).status, "failed",
                              broken)
 
+    def test_channel_limits_are_case_insensitive(self):
+        result = self.run_action("content_calendar", {
+            "start_date": "2026-03-01", "end_date": "2026-03-31",
+            "channel_limits": {"Email": 1},
+            "entries": [{"date": "2026-03-02", "channel": "email", "title": "a", "copy": "x"},
+                        {"date": "2026-03-03", "channel": "EMAIL", "title": "b", "copy": "y"}]})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("over its limit", result.error)
+        collision = self.run_action("content_calendar", {
+            "start_date": "2026-03-01", "end_date": "2026-03-31",
+            "channel_limits": {"email": 1, "Email": 2},
+            "entries": [{"date": "2026-03-02", "channel": "email", "title": "a", "copy": "x"}]})
+        self.assertEqual(collision.status, "failed")
+        self.assertIn("twice", collision.error)
+
     def test_a_calendar_is_sorted_and_checks_its_assets(self):
         (self.root / "asset.png").write_bytes(b"png")
         result = self.run_action("content_calendar", {
@@ -482,6 +497,16 @@ class TestTheBusinessTeam(unittest.TestCase):
             "right_entries": [{"ref": "a", "amount": "10"}]})
         self.assertEqual(result.status, "failed")
         self.assertIn("currency", result.error)
+
+    def test_a_loss_carries_no_tax_credit(self):
+        result = self.run_action("margin_calc", {
+            "currency": "USD", "revenue": "100", "cogs": "50", "opex": "100",
+            "tax_rate": "0.2"})
+        self.assertEqual(result.status, "completed", result.error)
+        self.assertEqual(result.output["operating_profit"], "-50.00")
+        # A negative tax would raise net_profit above the loss the period made.
+        self.assertEqual(result.output["tax_amount"], "0.00")
+        self.assertEqual(result.output["net_profit"], "-50.00")
 
     def test_a_margin_refuses_a_float_or_a_rate_above_one(self):
         base = {"currency": "USD", "revenue": "100", "cogs": "10"}
