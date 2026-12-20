@@ -1104,6 +1104,16 @@ class TestDownloadHardening(unittest.TestCase):
         self.assertEqual(sanitize_filename(".hidden"), "hidden")
         self.assertEqual(sanitize_filename(""), "download.bin")
 
+    def test_a_name_windows_refuses_is_not_a_name(self):
+        # This build deploys to Windows, where < > " | ? * and : are not file
+        # name characters and a trailing dot or space is dropped: a name that is
+        # legal here and illegal there is not a name that works.
+        self.assertEqual(sanitize_filename('re"port.pdf'), "re_port.pdf")
+        self.assertEqual(sanitize_filename("a<b>c|d?e*f.pdf"), "a_b_c_d_e_f.pdf")
+        self.assertEqual(sanitize_filename("name:stream.txt"), "name_stream.txt")
+        self.assertEqual(sanitize_filename("evil.txt."), "evil.txt")
+        self.assertEqual(sanitize_filename("evil.txt "), "evil.txt")
+
     def test_a_symlinked_destination_is_refused(self):
         real = self.root / "real"
         real.mkdir()
@@ -3341,6 +3351,21 @@ class TestDeclaredMimeMatrix(unittest.TestCase):
     def check(self, name: str, data: bytes, declared: str) -> Any:
         return check_download(self.file(name, data), max_bytes=10**6, name=name,
                               declared_mime=declared)
+
+    def test_an_explicitly_empty_allowlist_allows_nothing(self):
+        # An empty list is a caller saying "nothing", and a restriction that
+        # silently becomes no restriction when it is empty is the one shape a
+        # restriction must never have.
+        path = self.file("report.pdf", b"%PDF-1.4 test")
+        with self.assertRaises(TransferRefused):
+            check_download(path, max_bytes=10**6, name="report.pdf", allowed_extensions=[])
+        with self.assertRaises(TransferRefused):
+            check_download(path, max_bytes=10**6, name="report.pdf",
+                           allowed_extensions=(".txt",))
+        # And the same file with no allowlist at all still passes, which is the
+        # difference between "nothing allowed" and "not configured".
+        self.assertEqual(check_download(path, max_bytes=10**6, name="report.pdf")["mime"],
+                         "application/pdf")
 
     def test_legitimate_declared_types_are_accepted(self):
         cases = [

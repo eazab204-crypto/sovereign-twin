@@ -2148,6 +2148,21 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'tests.test_phase4c_04.TestCrashRecovery.'
         'test_a_step_left_running_is_never_run_again_on_the_strength_of_a_clock',
     ),
+    (
+        'an explicitly empty allowlist is read as no restriction',
+        'core/browser/transfers.py',
+        '        if extension not in allowed:\n            raise TransferRefused(f"{extension or \'no extension\'} is not an allowed download type")',
+        '        if allowed and extension not in allowed:\n            raise TransferRefused(f"{extension or \'no extension\'} is not an allowed download type")',
+        'tests.test_phase4c_01.TestDeclaredMimeMatrix.'
+        'test_an_explicitly_empty_allowlist_allows_nothing',
+    ),
+    (
+        'a name keeps the characters Windows refuses',
+        'core/browser/transfers.py',
+        '    name = _WINDOWS_ILLEGAL.sub("_", name)',
+        '    name = name',
+        'tests.test_phase4c_01.TestDownloadHardening.test_a_name_windows_refuses_is_not_a_name',
+    ),
 ]
 
 

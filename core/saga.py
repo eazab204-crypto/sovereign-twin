@@ -614,6 +614,14 @@ class SagaOrchestrator:
         agent that hands it to the approval channel, and the tests that check what
         an approval is for - say so.
         """
+        # The store's lock is held across step.execute() on purpose. Releasing it
+        # while a step runs would let a second runner see the step as RUNNING, and
+        # with the refusal in _advance_locked it would then declare the step
+        # abandoned once the lease expired and halt live work for a person. Making
+        # that safe needs the executing runner to prove it is alive - a heartbeat
+        # row update at step start and at each retry, not a longer timer - and that
+        # is the change this lock is waiting for. Until then it stays as it is: a
+        # step that runs slowly is worse than a workflow that waits its turn.
         with self.store.lock:
             row = self.store._get_locked(workflow_id)
             if row is None:
