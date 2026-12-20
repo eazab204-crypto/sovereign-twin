@@ -266,7 +266,10 @@ def _copy_check(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
         path = str(inputs.get("source_path") or "")
         if not path:
             raise ContractError("copy_check needs copy or a source_path")
-        text, _ = read_capped_utf8(context.path(path, root="marketing"))
+        text, truncated = read_capped_utf8(context.path(path, root="marketing"))
+        if truncated:
+            raise ContractError(f"{path} exceeds the read cap; a clean lint over half a file "
+                                "is not a clean lint")
         untrusted = True
     if not isinstance(text, str):
         raise ContractError("copy has to be a string")
@@ -394,8 +397,12 @@ class MarketingHandoffAgent:
             if inputs.get("body_path") is not None:
                 if "raw" in payload or "text" in payload:
                     raise ContractError("body_path and a payload body cannot both be given")
-                body, _ = read_capped_utf8(context.path(str(inputs["body_path"]),
-                                                        root="marketing"))
+                body, truncated = read_capped_utf8(context.path(str(inputs["body_path"]),
+                                                                root="marketing"))
+                if truncated:
+                    raise ContractError(
+                        f"{inputs['body_path']!r} exceeds the read cap; refusing to forward "
+                        "half a body to comms")
                 payload["raw" if operation in ("send_email", "create_draft") else "text"] = body
                 untrusted = True
             for field in HANDOFF_REQUIRED[operation]:

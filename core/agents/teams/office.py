@@ -185,7 +185,10 @@ def _table(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
     if suffix not in TABLE_EXTENSIONS:
         raise ContractError(f"{source.name} is {suffix or 'extensionless'}; table_transform "
                             f"reads {list(TABLE_EXTENSIONS)}")
-    text, _ = read_capped_utf8(source)
+    text, truncated = read_capped_utf8(source)
+    if truncated:
+        raise ContractError(f"{source.name} exceeds the read cap; a table transform over "
+                            "half a file would filter and export a table that is not there")
     rows = list(csv.DictReader(io.StringIO(text),
                                delimiter="\t" if suffix == ".tsv" else ","))
     headers = list(rows[0].keys()) if rows else []

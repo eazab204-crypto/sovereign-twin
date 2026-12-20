@@ -187,7 +187,10 @@ def _quiz_from(inputs: Mapping[str, Any], context: Any) -> Tuple[List[Any], bool
     if not path:
         raise ContractError("quiz_build needs items or a source_path")
     source = context.path(path, root="education")
-    text, _ = read_capped_utf8(source)
+    text, truncated = read_capped_utf8(source)
+    if truncated:
+        raise ContractError(f"{path} exceeds the read cap; a quiz built from half a file "
+                            "would mark the missing half wrong")
     try:
         loaded = json.loads(text)
     except ValueError as exc:
@@ -243,7 +246,10 @@ def _cards_from(inputs: Mapping[str, Any], context: Any) -> Tuple[List[Any], boo
     if not path:
         raise ContractError("flashcard_deck needs cards or a source_path")
     source = context.path(path, root="education")
-    text, _ = read_capped_utf8(source)
+    text, truncated = read_capped_utf8(source)
+    if truncated:
+        raise ContractError(f"{path} exceeds the read cap; refusing to build a deck from "
+                            "half a file")
     cards = []
     if source.suffix.lower() in (".tsv", ".txt"):
         for line in text.splitlines():

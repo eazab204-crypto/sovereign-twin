@@ -136,6 +136,12 @@ class TestTheMarketingTeam(unittest.TestCase):
         self.assertTrue(result.untrusted)
         self.assertTrue(result.output["warnings"])
 
+    def test_a_copy_file_over_the_read_cap_is_refused(self):
+        (self.root / "long.txt").write_text("a" * 200_005, encoding="utf-8")
+        result = self.run_action("copy_check", {"source_path": "long.txt"})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("read cap", result.error)
+
     def test_the_plugin_refuses_a_dispatch_under_another_capability(self):
         result = self.agent.run(context(self.agent, roots={"marketing": self.root},
                                         capability="copy_check"),
@@ -170,6 +176,13 @@ class TestTheMarketingHandoff(unittest.TestCase):
                        {"operation": "send_email", "target": "a@b.test",
                         "body_path": "../body.md"}):
             self.assertEqual(self.run_handoff(inputs).status, "failed", inputs)
+
+    def test_a_body_over_the_read_cap_is_never_forwarded(self):
+        (self.root / "long.md").write_text("a" * 200_005, encoding="utf-8")
+        result = self.run_handoff({"operation": "send_email", "target": "owner@example.test",
+                                   "body_path": "long.md"})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("read cap", result.error)
 
     def test_the_handoff_output_type_checks_into_comms(self):
         from core.agents.orchestrator import check_handoff
@@ -422,6 +435,62 @@ class TestTheBusinessTeam(unittest.TestCase):
             "right_entries": []})
         self.assertEqual(duplicate.status, "failed")
 
+    def test_a_cash_flow_answer_passes_its_own_output_schema(self):
+        from core.agents.contract import validate_output
+
+        positive = self.run_action("cashflow_summary", {
+            "currency": "USD", "starting_cash": "1000.00", "periods": 3,
+            "entries": [{"amount": "10.00"}]})
+        self.assertEqual(positive.status, "completed", positive.error)
+        checked = validate_output(self.agent.manifest, positive,
+                                  redactor=SecretRedactor({}))
+        # No burn and no runway, and the schema accepts both being absent of value.
+        self.assertIsNone(checked.output["burn_per_period"])
+        self.assertIsNone(checked.output["runway_periods"])
+        negative = self.run_action("cashflow_summary", {
+            "currency": "USD", "starting_cash": "1000.00", "periods": 2,
+            "entries": [{"amount": "-300.00"}]})
+        self.assertEqual(negative.status, "completed", negative.error)
+        checked = validate_output(self.agent.manifest, negative, redactor=SecretRedactor({}))
+        self.assertEqual(checked.output["burn_per_period"], "150.00")
+        self.assertEqual(checked.output["runway_periods"], "4")
+
+    def test_a_burn_that_rounds_to_a_cent_still_has_a_runway(self):
+        result = self.run_action("cashflow_summary", {
+            "currency": "USD", "starting_cash": "1000.00", "periods": 1000,
+            "entries": [{"amount": "-0.01"}]})
+        self.assertEqual(result.status, "completed", result.error)
+        self.assertEqual(result.output["net_change"], "-0.01")
+        self.assertEqual(result.output["burn_per_period"], "0.00")
+        # The rounded burn is zero; the runway is not, and saying nothing here
+        # would read as though the cash flow were positive.
+        self.assertEqual(result.output["runway_periods"], "99999000")
+
+    def test_figures_read_from_a_file_are_marked_untrusted(self):
+        (self.root / "flow.csv").write_text("amount\n10.00\n-3.00\n", encoding="utf-8")
+        flow = self.run_action("cashflow_summary", {
+            "currency": "USD", "starting_cash": "100.00", "periods": 2,
+            "source_path": "flow.csv"})
+        self.assertEqual(flow.status, "completed", flow.error)
+        self.assertTrue(flow.untrusted, "a figure read from a file stayed trusted")
+        (self.root / "left.csv").write_text("ref,amount\nA,10.00\n", encoding="utf-8")
+        (self.root / "right.csv").write_text("ref,amount\nA,10.00\n", encoding="utf-8")
+        ledger = self.run_action("ledger_reconcile", {
+            "currency": "USD", "left_path": "left.csv", "right_path": "right.csv"})
+        self.assertEqual(ledger.status, "completed", ledger.error)
+        self.assertTrue(ledger.untrusted, "a ledger read from files stayed trusted")
+
+    def test_a_file_over_the_read_cap_is_refused_rather_than_half_read(self):
+        (self.root / "huge.csv").write_text("amount\n" + "1\n" * 100_005, encoding="utf-8")
+        for action, inputs in (
+                ("cashflow_summary", {"currency": "USD", "starting_cash": "1",
+                                      "periods": 1, "source_path": "huge.csv"}),
+                ("ledger_reconcile", {"currency": "USD", "left_path": "huge.csv",
+                                      "right_entries": []})):
+            result = self.run_action(action, inputs)
+            self.assertEqual(result.status, "failed", action)
+            self.assertIn("read cap", result.error)
+
     def test_the_plugin_refuses_a_dispatch_under_another_capability(self):
         result = self.agent.run(context(self.agent, roots={"business": self.root},
                                         capability="margin_calc"),
@@ -513,6 +582,34 @@ class TestTheWave2CLI(unittest.TestCase):
         # The team is gated, so an unapproved run reports needs_approval and exits 1.
         self.assertEqual(code, 1, errors.getvalue())
         self.assertIn('"status": "needs_approval"', buffer.getvalue())
+
+    def test_a_phase_5a_team_resolves_its_capability_and_runs(self):
+        from core.agents.teams.engineering import EngineeringAgent
+        from core.agents.teams.gamedev_3d import GameDev3DAgent
+        from core.agents.teams.media import MediaAgent
+        from core.agents.teams.research import ResearchAgent
+
+        # Every Phase 5A team is outside the Wave-2 operation table. The resolver
+        # has to say so with None; anything else unpacks a string and crashes.
+        for agent in (EngineeringAgent(), GameDev3DAgent(), MediaAgent(), ResearchAgent()):
+            manifest = agent.manifest
+            self.assertIsNone(self.cli._operation_resolver(manifest), manifest.team)
+            declared = tuple(sorted(manifest.capabilities))
+            self.assertEqual(
+                self.cli._capability_for(manifest, {}, declared[0]), declared[0], manifest.team)
+        import contextlib
+        import io
+
+        errors = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+            code = self.cli.agent_command(
+                self.system(), "run",
+                ["engineering", '{"action": "tree", "path": "."}'],
+                self.Args(workspace_root=self.root, capability="code_inspect"))
+        # Gated, so an unapproved run reports needs_approval and exits 1 - but it
+        # got that far, which is the point: no unpacking error on the way in.
+        self.assertEqual(code, 1, errors.getvalue())
+        self.assertNotIn("not enough values to unpack", errors.getvalue())
 
     def test_a_marketing_handoff_pipeline_validates(self):
         import contextlib

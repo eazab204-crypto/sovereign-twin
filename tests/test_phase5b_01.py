@@ -289,6 +289,12 @@ class TestTheEducationTeam(unittest.TestCase):
             self.assertEqual(self.run_action("review_schedule", inputs).status, "failed",
                              broken)
 
+    def test_a_source_over_the_read_cap_is_refused(self):
+        (self.root / "huge.json").write_text("[" + " " * 200_005, encoding="utf-8")
+        result = self.run_action("quiz_build", {"source_path": "huge.json"})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("read cap", result.error)
+
     def test_the_plugin_refuses_a_dispatch_under_another_capability(self):
         result = self.agent.run(self.ctx("quiz_build"),
                                 {"action": "study_plan", "topics": [{"name": "a", "weight": 1}],
@@ -367,6 +373,14 @@ class TestTheOfficeTeam(unittest.TestCase):
         result = self.run_action("table_transform", {"source_path": "rows.csv",
                                                      "sort_by": "nope"})
         self.assertEqual(result.status, "failed")
+
+    def test_a_table_over_the_read_cap_is_refused(self):
+        (self.root / "huge.csv").write_text("name,amount\n" + "a,1\n" * 50_005,
+                                            encoding="utf-8")
+        result = self.agent.run(self.ctx("table_transform"),
+                                {"action": "table_transform", "source_path": "huge.csv"})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("read cap", result.error)
 
     def test_a_conversion_is_unavailable_and_never_runs_a_binary(self):
         import unittest.mock as mock

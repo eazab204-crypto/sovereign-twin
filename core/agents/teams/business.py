@@ -91,8 +91,11 @@ MANIFEST = SubAgentManifest(
             "total_outflows": {"type": "string"},
             "net_change": {"type": "string"},
             "ending_cash": {"type": "string"},
-            "burn_per_period": {"type": "string"},
-            "runway_periods": {"type": "string"},
+            # A positive cash flow has no burn and no runway, so these two are
+            # the only fields in this schema that may be null: validate_payload
+            # and the handoff's _types_agree both read a type list natively.
+            "burn_per_period": {"type": ["string", "null"]},
+            "runway_periods": {"type": ["string", "null"]},
             "discrepancies": {"type": "array", "items": {"type": "string"}},
             "matched": {"type": "array", "items": {"type": "string"}},
             "mismatched": {"type": "array", "items": {"type": "object"}},
@@ -137,7 +140,10 @@ def _entries(inputs: Mapping[str, Any], entries_key: str, path_key: str,
     path = str(inputs.get(path_key) or "")
     if not path:
         raise ContractError(f"this action needs {entries_key} or {path_key}")
-    text, _ = read_capped_utf8(context.path(path, root="business"))
+    text, truncated = read_capped_utf8(context.path(path, root="business"))
+    if truncated:
+        raise ContractError(f"{path} exceeds the read cap; refusing to compute partial "
+                            "financial figures")
     return [dict(row) for row in csv.DictReader(io.StringIO(text))], True
 
 
@@ -192,7 +198,7 @@ def _cashflow(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
     periods = inputs.get("periods")
     if isinstance(periods, bool) or not isinstance(periods, int) or periods <= 0:
         raise ContractError(f"periods has to be a positive integer, not {periods!r}")
-    entries, _ = _entries(inputs, "entries", "source_path", context)
+    entries, from_file = _entries(inputs, "entries", "source_path", context)
     inflows = Decimal("0")
     outflows = Decimal("0")
     for index, entry in enumerate(entries):
@@ -207,16 +213,25 @@ def _cashflow(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
     burn = None
     runway = None
     if net < 0:
-        burn = (-net / Decimal(periods)).quantize(CENT, rounding=ROUND_HALF_UP)
+        raw_burn = -net / Decimal(periods)
+        burn = raw_burn.quantize(CENT, rounding=ROUND_HALF_UP)
         if ending < 0:
             runway = "0"
         elif burn > 0:
             runway = str(int(ending / burn))
-    return {"action": "cashflow_summary", "currency": currency,
-            "total_inflows": money_str(inflows), "total_outflows": money_str(outflows),
-            "net_change": money_str(net), "ending_cash": money_str(ending),
-            "burn_per_period": money_str(burn) if burn is not None else None,
-            "runway_periods": runway}
+        elif raw_burn > 0:
+            # A net change that rounds to "0.00" is still a burn. Dividing by the
+            # rounded figure would leave the runway unset, which reads as though
+            # the cash flow were positive.
+            runway = str(int(ending / raw_burn))
+    output = {"action": "cashflow_summary", "currency": currency,
+              "total_inflows": money_str(inflows), "total_outflows": money_str(outflows),
+              "net_change": money_str(net), "ending_cash": money_str(ending),
+              "burn_per_period": money_str(burn) if burn is not None else None,
+              "runway_periods": runway}
+    if from_file:
+        output["untrusted"] = True
+    return output
 
 
 def _invoice(inputs: Mapping[str, Any]) -> Dict[str, Any]:
@@ -266,8 +281,8 @@ def _invoice(inputs: Mapping[str, Any]) -> Dict[str, Any]:
 
 def _ledger(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
     currency = _currency(inputs.get("currency"))
-    left, _ = _entries(inputs, "left_entries", "left_path", context)
-    right, _ = _entries(inputs, "right_entries", "right_path", context)
+    left, left_from_file = _entries(inputs, "left_entries", "left_path", context)
+    right, right_from_file = _entries(inputs, "right_entries", "right_path", context)
 
     def index(side: List[Dict[str, Any]], label: str) -> Dict[str, Dict[str, Any]]:
         found: Dict[str, Dict[str, Any]] = {}
@@ -302,10 +317,13 @@ def _ledger(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
     only_right = sorted(set(right_index) - set(left_index))
     left_total = sum((row["amount"] for row in left_index.values()), Decimal("0"))
     right_total = sum((row["amount"] for row in right_index.values()), Decimal("0"))
-    return {"action": "ledger_reconcile", "currency": currency, "matched": matched,
-            "mismatched": mismatched, "only_left": only_left, "only_right": only_right,
-            "left_total": money_str(left_total), "right_total": money_str(right_total),
-            "difference": money_str(left_total - right_total)}
+    output = {"action": "ledger_reconcile", "currency": currency, "matched": matched,
+              "mismatched": mismatched, "only_left": only_left, "only_right": only_right,
+              "left_total": money_str(left_total), "right_total": money_str(right_total),
+              "difference": money_str(left_total - right_total)}
+    if left_from_file or right_from_file:
+        output["untrusted"] = True
+    return output
 
 
 class BusinessAgent:
