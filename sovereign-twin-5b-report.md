@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 5B, the second wave of teams
 
-Branch `feat/phase5b-teams`, on top of `b103cfb` (the Phase 5A report tip, left as it shipped). This document covers 33 commits and this report, 1407 tests, 298 mutations, and the diff block below, which is `git diff --stat b103cfb..ec23dd5`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase5b-teams`, on top of `b103cfb` (the Phase 5A report tip, left as it shipped). This document covers 56 commits and this report, 1425 tests, 316 mutations, and the diff block below, which is `git diff --stat b103cfb..449996e`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
 
 ## What this phase was for
 
@@ -38,6 +38,26 @@ Phase 5A put five specialists on the Phase 4 runtime. Phase 5B adds the four tea
 | 5B-fix3-4, the two kinds of kill fit the page | closed | `9e8f317` | a shorter label so the line does not clip the right margin |
 | 5B-fix4-1, a crash is not a kill and a date is a date | closed | `29f9f31` | a `<module>` frame refused, a non-unique `old` refused, the ledger compares dates, the deck delimiter follows the suffix, four entries widened, and the environment note printed |
 | 5B-fix4-2, the last two entries name one site each | closed | `ec23dd5` | the dot-root entry and the unrooted-plugin entry widened until each kills |
+| 5B-fix5-1, a declaration widens downwards only | closed | `906105e` | the hand-kept two-level table replaced by an embedded Public Suffix List snapshot, and evil.example.com is no longer a subdomain of login.example.com |
+| 5B-fix5-2, the two guards of fix5-1 | closed | `43fdd28` | one mutation entry each, both killing |
+| 5B-fix5-3, the send commits the draft it created | closed | `26bbaa6` | POST /drafts/send with the draft's own id, the id carried by a derived file, and a send with no draft refused |
+| 5B-fix5-4, the workflow commands exit with the saga | closed | `5f5bf1f` | 0 for completed, 3 for a saga that needs a person, 1 for every other ending |
+| 5B-fix5-5, the raw token only on request | closed | `efff19a` | a resume that was not asked for the token does not return it |
+| 5B-fix5-6, the snapshot has a refresh tool | closed | `f8df3d4` | tools/update_public_suffixes.py rewrites the one file; --check only compares; nothing imports it |
+| 5B-fix5-7, the refresh tool finds its repository | closed | `0bd1c5c` | the path is computed from the file's own location |
+| 5B-fix5-8, a step that cannot be repeated halts on a raise | closed | `420ea07` | halts_on_raise on the three write steps, so a raise and a crash end the same way |
+| 5B-fix5-10, a retry has to be asked for | closed | `eb6f0cf` | recovery.run() defaults repeatable to False, and the two reads that want one say so |
+| 5B-fix5-11, the token is only in a snapshot that asked | closed | `72b5529` | include_token defaults to False and the call sites that need it say so |
+| 5B-fix5-12, an abandoned step waits for a person | closed | `abb3885` | a RUNNING step older than the lease goes to NEEDS_MANUAL_REVIEW and is never re-executed |
+| 5B-fix5-13, the empty allowlist and the Windows name | closed | `d5c6238` | both have their tests and mutations, and the approval store is bounded |
+| 5B-fix5-14, the bounded token store | closed | `3183c99` | nonces are pruned at issue, so the store costs the live window |
+| 5B-fix5-15, an ambiguous selector is refused | closed | `cbc1708` | the driver no longer narrows a locator to .first |
+| 5B-fix5-16, the reader says what it does | closed | `ab8309b` | _rows_locked is _rows, the lock is reentrant, and a handler attached later is still redacted |
+| 5B-fix5-17, the deadlock guard has no mutation | closed | `86999c1` | the mutation hangs rather than fails, so the entry was removed and the reason is in the report |
+| 5B-fix5-18, one file for the spend and its record | closed | `1158e6c` | the CLI's gate and audit share agents-audit.db, and an export cannot overwrite the vault or walk a symlink |
+| 5B-fix5-19, the README counts match the suite | closed | `23300dd` | every file whose tests changed, and the prose sentence that repeats them |
+| 5B-fix5-20, the deadlock test runs once | closed | `ab2073f` | it sat in a shared fixture and ran once per subclass, which made the suite total disagree with the README |
+| 5B-fix5-21, two entries follow their lines | closed | `449996e` | the non-idempotent step and the late log handler, retargeted rather than deleted |
 | the report and its verifier | closed | `-` | every number here is re-derived by `tools/verify_5b_report.py`, which fails on the first disagreement |
 
 ## The commits
@@ -77,7 +97,30 @@ Phase 5A put five specialists on the Phase 4 runtime. Phase 5B adds the four tea
 | `de84006` | 5B-fix3-5: the report, rebuilt against 9e8f317 | 1403 |
 | `29f9f31` | 5B-fix4-1: a module-level crash is not a kill, a date is a date, and an entry names one site | 1407 |
 | `ec23dd5` | 5B-fix4-2: widen the last two mutation entries to a single site each | 1407 |
-| this document | the report as it ships, and no test | 1407 |
+| `5b7d0e5` | 5B-fix4-3: the report, rebuilt against ec23dd5 | 1407 |
+| `03ca269` | 5B-fix4-4: the report names the pass its diff covers | 1407 |
+| `906105e` | 5B-fix5-1: a domain declaration widens downwards only, and the fetched summary is what is sent | 1407 |
+| `43fdd28` | 5B-fix5-2: the two guards of fix5-1 each get a mutation entry | 1407 |
+| `26bbaa6` | 5B-fix5-3: the gmail send commits the draft it created, and a send with no draft is refused | 1407 |
+| `5f5bf1f` | 5B-fix5-4: the workflow commands exit with the saga's own ending | 1407 |
+| `efff19a` | 5B-fix5-5: a saga resume only hands out the raw token when it was asked for | 1407 |
+| `f8df3d4` | 5B-fix5-6: the public suffix snapshot has a refresh tool that nothing runs for you | 1407 |
+| `0bd1c5c` | 5B-fix5-7: the refresh tool finds the repository it lives in | 1407 |
+| `420ea07` | 5B-fix5-8: a step that cannot be repeated halts for a person when it raises | 1407 |
+| `ff67219` | 5B-fix5-9: a Windows-illegal character is not a file name, and an empty allowlist allows nothing | 1407 |
+| `eb6f0cf` | 5B-fix5-10: a retry has to be asked for, and the two reads that want one say so | 1407 |
+| `72b5529` | 5B-fix5-11: the raw approval token is only in a snapshot that asked for it | 1407 |
+| `abb3885` | 5B-fix5-12: a step a runner abandoned waits for a person instead of being run again | 1407 |
+| `d5c6238` | 5B-fix5-13: the empty allowlist and the Windows name now have their tests and mutations; the token store is bounded | 1407 |
+| `3183c99` | 5B-fix5-14: the bounded token store has its test and its mutation | 1407 |
+| `cbc1708` | 5B-fix5-15: an ambiguous selector is refused by the browser instead of narrowed to the first match | 1407 |
+| `ab8309b` | 5B-fix5-16: the approval reader says what it does, the lock is reentrant, and a late log handler is still redacted | 1407 |
+| `86999c1` | 5B-fix5-17: the deadlock guard has a test but no mutation, because the mutation hangs instead of failing | 1407 |
+| `1158e6c` | 5B-fix5-18: the CLI spends and records on one file, and an export cannot overwrite the vault or walk a symlink | 1407 |
+| `23300dd` | 5B-fix5-19: the README counts match the suite, and the redactor covers every installed filter | 1425 |
+| `ab2073f` | 5B-fix5-20: the deadlock test sits in a concrete class, so it runs once | 1425 |
+| `449996e` | 5B-fix5-21: two mutation entries follow the lines they guard | 1425 |
+| this document | the report as it ships, and no test | 1425 |
 
 ## The two runners
 
@@ -86,26 +129,26 @@ Both are the same halves of the same suite, run separately so one command never 
 The first runner (unittest), both halves:
 
 ```
-Ran 792 tests in 73.746s
+Ran 810 tests in 66.304s
 OK
 
-Ran 615 tests in 62.917s
+Ran 615 tests in 63.517s
 OK
 ```
 
 The second runner (pytest), the same halves:
 
 ```
-792 passed, 1 warning, 126 subtests passed in 75.26s (0:01:15)
+810 passed, 1 warning, 126 subtests passed in 68.23s (0:01:08)
 
-615 passed, 1 warning, 5 subtests passed in 64.79s (0:01:04)
+615 passed, 1 warning, 5 subtests passed in 64.86s (0:01:04)
 ```
 
 ## The mutation check
 
-298 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and then, with the guard broken, either fails an assertion of its own or raises inside itself; the two are printed differently so the count does not hide the difference. A mutated tree that cannot be loaded, an ERROR from a module that no longer parses, and a FAIL naming some other test are all MISMATCH: a test that never ran is not a kill.
+316 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and then, with the guard broken, either fails an assertion of its own or raises inside itself; the two are printed differently so the count does not hide the difference. A mutated tree that cannot be loaded, an ERROR from a module that no longer parses, and a FAIL naming some other test are all MISMATCH: a test that never ran is not a kill.
 
-Of those, 260 are kills by a failed assertion of the named test and 38 are kills where the mutated code raised inside it.
+Of those, 278 are kills by a failed assertion of the named test and 38 are kills where the mutated code raised inside it.
 
 The two are not equally strong, and the difference is worth naming rather than leaving to the label. Six of the 38 raise inside the named test on a secondary consequence of the broken guard rather than on the refusal the test asserts: entries 104, 109, 116, 121, 193 and 270. In each of those the guard's removal breaks something else the same test touches, so the test dies, but it dies before it reaches the assertion it exists for. A reader who treats every `OK(err)` line as the refusal being proven would be reading those six as stronger than they are.
 
@@ -414,7 +457,61 @@ OK       a date is compared as text: ran 1, passes clean, fails when the guard i
 OK       two undated rows match on the date: ran 1, passes clean, fails when the guard is broken
 OK       a date that is not a date is compared anyway: ran 1, passes clean, fails when the guard is broken
 OK       a .csv deck is read as a tab file: ran 1, passes clean, fails when the guard is broken
+OK       a declaration widens sideways to the whole registrable domain: ran 1, passes clean, fails when the guard is broken
+OK       the sent summary is read from the context instead of the fetched file: ran 1, passes clean, fails when the guard is broken
+OK       the send step sends the raw message instead of committing the draft: ran 1, passes clean, fails when the guard is broken
+OK       a send with no draft to commit sends the raw message anyway: ran 1, passes clean, fails when the guard is broken
+OK       a workflow command exits zero whatever the saga ended as: ran 1, passes clean, fails when the guard is broken
+OK       a saga that needs a person exits like a failure: ran 1, passes clean, fails when the guard is broken
+OK       a resume hands out the raw approval token whether or not it was asked for: ran 1, passes clean, fails when the guard is broken
+OK       a step that declares it halts on a raise is compensated instead: ran 1, passes clean, fails when the guard is broken
+OK       a retry is on by default for an operation that never said it was safe: ran 1, passes clean, fails when the guard is broken
+OK       a step a runner abandoned is run again because a clock says so: ran 1, passes clean, fails when the guard is broken
+OK       an explicitly empty allowlist is read as no restriction: ran 1, passes clean, fails when the guard is broken
+OK       a name keeps the characters Windows refuses: ran 1, passes clean, fails when the guard is broken
+OK       the approval store keeps every nonce it has ever issued: ran 1, passes clean, fails when the guard is broken
+OK       an ambiguous selector is narrowed to the first match: ran 1, passes clean, fails when the guard is broken
+OK       a handler attached after the filter is installed is not covered: ran 1, passes clean, fails when the guard is broken
+OK       the CLI spends an approval the audit log never recorded: ran 1, passes clean, fails when the guard is broken
+OK       an export may overwrite the vault it is a copy of: ran 1, passes clean, fails when the guard is broken
+OK       an export is written through a symlinked directory: ran 1, passes clean, fails when the guard is broken
 ```
+
+## What this pass changed, and what it deliberately did not
+
+Eighteen findings came out of the independent read of Phase 5B. Seventeen are closed in this pass and one is left with a reason. Each closed item has a test that fails without it and a mutation entry that kills, with the single exception named below.
+
+The workflow commands now exit with the saga's own ending, and the table is a documented choice rather than something a reader has to infer from the code:
+
+| Ending | Exit code | Why |
+| --- | --- | --- |
+| `COMPLETED` | 0 | the run worked |
+| `AWAITING_APPROVAL` | 0 | a pause is not an ending: the command has just printed the token the operator needs |
+| `NEEDS_MANUAL_REVIEW` | 3 | a person has to say whether a step's work happened |
+| anything else | 1 | every ending that is not a success |
+
+The domain check no longer carries a hand-kept list of two-level suffixes. It carries an embedded snapshot of the Public Suffix List: 10,611 rules, version `2026-12-18_13-31-53_UTC`, commit `12c041cdee5e0c1f58bbb79e9b5bb8866d556023`, fetched from https://publicsuffix.org/list/public_suffix_list.dat on 2026-12-20, with the list's own algorithm: the longest rule wins, a `!` exception rule beats a plain one, a `*.` rule matches one more label, and a host under no rule falls back to its last label. The runtime never fetches it. `tools/update_public_suffixes.py` rewrites that one file when a person runs it, `--check` only compares and reports, and nothing imports or calls the tool: a check that silently updates its own ground truth cannot be trusted to disagree with itself.
+
+What was deliberately left alone, and why:
+
+- **The saga store's lock is still held across `step.execute()`.** Releasing it would let a second runner see a step as running, find it older than the lease and halt live work for a person, because this pass made an abandoned step wait rather than re-run. What the lock waits for is a heartbeat: a row update from the runner that owns the step, at its start and at each retry, so that abandonment is evidence rather than a clock. Until that exists, a slow step is better than a halted one.
+
+- **One test line moved with item 13.** The CLI's approval gate and its audit log are now one file, so `tests/test_phase5_02.py` issues its token into `agents-audit.db` instead of `approvals.db`. The assertion is unchanged in substance - a token issued by the gate is seen by the CLI - and the change is the point of the item.
+
+- **Item 16 has no mutation entry.** Its guard is proven by a test that holds the gate's lock in the calling thread and then reads: on the old code that deadlocks rather than fails, so a mutation entry would hang the harness instead of killing. An entry that cannot run proves nothing, and shipping one would be the defect this pass exists to remove.
+
+- **`_extension_allowlist([])` still means "not configured"** at the operator layer, which an existing test pins and which is narrower than allowing everything: with no allowlist the driver applies its denylist and the magic-byte check. The rule that an explicitly empty allowlist allows nothing is enforced at the transfer layer, where the empty list used to skip the check entirely.
+
+Tests changed, and only these:
+
+- The Gmail double in `tests/test_phase4d.py` gained a `commit_draft` method, because the workflow now calls the adapter method that commits a draft. No assertion was weakened; assertions were added.
+
+- Thirteen call sites now pass `include_token=True`, because the default moved to the safe side. Their assertions are unchanged; they say what they mean.
+
+- Two crash-recovery tests were rewritten to the new refusal contract and renamed so their names are not lies: a step left running is no longer re-run on the strength of a clock.
+
+- `tests/test_phase4d.py`'s browser workflow test no longer supplies the summary it asserts on: the fake fetch returns a distinguishable string and the test asserts that exact string was sent.
+
 
 ## What is not done
 
@@ -446,36 +543,58 @@ OK       a .csv deck is read as a tab file: ran 1, passes clean, fails when the 
 
 ## The diff
 
-The block below is `git diff --stat b103cfb..ec23dd5`, taken from git for that range: the whole of Phase 5B, 23 files changed, 5407 insertions(+), 72 deletions(-). This document's own commits come after `ec23dd5` and are not in it.
+The block below is `git diff --stat b103cfb..449996e`, taken from git for that range: the whole of Phase 5B, 45 files changed, 17111 insertions(+), 212 deletions(-). This document's own commits come after `449996e` and are not in it.
 
-Two ranges are in play and both are named here rather than left to be inferred. The block is the code range `b103cfb..ec23dd5`. The single diff handed over with this pass is `git diff de84006..<the report commit>`, which is this pass only: the seven items of 5B-fix4 and the last two mutation entries, plus this document and the two tools that build it. Everything before `de84006` was handed over with the previous package and is not repeated here, so the two ranges are not the same and neither is presented as the other.
+Two ranges are in play and both are named here rather than left to be inferred. The block is the code range `b103cfb..449996e`. The single diff handed over with this pass is `git diff 03ca269..<the report commit>`, which is this pass only: the seven items of 5B-fix4 and the last two mutation entries, plus this document and the two tools that build it. Everything before `03ca269` was handed over with the previous package and is not repeated here, so the two ranges are not the same and neither is presented as the other.
 
-The report file has a row of its own in the block, and that row is its line count at the commit the range ends on, not at this printing: 456 lines in the block against 481 in the file that ships.
+The report file has a row of its own in the block, and that row is its line count at the commit the range ends on, not at this printing: 481 lines in the block against 600 in the file that ships.
 
 ```
- README.md                        |  10 +-
- core/agents/contract.py          |  18 +-
- core/agents/orchestrator.py      | 104 ++++-
- core/agents/sandbox.py           |  37 +-
- core/agents/teams/_common.py     | 231 ++++++++++
- core/agents/teams/business.py    | 419 ++++++++++++++++++
- core/agents/teams/comms.py       |  12 +-
- core/agents/teams/education.py   | 449 ++++++++++++++++++++
- core/agents/teams/engineering.py |  11 +-
- core/agents/teams/gamedev_3d.py  |   8 +
- core/agents/teams/marketing.py   | 459 ++++++++++++++++++++
- core/agents/teams/media.py       |   6 +-
- core/agents/teams/office.py      | 310 ++++++++++++++
- main.py                          | 106 ++++-
- sovereign-twin-5b-report.md      | 456 ++++++++++++++++++++
- tests/test_phase5_01.py          |   4 +-
- tests/test_phase5_02.py          |  73 +++-
- tests/test_phase5b_01.py         | 644 ++++++++++++++++++++++++++++
- tests/test_phase5b_02.py         | 894 +++++++++++++++++++++++++++++++++++++++
- tools/build_5b_report.py         | 352 +++++++++++++++
- tools/verify_5_report.py         |  36 ++
- tools/verify_5b_report.py        | 236 +++++++++++
- tools/verify_mutations.py        | 604 +++++++++++++++++++++++++-
- 23 files changed, 5407 insertions(+), 72 deletions(-)
+ README.md                        |    28 +-
+ core/agents/contract.py          |    18 +-
+ core/agents/orchestrator.py      |   104 +-
+ core/agents/sandbox.py           |    37 +-
+ core/agents/teams/_common.py     |   231 +
+ core/agents/teams/business.py    |   419 ++
+ core/agents/teams/comms.py       |    12 +-
+ core/agents/teams/education.py   |   449 ++
+ core/agents/teams/engineering.py |    11 +-
+ core/agents/teams/gamedev_3d.py  |     8 +
+ core/agents/teams/marketing.py   |   459 ++
+ core/agents/teams/media.py       |     6 +-
+ core/agents/teams/office.py      |   310 ++
+ core/approval.py                 |    21 +-
+ core/browser/credentials.py      |    70 +-
+ core/browser/driver.py           |     8 +-
+ core/browser/operator.py         |     6 +
+ core/browser/policy.py           |    33 +-
+ core/browser/public_suffixes.py  | 10642 +++++++++++++++++++++++++++++++++++++
+ core/browser/recovery.py         |     2 +-
+ core/browser/transfers.py        |    14 +-
+ core/connectors.py               |    11 +
+ core/master_agent.py             |     5 +-
+ core/saga.py                     |   107 +-
+ core/secrets.py                  |    30 +
+ core/vault.py                    |    16 +
+ core/workflows.py                |    97 +-
+ main.py                          |   148 +-
+ sovereign-twin-5b-report.md      |   481 ++
+ tests/test_phase4a.py            |    32 +
+ tests/test_phase4b.py            |    53 +
+ tests/test_phase4c_01.py         |    89 +
+ tests/test_phase4c_03b.py        |    11 +
+ tests/test_phase4c_04.py         |    87 +-
+ tests/test_phase4d.py            |   107 +-
+ tests/test_phase4d_cli.py        |    18 +
+ tests/test_phase5_01.py          |     4 +-
+ tests/test_phase5_02.py          |    82 +-
+ tests/test_phase5b_01.py         |   644 +++
+ tests/test_phase5b_02.py         |   894 ++++
+ tools/build_5b_report.py         |   394 ++
+ tools/update_public_suffixes.py  |   103 +
+ tools/verify_5_report.py         |    36 +
+ tools/verify_5b_report.py        |   236 +
+ tools/verify_mutations.py        |   750 ++-
+ 45 files changed, 17111 insertions(+), 212 deletions(-)
 ```
 

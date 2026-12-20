@@ -28,11 +28,11 @@ BASE = "b103cfb"
 #: report's own commits are not part of the range it describes, so the numbers do
 #: not move when the document is committed - the same reason the 4D and 4E documents pin
 #: their ranges.
-REPORT_HEAD = "ec23dd5"
+REPORT_HEAD = "449996e"
 
 #: The commit the diff handed over with this pass starts from: the tip of the
 #: previous package, whose diff already covered everything before it.
-HANDOVER_BASE = "de84006"
+HANDOVER_BASE = "03ca269"
 
 def git(*args: str) -> str:
     done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
@@ -237,6 +237,65 @@ def build(shipped_lines: int = 0) -> str:
     add(mutation_text)
     add("```\n")
 
+    add("## What this pass changed, and what it deliberately did not\n")
+    add("Eighteen findings came out of the independent read of Phase 5B. Seventeen are closed "
+        "in this pass and one is left with a reason. Each closed item has a test that fails "
+        "without it and a mutation entry that kills, with the single exception named below.\n")
+    add("The workflow commands now exit with the saga's own ending, and the table is a "
+        "documented choice rather than something a reader has to infer from the code:\n")
+    add("| Ending | Exit code | Why |")
+    add("| --- | --- | --- |")
+    add("| `COMPLETED` | 0 | the run worked |")
+    add("| `AWAITING_APPROVAL` | 0 | a pause is not an ending: the command has just printed "
+        "the token the operator needs |")
+    add("| `NEEDS_MANUAL_REVIEW` | 3 | a person has to say whether a step's work happened |")
+    add("| anything else | 1 | every ending that is not a success |")
+    add("")
+    add("The domain check no longer carries a hand-kept list of two-level suffixes. It carries "
+        "an embedded snapshot of the Public Suffix List: 10,611 rules, version "
+        "`2026-12-18_13-31-53_UTC`, commit `12c041cdee5e0c1f58bbb79e9b5bb8866d556023`, fetched "
+        "from https://publicsuffix.org/list/public_suffix_list.dat on 2026-12-20, with the "
+        "list's own algorithm: the longest rule wins, a `!` exception rule beats a plain one, a "
+        "`*.` rule matches one more label, and a host under no rule falls back to its last "
+        "label. The runtime never fetches it. `tools/update_public_suffixes.py` rewrites that "
+        "one file when a person runs it, `--check` only compares and reports, and nothing "
+        "imports or calls the tool: a check that silently updates its own ground truth cannot "
+        "be trusted to disagree with itself.\n")
+    add("What was deliberately left alone, and why:\n")
+    add("- **The saga store's lock is still held across `step.execute()`.** Releasing it would "
+        "let a second runner see a step as running, find it older than the lease and halt live "
+        "work for a person, because this pass made an abandoned step wait rather than re-run. "
+        "What the lock waits for is a heartbeat: a row update from the runner that owns the "
+        "step, at its start and at each retry, so that abandonment is evidence rather than a "
+        "clock. Until that exists, a slow step is better than a halted one.\n")
+    add("- **One test line moved with item 13.** The CLI's approval gate and its audit log are "
+        "now one file, so `tests/test_phase5_02.py` issues its token into `agents-audit.db` "
+        "instead of `approvals.db`. The assertion is unchanged in substance - a token issued by "
+        "the gate is seen by the CLI - and the change is the point of the item.\n")
+    add("- **Item 16 has no mutation entry.** Its guard is proven by a test that holds the "
+        "gate's lock in the calling thread and then reads: on the old code that deadlocks "
+        "rather than fails, so a mutation entry would hang the harness instead of killing. An "
+        "entry that cannot run proves nothing, and shipping one would be the defect this pass "
+        "exists to remove.\n")
+    add("- **`_extension_allowlist([])` still means \"not configured\"** at the operator layer, "
+        "which an existing test pins and which is narrower than allowing everything: with no "
+        "allowlist the driver applies its denylist and the magic-byte check. The rule that an "
+        "explicitly empty allowlist allows nothing is enforced at the transfer layer, where the "
+        "empty list used to skip the check entirely.\n")
+    add("Tests changed, and only these:\n")
+    add("- The Gmail double in `tests/test_phase4d.py` gained a `commit_draft` method, because "
+        "the workflow now calls the adapter method that commits a draft. No assertion was "
+        "weakened; assertions were added.\n")
+    add("- Thirteen call sites now pass `include_token=True`, because the default moved to the "
+        "safe side. Their assertions are unchanged; they say what they mean.\n")
+    add("- Two crash-recovery tests were rewritten to the new refusal contract and renamed so "
+        "their names are not lies: a step left running is no longer re-run on the strength of a "
+        "clock.\n")
+    add("- `tests/test_phase4d.py`'s browser workflow test no longer supplies the summary it "
+        "asserts on: the fake fetch returns a distinguishable string and the test asserts that "
+        "exact string was sent.\n")
+    add("")
+
     add("## What is not done\n")
     add("- **Phase 6 (self-learning) and Phase 7 (Docker) are not started.** The teams here are "
         "deterministic code; none of them learns anything from a run.\n")
@@ -334,6 +393,46 @@ ITEMS: List[Tuple[str, str, str, str]] = [
      "a `<module>` frame refused, a non-unique `old` refused, the ledger compares dates, the deck delimiter follows the suffix, four entries widened, and the environment note printed"),
     ("5B-fix4-2, the last two entries name one site each", "closed", "5B-fix4-2:",
      "the dot-root entry and the unrooted-plugin entry widened until each kills"),
+    ("5B-fix5-1, a declaration widens downwards only", "closed", "5B-fix5-1:",
+     "the hand-kept two-level table replaced by an embedded Public Suffix List snapshot, and evil.example.com is no longer a subdomain of login.example.com"),
+    ("5B-fix5-2, the two guards of fix5-1", "closed", "5B-fix5-2:",
+     "one mutation entry each, both killing"),
+    ("5B-fix5-3, the send commits the draft it created", "closed", "5B-fix5-3:",
+     "POST /drafts/send with the draft's own id, the id carried by a derived file, and a send with no draft refused"),
+    ("5B-fix5-4, the workflow commands exit with the saga", "closed", "5B-fix5-4:",
+     "0 for completed, 3 for a saga that needs a person, 1 for every other ending"),
+    ("5B-fix5-5, the raw token only on request", "closed", "5B-fix5-5:",
+     "a resume that was not asked for the token does not return it"),
+    ("5B-fix5-6, the snapshot has a refresh tool", "closed", "5B-fix5-6:",
+     "tools/update_public_suffixes.py rewrites the one file; --check only compares; nothing imports it"),
+    ("5B-fix5-7, the refresh tool finds its repository", "closed", "5B-fix5-7:",
+     "the path is computed from the file's own location"),
+    ("5B-fix5-8, a step that cannot be repeated halts on a raise", "closed", "5B-fix5-8:",
+     "halts_on_raise on the three write steps, so a raise and a crash end the same way"),
+    ("5B-fix5-10, a retry has to be asked for", "closed", "5B-fix5-10:",
+     "recovery.run() defaults repeatable to False, and the two reads that want one say so"),
+    ("5B-fix5-11, the token is only in a snapshot that asked", "closed", "5B-fix5-11:",
+     "include_token defaults to False and the call sites that need it say so"),
+    ("5B-fix5-12, an abandoned step waits for a person", "closed", "5B-fix5-12:",
+     "a RUNNING step older than the lease goes to NEEDS_MANUAL_REVIEW and is never re-executed"),
+    ("5B-fix5-13, the empty allowlist and the Windows name", "closed", "5B-fix5-13:",
+     "both have their tests and mutations, and the approval store is bounded"),
+    ("5B-fix5-14, the bounded token store", "closed", "5B-fix5-14:",
+     "nonces are pruned at issue, so the store costs the live window"),
+    ("5B-fix5-15, an ambiguous selector is refused", "closed", "5B-fix5-15:",
+     "the driver no longer narrows a locator to .first"),
+    ("5B-fix5-16, the reader says what it does", "closed", "5B-fix5-16:",
+     "_rows_locked is _rows, the lock is reentrant, and a handler attached later is still redacted"),
+    ("5B-fix5-17, the deadlock guard has no mutation", "closed", "5B-fix5-17:",
+     "the mutation hangs rather than fails, so the entry was removed and the reason is in the report"),
+    ("5B-fix5-18, one file for the spend and its record", "closed", "5B-fix5-18:",
+     "the CLI's gate and audit share agents-audit.db, and an export cannot overwrite the vault or walk a symlink"),
+    ("5B-fix5-19, the README counts match the suite", "closed", "5B-fix5-19:",
+     "every file whose tests changed, and the prose sentence that repeats them"),
+    ("5B-fix5-20, the deadlock test runs once", "closed", "5B-fix5-20:",
+     "it sat in a shared fixture and ran once per subclass, which made the suite total disagree with the README"),
+    ("5B-fix5-21, two entries follow their lines", "closed", "5B-fix5-21:",
+     "the non-idempotent step and the late log handler, retargeted rather than deleted"),
     ("the report and its verifier", "closed", "",
      "every number here is re-derived by `tools/verify_5b_report.py`, which fails on the first disagreement"),
 ]
