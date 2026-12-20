@@ -147,6 +147,72 @@ def _json_bytes(payload: Any, *, name: str,
     return text
 
 
+class _StepHeartbeat:
+    """Keeps a running step's liveness stamp fresh while its work runs.
+
+    Abandonment is a decision about a process nobody can see, so it is made on
+    evidence: a step is only treated as abandoned when the stamp its own runner
+    keeps writing has gone quiet for longer than the lease. The stamp is written
+    on a connection of its own, because the runner that owns the step holds the
+    store's lock across ``execute`` and a thread that waited for that lock would
+    write nothing until the work it is meant to cover had already finished.
+
+    A heartbeat that cannot be written is dropped and tried again on the next
+    tick. If every write fails, the stamp goes stale and a second runner halts the
+    step for a person, which is the fail-safe direction: the cost is a pause, and
+    the alternative is a double effect.
+    """
+
+    def __init__(self, path: Any, workflow_id: str, step_index: int, *,
+                 interval_s: float, clock: Callable[[], float]) -> None:
+        self.path = Path(path)
+        self.workflow_id = workflow_id
+        self.step_index = int(step_index)
+        self.interval_s = max(0.2, float(interval_s))
+        self.clock = clock
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self.written = 0
+        self.failed = 0
+
+    def _tick(self) -> None:
+        try:
+            connection = sqlite3.connect(str(self.path), timeout=5.0)
+        except sqlite3.Error:
+            self.failed += 1
+            return
+        try:
+            connection.execute("PRAGMA busy_timeout=5000")
+            connection.execute(
+                "UPDATE saga_steps SET updated_at = ? WHERE workflow_id = ?"
+                " AND step_index = ? AND status = ?",
+                (float(self.clock()), self.workflow_id, self.step_index, STEP_RUNNING))
+            connection.commit()
+            self.written += 1
+        except sqlite3.Error:
+            self.failed += 1
+        finally:
+            try:
+                connection.close()
+            except sqlite3.Error:
+                pass
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval_s):
+            self._tick()
+
+    def __enter__(self) -> "_StepHeartbeat":
+        self._thread = threading.Thread(target=self._run, name="saga-heartbeat", daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=max(1.0, self.interval_s * 2))
+        return False
+
+
 @dataclass(frozen=True)
 class SagaStep:
     """One step of a saga, and everything that decides how it may be run.
@@ -629,14 +695,18 @@ class SagaOrchestrator:
         agent that hands it to the approval channel, and the tests that check what
         an approval is for - say so.
         """
-        # The store's lock is held across step.execute() on purpose. Releasing it
-        # while a step runs would let a second runner see the step as RUNNING, and
-        # with the refusal in _advance_locked it would then declare the step
-        # abandoned once the lease expired and halt live work for a person. Making
-        # that safe needs the executing runner to prove it is alive - a heartbeat
-        # row update at step start and at each retry, not a longer timer - and that
-        # is the change this lock is waiting for. Until then it stays as it is: a
-        # step that runs slowly is worse than a workflow that waits its turn.
+        # The store's lock is held across step.execute() on purpose, and the
+        # heartbeat has not changed that yet. The heartbeat removed the reason the
+        # lock was originally defended with - a second runner can no longer mistake
+        # a slow step for an abandoned one, because the stamp it reads is refreshed
+        # by the runner that owns the step - but releasing the lock is still a
+        # change to the engine's concurrency contract, and the claim, the execute
+        # and the recording are one critical section today. Splitting them into
+        # three needs a test with a genuinely separate process on the same file;
+        # this suite runs everything in threads that share one connection, so that
+        # test does not exist yet and releasing the lock on the strength of the
+        # reasoning alone would be the guess this codebase does not accept. What is
+        # missing is that test, not the heartbeat.
         with self.store.lock:
             row = self.store._get_locked(workflow_id)
             if row is None:
@@ -898,17 +968,26 @@ class SagaOrchestrator:
             row = self.store._get_locked(row.workflow_id)
             step_row = row.step(index)
             try:
-                if step.requires_approval:
-                    # The approval was spent a moment ago, for this binding. The
-                    # step's plugin gets a receipt for it, and only for as long as
-                    # this call: it is not stored, so a restart cannot replay it.
-                    from core.agents.orchestrator import receipt_for
+                # The stamp this runner keeps on the row while the work runs is
+                # what makes a second runner's abandonment a fact rather than a
+                # guess: a step is only abandoned once its own heartbeat has been
+                # quiet for a whole lease.
+                heartbeat = _StepHeartbeat(
+                    self.store.path, row.workflow_id, index,
+                    interval_s=max(1.0, self.recovery_after_s / 3.0), clock=self.clock)
+                with heartbeat:
+                    if step.requires_approval:
+                        # The approval was spent a moment ago, for this binding. The
+                        # step's plugin gets a receipt for it, and only for as long
+                        # as this call: it is not stored, so a restart cannot replay
+                        # it.
+                        from core.agents.orchestrator import receipt_for
 
-                    digest = self._binding(step, row.context(), index).digest()
-                    with receipt_for(digest, f"saga step {step.name}"):
+                        digest = self._binding(step, row.context(), index).digest()
+                        with receipt_for(digest, f"saga step {step.name}"):
+                            outcome = step.execute(dict(row.context()))
+                    else:
                         outcome = step.execute(dict(row.context()))
-                else:
-                    outcome = step.execute(dict(row.context()))
             except Exception as exc:  # noqa: BLE001 - a step may raise anything
                 reason = self.store._clean(f"{type(exc).__name__}: {exc}")
                 retryable = (step.idempotent and bool(step.retryable(exc))

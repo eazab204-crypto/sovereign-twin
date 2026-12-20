@@ -802,6 +802,60 @@ class TestTheGateBoundary(SagaFixture):
         self.assertIn("clock", str(caught.exception))
 
 
+class TestTheHeartbeat(SagaFixture):
+    """A running step says it is alive, so abandonment is evidence."""
+
+    def stamp(self) -> float:
+        """The row's stamp as another process would read it: a fresh connection."""
+        connection = sqlite3.connect(str(self.store.path))
+        try:
+            return float(connection.execute(
+                "SELECT updated_at FROM saga_steps WHERE workflow_id = 'wf'"
+                " AND step_index = 0").fetchone()[0])
+        finally:
+            connection.close()
+
+    def test_a_running_step_keeps_its_own_stamp_fresh(self):
+        import threading
+        import time
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def execute(context: Dict[str, Any]) -> Dict[str, Any]:
+            started.set()
+            release.wait(10)
+            return {"done": True}
+
+        spec = SagaSpec("slow", (SagaStep(name="slow", execute=execute, idempotent=True),))
+        orch = SagaOrchestrator(self.store, clock=self.clock, sleep=self.sleeps.append,
+                                recovery_after_s=1.5)
+        orch.create("wf", spec, {})
+        runner = threading.Thread(target=lambda: orch.resume("wf"), daemon=True)
+        runner.start()
+        try:
+            self.assertTrue(started.wait(10), "the step never started")
+            before = self.stamp()
+            # The clock moves on while the step is still inside its work, and the
+            # heartbeat is what keeps the row's stamp with it.
+            self.now += 5.0
+            time.sleep(2.2)
+            self.assertGreater(self.stamp(), before, "the running step's stamp never moved")
+            # A second runner on the same file sees a live step, not an abandoned
+            # one: this is the case the heartbeat exists for.
+            second = SagaOrchestrator(self.open_store("saga.db"), clock=self.clock,
+                                      sleep=self.sleeps.append, recovery_after_s=1.5)
+            # A conflict is not raised out of resume: it reports where the saga is,
+            # which is still running, and leaves the step alone.
+            other = second.resume("wf", spec, include_token=True)
+            self.assertEqual(other["status"], "RUNNING")
+            self.assertEqual(other["steps"][0]["status"], "RUNNING",
+                             "a live step was halted because its lease looked old")
+        finally:
+            release.set()
+            runner.join(10)
+
+
 class TestApprovalScoping(SagaFixture):
     """One approval, one saga: the digest alone is not enough."""
 

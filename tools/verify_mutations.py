@@ -2231,6 +2231,13 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '        if False:',
         'tests.test_phase4d.TestAStepThatHaltsOnARaise.test_a_step_that_declares_nothing_is_refused_before_it_runs',
     ),
+    (
+        'a running step never says it is alive',
+        'core/saga.py',
+        '                with heartbeat:',
+        '                if True:',
+        'tests.test_phase4c_04.TestTheHeartbeat.test_a_running_step_keeps_its_own_stamp_fresh',
+    ),
 ]
 
 

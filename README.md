@@ -155,14 +155,14 @@ sovereign-twin/
 │   ├── test_review_fixes.py code-review fixes: 44 unit tests
 │   ├── test_stage3.py       connectors, container sandbox, daemon: 108 unit tests
 │   ├── test_phase4a.py      vault, redactor, approval gate: 61 unit tests
-│   ├── test_phase4b.py      browser operator, delivery, DNS guard, real Chromium: 89 unit tests
+│   ├── test_phase4b.py      browser operator, delivery, DNS guard, real Chromium: 90 unit tests
 │   ├── test_phase4c_01.py   4C-0 security fixes, 4C-1 frames/dialogs/pointer, 4C-2 extraction, recovery, site memory, transfers: 316 unit tests
 │   ├── test_phase4c_02_js.py the in-page JavaScript, executed in Node: 62 tests
 │   ├── test_phase4c_03b.py durable approval gate, hash-chained audit log: 66 unit tests
-│   ├── test_phase4c_04.py durable saga orchestrator: 56 unit tests
+│   ├── test_phase4c_04.py durable saga orchestrator: 57 unit tests
 │   ├── test_phase4d_01.py unified runtime, audit anchor, spec registry: 56 unit tests
 │   ├── test_phase4d_02.py connector guards, error taxonomy, approval channels, pinned transport: 51 unit tests
-│   ├── test_phase4d.py    the three canonical workflows: 25 unit tests
+│   ├── test_phase4d.py    the three canonical workflows: 27 unit tests
 │   ├── test_phase4d_cli.py the workflow CLI: 28 unit tests
 │   ├── test_phase4e_01.py pinned connector transport, pinned download fetch, pinned browser launch, state lock, approval rehydration, 47 unit tests
 │   ├── test_phase5_01.py the plugin contract, the registry and the approval floor: 68 unit tests
@@ -685,12 +685,12 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-1425 tests, no network and no API keys: 59 for the core, 80 for the studio and
+1429 tests, no network and no API keys: 59 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 61 for the
-Stage 4 vault, the redactor and the approval gate, 89 for the browser operator,
+Stage 4 vault, the redactor and the approval gate, 90 for the browser operator,
 file delivery and the DNS guard, 316 for the Phase 4C-0 fixes and Phase 4C-1
 (iframes, open shadow DOM, native dialogs, keyboard, pointer and visual
-grounding), 66 for the durable approval gate, the hash-chained audit log and the diffstat check, 56 for the saga orchestrator, 56 for the Phase 4D unified runtime, the audit anchor and the spec registry, 51 for the connector guards and the pinned transport, 47 for the pinned fetch, the pinned browser launch, the state lock, the pin reconciliation, the approval rehydration and the live smoke script, 68 for the Phase 5A plugin contract, registry, approval floor, sandbox, routing and handoff, 102 for the five first-wave teams, the agents CLI and the restart approval, 25 for the three canonical workflows, 28 for the workflow CLI, 50 for the shared
+grounding), 66 for the durable approval gate, the hash-chained audit log and the diffstat check, 57 for the saga orchestrator, 56 for the Phase 4D unified runtime, the audit anchor and the spec registry, 51 for the connector guards and the pinned transport, 47 for the pinned fetch, the pinned browser launch, the state lock, the pin reconciliation, the approval rehydration and the live smoke script, 68 for the Phase 5A plugin contract, registry, approval floor, sandbox, routing and handoff, 102 for the five first-wave teams, the agents CLI and the restart approval, 27 for the three canonical workflows, 28 for the workflow CLI, 50 for the shared
 Wave-2 machinery, the named roots, education and office, 57 for the marketing and
 business teams, the handoff and the saga that runs it, and
 62 that execute the in-page JavaScript in Node against jsdom or
