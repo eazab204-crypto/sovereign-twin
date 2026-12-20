@@ -37,8 +37,8 @@ def main() -> int:
     parser.add_argument("--key-file", required=True)
     parser.add_argument("--state-dir", default="/tmp/sovereign-tiered-live")
     parser.add_argument("--light-model", default="gemini-3.5-flash-lite")
-    parser.add_argument("--standard-model", default="gemini-3.5-flash")
-    parser.add_argument("--deep-model", default="gemini-pro-latest")
+    parser.add_argument("--standard-model", default="gemini-3.5-flash-lite")
+    parser.add_argument("--deep-model", default="gemini-3.5-flash")
     args = parser.parse_args()
     key = Path(args.key_file).read_text(encoding="utf-8").strip()
     if not key:

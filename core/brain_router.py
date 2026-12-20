@@ -201,7 +201,15 @@ class BrainRouter:
         #: Which model answers which tier, e.g. {"light": "gemini-flash", "deep":
         #: "gemini-pro"}. A tier with no model here falls back to the chain order,
         #: so a machine with one model still works and simply does not tier.
+        #: A machine that configures no tier models explicitly still gets tiers if
+        #: its settings name the two models, which is what the CLI passes through.
         self.tier_models: Dict[str, str] = dict(tier_models or {})
+        if not self.tier_models and settings is not None:
+            light = str(getattr(settings, "gemini_light_model", "") or "")
+            deep = str(getattr(settings, "gemini_deep_model", "") or "")
+            self.tier_models = {name: model for name, model in
+                                (("light", light), ("standard", light), ("deep", deep))
+                                if model}
         # A tier names a model, and a model the chain does not carry cannot be
         # asked. Each tier model is added as a spec of the same kind and key as the
         # first provider, so "deep" really is a different model rather than a
