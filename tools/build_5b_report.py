@@ -28,11 +28,11 @@ BASE = "b103cfb"
 #: report's own commits are not part of the range it describes, so the numbers do
 #: not move when the document is committed - the same reason the 4D and 4E documents pin
 #: their ranges.
-REPORT_HEAD = "449996e"
+REPORT_HEAD = "6abb67d"
 
 #: The commit the diff handed over with this pass starts from: the tip of the
 #: previous package, whose diff already covered everything before it.
-HANDOVER_BASE = "03ca269"
+HANDOVER_BASE = "105e556"
 
 def git(*args: str) -> str:
     done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
@@ -296,6 +296,46 @@ def build(shipped_lines: int = 0) -> str:
         "exact string was sent.\n")
     add("")
 
+    add("## The second pass: the heartbeat, the lock, and a rule instead of three choices\n")
+    add("The first pass closed a step that a second runner could re-execute after a 30-second "
+        "guess by halting it for a person instead. That is fail-safe but wrong about a step that "
+        "is merely slow, so this pass makes abandonment evidence. The runner that owns a step "
+        "keeps a stamp on its own row: it is written when the step is claimed, at every retry, "
+        "and every `max(1s, lease/3)` - ten seconds at the default 30-second lease - while the "
+        "work runs. The stamp is written on a connection of its own, because the runner holds "
+        "the store's lock across `execute` and a heartbeat that waited for that lock would write "
+        "nothing until the work it exists to cover had finished. A stamp that cannot be written "
+        "is dropped and tried again on the next tick; if every write fails the stamp goes stale "
+        "and a second runner halts the step for a person, which is the fail-safe direction, and "
+        "the cost is a pause rather than a double effect. A person sees the same thing they saw "
+        "before: the saga in `NEEDS_MANUAL_REVIEW`, the step in `NEEDS_MANUAL_REVIEW` with the "
+        "reason that it was claimed and not updated for longer than the lease, and "
+        "`resolve_manual` to say whether it happened.\n")
+    add("The store's lock is still held across `step.execute()`. The heartbeat removed the "
+        "reason the lock was first defended with - a slow step can no longer be mistaken for an "
+        "abandoned one - but releasing it is still a change to the engine's concurrency "
+        "contract, and claim, execute and recording are one critical section today. Splitting "
+        "them into three needs a test with a genuinely separate process on the same file; this "
+        "suite runs everything in threads that share one connection, so that test does not "
+        "exist, and releasing the lock on the strength of the reasoning alone would be exactly "
+        "the guess this codebase does not accept. What is missing is the two-process test, not "
+        "the heartbeat.\n")
+    add("Two rules replaced two choices. `SagaStep.validate` now refuses a step that can "
+        "neither be undone, nor repeated, nor declared a halt on a raise, nor declared a read, "
+        "and the refusal names all four declarations: the next workflow will be written by "
+        "somebody who is not thinking about this. That rule forced declarations in four places, "
+        "all of them listed here: the orchestrator's generated steps set "
+        "`halts_on_raise=not reversible`; `gmail_create_draft` sets it because its POST may have "
+        "created a draft when the raise happens and a raise cannot un-create one; the saga "
+        "fixtures in the tests that built a bare pivot declare it; and two test expectations "
+        "moved with the rule, one of which - a pivot that failed itself compensating the steps "
+        "before it - was the very hole the draft item describes. `registrable_domain` was dead "
+        "code kept alive by its own mutation entry; it now has a real caller, a refusal to fill "
+        "a stored credential on a host that is its own registrable domain, which is exactly a "
+        "public suffix such as `github.io` or a bare label such as `localhost`, because none of "
+        "those is one site.\n")
+    add("")
+
     add("## What is not done\n")
     add("- **Phase 6 (self-learning) and Phase 7 (Docker) are not started.** The teams here are "
         "deterministic code; none of them learns anything from a run.\n")
@@ -433,6 +473,14 @@ ITEMS: List[Tuple[str, str, str, str]] = [
      "it sat in a shared fixture and ran once per subclass, which made the suite total disagree with the README"),
     ("5B-fix5-21, two entries follow their lines", "closed", "5B-fix5-21:",
      "the non-idempotent step and the late log handler, retargeted rather than deleted"),
+    ("5B-fix6-1, a step that can neither be undone nor repeated is refused", "closed", "5B-fix6-1:",
+     "SagaStep.validate refuses it and says which four declarations fix it; the draft step now halts on a raise, and registrable_domain has a real caller"),
+    ("5B-fix6-2, a running step says it is alive", "closed", "5B-fix6-2:",
+     "a heartbeat on the step row, so abandonment is evidence rather than a clock"),
+    ("5B-fix6-3, two entries follow their lines", "closed", "5B-fix6-3:",
+     "the draft retry entry and the TTL entry, and the TTL test now proves the TTL rule"),
+    ("5B-fix6-4, the receipt entry follows the heartbeat", "closed", "5B-fix6-4:",
+     "the line moved one level deeper and the entry moved with it"),
     ("the report and its verifier", "closed", "",
      "every number here is re-derived by `tools/verify_5b_report.py`, which fails on the first disagreement"),
 ]

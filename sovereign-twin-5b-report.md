@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 5B, the second wave of teams
 
-Branch `feat/phase5b-teams`, on top of `b103cfb` (the Phase 5A report tip, left as it shipped). This document covers 56 commits and this report, 1425 tests, 316 mutations, and the diff block below, which is `git diff --stat b103cfb..449996e`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase5b-teams`, on top of `b103cfb` (the Phase 5A report tip, left as it shipped). This document covers 62 commits and this report, 1429 tests, 320 mutations, and the diff block below, which is `git diff --stat b103cfb..6abb67d`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
 
 ## What this phase was for
 
@@ -58,6 +58,10 @@ Phase 5A put five specialists on the Phase 4 runtime. Phase 5B adds the four tea
 | 5B-fix5-19, the README counts match the suite | closed | `23300dd` | every file whose tests changed, and the prose sentence that repeats them |
 | 5B-fix5-20, the deadlock test runs once | closed | `ab2073f` | it sat in a shared fixture and ran once per subclass, which made the suite total disagree with the README |
 | 5B-fix5-21, two entries follow their lines | closed | `449996e` | the non-idempotent step and the late log handler, retargeted rather than deleted |
+| 5B-fix6-1, a step that can neither be undone nor repeated is refused | closed | `e1ca312` | SagaStep.validate refuses it and says which four declarations fix it; the draft step now halts on a raise, and registrable_domain has a real caller |
+| 5B-fix6-2, a running step says it is alive | closed | `d2d4a32` | a heartbeat on the step row, so abandonment is evidence rather than a clock |
+| 5B-fix6-3, two entries follow their lines | closed | `f4e3dbc` | the draft retry entry and the TTL entry, and the TTL test now proves the TTL rule |
+| 5B-fix6-4, the receipt entry follows the heartbeat | closed | `6abb67d` | the line moved one level deeper and the entry moved with it |
 | the report and its verifier | closed | `-` | every number here is re-derived by `tools/verify_5b_report.py`, which fails on the first disagreement |
 
 ## The commits
@@ -120,7 +124,13 @@ Phase 5A put five specialists on the Phase 4 runtime. Phase 5B adds the four tea
 | `23300dd` | 5B-fix5-19: the README counts match the suite, and the redactor covers every installed filter | 1425 |
 | `ab2073f` | 5B-fix5-20: the deadlock test sits in a concrete class, so it runs once | 1425 |
 | `449996e` | 5B-fix5-21: two mutation entries follow the lines they guard | 1425 |
-| this document | the report as it ships, and no test | 1425 |
+| `7cee6de` | 5B-fix5-22: the report, rebuilt against 449996e | 1425 |
+| `105e556` | 5B-fix5-23: the report names the pass its diff covers | 1425 |
+| `e1ca312` | 5B-fix6-1: a step that can neither be undone nor repeated is refused, and two holes it found are closed | 1425 |
+| `d2d4a32` | 5B-fix6-2: a running step keeps its own stamp fresh, so abandonment is evidence | 1429 |
+| `f4e3dbc` | 5B-fix6-3: two mutation entries follow the lines they guard, and the TTL test proves the TTL rule | 1429 |
+| `6abb67d` | 5B-fix6-4: the receipt entry follows the line the heartbeat moved | 1429 |
+| this document | the report as it ships, and no test | 1429 |
 
 ## The two runners
 
@@ -129,26 +139,26 @@ Both are the same halves of the same suite, run separately so one command never 
 The first runner (unittest), both halves:
 
 ```
-Ran 810 tests in 66.304s
+Ran 814 tests in 67.396s
 OK
 
-Ran 615 tests in 63.517s
+Ran 615 tests in 54.631s
 OK
 ```
 
 The second runner (pytest), the same halves:
 
 ```
-810 passed, 1 warning, 126 subtests passed in 68.23s (0:01:08)
+814 passed, 1 warning, 126 subtests passed in 69.42s (0:01:09)
 
-615 passed, 1 warning, 5 subtests passed in 64.86s (0:01:04)
+615 passed, 1 warning, 5 subtests passed in 55.63s
 ```
 
 ## The mutation check
 
-316 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and then, with the guard broken, either fails an assertion of its own or raises inside itself; the two are printed differently so the count does not hide the difference. A mutated tree that cannot be loaded, an ERROR from a module that no longer parses, and a FAIL naming some other test are all MISMATCH: a test that never ran is not a kill.
+320 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and then, with the guard broken, either fails an assertion of its own or raises inside itself; the two are printed differently so the count does not hide the difference. A mutated tree that cannot be loaded, an ERROR from a module that no longer parses, and a FAIL naming some other test are all MISMATCH: a test that never ran is not a kill.
 
-Of those, 278 are kills by a failed assertion of the named test and 38 are kills where the mutated code raised inside it.
+Of those, 282 are kills by a failed assertion of the named test and 38 are kills where the mutated code raised inside it.
 
 The two are not equally strong, and the difference is worth naming rather than leaving to the label. Six of the 38 raise inside the named test on a secondary consequence of the broken guard rather than on the refusal the test asserts: entries 104, 109, 116, 121, 193 and 270. In each of those the guard's removal breaks something else the same test touches, so the test dies, but it dies before it reaches the assertion it exists for. A reader who treats every `OK(err)` line as the refusal being proven would be reading those six as stronger than they are.
 
@@ -475,6 +485,10 @@ OK       a handler attached after the filter is installed is not covered: ran 1,
 OK       the CLI spends an approval the audit log never recorded: ran 1, passes clean, fails when the guard is broken
 OK       an export may overwrite the vault it is a copy of: ran 1, passes clean, fails when the guard is broken
 OK       an export is written through a symlinked directory: ran 1, passes clean, fails when the guard is broken
+OK       a draft created without an id is recorded as a clean failure: ran 1, passes clean, fails when the guard is broken
+OK       a credential is filled on a public suffix: ran 1, passes clean, fails when the guard is broken
+OK       a step that can neither be undone nor repeated is accepted: ran 1, passes clean, fails when the guard is broken
+OK       a running step never says it is alive: ran 1, passes clean, fails when the guard is broken
 ```
 
 ## What this pass changed, and what it deliberately did not
@@ -513,6 +527,15 @@ Tests changed, and only these:
 - `tests/test_phase4d.py`'s browser workflow test no longer supplies the summary it asserts on: the fake fetch returns a distinguishable string and the test asserts that exact string was sent.
 
 
+## The second pass: the heartbeat, the lock, and a rule instead of three choices
+
+The first pass closed a step that a second runner could re-execute after a 30-second guess by halting it for a person instead. That is fail-safe but wrong about a step that is merely slow, so this pass makes abandonment evidence. The runner that owns a step keeps a stamp on its own row: it is written when the step is claimed, at every retry, and every `max(1s, lease/3)` - ten seconds at the default 30-second lease - while the work runs. The stamp is written on a connection of its own, because the runner holds the store's lock across `execute` and a heartbeat that waited for that lock would write nothing until the work it exists to cover had finished. A stamp that cannot be written is dropped and tried again on the next tick; if every write fails the stamp goes stale and a second runner halts the step for a person, which is the fail-safe direction, and the cost is a pause rather than a double effect. A person sees the same thing they saw before: the saga in `NEEDS_MANUAL_REVIEW`, the step in `NEEDS_MANUAL_REVIEW` with the reason that it was claimed and not updated for longer than the lease, and `resolve_manual` to say whether it happened.
+
+The store's lock is still held across `step.execute()`. The heartbeat removed the reason the lock was first defended with - a slow step can no longer be mistaken for an abandoned one - but releasing it is still a change to the engine's concurrency contract, and claim, execute and recording are one critical section today. Splitting them into three needs a test with a genuinely separate process on the same file; this suite runs everything in threads that share one connection, so that test does not exist, and releasing the lock on the strength of the reasoning alone would be exactly the guess this codebase does not accept. What is missing is the two-process test, not the heartbeat.
+
+Two rules replaced two choices. `SagaStep.validate` now refuses a step that can neither be undone, nor repeated, nor declared a halt on a raise, nor declared a read, and the refusal names all four declarations: the next workflow will be written by somebody who is not thinking about this. That rule forced declarations in four places, all of them listed here: the orchestrator's generated steps set `halts_on_raise=not reversible`; `gmail_create_draft` sets it because its POST may have created a draft when the raise happens and a raise cannot un-create one; the saga fixtures in the tests that built a bare pivot declare it; and two test expectations moved with the rule, one of which - a pivot that failed itself compensating the steps before it - was the very hole the draft item describes. `registrable_domain` was dead code kept alive by its own mutation entry; it now has a real caller, a refusal to fill a stored credential on a host that is its own registrable domain, which is exactly a public suffix such as `github.io` or a bare label such as `localhost`, because none of those is one site.
+
+
 ## What is not done
 
 - **Phase 6 (self-learning) and Phase 7 (Docker) are not started.** The teams here are deterministic code; none of them learns anything from a run.
@@ -543,16 +566,16 @@ Tests changed, and only these:
 
 ## The diff
 
-The block below is `git diff --stat b103cfb..449996e`, taken from git for that range: the whole of Phase 5B, 45 files changed, 17111 insertions(+), 212 deletions(-). This document's own commits come after `449996e` and are not in it.
+The block below is `git diff --stat b103cfb..6abb67d`, taken from git for that range: the whole of Phase 5B, 46 files changed, 17628 insertions(+), 241 deletions(-). This document's own commits come after `6abb67d` and are not in it.
 
-Two ranges are in play and both are named here rather than left to be inferred. The block is the code range `b103cfb..449996e`. The single diff handed over with this pass is `git diff 03ca269..<the report commit>`, which is this pass only: the eighteen findings of the independent read and every commit that closes them, plus this document and the two tools that build it. Everything before `03ca269` was handed over with the previous package and is not repeated here, so the two ranges are not the same and neither is presented as the other.
+Two ranges are in play and both are named here rather than left to be inferred. The block is the code range `b103cfb..6abb67d`. The single diff handed over with this pass is `git diff 105e556..<the report commit>`, which is this pass only: the eighteen findings of the independent read and every commit that closes them, plus this document and the two tools that build it. Everything before `105e556` was handed over with the previous package and is not repeated here, so the two ranges are not the same and neither is presented as the other.
 
-The report file has a row of its own in the block, and that row is its line count at the commit the range ends on, not at this printing: 481 lines in the block against 600 in the file that ships.
+The report file has a row of its own in the block, and that row is its line count at the commit the range ends on, not at this printing: 600 lines in the block against 624 in the file that ships.
 
 ```
- README.md                        |    28 +-
+ README.md                        |    30 +-
  core/agents/contract.py          |    18 +-
- core/agents/orchestrator.py      |   104 +-
+ core/agents/orchestrator.py      |   109 +-
  core/agents/sandbox.py           |    37 +-
  core/agents/teams/_common.py     |   231 +
  core/agents/teams/business.py    |   419 ++
@@ -564,7 +587,7 @@ The report file has a row of its own in the block, and that row is its line coun
  core/agents/teams/media.py       |     6 +-
  core/agents/teams/office.py      |   310 ++
  core/approval.py                 |    21 +-
- core/browser/credentials.py      |    70 +-
+ core/browser/credentials.py      |    79 +-
  core/browser/driver.py           |     8 +-
  core/browser/operator.py         |     6 +
  core/browser/policy.py           |    33 +-
@@ -573,28 +596,29 @@ The report file has a row of its own in the block, and that row is its line coun
  core/browser/transfers.py        |    14 +-
  core/connectors.py               |    11 +
  core/master_agent.py             |     5 +-
- core/saga.py                     |   107 +-
+ core/saga.py                     |   224 +-
  core/secrets.py                  |    30 +
  core/vault.py                    |    16 +
- core/workflows.py                |    97 +-
+ core/workflows.py                |   104 +-
  main.py                          |   148 +-
- sovereign-twin-5b-report.md      |   481 ++
+ sovereign-twin-5b-report.md      |   600 +++
  tests/test_phase4a.py            |    32 +
- tests/test_phase4b.py            |    53 +
+ tests/test_phase4b.py            |    68 +
  tests/test_phase4c_01.py         |    89 +
  tests/test_phase4c_03b.py        |    11 +
- tests/test_phase4c_04.py         |    87 +-
- tests/test_phase4d.py            |   107 +-
+ tests/test_phase4c_04.py         |   176 +-
+ tests/test_phase4d.py            |   140 +-
+ tests/test_phase4d_01.py         |    15 +-
  tests/test_phase4d_cli.py        |    18 +
  tests/test_phase5_01.py          |     4 +-
  tests/test_phase5_02.py          |    82 +-
  tests/test_phase5b_01.py         |   644 +++
  tests/test_phase5b_02.py         |   894 ++++
- tools/build_5b_report.py         |   394 ++
+ tools/build_5b_report.py         |   493 ++
  tools/update_public_suffixes.py  |   103 +
  tools/verify_5_report.py         |    36 +
  tools/verify_5b_report.py        |   236 +
- tools/verify_mutations.py        |   750 ++-
- 45 files changed, 17111 insertions(+), 212 deletions(-)
+ tools/verify_mutations.py        |   786 ++-
+ 46 files changed, 17628 insertions(+), 241 deletions(-)
 ```
 
