@@ -423,8 +423,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a bad TTL is accepted',
         'core/saga.py',
-        '            except ValueError as exc:\n                raise SagaValidationError(str(exc)) from None',
-        '            except ValueError:\n                pass',
+        '                validate_ttl(self.approval_ttl_s, name=f"step {self.name!r} approval_ttl_s")',
+        '                pass',
         'tests.test_phase4c_04.TestValidation.test_bad_ttl_values_are_refused',
     ),
     (
@@ -730,8 +730,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'the draft step may retry',
         'core/workflows.py',
-        '        SagaStep(name="gmail_create_draft", execute=create_draft, idempotent=False,\n                 max_retries=0, compensate=delete_draft),',
-        '        SagaStep(name="gmail_create_draft", execute=create_draft, idempotent=False,\n                 max_retries=1, compensate=delete_draft),',
+        '        SagaStep(name="gmail_create_draft", execute=create_draft, idempotent=False,\n                 max_retries=0, compensate=delete_draft, halts_on_raise=True),',
+        '        SagaStep(name="gmail_create_draft", execute=create_draft, idempotent=False,\n                 max_retries=1, compensate=delete_draft, halts_on_raise=True),',
         'tests.test_phase4d.TestTheSpecShapes.test_the_gmail_draft_step_can_never_be_retried',
     ),
     (

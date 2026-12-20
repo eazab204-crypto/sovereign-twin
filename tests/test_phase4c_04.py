@@ -119,14 +119,21 @@ class TestValidation(SagaFixture):
     def test_bad_ttl_values_are_refused(self):
         for value in (True, float("nan"), float("inf"), 0, -1, "60"):
             with self.subTest(value=value):
-                with self.assertRaises(SagaValidationError):
-                    SagaStep(name="a", execute=lambda ctx: {}, approval_ttl_s=value)
+                with self.assertRaises(SagaValidationError) as caught:
+                    # idempotent, so the TTL rule is the only one that can fire:
+                    # otherwise a step that declares nothing would be refused for
+                    # that reason and this test would prove nothing about the TTL.
+                    SagaStep(name="a", execute=lambda ctx: {}, idempotent=True,
+                             approval_ttl_s=value)
+                self.assertIn("approval_ttl_s", str(caught.exception))
 
     def test_a_negative_or_boolean_retry_count_is_refused(self):
         for value in (-1, True, "2", 1.5):
             with self.subTest(value=value):
-                with self.assertRaises(SagaValidationError):
-                    SagaStep(name="a", execute=lambda ctx: {}, max_retries=value)
+                with self.assertRaises(SagaValidationError) as caught:
+                    SagaStep(name="a", execute=lambda ctx: {}, idempotent=True,
+                             max_retries=value)
+                self.assertIn("max_retries", str(caught.exception))
 
     def test_a_step_that_is_not_idempotent_cannot_ask_for_retries(self):
         with self.assertRaises(SagaValidationError) as caught:
