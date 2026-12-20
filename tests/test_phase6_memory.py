@@ -15,6 +15,7 @@ from typing import Any, Dict
 
 from core.agents.contract import AgentResult, SubAgentManifest
 from core.agents.orchestrator import SubAgentBridge
+from core.approval import ActionBinding
 from core.agents.registry import SubAgentRegistry
 from core.master_agent import MasterAgent
 from core.memory_engine import MemoryEngine
@@ -192,6 +193,64 @@ class TestTheCliFactoryWiresMemory(unittest.TestCase):
             self.assertEqual(agent.run_or_resume("wf-cli-2")["status"], "AWAITING_APPROVAL")
         finally:
             agent.close()
+
+
+class _RecordingGate:
+    def grant(self, token):
+        return True
+
+    def deny(self, token, reason=""):
+        return True
+
+
+class _QuietTelegram:
+    def send_message(self, chat_id, text):
+        return {"ok": True}
+
+
+class TestTheOwnerApprovalLeavesATrace(MemoryCase):
+    """The Telegram channel decides on the gate directly, so it records there."""
+
+    def channel(self):
+        from core.connectors import TelegramOwnerApprovalChannel
+
+        channel = TelegramOwnerApprovalChannel(
+            _QuietTelegram(), owner_chat_id=7, owner_user_id=11,
+            gate=_RecordingGate(), memory=self.memory)
+        channel.deliver_request(
+            workflow_id="wf", step_name="send",
+            binding=ActionBinding(operation="send", target="owner"),
+            expires_at=10 ** 9, token_ref="ref-1", raw_token="raw-token-value")
+        return channel
+
+    def test_an_approval_from_the_owner_is_recorded(self):
+        channel = self.channel()
+        self.assertTrue(channel.handle_update({
+            "callback_query": {"data": "approve:ref-1",
+                               "from": {"id": 11}, "chat": {"id": 7}}}))
+        rows = self.memory.recent_runs(5, kind="approval")
+        self.assertEqual([(row["subject"], row["status"], row["detail"]) for row in rows],
+                         [("ref-1", "granted", "telegram")])
+
+    def test_a_refusal_from_the_owner_is_recorded_as_a_denial(self):
+        channel = self.channel()
+        channel.handle_update({"callback_query": {
+            "data": "deny:ref-1", "from": {"id": 11}, "chat": {"id": 7}}})
+        rows = self.memory.recent_runs(5, kind="approval")
+        self.assertEqual([(row["status"], row["detail"]) for row in rows], [("denied", "telegram")])
+
+    def test_a_channel_with_no_memory_still_decides(self):
+        from core.connectors import TelegramOwnerApprovalChannel
+
+        channel = TelegramOwnerApprovalChannel(
+            _QuietTelegram(), owner_chat_id=7, owner_user_id=11, gate=_RecordingGate())
+        channel.deliver_request(
+            workflow_id="wf", step_name="send",
+            binding=ActionBinding(operation="send", target="owner"),
+            expires_at=10 ** 9, token_ref="ref-1", raw_token="raw-token-value")
+        self.assertTrue(channel.handle_update({"callback_query": {
+            "data": "approve:ref-1", "from": {"id": 11}, "chat": {"id": 7}}}))
+        self.assertEqual(self.memory.recent_runs(5), [])
 
 
 if __name__ == "__main__":  # pragma: no cover
