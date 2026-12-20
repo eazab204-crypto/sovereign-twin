@@ -565,11 +565,14 @@ def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
             check_handoff(manifests[-1], manifest)
         manifests.append(manifest)
 
-    #: Each step's validated output, for the step after it. The saga stores a
-    #: step's result but hands the next step only the workflow context, so the
-    #: handoff is carried here. A pipeline resumed in a new process starts with an
-    #: empty carry and says so rather than running a step on nothing.
-    carried: Dict[int, Dict[str, Any]] = {}
+    #: Each step's validated output, for the step after it, keyed by the workflow
+    #: and the step: one spec object can be run for two workflows, and a carry
+    #: keyed by the step alone let the second workflow's step one see the first
+    #: workflow's output. The saga stores a step's result but hands the next step
+    #: only the workflow context, so the handoff is carried here - in this process
+    #: only. A pipeline resumed in a new process starts with an empty carry and
+    #: says so rather than running a step on nothing.
+    carried: Dict[Tuple[str, int], Tuple[Dict[str, Any], bool]] = {}
 
     def make(index: int, step: Mapping[str, Any]) -> SagaStep:
         task_type = str(step.get("task_type") or "")
@@ -583,8 +586,9 @@ def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
             if "__handoff__" in context:
                 return project_handoff(manifest.input_schema,
                                        dict(context.get("__handoff__") or {}))
-            if index in carried:
-                return project_handoff(manifest.input_schema, carried[index])
+            key = (str(context.get("workflow_id") or ""), index)
+            if key in carried:
+                return project_handoff(manifest.input_schema, carried[key][0])
             if index:
                 raise ContractError(
                     f"{label}: the step before it has produced nothing this process can see. "
@@ -594,16 +598,22 @@ def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
 
         def execute(context: Dict[str, Any]) -> Dict[str, Any]:
             inputs = step_inputs(context)
+            workflow = str(context.get("workflow_id") or "")
+            # The taint travels with the handoff: the step before read a body
+            # nobody wrote, so this step is acting on untrusted input even though
+            # the workflow context it was handed says nothing about it.
+            previous = carried.get((workflow, index))
+            tainted = bool(context.get("untrusted")) or bool(previous[1] if previous else False)
             result = bridge.run(task_type, inputs, agent=agent,
                                 tools=tools, adapters=adapters,
                                 stage_root=stage_root, workspace_root=workspace_root,
-                                untrusted=bool(context.get("untrusted")),
-                                workflow_id=str(context.get("workflow_id") or ""),
+                                untrusted=tainted,
+                                workflow_id=workflow,
                                 approval_receipt=active_receipt(),
                                 extra_roots=extra_roots)
-            carried[index + 1] = dict(result.output)
+            carried[(workflow, index + 1)] = (dict(result.output), bool(result.untrusted))
             payload = {"__handoff__": dict(result.output),
-                       "untrusted": bool(result.untrusted or context.get("untrusted")),
+                       "untrusted": bool(result.untrusted or tainted),
                        "status": result.status}
             if result.status != "completed":
                 raise ContractError(f"{label}: {result.agent} returned {result.status}: "

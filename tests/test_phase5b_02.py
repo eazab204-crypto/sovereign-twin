@@ -129,6 +129,18 @@ class TestTheMarketingTeam(unittest.TestCase):
         self.assertIn("guaranteed profit", warnings)
         self.assertIn("credential", warnings)
 
+    def test_a_sponsored_post_keeps_its_disclosure_whatever_else_was_asked_for(self):
+        result = self.run_action("copy_check", {"copy": "Acme is great", "sponsored": True,
+                                                "required_terms": ["Acme"]})
+        self.assertEqual(result.status, "completed")
+        self.assertIn("#ad", " ".join(result.output["warnings"]),
+                      "a custom term list switched the disclosure check off")
+
+    def test_a_currency_with_a_line_break_is_refused(self):
+        result = self.run_action("campaign_brief", self.brief(currency="USD\n"))
+        self.assertEqual(result.status, "failed")
+        self.assertIn("currency", result.error)
+
     def test_the_linter_reads_a_file_and_marks_it_untrusted(self):
         (self.root / "copy.txt").write_text("plain copy", encoding="utf-8")
         result = self.run_action("copy_check", {"source_path": "copy.txt", "max_chars": 3})
@@ -196,7 +208,7 @@ class TestTheHandoffThroughASaga(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="5b-saga-"))
         self.addCleanup(shutil.rmtree, str(self.root), True)
 
-    def test_an_approved_handoff_runs_the_write_exactly_once(self):
+    def saga(self, body: str = "a post body"):
         from core.agents.orchestrator import SubAgentBridge, build_handoff_spec
         from core.agents.registry import SubAgentRegistry
         from core.agents.teams.comms import CommsAgent
@@ -207,7 +219,7 @@ class TestTheHandoffThroughASaga(unittest.TestCase):
                 self.calls: List[Any] = []
 
             def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
-                self.calls.append((method, path))
+                self.calls.append((method, path, payload))
                 return {"ok": True}
 
         class Audit:
@@ -220,7 +232,7 @@ class TestTheHandoffThroughASaga(unittest.TestCase):
         class Runtime:
             audit = Audit()
 
-        (self.root / "body.md").write_text("a post body", encoding="utf-8")
+        (self.root / "body.md").write_text(body, encoding="utf-8")
         registry = SubAgentRegistry()
         registry.register(MarketingHandoffAgent())
         registry.register(CommsAgent())
@@ -230,28 +242,60 @@ class TestTheHandoffThroughASaga(unittest.TestCase):
         spec = build_handoff_spec("marketing_to_comms", [
             {"task_type": "marketing_handoff",
              "inputs": {"operation": "post_github", "target": "acme/repo",
+                        "body_path": "body.md",
                         "payload": {"path": "/repos/acme/repo/issues"}}},
             {"task_type": "post_github", "agent": "comms"},
         ], bridge=bridge, adapters={"github": github}, extra_roots={"marketing": self.root})
-
         store = SagaStore(self.root / "saga.db")
         self.addCleanup(store.close)
-        orch = SagaOrchestrator(store)
-        orch.create("wf", spec, {"workflow_id": "wf"})
-        paused = orch.resume("wf", spec)
-        self.assertEqual(paused["status"], "AWAITING_APPROVAL")
-        self.assertEqual(github.calls, [], "the write ran before the owner answered")
+        return SagaOrchestrator(store), store, spec, github
 
+    def run_to_the_end(self, orch: Any, store: Any, spec: Any) -> Any:
+        orch.create("wf", spec, {"workflow_id": "wf"})
+        state = orch.resume("wf", spec)
         grants = 0
-        while paused["status"] == "AWAITING_APPROVAL":
-            self.assertTrue(store.gate.grant(str(paused["approval_token"])))
+        while state["status"] == "AWAITING_APPROVAL":
+            self.assertTrue(store.gate.grant(str(state["approval_token"])))
             grants += 1
-            paused = orch.resume("wf", spec)
+            state = orch.resume("wf", spec)
             self.assertLessEqual(grants, 3, "the saga kept asking for approvals")
-        self.assertEqual(paused["status"], "COMPLETED")
-        self.assertEqual(github.calls, [("POST", "/repos/acme/repo/issues")])
+        return state, grants
+
+    def test_an_approved_handoff_runs_the_write_exactly_once(self):
+        orch, store, spec, github = self.saga()
+        state, grants = self.run_to_the_end(orch, store, spec)
+        self.assertEqual(state["status"], "COMPLETED", state.get("error"))
+        self.assertEqual([(call[0], call[1]) for call in github.calls],
+                         [("POST", "/repos/acme/repo/issues")])
         # Two gated steps, so two approvals: the handoff and the write it produces.
         self.assertEqual(grants, 2)
+        # The body the marketing team read is the body GitHub is asked to post:
+        # comms hands payload["payload"] to the adapter as the request body, so a
+        # body parked anywhere else is silently dropped.
+        self.assertEqual(github.calls[0][2]["body"], "a post body")
+
+    def test_the_handoff_is_carried_per_workflow(self):
+        orch, store, spec, github = self.saga(body="first body")
+        state, _ = self.run_to_the_end(orch, store, spec)
+        self.assertEqual(state["status"], "COMPLETED", state.get("error"))
+        # The same spec object, a second workflow: its first step must not pick up
+        # the output the first workflow's first step left behind.
+        orch.create("wf2", spec, {"workflow_id": "wf2"})
+        state = orch.resume("wf2", spec)
+        grants = 0
+        while state["status"] == "AWAITING_APPROVAL":
+            self.assertTrue(store.gate.grant(str(state["approval_token"])))
+            grants += 1
+            state = orch.resume("wf2", spec)
+        self.assertEqual(state["status"], "COMPLETED", state.get("error"))
+        self.assertEqual(len(github.calls), 2)
+        self.assertEqual(github.calls[1][2]["body"], "first body")
+        # And a workflow this process never started must not be handed another
+        # workflow's step output: the step before it produced nothing here, and it
+        # says so instead of writing something it was never given.
+        with self.assertRaises(ContractError) as caught:
+            spec.steps[1].execute({"workflow_id": "wf-never-run"})
+        self.assertIn("nothing this process can see", str(caught.exception))
 
     def test_a_direct_execute_outside_the_saga_is_refused(self):
         from core.agents.orchestrator import SubAgentBridge, build_handoff_spec
@@ -285,40 +329,14 @@ class TestTheHandoffThroughASaga(unittest.TestCase):
         self.assertEqual(github.calls, [])
 
     def test_untrusted_travels_from_the_body_to_the_write(self):
-        from core.agents.orchestrator import SubAgentBridge
-        from core.agents.registry import SubAgentRegistry
-        from core.agents.teams.comms import CommsAgent
-
-        class Github:
-            def request(self, method: str, path: str, payload: Any = None) -> Dict[str, Any]:
-                return {"ok": True}
-
-        class Audit:
-            def append(self, event: str, **fields: Any) -> None:
-                pass
-
-        class Runtime:
-            audit = Audit()
-
-        registry = SubAgentRegistry()
-        registry.register(CommsAgent())
-        bridge = SubAgentBridge(registry=registry, runtime=Runtime(),
-                                redactor=SecretRedactor({}))
-        inputs = {"operation": "post_github", "target": "acme/repo",
-                  "payload": {"path": "/repos/acme/repo/issues"}}
-        from core.agents.orchestrator import (active_receipt, approval_binding,
-                                              receipt_for)
-        from core.agents.teams.comms import MANIFEST as COMMS
-
-        digest = approval_binding(COMMS, "post_github", inputs).digest()
-        # The receipt the saga issues for a spent approval, not a stand-in: the
-        # dispatch refuses anything that did not come from receipt_for.
-        with receipt_for(digest, "saga step two"):
-            result = bridge.run("post_github", inputs, agent="comms",
-                                adapters={"github": Github()}, untrusted=True,
-                                approval_receipt=active_receipt())
-        self.assertEqual(result.status, "completed", result.error)
-        self.assertTrue(result.untrusted, "a write issued from tainted input stayed trusted")
+        orch, store, spec, github = self.saga(body="hello from marketing")
+        state, _ = self.run_to_the_end(orch, store, spec)
+        self.assertEqual(state["status"], "COMPLETED", state.get("error"))
+        # The taint is set when the body is read, and it is still set on the step
+        # that made the write: a body nobody wrote is never a trusted instruction.
+        self.assertTrue(state["steps"][1]["result"]["untrusted"],
+                        "a write issued from tainted input stayed trusted")
+        self.assertEqual(github.calls[0][2]["body"], "hello from marketing")
 
 
 class TestTheBusinessTeam(unittest.TestCase):
@@ -356,6 +374,14 @@ class TestTheBusinessTeam(unittest.TestCase):
         result = self.run_action("margin_calc", {
             "currency": "USD", "revenue": "0.30", "cogs": "0.10"})
         self.assertEqual(result.output["gross_profit"], "0.20")
+
+    def test_break_even_counts_units_past_float_precision(self):
+        result = self.run_action("break_even", {
+            "currency": "USD", "fixed_costs": "9007199254740993",
+            "unit_price": "2", "unit_variable_cost": "1"})
+        self.assertEqual(result.status, "completed", result.error)
+        self.assertEqual(result.output["break_even_units"], 9007199254740993)
+        self.assertEqual(result.output["break_even_revenue"], "18014398509481986.00")
 
     def test_break_even_refuses_a_price_that_does_not_beat_its_cost(self):
         result = self.run_action("break_even", {

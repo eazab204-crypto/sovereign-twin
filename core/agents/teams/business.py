@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import csv
 import io
-import math
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 from typing import Any, Dict, List, Mapping, Tuple
 
 from core.agents.contract import AgentResult, ContractError, SubAgentManifest
@@ -184,7 +183,9 @@ def _break_even(inputs: Mapping[str, Any]) -> Dict[str, Any]:
         raise ContractError(
             f"unit_price {price} does not exceed unit_variable_cost {variable}, so no number "
             "of units breaks even")
-    units = int(math.ceil(fixed / contribution))
+    # Decimal, not math.ceil: a float division loses the units past 2**53, and the
+    # answer is a number of units somebody buys.
+    units = int((fixed / contribution).to_integral_value(rounding=ROUND_CEILING))
     return {"action": "break_even", "currency": currency,
             "contribution_margin": money_str(contribution),
             "break_even_units": units,

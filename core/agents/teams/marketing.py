@@ -25,7 +25,9 @@ from core.agents.teams._common import (
 )
 from core.agents.teams.research import _url_allowed
 
-CURRENCY = re.compile(r"^[A-Z]{3}$")
+#: Anchored with \A and \Z: with ^ and $, re.match accepts "USD\n", because $ also
+#: matches before a trailing newline.
+CURRENCY = re.compile(r"\A[A-Z]{3}\Z")
 SLUG = re.compile(r"^[a-z0-9_-]+$")
 SECRET_PATTERNS = (re.compile(r"sk-[A-Za-z0-9]{8,}"), re.compile(r"ghp_[A-Za-z0-9]{8,}"),
                    re.compile(r"AKIA[0-9A-Z]{12,}"))
@@ -153,8 +155,8 @@ def _campaign_brief(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
             raise ContractError(f"channel {value!r} is listed twice")
         cleaned.append(value)
     budget = parse_decimal(inputs.get("budget"), "budget")
-    currency = str(inputs.get("currency") or "")
-    if not CURRENCY.match(currency):
+    currency = inputs.get("currency")
+    if not isinstance(currency, str) or not CURRENCY.match(currency):
         raise ContractError(f"currency has to be three uppercase letters, not {currency!r}")
     start = parse_iso_date(inputs.get("start_date"), "start_date")
     end = parse_iso_date(inputs.get("end_date"), "end_date")
@@ -280,9 +282,13 @@ def _copy_check(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
             raise ContractError(f"max_chars has to be an integer >= 0, not {max_chars!r}")
         if len(text) > max_chars:
             warnings.append(f"copy is {len(text)} characters, over the {max_chars} limit")
-    terms = list(inputs.get("required_terms") or [])
-    if inputs.get("sponsored") and not terms:
-        terms = list(REQUIRED_WHEN_SPONSORED)
+    terms = [str(term) for term in list(inputs.get("required_terms") or [])]
+    if inputs.get("sponsored"):
+        # A sponsored post needs its disclosure whatever else the caller asked
+        # for: a custom term list used to switch the #ad check off entirely.
+        for required in REQUIRED_WHEN_SPONSORED:
+            if required not in terms:
+                terms.append(required)
     for term in terms:
         if str(term) not in text:
             warnings.append(f"required term {term!r} is missing")
@@ -380,6 +386,7 @@ class MarketingHandoffAgent:
 
         operation = str(inputs.get("operation") or "")
         target = str(inputs.get("target") or "").strip()
+        # A copy: the caller's payload is never mutated by a handoff.
         payload = dict(inputs.get("payload") or {})
         untrusted = False
         try:
@@ -395,15 +402,34 @@ class MarketingHandoffAgent:
             if not target:
                 raise ContractError("the handoff needs a target")
             if inputs.get("body_path") is not None:
-                if "raw" in payload or "text" in payload:
-                    raise ContractError("body_path and a payload body cannot both be given")
                 body, truncated = read_capped_utf8(context.path(str(inputs["body_path"]),
                                                                 root="marketing"))
                 if truncated:
                     raise ContractError(
                         f"{inputs['body_path']!r} exceeds the read cap; refusing to forward "
                         "half a body to comms")
-                payload["raw" if operation in ("send_email", "create_draft") else "text"] = body
+                if operation in ("send_email", "create_draft"):
+                    if "raw" in payload:
+                        raise ContractError("body_path and payload['raw'] cannot both be given")
+                    payload["raw"] = body
+                elif operation == "send_telegram":
+                    if "text" in payload:
+                        raise ContractError("body_path and payload['text'] cannot both be given")
+                    payload["text"] = body
+                else:
+                    # comms' github call hands payload["payload"] straight to the
+                    # adapter as the request body, so the body goes there. Putting it
+                    # in payload["text"] looked right and was silently ignored.
+                    inner = payload.get("payload", {})
+                    if not isinstance(inner, Mapping):
+                        raise ContractError("payload['payload'] has to be an object for a "
+                                            "GitHub write")
+                    inner = dict(inner)
+                    if "body" in inner:
+                        raise ContractError("body_path and payload['payload']['body'] cannot "
+                                            "both be given")
+                    inner["body"] = body
+                    payload["payload"] = inner
                 untrusted = True
             for field in HANDOFF_REQUIRED[operation]:
                 if not str(payload.get(field) or "").strip():

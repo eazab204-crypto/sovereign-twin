@@ -417,6 +417,13 @@ def validate_output(manifest: SubAgentManifest, result: AgentResult, *,
     result.warnings = [str(redact_payload(warning, redactor)) for warning in result.warnings]
     result.error = str(redact_payload(result.error, redactor))
     result.artifacts = _check_artifacts(result.artifacts, artifact_root)
+    # The Wave-2 teams write one file and answer with it under "artifact". It was
+    # never checked against the root, so a plugin could name a path anywhere and
+    # have it read as a written artefact. Checked here, not replaced: the output
+    # schema already validated the shape, and this is about where it points.
+    singular = dict(result.output).get("artifact")
+    if isinstance(singular, Mapping) and "path" in singular:
+        _check_artifacts([singular], artifact_root)
     payload = result.serialized()
     if len(payload.encode("utf-8")) > int(manifest.max_output_bytes):
         raise ContractError(

@@ -189,11 +189,25 @@ def _table(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
     if truncated:
         raise ContractError(f"{source.name} exceeds the read cap; a table transform over "
                             "half a file would filter and export a table that is not there")
-    rows = list(csv.DictReader(io.StringIO(text),
-                               delimiter="\t" if suffix == ".tsv" else ","))
-    headers = list(rows[0].keys()) if rows else []
+    # csv.reader, not DictReader: DictReader collapses two columns with the same
+    # name into the last one before any duplicate check can see it, which left the
+    # guard below dead. The raw header line is checked first, and the rows are
+    # built from it so a header-only file still reports its columns.
+    reader = csv.reader(io.StringIO(text), delimiter="\t" if suffix == ".tsv" else ",")
+    raw_headers = next(reader, None)
+    headers = [str(header) for header in raw_headers or []]
     if len(set(headers)) != len(headers):
         raise ContractError("the table has duplicate headers")
+    rows: List[Dict[str, Any]] = []
+    for line_number, values in enumerate(reader, start=2):
+        if not values or all(not str(value).strip() for value in values):
+            continue
+        if len(values) > len(headers):
+            raise ContractError(
+                f"{source.name} line {line_number} has {len(values)} fields and the header "
+                f"has {len(headers)}; the extra ones have no column name")
+        rows.append({header: str(values[index]) if index < len(values) else ""
+                     for index, header in enumerate(headers)})
     columns = inputs.get("select_columns")
     if columns is not None:
         if not isinstance(columns, list) or not columns:
@@ -205,7 +219,6 @@ def _table(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
     if max_rows is not None:
         if isinstance(max_rows, bool) or not isinstance(max_rows, int) or max_rows < 0:
             raise ContractError(f"max_rows has to be an integer >= 0, not {max_rows!r}")
-        rows = rows[:max_rows]
     filters = inputs.get("filter_eq")
     if filters is not None:
         if not isinstance(filters, Mapping):
@@ -222,6 +235,11 @@ def _table(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
             raise ContractError(f"{sort_by!r} is not a column of this table {headers}")
         rows.sort(key=lambda row: str(row.get(sort_by, "")),
                   reverse=bool(inputs.get("reverse", False)))
+    # The cap comes after filtering and sorting: a limit applied first would cut
+    # rows the caller asked for and then filter the survivors, which is not what
+    # "the top ten matching rows" means.
+    if max_rows is not None:
+        rows = rows[:max_rows]
     # Projection comes last: a caller can filter and sort by a column it does not
     # keep, which is the whole point of asking for a subset.
     if columns is not None:

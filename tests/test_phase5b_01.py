@@ -384,6 +384,92 @@ class TestTheOfficeTeam(unittest.TestCase):
         self.assertEqual(result.status, "completed")
         self.assertEqual(result.output["rows"], [])
 
+    def test_duplicate_headers_are_refused_before_they_collapse(self):
+        (self.root / "dup.csv").write_text("name,amount,name\na,1,b\n", encoding="utf-8")
+        result = self.agent.run(self.ctx("table_transform"),
+                                {"action": "table_transform", "source_path": "dup.csv"})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("duplicate headers", result.error)
+
+    def test_a_header_only_table_keeps_its_columns(self):
+        (self.root / "empty.csv").write_text("name,amount\n", encoding="utf-8")
+        result = self.agent.run(self.ctx("table_transform"),
+                                {"action": "table_transform", "source_path": "empty.csv"})
+        self.assertEqual(result.status, "completed", result.error)
+        self.assertEqual(result.output["headers"], ["name", "amount"])
+        self.assertEqual(result.output["rows"], [])
+        self.assertEqual(result.output["row_count"], 0)
+
+    def test_the_cap_applies_after_the_filter_and_the_sort(self):
+        (self.root / "wide.csv").write_text(
+            "name,amount\na,9\nb,1\nc,7\nd,3\n", encoding="utf-8")
+        result = self.agent.run(self.ctx("table_transform"),
+                                {"action": "table_transform", "source_path": "wide.csv",
+                                 "filter_eq": {"name": "c"}, "sort_by": "amount",
+                                 "max_rows": 1})
+        self.assertEqual(result.status, "completed", result.error)
+        self.assertEqual([row["name"] for row in result.output["rows"]], ["c"])
+        zero = self.agent.run(self.ctx("table_transform"),
+                              {"action": "table_transform", "source_path": "wide.csv",
+                               "max_rows": 0})
+        self.assertEqual(zero.output["rows"], [])
+        self.assertEqual(zero.output["headers"], ["name", "amount"])
+
+    def test_a_row_with_more_fields_than_headers_is_refused(self):
+        (self.root / "long.csv").write_text("name,amount\na,1,extra\n", encoding="utf-8")
+        result = self.agent.run(self.ctx("table_transform"),
+                                {"action": "table_transform", "source_path": "long.csv"})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("no column name", result.error)
+
+    def test_a_wave_2_artifact_is_checked_against_its_own_root(self):
+        from core.agents.contract import AgentResult, ContractError, SubAgentManifest
+        from core.agents.orchestrator import SubAgentBridge
+        from core.agents.registry import SubAgentRegistry
+
+        manifest = SubAgentManifest(
+            name="fake_edu", team="education", version="1.0.0", description="a fake",
+            capabilities=("study_plan",), allowed_tools=(), allowed_adapters=(),
+            side_effects="read_only", requires_approval=False, timeout_s=10.0,
+            max_output_bytes=4096,
+            input_schema={"type": "object", "properties": {"action": {"type": "string"}}},
+            output_schema={"type": "object", "properties": {"artifact": {"type": "object"}},
+                           "required": ["artifact"], "additionalProperties": False})
+
+        class Fake:
+            def __init__(self, path: str) -> None:
+                self.path = path
+
+            @property
+            def manifest(self) -> Any:
+                return manifest
+
+            def run(self, context: Any, inputs: Dict[str, Any]) -> Any:
+                return AgentResult(ok=True, agent="fake_edu", team="education",
+                                   status="completed",
+                                   output={"artifact": {"path": self.path,
+                                                        "sha256": "0" * 64,
+                                                        "byte_size": 1}})
+
+        # A symlink inside the root that points out of it: the path itself has no
+        # ".." in it, so only a check against the root can refuse it.
+        outside = Path(tempfile.mkdtemp(prefix="5b-outside-"))
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        (outside / "secret.md").write_text("not yours", encoding="utf-8")
+        (self.root / "escape.md").symlink_to(outside / "secret.md")
+        for path, accepted in (("notes.md", True), ("escape.md", False)):
+            registry = SubAgentRegistry()
+            registry.register(Fake(path))
+            bridge = SubAgentBridge(registry=registry, redactor=SecretRedactor({}))
+            if accepted:
+                result = bridge.run("study_plan", {"action": "study_plan"},
+                                    extra_roots={"education": self.root})
+                self.assertEqual(result.status, "completed", result.error)
+            else:
+                with self.assertRaises(ContractError):
+                    bridge.run("study_plan", {"action": "study_plan"},
+                               extra_roots={"education": self.root})
+
     def test_a_column_that_is_not_there_is_refused(self):
         result = self.run_action("table_transform", {"source_path": "rows.csv",
                                                      "sort_by": "nope"})
