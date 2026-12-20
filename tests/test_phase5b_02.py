@@ -478,6 +478,31 @@ class TestTheBusinessTeam(unittest.TestCase):
             self.assertEqual(result.status, "failed", currency)
             self.assertIn("currency", result.error)
 
+    def test_a_date_is_compared_as_a_date(self):
+        result = self.run_action("ledger_reconcile", {
+            "currency": "USD",
+            "left_entries": [{"ref": "a", "amount": "10", "date": "2026-01-01"}],
+            "right_entries": [{"ref": "a", "amount": "10", "date": "2026-1-1"}]})
+        self.assertEqual(result.status, "completed", result.error)
+        self.assertEqual(result.output["matched"], ["a"])
+
+    def test_two_undated_rows_do_not_match_on_the_date(self):
+        result = self.run_action("ledger_reconcile", {
+            "currency": "USD",
+            "left_entries": [{"ref": "a", "amount": "10"}],
+            "right_entries": [{"ref": "a", "amount": "10"}]})
+        self.assertEqual(result.status, "blocked")
+        self.assertEqual(result.output["mismatched"][0]["reason"], "date")
+
+    def test_a_date_that_is_not_a_date_is_refused(self):
+        for broken in ("2026-13-01", "01/02/2026", "2026-02-30"):
+            result = self.run_action("ledger_reconcile", {
+                "currency": "USD",
+                "left_entries": [{"ref": "a", "amount": "10", "date": broken}],
+                "right_entries": [{"ref": "a", "amount": "10", "date": "2026-01-01"}]})
+            self.assertEqual(result.status, "failed", broken)
+            self.assertIn("date", result.error)
+
     def test_a_date_only_mismatch_says_it_is_the_date(self):
         result = self.run_action("ledger_reconcile", {
             "currency": "USD",
@@ -705,8 +730,10 @@ class TestTheBusinessTeam(unittest.TestCase):
             "source_path": "flow.csv"})
         self.assertEqual(flow.status, "completed", flow.error)
         self.assertTrue(flow.untrusted, "a figure read from a file stayed trusted")
-        (self.root / "left.csv").write_text("ref,amount\nA,10.00\n", encoding="utf-8")
-        (self.root / "right.csv").write_text("ref,amount\nA,10.00\n", encoding="utf-8")
+        (self.root / "left.csv").write_text("ref,amount,date\nA,10.00,2026-01-01\n",
+                                            encoding="utf-8")
+        (self.root / "right.csv").write_text("ref,amount,date\nA,10.00,2026-01-01\n",
+                                             encoding="utf-8")
         ledger = self.run_action("ledger_reconcile", {
             "currency": "USD", "left_path": "left.csv", "right_path": "right.csv"})
         self.assertEqual(ledger.status, "completed", ledger.error)

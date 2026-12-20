@@ -300,7 +300,10 @@ def _cards_from(inputs: Mapping[str, Any], context: Any) -> Tuple[List[Any], boo
     elif suffix in (".tsv", ".txt"):
         # csv.reader, so a quoted field can hold the delimiter, a comma or a line
         # break instead of being cut in half by a split.
-        delimiter = "\t" if source.suffix.lower() == ".tsv" or "\t" in text else ","
+        # The delimiter follows the suffix: .tsv is a tab file, .csv is a comma
+        # file. Only .txt has no delimiter of its own, and there a tab means
+        # tab-separated - so a tab in a .csv cannot change how the file is read.
+        delimiter = "\t" if suffix == ".tsv" or (suffix == ".txt" and "\t" in text) else ","
         rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
         # The export writes a front/back header, so the import skips one. A deck
         # read back after being written is the same deck, not one with a card

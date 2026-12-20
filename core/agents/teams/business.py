@@ -12,7 +12,7 @@ import io
 import re
 from datetime import date
 from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
-from typing import Any, Dict, List, Mapping, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from core.agents.contract import AgentResult, ContractError, SubAgentManifest
 from core.agents.teams._common import (
@@ -296,6 +296,26 @@ def _invoice(inputs: Mapping[str, Any]) -> Dict[str, Any]:
     return output
 
 
+def _ledger_date(value: Any, label: str) -> Optional[str]:
+    """A calendar date as ISO, or None when the row carries none.
+
+    Compared as a date, not as text: "2026-01-01" and "2026-1-1" are the same day,
+    and a row with no date is not equal to another row with no date - two undated
+    entries say nothing about when either happened, so they cannot be a match.
+    """
+    if value is None or not str(value).strip():
+        return None
+    text = str(value).strip()
+    # One guard, not two: the parse and the calendar check are the same refusal.
+    # A shape that does not split into three numbers fails the unpacking, and a
+    # number that is not a day fails date(); both are this one except clause.
+    try:
+        year, month, day = (int(part) for part in text.split("-"))
+        return date(year, month, day).isoformat()
+    except (ValueError, IndexError) as exc:
+        raise ContractError(f"{label}.date is {value!r}, which is not a date: {exc}") from exc
+
+
 def _ledger(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
     currency = _currency(inputs.get("currency"))
     left, left_from_file = _entries(inputs, "left_entries", "left_path", context)
@@ -322,7 +342,8 @@ def _ledger(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
                     f"reconciliation is in {currency}; this plugin converts nothing")
             amount = parse_decimal(entry.get("amount"), f"{label}[{ref}].amount",
                                    allow_negative=True)
-            found[ref] = {"amount": amount, "date": str(entry.get("date") or "")}
+            found[ref] = {"amount": amount,
+                          "date": _ledger_date(entry.get("date"), f"{label}[{ref}]")}
         return found
 
     left_index = index(left, "left")
@@ -330,20 +351,24 @@ def _ledger(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
     matched: List[str] = []
     mismatched: List[Dict[str, Any]] = []
     for ref in sorted(set(left_index) & set(right_index)):
-        if (left_index[ref]["amount"] == right_index[ref]["amount"]
-                and left_index[ref]["date"] == right_index[ref]["date"]):
+        # Both dates have to be there and be the same day. Two undated rows match
+        # on nothing, so they are a mismatch with the date as the reason.
+        same_date = (left_index[ref]["date"] is not None
+                     and left_index[ref]["date"] == right_index[ref]["date"])
+        if left_index[ref]["amount"] == right_index[ref]["amount"] and same_date:
             matched.append(ref)
         else:
             reasons = []
             if left_index[ref]["amount"] != right_index[ref]["amount"]:
                 reasons.append("amount")
-            if left_index[ref]["date"] != right_index[ref]["date"]:
+            if not same_date:
                 reasons.append("date")
             mismatched.append({
                 "ref": ref,
                 "left": money_str(left_index[ref]["amount"]),
                 "right": money_str(right_index[ref]["amount"]),
-                "left_date": left_index[ref]["date"], "right_date": right_index[ref]["date"],
+                "left_date": left_index[ref]["date"] or "",
+                "right_date": right_index[ref]["date"] or "",
                 # A date-only mismatch used to look like a match with two equal
                 # amounts and no explanation of why it was listed at all.
                 "reason": ",".join(reasons)})

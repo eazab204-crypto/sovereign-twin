@@ -375,6 +375,17 @@ class TestTheEducationTeam(unittest.TestCase):
         self.assertEqual(result.status, "failed")
         self.assertIn("a deck is read from", result.error)
 
+    def test_a_tab_inside_a_csv_field_does_not_change_the_parse(self):
+        # A tab in the last field of the last row: reading the file as TSV would
+        # split it and lose the rest of the card.
+        (self.root / "tabbed.csv").write_text(
+            'front,back\n"a, b",plain\nc,"x\ty"\n', encoding="utf-8")
+        result = self.run_action("flashcard_deck", {"source_path": "tabbed.csv"})
+        self.assertEqual(result.status, "completed", result.error)
+        self.assertEqual(result.output["cards"],
+                         [{"front": "a, b", "back": "plain"},
+                          {"front": "c", "back": "x\ty"}])
+
     def test_a_csv_deck_with_a_duplicate_header_is_refused(self):
         (self.root / "dup.csv").write_text("front,front\na,b\n", encoding="utf-8")
         result = self.run_action("flashcard_deck", {"source_path": "dup.csv"})

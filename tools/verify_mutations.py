@@ -220,8 +220,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'an expired approval is accepted',
         'core/approval.py',
-        '        digest = binding.digest()\n        now = float(self.clock())',
-        '        digest = binding.digest()\n        now = 0.0',
+        '            raise TypeError("consume() takes an ActionBinding, so the digest is over the action")\n        digest = binding.digest()\n        now = float(self.clock())',
+        '            raise TypeError("consume() takes an ActionBinding, so the digest is over the action")\n        digest = binding.digest()\n        now = 0.0',
         'tests.test_phase4c_03b.TestAnApprovalExpires.test_an_expired_approval_cannot_be_spent',
     ),
     (
@@ -563,8 +563,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'status does not re-redact the approval it attaches',
         'core/master_agent.py',
-        '        return self.runtime.redactor.redact_obj(view)',
-        '        return view',
+        '        # be the one corner of the document the redactor never saw.\n        return self.runtime.redactor.redact_obj(view)',
+        '        # be the one corner of the document the redactor never saw.\n        return view',
         'tests.test_phase4d_01.TestTheSmallerBugs.test_status_redacts_the_approval_it_attaches',
     ),
     (
@@ -786,8 +786,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a relative dot is a delivery root',
         'core/workflows.py',
-        '    if root in (None, "", "."):',
-        '    if root is None:',
+        '    if root in (None, "", "."):\n        raise ValueError("a stage root is required to remove a staged artifact")',
+        '    if root is None:\n        raise ValueError("a stage root is required to remove a staged artifact")',
         'tests.test_phase4d_cli.TestTheStageRootIsRequired.test_the_stage_dir_helper_refuses_a_dot_root',
     ),
     (
@@ -1155,8 +1155,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a plugin that needs a root is registered without one',
         'main.py',
-        '    if stage_root is not None:',
-        '    if True:',
+        '    if stage_root is not None:\n        for name in ("browser", "delivery"):',
+        '    if True:\n        for name in ("browser", "delivery"):',
         'tests.test_phase5_02.TestDiscoveryAndTheCLI.test_nothing_is_registered_without_a_root',
     ),
     (
@@ -2048,6 +2048,26 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
      '    return roots.get(str(label)) or roots.get(f"{label}_root")',
      '    return roots.get(str(label))',
      'tests.test_phase5b_01.TestTheExtraRoots.test_a_root_is_found_under_either_key'),
+    ('a date is compared as text',
+     'core/agents/teams/business.py',
+     '        return date(int(parts[0]), int(parts[1]), int(parts[2])).isoformat()',
+     '        return text',
+     'tests.test_phase5b_02.TestTheBusinessTeam.test_a_date_is_compared_as_a_date'),
+    ('two undated rows match on the date',
+     'core/agents/teams/business.py',
+     '        same_date = (left_index[ref]["date"] is not None',
+     '        same_date = (True',
+     'tests.test_phase5b_02.TestTheBusinessTeam.test_two_undated_rows_do_not_match_on_the_date'),
+    ('a date that is not a date is compared anyway',
+     'core/agents/teams/business.py',
+     '    except (ValueError, IndexError) as exc:',
+     '    except () as exc:',
+     'tests.test_phase5b_02.TestTheBusinessTeam.test_a_date_that_is_not_a_date_is_refused'),
+    ('a .csv deck is read as a tab file',
+     'core/agents/teams/education.py',
+     '        headers, rows = read_table(text, path)',
+     '        headers, rows = read_table(text, path, delimiter="\\t")',
+     'tests.test_phase5b_01.TestTheEducationTeam.test_a_tab_inside_a_csv_field_does_not_change_the_parse'),
 ]
 
 
@@ -2059,11 +2079,26 @@ _IMPORT_FAILURE = re.compile(
     r"SyntaxError|ModuleNotFoundError|ImportError|Failed to import test module|"
     r"unittest\.loader\._FailedTest|IndentationError", re.M)
 
+#: A traceback frame that is the module body rather than a function. A module that
+#: crashes while it is being imported - an AttributeError, a NameError, a TypeError
+#: from a call at module level - prints an ERROR line naming the test and contains
+#: none of the words above, so it used to read as a kill. The frame is what
+#: separates the two: the test never started, the module died on the way in.
+_MODULE_FRAME = re.compile(r'^\s*File "[^"]+", line \d+, in <module>\s*$', re.M)
+
 
 def import_failure(output: str) -> str:
-    """The first sign that the mutated tree could not be loaded, or ""."""
+    """The first sign that the mutated tree could not be loaded, or "".
+
+    Two shapes, both meaning no test ran its assertions: a named import or parse
+    failure, and a traceback whose frame is ``in <module>`` from a repository file,
+    which is a module that died while it was being imported.
+    """
     found = _IMPORT_FAILURE.search(output)
-    return found.group(0) if found else ""
+    if found:
+        return found.group(0)
+    frame = _MODULE_FRAME.search(output)
+    return "a module crashed while it was being imported" if frame else ""
 
 
 def failed_test(output: str) -> str:
@@ -2101,6 +2136,35 @@ def _run_test(cwd: Path, test: str) -> subprocess.CompletedProcess:
         ["python3", "-m", "unittest", test, "-q"], cwd=cwd, capture_output=True, text=True)
 
 
+def environment_note() -> str:
+    """What this machine is missing, when it is missing something the suite needs.
+
+    Some of these entries name tests that skip without Node, jsdom or a launchable
+    Chromium. A skipped test cannot fail, so its entry reports MISMATCH - and that
+    reads like a broken list when it is a missing dependency. This is printed
+    before the run so nobody has to work that out from the entries themselves.
+    """
+    import os
+
+    missing = []
+    if shutil.which("node") is None:
+        missing.append("node (the in-page JavaScript tests)")
+    else:
+        for candidate in (os.environ.get("JSDOM_HOME"), "/tmp/jsh", str(ROOT)):
+            if candidate and (Path(candidate) / "node_modules" / "jsdom").is_dir():
+                break
+        else:
+            missing.append("jsdom (JSDOM_HOME, /tmp/jsh or the project's node_modules)")
+    if not any(shutil.which(name) for name in
+               ("google-chrome", "chromium", "chromium-browser", "google-chrome-stable")):
+        missing.append("a launchable Chromium")
+    if not missing:
+        return ""
+    return ("WARNING: this machine has no " + ", no ".join(missing) + ". Entries whose "
+            "tests need them will report MISMATCH because the test skipped, which is the "
+            "environment and not the mutation list. Run it where the suite runs whole.")
+
+
 def run(start: int = 0, end: int = None) -> int:
     """Check the entries in ``MUTATIONS[start:end]``, all of them by default.
 
@@ -2108,12 +2172,22 @@ def run(start: int = 0, end: int = None) -> int:
     parts without a second implementation of the rule.
     """
     failures = 0
+    note = environment_note()
+    if note:
+        print(note)
     for name, path, old, new, test in MUTATIONS[start:end]:
         with tempfile.TemporaryDirectory() as scratch:
             copy = Path(scratch) / "repo"
             shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", "__pycache__"))
             target = copy / path
             text = target.read_text(encoding="utf-8")
+            occurrences = text.count(old)
+            if occurrences != 1:
+                print(f"MISMATCH {name}: the guard text occurs {occurrences} times in {path}; "
+                      "an entry has to name exactly one site, so widen it with the "
+                      "surrounding lines")
+                failures += 1
+                continue
             if old not in text:
                 # Loud on purpose: a substitution that no longer applies means the
                 # code moved and this mutation stopped proving anything.
