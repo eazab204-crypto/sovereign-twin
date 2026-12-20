@@ -2100,6 +2100,22 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '        if False:\n            raise ValueError(\n                f"no draft id at {path}: this step commits the draft the previous "',
         'tests.test_phase4d.TestTheGmailWorkflow.test_a_send_with_no_draft_to_commit_is_refused',
     ),
+    (
+        'a workflow command exits zero whatever the saga ended as',
+        'main.py',
+        '    if status in ("COMPLETED", "AWAITING_APPROVAL"):\n        return 0',
+        '    if True:\n        return 0',
+        'tests.test_phase4d_cli.TestTheWorkflowSubcommands.'
+        'test_the_exit_code_follows_the_saga_instead_of_always_being_zero',
+    ),
+    (
+        'a saga that needs a person exits like a failure',
+        'main.py',
+        '    if status == "NEEDS_MANUAL_REVIEW":\n        return 3',
+        '    if status == "NEEDS_MANUAL_REVIEW":\n        return 1',
+        'tests.test_phase4d_cli.TestTheWorkflowSubcommands.'
+        'test_the_exit_code_follows_the_saga_instead_of_always_being_zero',
+    ),
 ]
 
 

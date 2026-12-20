@@ -828,6 +828,27 @@ def workflow_agent(system: dict, *, state_dir: Any = None, stage_root: Any = Non
                             redactor=system.get("redactor"), approval_channel=channel)
 
 
+def _workflow_exit_code(snapshot: dict) -> int:
+    """What the shell should see for a workflow that was just advanced.
+
+    ``agents run`` returns 0 only when the pipeline completed, and the workflow
+    commands used to return 0 whatever the saga ended as: a run that ended in
+    FAILED_AFTER_PIVOT looked exactly like a run that worked. Three answers:
+
+    0  the saga completed, or it paused for an approval that this command has
+       just printed the token for - a pause is not an ending, and the operator
+       still has an action to take;
+    3  the saga halted for a person to say whether a step's work happened;
+    1  anything else, which is every ending that is not a success.
+    """
+    status = str((snapshot or {}).get("status") or "")
+    if status in ("COMPLETED", "AWAITING_APPROVAL"):
+        return 0
+    if status == "NEEDS_MANUAL_REVIEW":
+        return 3
+    return 1
+
+
 def workflow_command(system: dict, command: str, argv: list, args: Any) -> int:
     """The workflow subcommands. Every failure exits non-zero and prints no secret."""
     from core.saga import SagaError
@@ -855,14 +876,14 @@ def workflow_command(system: dict, command: str, argv: list, args: Any) -> int:
                 context.setdefault("stage_root", args.stage_root)
             runner = agent()
             runner.submit(spec_name, args.workflow_id, context)
-            print(json.dumps(runner.run_or_resume(args.workflow_id), indent=2,
-                             ensure_ascii=False, default=str))
-            return 0
+            snapshot = runner.run_or_resume(args.workflow_id)
+            print(json.dumps(snapshot, indent=2, ensure_ascii=False, default=str))
+            return _workflow_exit_code(snapshot)
         if command == "resume":
             runner = agent()
-            print(json.dumps(runner.run_or_resume(_require_id(args)), indent=2,
-                             ensure_ascii=False, default=str))
-            return 0
+            snapshot = runner.run_or_resume(_require_id(args))
+            print(json.dumps(snapshot, indent=2, ensure_ascii=False, default=str))
+            return _workflow_exit_code(snapshot)
         if command in ("approve", "deny"):
             token = _read_token(args)
             runner = agent()
