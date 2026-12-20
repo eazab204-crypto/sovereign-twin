@@ -322,10 +322,6 @@ class TestTheContract(unittest.TestCase):
         self.assertNotIn("sk-", cleaned["a"][0])
 
 
-if __name__ == "__main__":  # pragma: no cover
-    unittest.main()
-
-
 class TestTheSandbox(unittest.TestCase):
     """What a running plugin can reach, and what it cannot."""
 
@@ -659,3 +655,6 @@ class TestTheBridge(unittest.TestCase):
         second = steps[1].execute({"workflow_id": "wf", **first})
         self.assertTrue(second["untrusted"], "taint was dropped between the two steps")
         self.assertEqual(second["status"], "completed")
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

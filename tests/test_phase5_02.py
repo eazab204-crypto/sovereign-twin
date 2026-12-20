@@ -510,10 +510,6 @@ class TestTheCommsTeam(unittest.TestCase):
         self.assertEqual(result.status, "failed")
 
 
-if __name__ == "__main__":  # pragma: no cover
-    unittest.main()
-
-
 class TestDiscoveryAndTheCLI(unittest.TestCase):
     """5-5: a plugin appears only when the thing it needs was given."""
 
@@ -1782,3 +1778,6 @@ class TestAgainstTheRealAdapters(unittest.TestCase):
             adapters={"delivery": adapter}, stage_root=self.root)
         self.assertEqual(result.status, "completed")
         self.assertTrue(result.output["staged"])
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

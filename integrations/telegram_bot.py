@@ -284,6 +284,10 @@ class TelegramBot:
         self._clock = clock or time.time
         self.offset: Optional[int] = None
         self.stop_event = asyncio.Event()
+        #: Where an approval answer goes, when one is configured. This process is
+        #: the only one polling Telegram, so it is the only one that can hear the
+        #: owner's yes; the channel decides for itself who is allowed to give it.
+        self.approval_channel: Any = None
         #: One background goal per chat, so /cancel can reach a running goal
         #: while the poll loop keeps polling getUpdates.
         self._active_tasks: Dict[int, asyncio.Task] = {}
@@ -554,6 +558,21 @@ class TelegramBot:
     async def handle_update(self, update: Dict[str, Any]) -> bool:
         """Handle one update. Returns True when a goal actually ran."""
         self.stats["updates_seen"] += 1
+        if self.approval_channel is not None:
+            # Before anything else: an approval answer is a callback query or a
+            # bare "approve", neither of which is a goal, and the channel is the
+            # only thing that knows which question the owner is answering.
+            try:
+                decided = self.approval_channel.handle_update(update or {})
+            except Exception as exc:  # noqa: BLE001 - a bad answer must not stop the loop
+                self.stats["errors"] += 1
+                self.stats["last_error"] = str(exc)
+                decided = None
+            if decided is not None:
+                self.stats["updates_handled"] += 1
+                self.stats["last_update_at"] = round(self._clock(), 3)
+                self.log("approval", decision=bool(decided))
+                return False
         message = (update or {}).get("message") or {}
         chat = message.get("chat") or {}
         sender = message.get("from") or {}

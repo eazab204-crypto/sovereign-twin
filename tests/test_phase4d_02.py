@@ -546,10 +546,6 @@ class TestTheWrappingAdapters(unittest.TestCase):
             adapter.stage("../escape.txt")
 
 
-if __name__ == "__main__":  # pragma: no cover
-    unittest.main()
-
-
 class TestTheConnectionIsPinned(unittest.TestCase):
     """The address that was checked is the address that is connected to."""
 
@@ -643,3 +639,6 @@ class TestTheConnectionIsPinned(unittest.TestCase):
         transport = Transport(guard=UrlGuard(resolver=resolver_for({})), timeout=5.0)
         self.assertTrue(transport.tls_context.check_hostname)
         self.assertEqual(transport.tls_context.verify_mode, connectors.ssl.CERT_REQUIRED)
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

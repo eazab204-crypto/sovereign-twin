@@ -83,6 +83,12 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         skill_evolver=skills,
         sandbox=sandbox,
         session_id=session_id,
+        # Retrieval partitions on this only when it is non-empty, and it is a
+        # constructor argument: nothing in the CLI sets it, and there is no setting
+        # or environment key for it. The writers are sagas and teams, which cannot
+        # know which project the operator is in, so tagging their rows with one made
+        # them invisible to a reader named differently. Empty means one pool.
+        project=str(getattr(settings, "project", "") or ""),
     )
     return {
         "settings": settings,
@@ -239,12 +245,20 @@ def repl(system: Dict[str, Any]) -> int:
         _print_run(report)
 
 
-def run_telegram(system: Dict[str, Any]) -> int:
+def run_telegram(system: Dict[str, Any], *, state_dir: Any = None,
+                 args: Any = None) -> int:
     """Run the Telegram daemon until SIGINT/SIGTERM."""
     from integrations.telegram_bot import TelegramBot
 
     settings: Settings = system["settings"]
     bot = TelegramBot(system["orchestrator"], settings)
+    # The one process that polls Telegram is also the one that can hear an answer
+    # to a workflow's approval question. Without this the daemon asks nothing and
+    # the question a workflow delivered is answerable only from the shell.
+    bot.approval_channel = telegram_approval_channel(system, state_dir)
+    # The daemon is the one process that can hear an approval answer, so it is the
+    # one that must hand its channel to the tool that asks the question.
+    wire_teams(system, args, channel=bot.approval_channel, state_dir=state_dir)
     if not bot.configured():
         print("telegram: TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_IDS must both be set.")
         print("          The daemon will not start with an open allowlist.")
@@ -721,7 +735,8 @@ def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
                                            redactor=system.get("redactor"),
                                            clock=runtime.audit.clock)
             bridge = SubAgentBridge(registry=registry, runtime=runtime, gate=gate,
-                                    redactor=system.get("redactor"))
+                                    redactor=system.get("redactor"),
+                                    memory=system.get("memory"))
             manifest = registry.get(name).manifest
             capability = _capability_for(manifest, payload,
                                          getattr(args, "capability", None))
@@ -816,6 +831,124 @@ def workflow_adapters(system: dict, *, stage_root: Any = None) -> dict:
     return adapters
 
 
+def telegram_approval_channel(system: dict, state_dir: Any) -> Any:
+    """The owner's own approval channel, or None when it is not configured.
+
+    Two rules decide whether this can exist at all, and both are refusals rather
+    than warnings:
+
+    - the bot token and exactly one allowlisted owner id, because the channel
+      answers one person and a shared inbox is not an owner;
+    - the approval database inside the same state directory the workflow runs
+      from. The gate, the saga store and the audit log are one file by
+      construction, so a channel pointed at another directory would ask a
+      question whose answer the saga could never spend.
+    """
+    from core.approval import AuditLog, DurableApprovalGate
+    from core.connectors import TelegramOwnerApprovalChannel
+    from integrations.telegram_bot import TelegramAPI
+
+    settings = system.get("settings")
+    if settings is None or not getattr(settings, "telegram_configured", lambda: False)():
+        return None
+    owners = sorted({int(value) for value in (settings.telegram_allowed_user_ids or [])})
+    if len(owners) != 1:
+        print("telegram approvals: exactly one allowlisted owner id is required, "
+              f"this has {len(owners)}; approvals stay on the command line.",
+              file=sys.stderr)
+        return None
+    owner = owners[0]
+    directory = Path(state_dir) if state_dir else Path("state")
+    database = directory / "saga.db"
+    gate = DurableApprovalGate(database, redactor=system.get("redactor"))
+    return TelegramOwnerApprovalChannel(
+        TelegramAPI(settings.telegram_bot_token,
+                    getattr(settings, "telegram_api_url", "https://api.telegram.org")),
+        owner_chat_id=owner, owner_user_id=owner, gate=gate,
+        audit=AuditLog(database, redactor=system.get("redactor")),
+        redactor=system.get("redactor"),
+        state_path=directory / "telegram-approvals.json",
+        memory=system.get("memory"),
+    )
+
+
+def wire_teams(system: dict, args: Any = None, *, channel: Any = None,
+               state_dir: Any = None) -> int:
+    """Hand the planner the teams this installation can actually build.
+
+    The dispatch tool is registered at boot with nothing in it, because the roots
+    are arguments and the gate lives on the state file. Without this call the
+    model is shown a tool that can only refuse, which costs a round trip and
+    teaches it nothing - so this runs on every path that can reach the loop.
+    """
+    from core.approval import DurableApprovalGate
+
+    orchestrator = system.get("orchestrator")
+    if orchestrator is None:
+        return 0
+    roots = {
+        "stage": getattr(args, "stage_root", None),
+        "workspace": getattr(args, "workspace_root", None),
+        "extra": _extra_roots(args) if args is not None else {},
+    }
+    registry = discover_agents(
+        system,
+        stage_root=roots["stage"],
+        workspace_root=roots["workspace"],
+        education_root=getattr(args, "education_root", None),
+        office_root=getattr(args, "office_root", None),
+        marketing_root=getattr(args, "marketing_root", None),
+        business_root=getattr(args, "business_root", None),
+    )
+    directory = Path(state_dir) if state_dir else Path("state")
+    if channel is None:
+        # A gated team dispatched from the shell still has to be able to ask. The
+        # question goes out through the Bot API from this process; the answer comes
+        # back through whichever process is polling, which is the daemon.
+        channel = telegram_approval_channel(system, state_dir)
+    gate = getattr(channel, "gate", None) if channel is not None else None
+    if gate is None:
+        gate = DurableApprovalGate(directory / "saga.db",
+                                   redactor=system.get("redactor"))
+    orchestrator.configure_teams(registry=registry, roots=roots, channel=channel, gate=gate)
+    tool = orchestrator._resolve_tool("dispatch_team")
+    if tool is not None:
+        tool.notes = _teams_not_installed(system, roots, registry)
+    return len(registry)
+
+
+def _teams_not_installed(system: dict, roots: dict, registry: Any) -> Dict[str, str]:
+    """Which of the ten teams are not installed here, and the reason.
+
+    discover_agents registers a team only when the root or the client it works
+    with was given, and it says nothing about the ones it skipped. A planner shown
+    seven of ten teams has no way to know the other three exist, so the reasons
+    are recorded next to the list.
+    """
+    installed = {manifest.name for manifest in registry.manifests()}
+    tools = system.get("tools") or {}
+    reasons: Dict[str, str] = {}
+    if "engineering" not in installed:
+        reasons["engineering"] = "needs a workspace root"
+    if "media" not in installed or "gamedev_3d" not in installed:
+        for name in ("media", "gamedev_3d"):
+            if name not in installed:
+                reasons[name] = "needs a stage root"
+    if "research" not in installed:
+        reasons["research"] = ("needs a stage root and a browser client"
+                               if not (isinstance(tools, dict) and tools.get("browser"))
+                               else "needs a stage root")
+    for name, label in (("education", "education root"), ("office", "office root"),
+                        ("marketing", "marketing root"), ("business", "business root")):
+        if name not in installed:
+            reasons[name] = f"needs a {label}"
+    if "comms" not in installed:
+        reasons["comms"] = ("needs at least one connector client; build_system does not "
+                            "construct connectors, so this team is unreachable from the "
+                            "boot path until it does")
+    return reasons
+
+
 def workflow_agent(system: dict, *, state_dir: Any = None, stage_root: Any = None,
                    adapters: Optional[dict] = None, channel: Any = None) -> Any:
     """A MasterAgent over the workflows this runtime can run.
@@ -832,7 +965,8 @@ def workflow_agent(system: dict, *, state_dir: Any = None, stage_root: Any = Non
     specs = build_workflows(stage_root=stage_root, **adapters)
     directory = Path(state_dir) if state_dir else Path("state")
     return MasterAgent.open(directory, specs=specs,
-                            redactor=system.get("redactor"), approval_channel=channel)
+                            redactor=system.get("redactor"), approval_channel=channel,
+                            memory=system.get("memory"))
 
 
 def _workflow_exit_code(snapshot: dict) -> int:
@@ -863,7 +997,8 @@ def workflow_command(system: dict, command: str, argv: list, args: Any) -> int:
     opened: list = []
 
     def agent() -> Any:
-        runner = workflow_agent(system, state_dir=args.state_dir, stage_root=args.stage_root)
+        runner = workflow_agent(system, state_dir=args.state_dir, stage_root=args.stage_root,
+                            channel=telegram_approval_channel(system, args.state_dir))
         opened.append(runner)
         return runner
 
@@ -1034,7 +1169,7 @@ def main(argv: Optional[list] = None) -> int:
     if args.check:
         return check_environment(system)
     if args.telegram:
-        return run_telegram(system)
+        return run_telegram(system, state_dir=args.state_dir, args=args)
     if args.facts:
         print(system["memory"].get_all_profile_context() or "(nothing stored yet)")
         return 0
@@ -1045,6 +1180,7 @@ def main(argv: Optional[list] = None) -> int:
         print(describe_tools(system))
         return 0
     if args.goal:
+        wire_teams(system, args, state_dir=args.state_dir)
         try:
             report = system["orchestrator"].run_goal_sync(args.goal)
         except (OrchestratorError, BrainError) as exc:
@@ -1056,6 +1192,7 @@ def main(argv: Optional[list] = None) -> int:
             _print_run(report)
         return 0 if report.get("ok") else 1
 
+    wire_teams(system, args, state_dir=args.state_dir)
     return repl(system)
 
 

@@ -1656,13 +1656,21 @@ class TestTelegramHTTPClient(Stage3Mixin, unittest.TestCase):
 # Wiring
 # ---------------------------------------------------------------------------
 class TestStage3Wiring(Stage3Mixin, unittest.TestCase):
-    def test_an_unconfigured_boot_registers_only_stage_one_and_two(self):
+    def test_an_unconfigured_boot_registers_the_local_tools_and_nothing_remote(self):
+        """The exact list, because "what a boot gives the planner" is a promise.
+
+        `code_map` is here on purpose: it is local, read-only and offline, so it
+        belongs in an unconfigured boot the same way the sandbox does. Everything
+        in this list must be a tool that needs no credential and no network - a
+        tool that does belongs behind the checks in the tests below, not here.
+        """
         settings = self.make_settings()
         system = build_system(settings)
         names = [tool.name for tool in system["orchestrator"].core_tools]
         self.assertEqual(
             names,
-            ["code_sandbox", "doc_architect", "game_3d_studio", "media_bridge", "research_tutor"],
+            ["code_sandbox", "doc_architect", "game_3d_studio", "media_bridge",
+             "code_map", "dispatch_team", "research_tutor"],
         )
         self.assertEqual(system["orchestrator"].tool_errors, [])
 

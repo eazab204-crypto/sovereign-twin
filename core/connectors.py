@@ -528,6 +528,12 @@ class LocalCliApprovalChannel:
 class TelegramOwnerApprovalChannel:
     """One owner, one DM, and the token never in the message or the button.
 
+    Known limitation, stated rather than hidden: the state file is written whole
+    by whichever channel asks last, so two processes holding two outstanding
+    questions can lose each other's entries. A tap for a lost entry is refused
+    even though the gate still holds the approval - a lost question, never a
+    wrong grant, because the grant itself is the gate's single UPDATE.
+
     Fail closed: no allowlisted integer ``owner_chat_id`` and ``owner_user_id``
     means no channel at all. Every incoming update is checked against both before
     it can approve or deny anything, and a foreign actor is audited as a denial.
@@ -536,7 +542,8 @@ class TelegramOwnerApprovalChannel:
     def __init__(self, api: Any, *, owner_chat_id: Any, owner_user_id: Any,
                  gate: Any, audit: Any = None,
                  redactor: Optional[SecretRedactor] = None,
-                 state_path: Optional[Any] = None) -> None:
+                 state_path: Optional[Any] = None,
+                 memory: Any = None) -> None:
         if not isinstance(owner_chat_id, int) or isinstance(owner_chat_id, bool):
             raise ConnectorPermanentError("owner_chat_id must be an allowlisted integer")
         if not isinstance(owner_user_id, int) or isinstance(owner_user_id, bool):
@@ -552,6 +559,10 @@ class TelegramOwnerApprovalChannel:
         #: action and the expiry, never the token. A restarted process recovers the
         #: token from the gate by that reference instead of losing the approval.
         self.state_path = Path(state_path) if state_path is not None else None
+        #: The decision is the one event in this class worth remembering later: an
+        #: approval that was granted and never recorded cannot be told apart from
+        #: one that was never asked for. Optional, and a write failure is ignored.
+        self.memory = memory
         self.awaiting: Dict[str, Dict[str, Any]] = self._load_state()
 
     def deliver_request(self, *, workflow_id: str, step_name: str, binding: ActionBinding,
@@ -647,6 +658,10 @@ class TelegramOwnerApprovalChannel:
             decided = self.gate.grant(self._token_for(reference))
         else:
             decided = self.gate.deny(self._token_for(reference), "denied by the owner")
+        self._remember("approval", str(reference),
+                       ("granted" if action == "approve" else "denied") if decided
+                       else "refused",
+                       detail="telegram")
         # The answer goes back to the person who gave it, because a decision that
         # produced no visible reply reads as a message that was never received.
         try:
@@ -657,6 +672,16 @@ class TelegramOwnerApprovalChannel:
         except Exception:  # noqa: BLE001 - a failed confirmation must not undo a decision
             pass
         return decided
+
+    def _remember(self, kind: str, subject: str, status: str, *,
+                  detail: str = "") -> None:
+        writer = getattr(self.memory, "record_run", None)
+        if not callable(writer):
+            return
+        try:
+            writer(kind, subject, status, detail=detail)
+        except Exception:  # noqa: BLE001 - the decision already happened
+            pass
 
     def _token_for(self, reference: str) -> str:
         # The gate's tokens are opaque; the reference maps to the approval the
@@ -671,6 +696,13 @@ class TelegramOwnerApprovalChannel:
         # knows the approval, so the token is recovered by the reference the owner
         # tapped - which is the whole reason the question is written down.
         remembered = self.awaiting.get(reference)
+        if remembered is None:
+            # The question may have been asked by another process after this one
+            # started - the shell asks, the daemon answers - and this channel read
+            # its state file once, at construction. Re-read before refusing, or a
+            # 24/7 daemon receives the tap and does nothing with it.
+            self.awaiting = self._load_state()
+            remembered = self.awaiting.get(reference)
         if remembered is None:
             raise ConnectorPermanentError(
                 f"no approval is pending under the reference {reference!r}")

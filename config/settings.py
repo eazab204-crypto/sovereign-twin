@@ -190,6 +190,11 @@ class Settings(BaseModel):
     delivery_max_total_bytes: int = 100 * 1024 * 1024
 
     gemini_model: str = "gemini-2.0-flash"
+    #: Which model answers which tier. Empty means no tiering: every task goes to
+    #: the chain in its configured order. Both must be models the key actually
+    #: serves - scripts/tier_probe.py is how that was decided, not the name.
+    gemini_light_model: str = "gemini-3.5-flash-lite"
+    gemini_deep_model: str = "gemini-3.5-flash"
     groq_model: str = "llama-3.3-70b-versatile"
     openrouter_model: str = "meta-llama/llama-3.3-70b-instruct"
 
@@ -308,6 +313,8 @@ class Settings(BaseModel):
             "unity_path": _env_str("UNITY_PATH", "Unity") or "Unity",
             "local_llm_model": _env_str("LOCAL_LLM_MODEL", "llama3.1"),
             "gemini_model": _env_str("GEMINI_MODEL", "gemini-2.0-flash"),
+            "gemini_light_model": _env_str("GEMINI_LIGHT_MODEL", "gemini-3.5-flash-lite"),
+            "gemini_deep_model": _env_str("GEMINI_DEEP_MODEL", "gemini-3.5-flash"),
             "groq_model": _env_str("GROQ_MODEL", "llama-3.3-70b-versatile"),
             "openrouter_model": _env_str(
                 "OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct"
