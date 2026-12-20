@@ -519,6 +519,31 @@ class TestTheBusinessTeam(unittest.TestCase):
         # would read as though the cash flow were positive.
         self.assertEqual(result.output["runway_periods"], "99999000")
 
+    def test_a_csv_with_duplicate_headers_is_refused(self):
+        (self.root / "dup.csv").write_text("amount,amount\n10,999\n", encoding="utf-8")
+        for action, inputs in (
+                ("cashflow_summary", {"currency": "USD", "starting_cash": "1", "periods": 1,
+                                      "source_path": "dup.csv"}),
+                ("ledger_reconcile", {"currency": "USD", "left_path": "dup.csv",
+                                      "right_entries": []})):
+            result = self.run_action(action, inputs)
+            self.assertEqual(result.status, "failed", action)
+            self.assertIn("duplicate headers", result.error)
+
+    def test_a_csv_row_with_an_unnamed_column_is_refused(self):
+        (self.root / "wide.csv").write_text("amount\n10,999\n", encoding="utf-8")
+        result = self.run_action("cashflow_summary", {
+            "currency": "USD", "starting_cash": "1", "periods": 1, "source_path": "wide.csv"})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("no column name", result.error)
+
+    def test_an_entry_that_is_not_an_object_is_refused_not_unavailable(self):
+        result = self.run_action("cashflow_summary", {
+            "currency": "USD", "starting_cash": "1", "periods": 1,
+            "entries": ["10.00"]})
+        self.assertEqual(result.status, "failed", result.status)
+        self.assertIn("is not an object", result.error)
+
     def test_figures_read_from_a_file_are_marked_untrusted(self):
         (self.root / "flow.csv").write_text("amount\n10.00\n-3.00\n", encoding="utf-8")
         flow = self.run_action("cashflow_summary", {

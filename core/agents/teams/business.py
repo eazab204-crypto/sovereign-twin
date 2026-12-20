@@ -22,6 +22,7 @@ from core.agents.teams._common import (
     parse_iso_date,
     ratio_str,
     read_capped_utf8,
+    read_table,
 )
 
 CENT = Decimal("0.01")
@@ -137,6 +138,12 @@ def _entries(inputs: Mapping[str, Any], entries_key: str, path_key: str,
         entries = inputs[entries_key]
         if not isinstance(entries, list):
             raise ContractError(f"{entries_key} has to be a list")
+        for index, entry in enumerate(entries):
+            # dict(entry) on a string is a TypeError from inside the loop, which
+            # surfaced as "unavailable" - a dependency problem - instead of the
+            # refusal it is.
+            if not isinstance(entry, Mapping):
+                raise ContractError(f"{entries_key}[{index}] is not an object")
         return [dict(entry) for entry in entries], False
     path = str(inputs.get(path_key) or "")
     if not path:
@@ -145,7 +152,10 @@ def _entries(inputs: Mapping[str, Any], entries_key: str, path_key: str,
     if truncated:
         raise ContractError(f"{path} exceeds the read cap; refusing to compute partial "
                             "financial figures")
-    return [dict(row) for row in csv.DictReader(io.StringIO(text))], True
+    # The same reader office uses: a duplicate header and a row with extra fields
+    # are refused here too, instead of the last duplicate column silently winning.
+    _headers, rows = read_table(text, path)
+    return rows, True
 
 
 def _margin(inputs: Mapping[str, Any]) -> Dict[str, Any]:

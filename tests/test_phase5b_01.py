@@ -131,6 +131,16 @@ class TestTheSharedMachinery(unittest.TestCase):
         self.assertIn("symlink", str(caught.exception))
         self.assertEqual(list(outside.iterdir()), [])
 
+    def test_a_plain_ascii_file_between_the_two_caps_is_whole(self):
+        from core.agents.teams._common import read_capped_utf8
+
+        # 120 KB: under the byte cap, and over the character cap it used to carry.
+        path = self.root / "ascii.txt"
+        path.write_bytes(b"a" * 120_000)
+        text, truncated = read_capped_utf8(path)
+        self.assertFalse(truncated, "a 120 KB ASCII file is under the 200 KB cap")
+        self.assertEqual(len(text), 120_000)
+
     def test_a_file_of_exactly_the_cap_is_not_truncated(self):
         from core.agents.teams._common import read_capped_utf8
 

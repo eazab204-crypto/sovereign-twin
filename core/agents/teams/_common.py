@@ -10,7 +10,9 @@ fallback would be worse than a refusal.
 from __future__ import annotations
 
 import codecs
+import csv
 import hashlib
+import io
 import os
 import re
 import tempfile
@@ -24,7 +26,7 @@ from core.agents.contract import ContractError, PermissionDenied
 #: What a digest is read in, and what a capped read stops at.
 CHUNK = 65536
 CAP_BYTES = 200_000
-CAP_CHARS = 100_000
+CAP_CHARS = CAP_BYTES
 
 _DECIMAL = re.compile(r"^-?\d+(\.\d+)?$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -113,6 +115,34 @@ def write_contained_file(context: Any, relative_path: Any, data: bytes, *,
         raise
     return {"path": str(Path(relative_path)), "sha256": stream_sha256(target),
             "byte_size": len(data), "untrusted": True}
+
+
+def read_table(text: str, label: str, *,
+               delimiter: str = ",") -> Tuple[List[str], List[Dict[str, str]]]:
+    """A delimited table read as written: the raw header line first, rows built from it.
+
+    csv.DictReader collapses two columns with the same name before any duplicate
+    check can see them, and it drops a row's extra fields under the key ``None``.
+    Reading with csv.reader and checking the header line itself keeps both rules
+    alive: a duplicate header is refused, a row longer than the header is refused
+    rather than trimmed, and a short row is filled with empty strings.
+    """
+    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+    raw_headers = next(reader, None)
+    headers = [str(header).strip() for header in raw_headers or []]
+    if len(set(headers)) != len(headers):
+        raise ContractError(f"{label} has duplicate headers: {headers}")
+    rows: List[Dict[str, str]] = []
+    for line_number, values in enumerate(reader, start=2):
+        if not values or all(not str(value).strip() for value in values):
+            continue
+        if len(values) > len(headers):
+            raise ContractError(
+                f"{label} line {line_number} has {len(values)} fields and the header has "
+                f"{len(headers)}; the extra ones have no column name")
+        rows.append({header: str(values[index]) if index < len(values) else ""
+                     for index, header in enumerate(headers)})
+    return headers, rows
 
 
 def parse_iso_date(value: Any, field_name: str) -> date:

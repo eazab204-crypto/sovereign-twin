@@ -18,6 +18,7 @@ from core.agents.teams._common import (
     escape_csv_cell,
     make_operation_resolver,
     read_capped_utf8,
+    read_table,
     stream_sha256,
     write_contained_file,
 )
@@ -193,21 +194,8 @@ def _table(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
     # name into the last one before any duplicate check can see it, which left the
     # guard below dead. The raw header line is checked first, and the rows are
     # built from it so a header-only file still reports its columns.
-    reader = csv.reader(io.StringIO(text), delimiter="\t" if suffix == ".tsv" else ",")
-    raw_headers = next(reader, None)
-    headers = [str(header) for header in raw_headers or []]
-    if len(set(headers)) != len(headers):
-        raise ContractError("the table has duplicate headers")
-    rows: List[Dict[str, Any]] = []
-    for line_number, values in enumerate(reader, start=2):
-        if not values or all(not str(value).strip() for value in values):
-            continue
-        if len(values) > len(headers):
-            raise ContractError(
-                f"{source.name} line {line_number} has {len(values)} fields and the header "
-                f"has {len(headers)}; the extra ones have no column name")
-        rows.append({header: str(values[index]) if index < len(values) else ""
-                     for index, header in enumerate(headers)})
+    headers, rows = read_table(text, source.name,
+                               delimiter="\t" if suffix == ".tsv" else ",")
     columns = inputs.get("select_columns")
     if columns is not None:
         if not isinstance(columns, list) or not columns:
