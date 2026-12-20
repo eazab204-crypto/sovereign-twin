@@ -1622,9 +1622,9 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a saga step runs without the receipt for the approval it spent',
         'core/saga.py',
-        '                    with receipt_for(digest, f"saga step {step.name}"):\n'
+        '                        with receipt_for(digest, f"saga step {step.name}"):\n'
+        '                            outcome = step.execute(dict(row.context()))',
         '                        outcome = step.execute(dict(row.context()))',
-        '                    outcome = step.execute(dict(row.context()))',
         'tests.test_phase5_02.TestTheHandoffIsTyped'
         '.test_a_gated_step_runs_once_the_saga_holds_the_approval',
     ),
