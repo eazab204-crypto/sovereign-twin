@@ -488,3 +488,39 @@ class TestKnownDefectTheGoalIsDuplicated(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class TestARunIsVisibleToTheLoopThatFollowsIt(unittest.TestCase):
+    """The regression the review found: two vocabularies, one invisible run log."""
+
+    def test_a_saga_run_reaches_the_next_prompt_whatever_the_project_is(self):
+        import asyncio
+        from config.settings import Settings
+        from core.master_agent import MasterAgent
+        from core.orchestrator import SovereignOrchestrator
+        from core.saga import SagaSpec, SagaStep
+        from core.workflows import nothing_to_undo
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        memory = MemoryEngine(root / "memory.db")
+        self.addCleanup(memory.close)
+        spec = SagaSpec("visible_probe", (
+            SagaStep(name="note", execute=lambda context: {"ok": True}, idempotent=True,
+                     max_retries=0, compensate=nothing_to_undo),))
+        agent = MasterAgent.open(root / "saga", specs={"visible_probe": spec}, memory=memory)
+        try:
+            agent.submit("visible_probe", "wf-visible", {"workflow_id": "wf-visible"})
+            agent.run_or_resume("wf-visible")
+        finally:
+            agent.close()
+
+        brain = _RecordingBrain()
+        for project in ("", "some-directory-name"):
+            orchestrator = SovereignOrchestrator(settings=Settings(), router=brain,
+                                                 memory=memory, session_id="probe",
+                                                 project=project)
+            asyncio.run(orchestrator.run_goal("what happened last time?"))
+            self.assertIn("wf-visible", brain.seen[-1]["context"],
+                          f"the run was invisible with project={project!r}")

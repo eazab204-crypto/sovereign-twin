@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Sequence
 
 #: Text that means the answer is a promise, a refusal, or a placeholder.
 PLACEHOLDERS = ("as an ai language model", "i cannot help with that", "i can't help with that",

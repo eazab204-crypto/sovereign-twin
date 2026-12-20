@@ -65,8 +65,15 @@ class DispatchTeamTool(BaseTool):
         self.channel = channel
         self.roots = dict(roots or {})
         self.budget = int(budget)
-        self.dispatched = 0
+        #: Per session, not per process: a daemon serving two chats must not let one
+        #: chat's dispatches spend the other's budget, and a new turn in one chat must
+        #: not be refused because of what it did this morning.
+        self.dispatched: Dict[str, int] = {}
         self.depth = 0
+        self.session = ""
+        #: Why a team that exists in the tree is not installed here. A tool that
+        #: silently offers seven of ten teams looks complete and is not.
+        self.notes: Dict[str, str] = {}
 
     # ------------------------------------------------------------------ bridge
     def _bridge(self) -> Any:
@@ -94,14 +101,14 @@ class DispatchTeamTool(BaseTool):
                               redactor=getattr(runtime, "redactor", None),
                               memory=self.memory)
 
-    def reset_run(self) -> None:
-        """A new turn starts with a fresh budget.
-
-        The budget is per run, not per process: a daemon that dispatched three
-        teams this morning must still be able to dispatch one this afternoon.
-        """
-        self.dispatched = 0
+    def begin_run(self, session: str = "") -> None:
+        """A new turn starts with a fresh budget for that session."""
+        self.session = str(session or "")
+        self.dispatched[self.session] = 0
         self.depth = 0
+
+    def reset_run(self) -> None:  # kept for callers that only know "a run started"
+        self.begin_run(self.session)
 
     # ------------------------------------------------------------------- calls
     async def execute(self, **kwargs: Any) -> Dict[str, Any]:
@@ -115,9 +122,10 @@ class DispatchTeamTool(BaseTool):
             # budget bounds a run, and this bounds the recursion inside it.
             return {"ok": False, "status": "refused", "untrusted": False,
                     "error": "a team cannot dispatch another team from inside its own run"}
-        if self.dispatched >= self.budget:
+        used = self.dispatched.get(self.session, 0)
+        if used >= self.budget:
             return {"ok": False, "status": "refused", "untrusted": False,
-                    "error": f"this run has already dispatched {self.dispatched} teams "
+                    "error": f"this run has already dispatched {used} teams "
                              f"(budget {self.budget}); finish what they returned or ask "
                              "the owner for another run"}
         team = str(kwargs.get("team") or "").strip()
@@ -131,7 +139,7 @@ class DispatchTeamTool(BaseTool):
             raise ToolError("inputs must be an object")
 
         bridge = self._bridge()
-        self.dispatched += 1
+        self.dispatched[self.session] = used + 1
         self.depth += 1
         try:
             result = bridge.run(
@@ -151,7 +159,7 @@ class DispatchTeamTool(BaseTool):
             "output": getattr(result, "output", None),
             "error": getattr(result, "error", ""),
             "untrusted": bool(getattr(result, "untrusted", False)),
-            "dispatches_left": max(0, self.budget - self.dispatched),
+            "dispatches_left": max(0, self.budget - self.dispatched.get(self.session, 0)),
         }
         if payload["status"] == "needs_approval":
             payload.update(self._ask_owner(team, capability, inputs, result))
@@ -167,7 +175,8 @@ class DispatchTeamTool(BaseTool):
                           "side_effects": manifest.side_effects,
                           "needs_approval": manifest.needs_approval})
         return {"ok": True, "action": "list", "teams": teams,
-                "dispatches_left": max(0, self.budget - self.dispatched)}
+                "dispatches_left": max(0, self.budget - self.dispatched.get(self.session, 0)),
+                "not_installed": list(self.notes)}
 
     def _ask_owner(self, team: str, capability: str, inputs: Dict[str, Any],
                    result: Any) -> Dict[str, Any]:

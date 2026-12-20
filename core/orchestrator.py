@@ -81,7 +81,7 @@ class SovereignOrchestrator:
         self.project = str(project or "")
         #: How many times one answer may be revised before it is delivered as it
         #: is. One by default: a second opinion, not a spinning loop.
-        self.critic_rounds = 1 or "default"
+        self.critic_rounds = 1
         self.max_self_heal_retries = max(0, int(settings.max_self_heal_retries))
         self.director = CreativeDirector()
         self.tool_errors: List[Dict[str, str]] = []
@@ -357,8 +357,8 @@ class SovereignOrchestrator:
 
         self.router.require_provider()
         dispatch = self._resolve_tool("dispatch_team")
-        if dispatch is not None and hasattr(dispatch, "reset_run"):
-            dispatch.reset_run()
+        if dispatch is not None and hasattr(dispatch, "begin_run"):
+            dispatch.begin_run(session_id)
         self.memory.add_message(session_id, "user", goal)
 
         context = self._build_context(goal)

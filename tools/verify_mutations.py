@@ -59,8 +59,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'phase 6: the dispatch budget is not enforced',
         'tools/dispatch_team_tool.py',
-        '        if self.dispatched >= self.budget:',
-        '        if False:',
+        '        used = self.dispatched.get(self.session, 0)\n        if used >= self.budget:',
+        '        used = self.dispatched.get(self.session, 0)\n        if False:',
         'tests.test_phase6_dispatch.TestTheBudget.test_the_fourth_dispatch_is_refused',
     ),
     (

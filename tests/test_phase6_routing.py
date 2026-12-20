@@ -178,9 +178,6 @@ class TestTheTierChoosesTheModel(unittest.TestCase):
         self.assertEqual(router.asked, ["gemini-pro", "gemini-flash"])
         self.assertEqual(answer["content"], "ok")
 
-if __name__ == "__main__":  # pragma: no cover
-    unittest.main()
-
 
 class TestTheShippedRuntimeTiers(unittest.TestCase):
     """The reviewer's finding: on a real boot nothing configured the tiers."""
@@ -236,3 +233,6 @@ class TestTheCriticReadsTheGoal(unittest.TestCase):
             "design, review and debug the whole payment pipeline"))
         self.assertEqual(report["review"]["revisions"], 1)
         self.assertTrue(report["answer"].startswith("The payment pipeline"))
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

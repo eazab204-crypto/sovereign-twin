@@ -238,10 +238,32 @@ class TestTheProductWiresTheTeams(unittest.TestCase):
         args = argparse.Namespace(workspace_root=str(root / "workspace"), stage_root=None,
                                   education_root=None, office_root=None,
                                   marketing_root=None, business_root=None)
-        cli.wire_teams(system, args, state_dir=root)
+        # The channel the daemon would hand over: a real channel object on the run's
+        # own gate, with a fake Bot API so nothing leaves the machine.
+        from core.approval import DurableApprovalGate
+        from core.connectors import TelegramOwnerApprovalChannel
+
+        gate = DurableApprovalGate(root / "saga.db")
+        self.addCleanup(gate.close)
+        channel = TelegramOwnerApprovalChannel(
+            FakeTelegram(), owner_chat_id=7, owner_user_id=7, gate=gate,
+            memory=system["memory"], state_path=root / "approvals.json")
+        cli.wire_teams(system, args, channel=channel, state_dir=root)
         tool = system["orchestrator"]._resolve_tool("dispatch_team")
-        result = asyncio.run(tool.execute(action="run", team="engineering",
+        first = asyncio.run(tool.execute(action="run", team="engineering",
+                                         capability="code_inspect",
+                                         inputs={"action": "tree"}))
+        self.assertEqual(first["status"], "needs_approval", first.get("error"))
+        self.assertTrue(first.get("reference"), "the tool never asked the owner")
+        # The owner answers through the channel the CLI wired, and the same dispatch
+        # then runs: a test that accepted "needs_approval" as success proved nothing.
+        channel = tool.channel
+        channel.api = FakeTelegram()
+        self.assertTrue(channel.handle_update({
+            "callback_query": {"data": f"approve:{first['reference']}",
+                               "from": {"id": 7}, "chat": {"id": 7}}}))
+        second = asyncio.run(tool.execute(action="run", team="engineering",
                                           capability="code_inspect",
                                           inputs={"action": "tree"}))
-        self.assertIn(result["status"], ("completed", "needs_approval"),
-                      f"the wired tool could not reach the team: {result.get('error')}")
+        self.assertEqual(second["status"], "completed", second.get("error"))
+        self.assertIn("app.py", " ".join(second["output"].get("entries") or []))

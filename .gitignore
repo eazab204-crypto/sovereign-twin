@@ -23,3 +23,6 @@ skills/*.pyc
 
 # Test-generated downloads: the browser tests write here, and they are not source.
 downloads/
+
+# runtime state: databases, locks, approval files
+state/

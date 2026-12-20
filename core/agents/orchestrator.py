@@ -275,8 +275,10 @@ class SubAgentBridge:
                                     workflow_id=workflow_id,
                                     approval_receipt=approval_receipt,
                                     extra_roots=extra_roots)
+        # No project tag, for the same reason as the saga: a team does not know
+        # the project, and a tag nobody reads is worse than no tag at all.
         self._remember("team", chosen.name, str(getattr(result, "status", "")),
-                       detail=str(task_type), project=str(chosen.team))
+                       detail=str(task_type))
         return result
 
     def _dispatch(self, chosen: SubAgentManifest, task_type: str,
