@@ -7,7 +7,7 @@ runners over the same halves, and the mutation count is the length of the list
 the check runs. When any of them cannot be read the build stops.
 
     RUNNERS_CACHE=... PYTEST_CACHE=... MUTATIONS_CACHE=... \
-        python3 tools/build_5_report.py
+        python3 tools/build_5b_report.py
 """
 from __future__ import annotations
 

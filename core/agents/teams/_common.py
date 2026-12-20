@@ -19,7 +19,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Tuple
 
-from core.agents.contract import ContractError
+from core.agents.contract import ContractError, PermissionDenied
 
 #: What a digest is read in, and what a capped read stops at.
 CHUNK = 65536
@@ -50,11 +50,15 @@ def read_capped_utf8(path: Any, max_bytes: int = CAP_BYTES,
     true when the read ended before the cap, so a character cut in half becomes one
     replacement character rather than an error.
     """
+    # One byte past the cap: a file of exactly max_bytes is whole, and reading
+    # only max_bytes could not tell it apart from one that was cut.
     with Path(path).open("rb") as handle:
-        chunk = handle.read(max_bytes)
+        chunk = handle.read(max_bytes + 1)
+    whole = len(chunk) <= max_bytes
+    chunk = chunk[:max_bytes]
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    text = decoder.decode(chunk, final=len(chunk) < max_bytes)
-    truncated = len(chunk) >= max_bytes or len(text) > max_chars
+    text = decoder.decode(chunk, final=whole)
+    truncated = not whole or len(text) > max_chars
     return text[:max_chars], truncated
 
 
@@ -69,11 +73,23 @@ def write_contained_file(context: Any, relative_path: Any, data: bytes, *,
     kept unless the caller said otherwise, a symlink destination is refused rather
     than followed, and the write is atomic so a reader never sees half a file.
     """
-    # The symlink check comes before resolution: resolving a link is exactly what
-    # following it means, and the point is not to write through it.
-    lexical = context.root(root_label) / Path(str(relative_path))
-    if lexical.is_symlink():
-        raise ContractError(f"{relative_path!r} is a symlink; refusing to write through it")
+    # An absolute path and a ".." are refused before anything on disk is looked at,
+    # through the context so the refusal is audited like every other contained
+    # path. Then the symlink check, which has to come before resolution: resolving
+    # a link is exactly what following it means, and the point is not to write
+    # through it. Every component beneath the root is checked, not just the leaf.
+    relative = Path(str(relative_path))
+    if relative.is_absolute() or ".." in relative.parts:
+        # context.path refuses these and writes the subagent_path_denied record.
+        context.path(relative_path, root=root_label)
+        raise PermissionDenied(
+            f"{relative_path!r} is absolute or climbs out of {root_label}; this writer "
+            "stays inside its root")
+    lexical = context.root(root_label)
+    for part in relative.parts:
+        lexical = lexical / part
+        if lexical.is_symlink():
+            raise ContractError(f"{relative_path!r} is a symlink; refusing to write through it")
     target = context.path(relative_path, root=root_label)
     suffix = target.suffix.lower()
     if suffix in _EXECUTABLE:

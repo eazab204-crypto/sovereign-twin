@@ -110,6 +110,40 @@ class TestTheSharedMachinery(unittest.TestCase):
                                  b"#!/bin/sh", root_label="education",
                                  allowed_extensions=(".sh",))
 
+    def test_an_absolute_path_or_a_parent_is_refused(self):
+        from core.agents.contract import PermissionDenied
+
+        ctx = context(extra_roots={"education": self.root})
+        for path in ("/etc/notes.md", "../notes.md", "a/../../notes.md"):
+            with self.assertRaises((ContractError, PermissionDenied), msg=path):
+                write_contained_file(ctx, path, b"x", root_label="education",
+                                     allowed_extensions=(".md",))
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_a_symlinked_directory_under_the_root_is_refused(self):
+        outside = Path(tempfile.mkdtemp(prefix="5b-outside-"))
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        (self.root / "link").symlink_to(outside)
+        with self.assertRaises(ContractError) as caught:
+            write_contained_file(context(extra_roots={"education": self.root}),
+                                 "link/notes.md", b"x", root_label="education",
+                                 allowed_extensions=(".md",))
+        self.assertIn("symlink", str(caught.exception))
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_a_file_of_exactly_the_cap_is_not_truncated(self):
+        from core.agents.teams._common import read_capped_utf8
+
+        exact = self.root / "exact.txt"
+        exact.write_bytes(b"a" * 1000)
+        text, truncated = read_capped_utf8(exact, max_bytes=1000, max_chars=10_000)
+        self.assertFalse(truncated, "a file of exactly the cap is whole")
+        self.assertEqual(len(text), 1000)
+        over = self.root / "over.txt"
+        over.write_bytes(b"a" * 1001)
+        _text, truncated = read_capped_utf8(over, max_bytes=1000, max_chars=10_000)
+        self.assertTrue(truncated)
+
     def test_a_disallowed_extension_is_refused(self):
         with self.assertRaises(ContractError) as caught:
             write_contained_file(context(extra_roots={"education": self.root}), "notes.pdf",
@@ -259,6 +293,25 @@ class TestTheEducationTeam(unittest.TestCase):
         self.assertEqual(len(result.output["artifact"]["sha256"]), 64)
         exported = (self.root / "deck.tsv").read_text(encoding="utf-8")
         self.assertIn("'=cmd", exported)
+
+    def test_a_card_holding_the_delimiter_round_trips(self):
+        (self.root / "cards.tsv").write_text(
+            'front\tback\n"a\tb"\t"x, y"\n"line one\nline two"\tplain\n',
+            encoding="utf-8")
+        result = self.run_action("flashcard_deck", {"source_path": "cards.tsv"})
+        self.assertEqual(result.status, "completed", result.error)
+        self.assertEqual(result.output["cards"],
+                         [{"front": "a\tb", "back": "x, y"},
+                          {"front": "line one\nline two", "back": "plain"}])
+        exported = self.run_action("flashcard_deck", {
+            "cards": [{"front": "a\tb", "back": "x, y"}], "output_path": "deck.tsv"})
+        self.assertEqual(exported.status, "completed", exported.error)
+        import csv
+        import io
+
+        rows = list(csv.reader(io.StringIO((self.root / "deck.tsv").read_text()),
+                               delimiter="\t"))
+        self.assertEqual(rows, [["front", "back"], ["a\tb", "x, y"]])
 
     def test_a_deck_cannot_be_exported_outside_its_root(self):
         result = self.run_action("flashcard_deck", {

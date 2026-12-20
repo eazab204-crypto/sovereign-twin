@@ -362,6 +362,33 @@ class TestTheBusinessTeam(unittest.TestCase):
         self.assertEqual(result.output["net_profit"], "40.04")
         self.assertEqual(result.output["unit_contribution"], "16.68")
 
+    def test_a_currency_that_is_not_three_capitals_is_refused(self):
+        for currency in ("usd", "USD\n", "US", "US1", ""):
+            result = self.run_action("margin_calc", {
+                "currency": currency, "revenue": "100", "cogs": "10"})
+            self.assertEqual(result.status, "failed", currency)
+            self.assertIn("currency", result.error)
+
+    def test_a_date_only_mismatch_says_it_is_the_date(self):
+        result = self.run_action("ledger_reconcile", {
+            "currency": "USD",
+            "left_entries": [{"ref": "a", "amount": "10", "date": "2026-01-01"}],
+            "right_entries": [{"ref": "a", "amount": "10", "date": "2026-01-02"}]})
+        self.assertEqual(result.status, "blocked")
+        row = result.output["mismatched"][0]
+        self.assertEqual(row["reason"], "date")
+        self.assertEqual((row["left"], row["right"]), ("10.00", "10.00"))
+        self.assertEqual((row["left_date"], row["right_date"]),
+                         ("2026-01-01", "2026-01-02"))
+
+    def test_an_empty_currency_in_a_row_is_refused(self):
+        result = self.run_action("ledger_reconcile", {
+            "currency": "USD",
+            "left_entries": [{"ref": "a", "amount": "10", "currency": ""}],
+            "right_entries": [{"ref": "a", "amount": "10"}]})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("currency", result.error)
+
     def test_a_margin_refuses_a_float_or_a_rate_above_one(self):
         base = {"currency": "USD", "revenue": "100", "cogs": "10"}
         for broken in ({"revenue": 100.0}, {"revenue": True}, {"tax_rate": "1.5"},

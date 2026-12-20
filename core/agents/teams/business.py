@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from datetime import date
 from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 from typing import Any, Dict, List, Mapping, Tuple
@@ -24,7 +25,9 @@ from core.agents.teams._common import (
 )
 
 CENT = Decimal("0.01")
-CURRENCY_LENGTH = 3
+#: Anchored with \A and \Z, as marketing's is: with ^ and $, re.match accepts
+#: "USD\n", because $ also matches before a trailing newline.
+CURRENCY = re.compile(r"\A[A-Z]{3}\Z")
 
 MANIFEST = SubAgentManifest(
     name="business",
@@ -123,10 +126,9 @@ resolve_business_capability = make_operation_resolver(OPERATION_CAPABILITIES,
 
 
 def _currency(value: Any) -> str:
-    text = str(value or "").strip().upper()
-    if len(text) != CURRENCY_LENGTH or not text.isalpha() or not text.isascii():
-        raise ContractError(f"currency has to be three letters, not {value!r}")
-    return text
+    if not isinstance(value, str) or not CURRENCY.match(value):
+        raise ContractError(f"currency has to be three uppercase letters, not {value!r}")
+    return value
 
 
 def _entries(inputs: Mapping[str, Any], entries_key: str, path_key: str,
@@ -293,11 +295,17 @@ def _ledger(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
                 raise ContractError(f"{label} entry {position} has no ref")
             if ref in found:
                 raise ContractError(f"{label} holds the ref {ref!r} twice")
-            row_currency = str(entry.get("currency") or currency).strip().upper()
-            if row_currency != currency:
+            # An explicit empty currency is not "use the default": a row that says
+            # its currency is "" is a row that does not say what it is.
+            row_currency = (str(entry.get("currency") or "").strip().upper()
+                            if "currency" in entry else currency)
+            # One guard for both: a row in another currency and a row that says its
+            # currency is "" are the same refusal, and two checks for it would let a
+            # mutation on either one survive.
+            if not row_currency or row_currency != currency:
                 raise ContractError(
-                    f"{label} entry {ref!r} is in {row_currency} and the reconciliation is in "
-                    f"{currency}; this plugin converts nothing")
+                    f"{label} entry {ref!r} is in {row_currency or 'no currency'} and the "
+                    f"reconciliation is in {currency}; this plugin converts nothing")
             amount = parse_decimal(entry.get("amount"), f"{label}[{ref}].amount",
                                    allow_negative=True)
             found[ref] = {"amount": amount, "date": str(entry.get("date") or "")}
@@ -312,8 +320,19 @@ def _ledger(context: Any, inputs: Mapping[str, Any]) -> Dict[str, Any]:
                 and left_index[ref]["date"] == right_index[ref]["date"]):
             matched.append(ref)
         else:
-            mismatched.append({"ref": ref, "left": left_index[ref]["amount"].to_eng_string(),
-                               "right": right_index[ref]["amount"].to_eng_string()})
+            reasons = []
+            if left_index[ref]["amount"] != right_index[ref]["amount"]:
+                reasons.append("amount")
+            if left_index[ref]["date"] != right_index[ref]["date"]:
+                reasons.append("date")
+            mismatched.append({
+                "ref": ref,
+                "left": money_str(left_index[ref]["amount"]),
+                "right": money_str(right_index[ref]["amount"]),
+                "left_date": left_index[ref]["date"], "right_date": right_index[ref]["date"],
+                # A date-only mismatch used to look like a match with two equal
+                # amounts and no explanation of why it was listed at all.
+                "reason": ",".join(reasons)})
     only_left = sorted(set(left_index) - set(right_index))
     only_right = sorted(set(right_index) - set(left_index))
     left_total = sum((row["amount"] for row in left_index.values()), Decimal("0"))

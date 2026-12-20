@@ -7,6 +7,8 @@ its ease floor. A missing root or an impossible input is a refusal, not a guess.
 """
 from __future__ import annotations
 
+import csv
+import io
 import json
 from datetime import date, timedelta
 from typing import Any, Dict, List, Mapping, Tuple
@@ -273,13 +275,21 @@ def _cards_from(inputs: Mapping[str, Any], context: Any) -> Tuple[List[Any], boo
                             "half a file")
     cards = []
     if source.suffix.lower() in (".tsv", ".txt"):
-        for line in text.splitlines():
-            if not line.strip():
+        # csv.reader, so a quoted field can hold the delimiter, a comma or a line
+        # break instead of being cut in half by a split.
+        delimiter = "\t" if source.suffix.lower() == ".tsv" or "\t" in text else ","
+        rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+        # The export writes a front/back header, so the import skips one. A deck
+        # read back after being written is the same deck, not one with a card
+        # called "front".
+        if rows and [str(field).strip().lower() for field in rows[0][:2]] == ["front", "back"]:
+            rows = rows[1:]
+        for row in rows:
+            if not row or not any(str(field).strip() for field in row):
                 continue
-            parts = line.split("\t") if "\t" in line else line.split(",", 1)
-            if len(parts) < 2:
-                raise ContractError(f"{path}: {line!r} is not a front/back pair")
-            cards.append({"front": parts[0], "back": parts[1]})
+            if len(row) < 2:
+                raise ContractError(f"{path}: {row!r} is not a front/back pair")
+            cards.append({"front": row[0], "back": row[1]})
     else:
         front = None
         for line in text.splitlines():
@@ -324,11 +334,16 @@ def _flashcard_deck(inputs: Mapping[str, Any], context: Any) -> Dict[str, Any]:
         elif suffix in (".tsv", ".csv"):
             from core.agents.teams._common import escape_csv_cell
 
-            separator = "\t" if suffix == ".tsv" else ","
-            lines = [separator.join(("front", "back"))]
-            lines += [separator.join((escape_csv_cell(card["front"]),
-                                      escape_csv_cell(card["back"]))) for card in deck]
-            data = ("\n".join(lines) + "\n").encode("utf-8")
+            buffer = io.StringIO()
+            writer = csv.writer(buffer, delimiter="\t" if suffix == ".tsv" else ",",
+                                lineterminator="\n")
+            writer.writerow(("front", "back"))
+            for card in deck:
+                # Quoted and escaped by csv.writer, so a tab, a comma or a line
+                # break inside a card is carried rather than splitting the row.
+                writer.writerow((escape_csv_cell(card["front"]),
+                                 escape_csv_cell(card["back"])))
+            data = buffer.getvalue().encode("utf-8")
         elif suffix == ".md":
             data = ("\n".join(f"Q: {card['front']}\nA: {card['back']}\n" for card in deck)
                     ).encode("utf-8")
