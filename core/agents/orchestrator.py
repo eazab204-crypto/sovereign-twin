@@ -160,16 +160,32 @@ class SubAgentBridge:
 
     def __init__(self, *, registry: SubAgentRegistry, runtime: Any = None,
                  redactor: Any = None, gate: Any = None,
+                 memory: Any = None,
                  clock: Callable[[], float] = None) -> None:
         import time as _time
 
         self.registry = registry
+        #: Where a dispatch leaves a trace. A team that runs and is forgotten is a
+        #: team the next session cannot learn from; the bridge is the only place
+        #: that sees every dispatch, so it is where the line is written.
+        self.memory = memory
         self.router = AgentRouter(registry)
         self.runtime = runtime
         self.redactor = redactor if redactor is not None else getattr(runtime, "redactor", None)
         self.gate = gate if gate is not None else getattr(runtime, "gate", None)
         self.clock = clock or _time.time
         self._anchor_reconciled = False
+
+    def _remember(self, kind: str, subject: str, status: str, *,
+                  detail: str = "") -> None:
+        """One run line about a team, and never a reason for the run to fail."""
+        writer = getattr(self.memory, "record_run", None)
+        if not callable(writer):
+            return
+        try:
+            writer(kind, subject, status, detail=detail)
+        except Exception:  # noqa: BLE001 - the dispatch already happened
+            pass
 
     def _redact(self, text: Any) -> str:
         redact = getattr(self.redactor, "redact", None)
@@ -253,12 +269,15 @@ class SubAgentBridge:
         # twice.
         with self._locked():
             self._reconcile_anchor_once()
-            return self._dispatch(chosen, task_type, inputs, tools=tools, adapters=adapters,
-                                  stage_root=stage_root, workspace_root=workspace_root,
-                                  untrusted=untrusted, approval_token=approval_token,
-                                  workflow_id=workflow_id,
-                                  approval_receipt=approval_receipt,
-                                  extra_roots=extra_roots)
+            result = self._dispatch(chosen, task_type, inputs, tools=tools, adapters=adapters,
+                                    stage_root=stage_root, workspace_root=workspace_root,
+                                    untrusted=untrusted, approval_token=approval_token,
+                                    workflow_id=workflow_id,
+                                    approval_receipt=approval_receipt,
+                                    extra_roots=extra_roots)
+        self._remember("team", chosen.name, str(getattr(result, "status", "")),
+                       detail=str(task_type))
+        return result
 
     def _dispatch(self, chosen: SubAgentManifest, task_type: str,
                   inputs: Mapping[str, Any], *, tools: Optional[Mapping[str, Any]],

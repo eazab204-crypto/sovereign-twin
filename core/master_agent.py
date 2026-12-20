@@ -382,10 +382,15 @@ class MasterAgent:
     def __init__(self, runtime: Runtime, *, registry: SpecRegistry,
                  approval_channel: Optional[ApprovalChannel] = None,
                  orchestrator: Optional[SagaOrchestrator] = None,
+                 memory: Any = None,
                  recovery_after_s: float = 30.0) -> None:
         self.runtime = runtime
         self.registry = registry
         self.approval_channel = approval_channel
+        #: Where a run leaves a trace that outlives it. Optional, because a test
+        #: that only wants a saga should not have to open a database, and because a
+        #: memory that is missing must never be the reason a workflow fails.
+        self.memory = memory
         self.orchestrator = orchestrator if orchestrator is not None else SagaOrchestrator(
             runtime.store, clock=runtime.clock, recovery_after_s=recovery_after_s)
 
@@ -396,6 +401,7 @@ class MasterAgent:
              redactor: Optional[SecretRedactor] = None,
              vault: Any = None,
              approval_channel: Optional[ApprovalChannel] = None,
+             memory: Any = None,
              anchor_path: Any = None,
              recovery_after_s: float = 30.0) -> "MasterAgent":
         clean = redactor if redactor is not None else SecretRedactor({})
@@ -416,7 +422,7 @@ class MasterAgent:
             raise
         try:
             agent = cls(runtime, registry=SpecRegistry(specs),
-                        approval_channel=approval_channel,
+                        approval_channel=approval_channel, memory=memory,
                         recovery_after_s=recovery_after_s)
             agent.state_lock = lock
             agent.verify_integrity()
@@ -505,6 +511,7 @@ class MasterAgent:
         self._before()
         snapshot = self.orchestrator.create(workflow_id, spec, dict(initial_context or {}))
         self._after()
+        self._remember("saga", workflow_id, "created", detail=spec_name, workflow_id=workflow_id)
         return self._public(snapshot)
 
     def run_or_resume(self, workflow_id: str, *, include_token: bool = False) -> Dict[str, Any]:
@@ -515,7 +522,10 @@ class MasterAgent:
         # returned view unless include_token asked for it.
         snapshot = self.orchestrator.resume(workflow_id, spec, include_token=True)
         self._after()
-        return self._deliver(snapshot, spec, include_token=include_token)
+        view = self._deliver(snapshot, spec, include_token=include_token)
+        self._remember("saga", workflow_id, str(view.get("status") or ""),
+                       detail=f"step {view.get('current_step_index', '')}", workflow_id=workflow_id)
+        return view
 
     def resolve_manual(self, workflow_id: str, step_index: int, outcome: str, note: str = "") -> Dict[str, Any]:
         spec = self._spec_for(workflow_id)
@@ -535,13 +545,31 @@ class MasterAgent:
         self._before()
         granted = self.runtime.gate.grant(token)
         self._after()
+        self._remember("approval", token_reference(token), "granted" if granted else "refused")
         return granted
 
     def deny_by_token(self, token: str, reason: str = "") -> bool:
         self._before()
         denied = self.runtime.gate.deny(token, reason)
         self._after()
+        self._remember("approval", token_reference(token), "denied" if denied else "refused",
+                       detail=str(reason or ""))
         return denied
+
+    def _remember(self, kind: str, subject: str, status: str, *,
+                  detail: str = "", workflow_id: str = "") -> None:
+        """Write one run line, and never let the writing fail the run.
+
+        A memory that is missing, full or corrupt is a gap in the record; it is
+        not a reason for a workflow that already happened to report failure.
+        """
+        writer = getattr(self.memory, "record_run", None)
+        if not callable(writer):
+            return
+        try:
+            writer(kind, subject, status, detail=detail, workflow_id=workflow_id)
+        except Exception:  # noqa: BLE001 - the run already happened
+            pass
 
     # ------------------------------------------------------------------ read
     def status(self, workflow_id: str) -> Dict[str, Any]:

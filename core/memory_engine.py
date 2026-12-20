@@ -92,9 +92,71 @@ class MemoryEngine:
 
                 CREATE INDEX IF NOT EXISTS idx_history_session
                     ON conversation_history (session_id, id);
+
+                CREATE TABLE IF NOT EXISTS run_log (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    kind        TEXT NOT NULL,
+                    subject     TEXT NOT NULL,
+                    status      TEXT NOT NULL,
+                    detail      TEXT NOT NULL DEFAULT '',
+                    workflow_id TEXT NOT NULL DEFAULT '',
+                    created_at  TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_run_log_kind
+                    ON run_log (kind, id);
                 """
             )
             self._conn.commit()
+
+    # ------------------------------------------------------------ run log
+    def record_run(self, kind: str, subject: str, status: str, *,
+                   detail: str = "", workflow_id: str = "") -> int:
+        """Write one line about something that actually ran.
+
+        The memory this engine already held was written only by the LLM loop, so
+        every workflow, saga, team dispatch and approval left nothing behind: the
+        one place that could answer "what happened last night" was the place that
+        was never told. This is the join - a durable, append-only line per event,
+        written by whatever did the work rather than by whoever was chatting.
+        """
+        name = str(kind or "").strip()
+        if not name:
+            raise ValueError("record_run needs a kind")
+        with self._lock:
+            cursor = self._conn.execute(
+                "INSERT INTO run_log (kind, subject, status, detail, workflow_id, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (name, str(subject or ""), str(status or ""), str(detail or ""),
+                 str(workflow_id or ""), _utc_now()),
+            )
+            self._conn.commit()
+            return int(cursor.lastrowid)
+
+    def recent_runs(self, limit: int = 20, *, kind: Optional[str] = None) -> List[Dict[str, Any]]:
+        """The most recent run lines, newest first."""
+        count = max(1, int(limit))
+        with self._lock:
+            if kind is None:
+                rows = self._conn.execute(
+                    "SELECT * FROM run_log ORDER BY id DESC LIMIT ?", (count,)).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM run_log WHERE kind = ? ORDER BY id DESC LIMIT ?",
+                    (str(kind), count)).fetchall()
+        return [dict(row) for row in rows]
+
+    def format_recent_runs(self, limit: int = 10) -> str:
+        """The run log as context for a prompt, oldest first, one line each."""
+        rows = list(reversed(self.recent_runs(limit)))
+        if not rows:
+            return ""
+        lines = ["Recent runs on this machine, oldest first:"]
+        for row in rows:
+            detail = f" - {row['detail']}" if row.get("detail") else ""
+            lines.append(f"- [{row['created_at']}] {row['kind']} {row['subject']} "
+                         f"{row['status']}{detail}")
+        return "\n".join(lines)
 
     # ------------------------------------------------------- user profile
     def set_fact(self, key: str, value: Any) -> Dict[str, Any]:
