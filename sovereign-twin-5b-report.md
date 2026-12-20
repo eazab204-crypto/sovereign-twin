@@ -568,7 +568,7 @@ Two rules replaced two choices. `SagaStep.validate` now refuses a step that can 
 
 The block below is `git diff --stat b103cfb..6abb67d`, taken from git for that range: the whole of Phase 5B, 46 files changed, 17628 insertions(+), 241 deletions(-). This document's own commits come after `6abb67d` and are not in it.
 
-Two ranges are in play and both are named here rather than left to be inferred. The block is the code range `b103cfb..6abb67d`. The single diff handed over with this pass is `git diff 105e556..<the report commit>`, which is this pass only: the eighteen findings of the independent read and every commit that closes them, plus this document and the two tools that build it. Everything before `105e556` was handed over with the previous package and is not repeated here, so the two ranges are not the same and neither is presented as the other.
+Two ranges are in play and both are named here rather than left to be inferred. The block is the code range `b103cfb..6abb67d`. The single diff handed over with this pass is `git diff 105e556..<the report commit>`, which is this pass only: the six items of 5B-fix6 and every commit that closes them, plus this document and the two tools that build it. Everything before `105e556` was handed over with the previous package and is not repeated here, so the two ranges are not the same and neither is presented as the other.
 
 The report file has a row of its own in the block, and that row is its line count at the commit the range ends on, not at this printing: 600 lines in the block against 624 in the file that ships.
 
