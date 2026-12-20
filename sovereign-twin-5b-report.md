@@ -545,7 +545,7 @@ Tests changed, and only these:
 
 The block below is `git diff --stat b103cfb..449996e`, taken from git for that range: the whole of Phase 5B, 45 files changed, 17111 insertions(+), 212 deletions(-). This document's own commits come after `449996e` and are not in it.
 
-Two ranges are in play and both are named here rather than left to be inferred. The block is the code range `b103cfb..449996e`. The single diff handed over with this pass is `git diff 03ca269..<the report commit>`, which is this pass only: the seven items of 5B-fix4 and the last two mutation entries, plus this document and the two tools that build it. Everything before `03ca269` was handed over with the previous package and is not repeated here, so the two ranges are not the same and neither is presented as the other.
+Two ranges are in play and both are named here rather than left to be inferred. The block is the code range `b103cfb..449996e`. The single diff handed over with this pass is `git diff 03ca269..<the report commit>`, which is this pass only: the eighteen findings of the independent read and every commit that closes them, plus this document and the two tools that build it. Everything before `03ca269` was handed over with the previous package and is not repeated here, so the two ranges are not the same and neither is presented as the other.
 
 The report file has a row of its own in the block, and that row is its line count at the commit the range ends on, not at this printing: 481 lines in the block against 600 in the file that ships.
 
