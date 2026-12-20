@@ -381,8 +381,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a non-idempotent step left running is run again',
         'core/saga.py',
-        '        if not step.idempotent:',
-        '        if False:',
+        '            self._abandon_locked(row, spec, index, step_row)',
+        '            self._execute_locked(row, spec, index, claimed=True)',
         'tests.test_phase4c_04.TestCrashRecovery.test_a_non_idempotent_step_left_running_halts_for_a_person',
     ),
     (
@@ -2181,8 +2181,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a handler attached after the filter is installed is not covered',
         'core/secrets.py',
-        '        global _RECORD_FACTORY_INSTALLED\n        if not _RECORD_FACTORY_INSTALLED:',
-        '        global _RECORD_FACTORY_INSTALLED\n        if False:',
+        '            logging.setLogRecordFactory(redacting_factory)',
+        '            pass',
         'tests.test_phase4a.TestSecretRedactor.'
         'test_a_handler_attached_after_the_filter_still_gets_redacted_records',
     ),
