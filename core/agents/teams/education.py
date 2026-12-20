@@ -18,6 +18,7 @@ from core.agents.teams._common import (
     make_operation_resolver,
     parse_iso_date,
     read_capped_utf8,
+    read_table,
     write_contained_file,
 )
 
@@ -153,6 +154,11 @@ def _study_plan(inputs: Mapping[str, Any]) -> Dict[str, Any]:
     # Largest-remainder allocation over a fixed number of quarter-hour slots, so
     # the sessions sum to exactly the budget that was asked for.
     slots = int(round(total_hours * 4))
+    if slots == 0:
+        # A budget that cannot fill one quarter-hour slot is not a plan with no
+        # sessions; it is a budget this planner cannot allocate.
+        raise ContractError(f"total_hours {total_hours} is under the 0.25-hour slot this plan "
+                            "allocates in, so nothing can be scheduled")
     weight_total = sum(weights)
     raw = [slots * weight / weight_total for weight in weights]
     floors = [int(value) for value in raw]
@@ -273,8 +279,25 @@ def _cards_from(inputs: Mapping[str, Any], context: Any) -> Tuple[List[Any], boo
     if truncated:
         raise ContractError(f"{path} exceeds the read cap; refusing to build a deck from "
                             "half a file")
-    cards = []
-    if source.suffix.lower() in (".tsv", ".txt"):
+    suffix = source.suffix.lower()
+    cards: List[Any] = []
+    if suffix == ".csv":
+        # The exported .csv carries a front/back header, and read_table refuses a
+        # duplicate header or a row with an unnamed extra field rather than letting
+        # the last duplicate win.
+        headers, rows = read_table(text, path)
+        if [str(header).lower() for header in headers[:2]] != ["front", "back"]:
+            raise ContractError(f"{path} has the columns {headers}; a deck is front and back")
+        cards = [{"front": row["front"], "back": row["back"]} for row in rows]
+    elif suffix == ".json":
+        try:
+            loaded = json.loads(text)
+        except ValueError as exc:
+            raise ContractError(f"{path} is not JSON: {exc}") from exc
+        if not isinstance(loaded, list):
+            raise ContractError(f"{path} has to hold a JSON list of cards")
+        cards = loaded
+    elif suffix in (".tsv", ".txt"):
         # csv.reader, so a quoted field can hold the delimiter, a comma or a line
         # break instead of being cut in half by a split.
         delimiter = "\t" if source.suffix.lower() == ".tsv" or "\t" in text else ","
@@ -290,7 +313,9 @@ def _cards_from(inputs: Mapping[str, Any], context: Any) -> Tuple[List[Any], boo
             if len(row) < 2:
                 raise ContractError(f"{path}: {row!r} is not a front/back pair")
             cards.append({"front": row[0], "back": row[1]})
-    else:
+    elif suffix == ".md":
+        # The Markdown exporter writes "Q: front" then "A: back", and this reads
+        # exactly that, so a deck written as Markdown reads back as the same deck.
         front = None
         for line in text.splitlines():
             if line.startswith("Q:"):
@@ -298,6 +323,9 @@ def _cards_from(inputs: Mapping[str, Any], context: Any) -> Tuple[List[Any], boo
             elif line.startswith("A:") and front is not None:
                 cards.append({"front": front, "back": line[2:]})
                 front = None
+    else:
+        raise ContractError(f"{path!r} is {suffix or 'extensionless'}; a deck is read from "
+                            f"{list(EXPORT_EXTENSIONS)}")
     return cards, True
 
 

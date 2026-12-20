@@ -167,7 +167,7 @@ sovereign-twin/
 │   ├── test_phase4e_01.py pinned connector transport, pinned download fetch, pinned browser launch, state lock, approval rehydration, 47 unit tests
 │   ├── test_phase5_01.py the plugin contract, the registry and the approval floor: 68 unit tests
 │   ├── test_phase5_02.py the five first-wave teams, held to what they claim: 102 unit tests
-│   ├── test_phase5b_01.py the shared machinery, the Wave-2 roots, education and office: 43 unit tests
+│   ├── test_phase5b_01.py the shared machinery, the Wave-2 roots, education and office: 48 unit tests
 │   └── test_phase5b_02.py the marketing, business and handoff teams, through the CLI and a saga: 51 unit tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
@@ -685,12 +685,12 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-1394 tests, no network and no API keys: 59 for the core, 80 for the studio and
+1399 tests, no network and no API keys: 59 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 59 for the
 Stage 4 vault, the redactor and the approval gate, 85 for the browser operator,
 file delivery and the DNS guard, 311 for the Phase 4C-0 fixes and Phase 4C-1
 (iframes, open shadow DOM, native dialogs, keyboard, pointer and visual
-grounding), 65 for the durable approval gate, the hash-chained audit log and the diffstat check, 56 for the saga orchestrator, 56 for the Phase 4D unified runtime, the audit anchor and the spec registry, 51 for the connector guards and the pinned transport, 47 for the pinned fetch, the pinned browser launch, the state lock, the pin reconciliation, the approval rehydration and the live smoke script, 68 for the Phase 5A plugin contract, registry, approval floor, sandbox, routing and handoff, 102 for the five first-wave teams, the agents CLI and the restart approval, 20 for the three canonical workflows, 27 for the workflow CLI, 43 for the shared
+grounding), 65 for the durable approval gate, the hash-chained audit log and the diffstat check, 56 for the saga orchestrator, 56 for the Phase 4D unified runtime, the audit anchor and the spec registry, 51 for the connector guards and the pinned transport, 47 for the pinned fetch, the pinned browser launch, the state lock, the pin reconciliation, the approval rehydration and the live smoke script, 68 for the Phase 5A plugin contract, registry, approval floor, sandbox, routing and handoff, 102 for the five first-wave teams, the agents CLI and the restart approval, 20 for the three canonical workflows, 27 for the workflow CLI, 48 for the shared
 Wave-2 machinery, the named roots, education and office, 51 for the marketing and
 business teams, the handoff and the saga that runs it, and
 62 that execute the in-page JavaScript in Node against jsdom or

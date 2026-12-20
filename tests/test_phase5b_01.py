@@ -323,6 +323,51 @@ class TestTheEducationTeam(unittest.TestCase):
                                delimiter="\t"))
         self.assertEqual(rows, [["front", "back"], ["a\tb", "x, y"]])
 
+    def test_every_exported_deck_reads_back_as_the_same_deck(self):
+        cards = [{"front": "a, b", "back": "x\ty"}, {"front": "line\nbreak", "back": "plain"}]
+        for name in ("deck.json", "deck.csv", "deck.tsv"):
+            written = self.run_action("flashcard_deck", {
+                "cards": cards, "output_path": name, "overwrite": True})
+            self.assertEqual(written.status, "completed", (name, written.error))
+            read = self.run_action("flashcard_deck", {"source_path": name})
+            self.assertEqual(read.status, "completed", (name, read.error))
+            self.assertEqual(read.output["cards"], cards, name)
+
+    def test_a_markdown_deck_round_trips_but_cannot_hold_a_line_break(self):
+        plain = [{"front": "a, b", "back": "x y"}]
+        written = self.run_action("flashcard_deck", {
+            "cards": plain, "output_path": "plain.md", "overwrite": True})
+        self.assertEqual(written.status, "completed", written.error)
+        read = self.run_action("flashcard_deck", {"source_path": "plain.md"})
+        self.assertEqual(read.output["cards"], plain)
+        # Markdown is one line per side, so a card with a line break in it cannot
+        # survive the round trip. That is a property of the format, and the report
+        # says so rather than the import pretending otherwise.
+        broken = self.run_action("flashcard_deck", {
+            "cards": [{"front": "line\nbreak", "back": "plain"}],
+            "output_path": "broken.md", "overwrite": True})
+        back = self.run_action("flashcard_deck", {"source_path": "broken.md"})
+        self.assertNotEqual(back.output["cards"], [{"front": "line\nbreak", "back": "plain"}])
+
+    def test_a_deck_in_a_format_it_does_not_read_is_refused(self):
+        (self.root / "cards.xyz").write_text("Q: a\nA: b\n", encoding="utf-8")
+        result = self.run_action("flashcard_deck", {"source_path": "cards.xyz"})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("a deck is read from", result.error)
+
+    def test_a_csv_deck_with_a_duplicate_header_is_refused(self):
+        (self.root / "dup.csv").write_text("front,front\na,b\n", encoding="utf-8")
+        result = self.run_action("flashcard_deck", {"source_path": "dup.csv"})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("duplicate headers", result.error)
+
+    def test_a_budget_under_one_slot_is_refused(self):
+        for hours in (0.05, 0.1):
+            result = self.run_action("study_plan", {
+                "topics": [{"name": "a", "weight": 1}], "total_hours": hours, "days": 1})
+            self.assertEqual(result.status, "failed", hours)
+            self.assertIn("0.25", result.error)
+
     def test_a_deck_cannot_be_exported_outside_its_root(self):
         result = self.run_action("flashcard_deck", {
             "cards": [{"front": "f", "back": "b"}], "output_path": "../deck.json"})
