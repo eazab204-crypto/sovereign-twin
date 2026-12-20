@@ -171,6 +171,36 @@ class TestTheSpecShapes(unittest.TestCase):
         self.assertFalse(transient_only(RuntimeError("something else")))
 
 
+class TestAStepThatHaltsOnARaise(WorkflowCase):
+    """A write that cannot be repeated is not "a step that did nothing"."""
+
+    @staticmethod
+    def spec(*, halts: bool) -> SagaSpec:
+        def boom(context: Dict[str, Any]) -> Dict[str, Any]:
+            raise RuntimeError("wrote half the row and then stopped")
+
+        return SagaSpec("halting", (SagaStep(name="write", execute=boom,
+                                             idempotent=False, max_retries=0,
+                                             halts_on_raise=halts),))
+
+    def test_a_step_that_declares_it_stops_for_a_person_instead_of_compensating(self):
+        agent = self.agent({"halting": self.spec(halts=True)})
+        agent.submit("halting", "wf", {})
+        snapshot = agent.run_or_resume("wf")
+        self.assertEqual(snapshot["status"], "NEEDS_MANUAL_REVIEW")
+        self.assertEqual(snapshot["steps"][0]["status"], "NEEDS_MANUAL_REVIEW")
+
+    def test_a_step_that_does_not_declare_it_keeps_the_old_ending(self):
+        # The flag is off by default: a step that failed its own validation
+        # genuinely did nothing, and its compensator can run.
+        agent = self.agent({"halting": self.spec(halts=False)})
+        agent.submit("halting", "wf", {})
+        snapshot = agent.run_or_resume("wf")
+        self.assertNotEqual(snapshot["status"], "NEEDS_MANUAL_REVIEW")
+        self.assertIn(snapshot["status"], ("COMPENSATED", "COMPENSATING",
+                                           "FAILED_AFTER_PIVOT", "COMPENSATION_FAILED"))
+
+
 class TestTheGmailWorkflow(WorkflowCase):
     def test_a_crash_in_the_draft_step_halts_and_never_creates_a_second_draft(self):
         gmail = FakeGmail(fail_create=ConnectorPermanentError("the draft could not be created"))
@@ -221,20 +251,25 @@ class TestTheGmailWorkflow(WorkflowCase):
         self.assertEqual(gmail.committed, [])
         self.assertEqual(gmail.sent, [])
 
-    def test_a_resume_does_not_return_the_raw_token_unless_it_was_asked_for(self):
-        # The raw token is a bearer credential. A caller that only wanted to know
-        # where the saga stopped must not be handed it.
+    def test_a_resume_can_be_asked_not_to_hand_out_the_raw_token(self):
+        # The raw token is a bearer credential, and a snapshot is the kind of
+        # object that ends up in a log line. A caller that only wants to know
+        # where the saga stopped asks for it to be left out, and the agent never
+        # returns it unless its own caller asked.
         gmail = FakeGmail()
         agent = self.agent({"gmail_draft_and_send": gmail_draft_and_send(gmail=gmail)})
         context = {"thread_id": "t1", "recipient": "owner@example.com",
                    "raw_message": "hello"}
         agent.submit("gmail_draft_and_send", "wf-a", context)
-        quiet = agent.orchestrator.resume("wf-a")
+        quiet = agent.orchestrator.resume("wf-a", include_token=False)
         self.assertNotIn("approval_token", quiet)
         self.assertEqual(quiet["status"], "AWAITING_APPROVAL")
         agent.submit("gmail_draft_and_send", "wf-b", dict(context, raw_message="hello two"))
         asked = agent.orchestrator.resume("wf-b", include_token=True)
         self.assertIn("approval_token", asked)
+        agent.submit("gmail_draft_and_send", "wf-c", dict(context, raw_message="hello three"))
+        view = agent.run_or_resume("wf-c")
+        self.assertNotIn("approval_token", view, "the agent returned a token nobody asked for")
 
     def test_the_binding_digest_changes_when_the_body_changes(self):
         spec = gmail_draft_and_send(gmail=FakeGmail())

@@ -2122,7 +2122,15 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '            if token is not None and include_token:',
         '            if token is not None:',
         'tests.test_phase4d.TestTheGmailWorkflow.'
-        'test_a_resume_does_not_return_the_raw_token_unless_it_was_asked_for',
+        'test_a_resume_can_be_asked_not_to_hand_out_the_raw_token',
+    ),
+    (
+        'a step that declares it halts on a raise is compensated instead',
+        'core/saga.py',
+        '                if step.halts_on_raise:',
+        '                if False:',
+        'tests.test_phase4d.TestAStepThatHaltsOnARaise.'
+        'test_a_step_that_declares_it_stops_for_a_person_instead_of_compensating',
     ),
 ]
 

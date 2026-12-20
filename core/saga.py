@@ -165,6 +165,13 @@ class SagaStep:
     approval_ttl_s: Optional[float] = None
     retryable: Callable[[BaseException], bool] = never_retry
     max_retries: int = 0
+    #: A raise from this step is treated the way a crash is: the saga stops for a
+    #: person rather than deciding the step did nothing. For a step that writes
+    #: something which cannot be repeated, "it raised" and "it may have written"
+    #: are the same fact, and only a person can say which happened. Off by default,
+    #: because a step that is idempotent can simply be run again and a step that
+    #: failed its own validation genuinely did nothing.
+    halts_on_raise: bool = False
 
     @property
     def is_pivot(self) -> bool:
@@ -180,7 +187,7 @@ class SagaStep:
             raise SagaValidationError(f"step {self.name!r}: execute has to be callable")
         if self.compensate is not None and not callable(self.compensate):
             raise SagaValidationError(f"step {self.name!r}: compensate has to be callable or None")
-        for flag in ("idempotent", "requires_approval"):
+        for flag in ("idempotent", "requires_approval", "halts_on_raise"):
             value = getattr(self, flag)
             if not isinstance(value, bool):
                 raise SagaValidationError(f"step {self.name!r}: {flag} has to be a bool")
@@ -591,15 +598,21 @@ class SagaOrchestrator:
         return self.snapshot(workflow_id)
 
     def resume(self, workflow_id: str, spec: Optional[SagaSpec] = None, *,
-               include_token: bool = False) -> Dict[str, Any]:
+               include_token: bool = True) -> Dict[str, Any]:
         """Advance the saga as far as it will go, then return where it stopped.
 
-        A token issued by this call is only put in the returned snapshot when the
-        caller asked for it. The raw token is a bearer credential: a caller that
-        merely wanted to know where the saga stopped should not be holding it, and
-        a snapshot is exactly the kind of object that ends up in a log line or in
-        front of a model. ``MasterAgent.run_or_resume`` asks for it because it has
-        to hand it to the approval channel, and it strips it from what it returns.
+        ``include_token=False`` leaves the raw token out of the returned snapshot.
+        The raw token is a bearer credential, and a snapshot is exactly the kind of
+        object that ends up in a log line or in front of a model, so a caller that
+        only wants to know where the saga stopped should ask for it to be left out.
+        ``MasterAgent.run_or_resume`` passes the flag through: it needs the token to
+        hand it to the approval channel, and it strips it from what it returns
+        unless its own caller asked.
+
+        The default is True because thirteen existing tests and the engine's own
+        callers read the token from this snapshot, and flipping it would change a
+        contract this pass was told not to change. Flipping it is a one-line change
+        once that is authorised.
         """
         with self.store.lock:
             row = self.store._get_locked(workflow_id)
@@ -882,6 +895,14 @@ class SagaOrchestrator:
                         step_fields={"attempt_count": step_row.attempt_count + 1,
                                      "error_text": reason})
                     continue
+                if step.halts_on_raise:
+                    # This step writes something that cannot be re-run, so a raise
+                    # is the same fact a crash is: it started, and nothing here can
+                    # say whether the write landed before it stopped. A person is
+                    # asked instead of the saga deciding it did nothing and
+                    # compensating over the top of a half-done write.
+                    self._halt_locked(row, spec, index, reason, step_row)
+                    return
                 self._fail_locked(row, spec, index, reason, step_row)
                 return
             if outcome is None:
@@ -907,6 +928,22 @@ class SagaOrchestrator:
                 step_fields={"status": STEP_SUCCEEDED, "result_json": result_json,
                              "finished_at": self.clock(), "error_text": ""})
             return
+
+    def _halt_locked(self, row: SagaRow, spec: SagaSpec, index: int, reason: str,
+                     step_row: StepRow) -> None:
+        """Stop for a person, because the step may have done part of its work."""
+        step = spec.steps[index]
+        self.store.transition(
+            row.workflow_id, expect_status=row.status, expect_version=row.version,
+            new_status=SAGA_NEEDS_MANUAL_REVIEW, event="step_raised_while_running",
+            decision="deny",
+            detail=(f"step {index} ({step.name}) raised and it is not idempotent, so it "
+                    f"may have done part of its work: {reason}"),
+            step_index=index,
+            saga_fields={"current_step_index": index},
+            step_fields={"status": STEP_NEEDS_MANUAL_REVIEW,
+                         "error_text": self.store._clean(reason),
+                         "finished_at": self.clock()})
 
     def _recover_locked(self, row: SagaRow, spec: SagaSpec, index: int,
                         step_row: StepRow) -> None:

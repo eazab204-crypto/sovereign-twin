@@ -199,7 +199,7 @@ def browser_research_and_deliver(*, browser: Any, delivery: Any, telegram: Any,
                  compensate=remove_staged_artifact),
         SagaStep(name="telegram_send_summary", execute=send, compensate=None,
                  idempotent=False, max_retries=0, requires_approval=True,
-                 binding_for=binding_for),
+                 binding_for=binding_for, halts_on_raise=True),
     ))
 
 
@@ -249,7 +249,7 @@ def github_write_action(*, github: Any) -> SagaSpec:
                  max_retries=0, compensate=lambda context, result: {"discarded": True}),
         SagaStep(name="github_apply_write", execute=apply, compensate=None,
                  idempotent=False, max_retries=0, requires_approval=True,
-                 binding_for=binding_for),
+                 binding_for=binding_for, halts_on_raise=True),
     ))
 
 
@@ -344,7 +344,7 @@ def gmail_draft_and_send(*, gmail: Any) -> SagaSpec:
                  max_retries=0, compensate=delete_draft),
         SagaStep(name="gmail_send_draft", execute=send, compensate=None,
                  idempotent=False, max_retries=0, requires_approval=True,
-                 binding_for=binding_for),
+                 binding_for=binding_for, halts_on_raise=True),
     ))
 
 
