@@ -255,3 +255,101 @@ class TestTheOwnerApprovalLeavesATrace(MemoryCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class TestSummarisation(MemoryCase):
+    """Old turns are condensed, not dropped, and the loop sees the result."""
+
+    def seed(self, turns: int, session: str = "s") -> None:
+        for index in range(turns):
+            self.memory.add_message(session, "user", f"goal {index}")
+            self.memory.add_message(session, "assistant", f"did {index}")
+
+    def test_turns_older_than_the_window_are_folded_once(self):
+        self.seed(10)
+        first = self.memory.summarise_session("s", keep_recent=4)
+        self.assertEqual(first["folded"], 16)
+        self.assertIn("goal 0", first["summary"])
+        self.assertNotIn("goal 8", first["summary"])
+        self.assertEqual(self.memory.summarise_session("s", keep_recent=4)["folded"], 0)
+
+    def test_the_summary_is_bounded(self):
+        for index in range(80):
+            self.memory.add_message("s", "user", f"goal {index} " + "x" * 900)
+            self.memory.add_message("s", "assistant", "did it " + "y" * 900)
+        result = self.memory.summarise_session("s", keep_recent=2)
+        self.assertLessEqual(len(result["summary"]),
+                             self.memory.SUMMARY_MAX_CHARS + 4)
+        self.assertLessEqual(len(result["summary"].splitlines()),
+                             self.memory.SUMMARY_MAX_LINES)
+
+    def test_the_loop_sees_the_summary_then_the_recent_turns(self):
+        self.seed(10)
+        history = self.memory.history_with_summary("s", keep_recent=4)
+        self.assertEqual(history[0]["role"], "system")
+        self.assertIn("condensed", history[0]["content"])
+        self.assertIn("goal 0", history[0]["content"])
+        self.assertEqual([turn["content"] for turn in history[1:]],
+                         ["goal 8", "did 8", "goal 9", "did 9"])
+
+    def test_clearing_a_session_clears_its_summary(self):
+        self.seed(10)
+        self.memory.history_with_summary("s", keep_recent=4)
+        self.assertTrue(self.memory.get_summary("s"))
+        self.memory.clear_session("s")
+        self.assertEqual(self.memory.get_summary("s"), "")
+
+    def test_a_short_session_has_no_summary(self):
+        self.seed(2)
+        self.assertEqual(self.memory.summarise_session("s", keep_recent=6)["folded"], 0)
+        self.assertEqual(self.memory.history_with_summary("s", keep_recent=6)[0]["role"], "user")
+
+
+class _RecordingBrain:
+    def __init__(self) -> None:
+        self.seen = []
+
+    def require_provider(self) -> None:
+        return None
+
+    async def aplan_tool_call(self, *, goal, context, tools, observations, history=None):
+        self.seen.append({"context": context, "history": list(history or []), "goal": goal})
+        return {"type": "final", "content": "noted"}
+
+
+class TestTheLoopReadsMemory(unittest.TestCase):
+    """The read-back: what the loop hands the model on the next turn."""
+
+    def build(self):
+        from config.settings import Settings
+        from core.orchestrator import SovereignOrchestrator
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        memory = MemoryEngine(Path(tmp.name) / "memory.db")
+        self.addCleanup(memory.close)
+        brain = _RecordingBrain()
+        orch = SovereignOrchestrator(settings=Settings(), router=brain, memory=memory,
+                                     session_id="live")
+        return memory, brain, orch
+
+    def test_a_finished_run_is_in_the_next_prompt(self):
+        import asyncio
+
+        memory, brain, orch = self.build()
+        memory.record_run("saga", "wf-1", "COMPLETED", detail="github_write_action")
+        asyncio.run(orch.run_goal("what happened last time?"))
+        self.assertIn("wf-1", brain.seen[0]["context"])
+
+    def test_a_long_session_reaches_the_model_condensed(self):
+        import asyncio
+
+        memory, brain, orch = self.build()
+        for index in range(8):
+            memory.add_message("live", "user", f"goal {index}")
+            memory.add_message("live", "assistant", f"did {index}")
+        asyncio.run(orch.run_goal("and now?"))
+        history = brain.seen[0]["history"]
+        self.assertEqual(history[0]["role"], "system")
+        self.assertIn("goal 0", history[0]["content"])
+        self.assertLessEqual(len(history), 7)

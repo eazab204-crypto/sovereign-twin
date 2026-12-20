@@ -146,6 +146,14 @@ class SovereignOrchestrator:
         fixes = self.memory.format_past_fixes(goal, limit=3)
         if fixes:
             parts.append(fixes)
+        runs = getattr(self.memory, "format_recent_runs", None)
+        if callable(runs):
+            recent = runs(limit=8)
+            if recent:
+                # What the last few sessions actually did. Without this the run log
+                # is a diary nobody reads, and a workflow that ran last night is
+                # invisible to the one starting now.
+                parts.append(recent)
         skills = self.skills.list_skills()
         if skills:
             names = ", ".join(item["name"] for item in skills)
@@ -153,7 +161,13 @@ class SovereignOrchestrator:
         return "\n\n".join(parts)
 
     def _history(self, session_id: Optional[str] = None) -> List[Dict[str, str]]:
-        turns = self.memory.get_recent_messages(session_id or self.session_id, limit=6)
+        sid = session_id or self.session_id
+        compose = getattr(self.memory, "history_with_summary", None)
+        if callable(compose):
+            # The condensed past plus the recent turns, so a long session stops
+            # losing its beginning the moment it passes six turns.
+            return compose(sid, keep_recent=6)
+        turns = self.memory.get_recent_messages(sid, limit=6)
         return [
             {"role": turn["role"], "content": turn["content"]}
             for turn in turns
