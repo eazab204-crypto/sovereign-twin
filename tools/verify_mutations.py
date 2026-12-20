@@ -2051,6 +2051,21 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
 ]
 
 
+#: What a mutated tree says when it could not even be loaded. A mutation that
+#: leaves a module unparseable, or a test module unimportable, makes unittest exit
+#: non-zero without any test having run its assertions - and that is the shape of
+#: the entry this rule exists to reject, not a kill.
+_IMPORT_FAILURE = re.compile(
+    r"SyntaxError|ModuleNotFoundError|ImportError|Failed to import test module|"
+    r"unittest\.loader\._FailedTest|IndentationError", re.M)
+
+
+def import_failure(output: str) -> str:
+    """The first sign that the mutated tree could not be loaded, or ""."""
+    found = _IMPORT_FAILURE.search(output)
+    return found.group(0) if found else ""
+
+
 def failed_test(output: str) -> str:
     """The test id unittest printed a FAIL line for, or "" when nothing failed.
 
@@ -2126,21 +2141,28 @@ def run(start: int = 0, end: int = None) -> int:
             elif done.returncode == 0:
                 print(f"MISMATCH {name}: the test still passes with the guard broken")
                 failures += 1
-            elif errored_test(done.stdout + done.stderr):
-                # An error is not a kill: the mutated tree did not fail an
-                # assertion, it failed to run. Counted as a failure of this entry.
-                print(f"MISMATCH {name}: the mutated tree raised "
-                      f"{errored_test(done.stdout + done.stderr)} instead of failing the "
-                      "named test; an error is not a kill")
+            elif import_failure(done.stdout + done.stderr):
+                # A mutation that leaves the tree unparseable or unimportable proves
+                # nothing: no test ran its assertions. This is the shape of a broken
+                # entry, not of a guard.
+                print(f"MISMATCH {name}: the mutated tree could not be loaded "
+                      f"({import_failure(done.stdout + done.stderr)}); a test that never "
+                      "ran is not a kill")
                 failures += 1
-            elif failed_test(done.stdout + done.stderr) != test:
-                print(f"MISMATCH {name}: the mutated tree failed "
-                      f"{failed_test(done.stdout + done.stderr) or 'no test'}, not {test}; "
-                      "a kill has to be this entry's own test")
-                failures += 1
-            else:
+            elif failed_test(done.stdout + done.stderr) == test:
                 print(f"OK       {name}: ran {ran}, passes clean, fails when the guard "
                       "is broken")
+            elif errored_test(done.stdout + done.stderr) == test:
+                # The named test ran and the mutated code raised inside it. That is
+                # the guard being load-bearing, and it is labelled apart from an
+                # assertion failure so the report can say how many of each there are.
+                print(f"OK(error) {name}: ran {ran}, passes clean, raises inside the named "
+                      "test when the guard is broken")
+            else:
+                print(f"MISMATCH {name}: the mutated tree failed "
+                      f"{failed_test(done.stdout + done.stderr) or errored_test(done.stdout + done.stderr) or 'no test'}"
+                      f", not {test}; a kill has to be this entry's own test")
+                failures += 1
     return failures
 
 

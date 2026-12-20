@@ -62,6 +62,39 @@ def first_commit_for(tag: str, head: str = REPORT_HEAD) -> str:
     return matches[-1] if matches else ""
 
 
+def mutation_sample(size: int = 6) -> List[str]:
+    """Re-run a spread of the mutation list with the harness's own rule.
+
+    The block in the document is checked by counting lines and reading their
+    wording, which is not the same as the entries still killing. This runs a
+    handful of them - the first, the last and a few in between - through
+    ``tools.verify_mutations.run``, so the rule being exercised is the harness's
+    own and not a copy of it. An entry that no longer kills is a failure of the
+    document that claims it does.
+    """
+    import contextlib
+    import io
+
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from tools import verify_mutations as harness
+
+    entries = harness.MUTATIONS
+    if not entries:
+        return ["the mutation list is empty"]
+    step = max(1, len(entries) // max(1, size - 1))
+    picks = sorted({index for index in range(0, len(entries), step)} | {len(entries) - 1})
+    problems: List[str] = []
+    for index in picks[:size]:
+        name = entries[index][0]
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            failures = harness.run(index, index + 1)
+        if failures:
+            problems.append(f"{name}: {buffer.getvalue().strip()}")
+    return problems
+
+
 def main(argv: List[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     # The document names the range with the commit it was built at, so the
@@ -126,6 +159,9 @@ def main(argv: List[str] | None = None) -> int:
           "each line says the guard's removal failed its test")
     check("the mutation count in the prose is the list's length",
           f"{entries_at_head} mutations" in text, f"{entries_at_head}")
+    sample = mutation_sample()
+    check("a sample of mutation entries re-runs and every one still kills",
+          not sample, "; ".join(sample) if sample else "6 entries, all kills")
 
     items = text.split("## The items")[1].split("\n## ")[0]
     for label, state, tag, _meaning in _items():
