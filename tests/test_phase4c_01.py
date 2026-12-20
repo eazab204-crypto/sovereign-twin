@@ -3776,6 +3776,10 @@ class TestUploadGuards(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(operator._upload_target(str(path)), path)
 
 
+async def _instant(_seconds: float) -> None:
+    """A sleep that does not sleep, so a retry test costs nothing."""
+
+
 class TestRecovery(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
     """4C-2.2: bounded retry, the error taxonomy, the breaker and readiness."""
 
@@ -3830,6 +3834,37 @@ class TestRecovery(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["count"], 1)
         self.assertEqual(result["recovery"]["attempts"], 3)
         self.assertEqual(result["recovery"]["error_kind"], "timeout")
+
+    async def test_a_run_that_does_not_say_repeatable_is_not_retried(self):
+        # The default has to be the safe side: a retry is only safe when repeating
+        # the work cannot repeat its effect, so a caller says so rather than
+        # inheriting it.
+        from core.browser.recovery import run
+
+        calls = {"n": 0}
+
+        async def operation() -> Any:
+            calls["n"] += 1
+            raise TimeoutError("net::ERR_TIMED_OUT")
+
+        with self.assertRaises(TimeoutError):
+            await run(operation, config=self.fast(max_attempts=3),
+                      sleep=_instant, clock=lambda: 0.0)
+        self.assertEqual(calls["n"], 1, "a run that did not say repeatable was retried")
+
+    async def test_a_run_that_says_repeatable_is_retried(self):
+        from core.browser.recovery import run
+
+        calls = {"n": 0}
+
+        async def operation() -> Any:
+            calls["n"] += 1
+            raise TimeoutError("net::ERR_TIMED_OUT")
+
+        with self.assertRaises(TimeoutError):
+            await run(operation, config=self.fast(max_attempts=3), repeatable=True,
+                      sleep=_instant, clock=lambda: 0.0)
+        self.assertEqual(calls["n"], 3, "a repeatable read was not retried")
 
     async def test_a_policy_refusal_is_not_retried(self):
         page = self.page_that([BrowserPolicyError("refused")])

@@ -2132,6 +2132,14 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'tests.test_phase4d.TestAStepThatHaltsOnARaise.'
         'test_a_step_that_declares_it_stops_for_a_person_instead_of_compensating',
     ),
+    (
+        'a retry is on by default for an operation that never said it was safe',
+        'core/browser/recovery.py',
+        '    repeatable: bool = False,',
+        '    repeatable: bool = True,',
+        'tests.test_phase4c_01.TestRecovery.'
+        'test_a_run_that_does_not_say_repeatable_is_not_retried',
+    ),
 ]
 
 
