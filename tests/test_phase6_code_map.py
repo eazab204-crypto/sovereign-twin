@@ -150,17 +150,13 @@ class TestTheToolIsReachable(MapCase):
 
         orchestrator = SovereignOrchestrator(settings=Settings(), router=object(),
                                              session_id="probe")
-        # The boot tool list is pinned by an existing test, so registering this
-        # tool is a contract change and is not done here. The tool is built and
-        # asked the same way the orchestrator would resolve it, so what is missing
-        # is one line in that list, not a working tool.
-        tool = CodeMapTool()
+        tool = orchestrator._resolve_tool("code_map")
+        self.assertIsNotNone(tool, "the map is registered at boot")
         answer = asyncio.run(tool.execute(action="summary", root=self.root))
         self.assertTrue(answer["ok"])
         self.assertEqual(answer["modules"], 4)
-        self.assertIsNone(orchestrator._resolve_tool("code_map"),
-                          "if this changes, the boot contract was changed and this test "
-                          "and the pinned tool list must move together")
+        self.assertIsNotNone(orchestrator._resolve_tool("code_map"),
+                             "the map is registered at boot, so the planner can ask it")
 
 
 if __name__ == "__main__":  # pragma: no cover

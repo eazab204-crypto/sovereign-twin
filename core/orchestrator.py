@@ -29,6 +29,7 @@ from tools.gmail_connector import GmailConnectorTool
 from tools.github_connector import GitHubConnectorTool
 from tools.game_3d_studio import Game3DStudioTool
 from tools.media_bridge import MediaBridgeTool
+from tools.code_map_tool import CodeMapTool
 from tools.research_tutor import ResearchTutorTool
 
 DEFAULT_MAX_STEPS = 8
@@ -89,6 +90,12 @@ class SovereignOrchestrator:
             ("doc_architect", lambda: DocArchitectTool(self.settings, director=self.director)),
             ("game_3d_studio", lambda: Game3DStudioTool(self.settings, director=self.director)),
             ("media_bridge", lambda: MediaBridgeTool(self.settings, director=self.director)),
+            (
+                # The code map: where a name is defined, what calls it, what breaks
+                # if it changes. Read-only, offline, built from the syntax tree.
+                "code_map",
+                lambda: CodeMapTool(),
+            ),
             (
                 "research_tutor",
                 lambda: ResearchTutorTool(
