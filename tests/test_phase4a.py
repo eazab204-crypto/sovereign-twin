@@ -192,6 +192,23 @@ class TestSecretRedactor(Phase4Mixin, unittest.TestCase):
         self.assertNotIn(PLACEHOLDER, output)
         self.assertIn(REDACTED, output)
 
+    def test_a_handler_attached_after_the_filter_still_gets_redacted_records(self):
+        # The usual shape of the leak: the library that adds its file handler at
+        # import time is imported after boot installed the filter.
+        redactor = SecretRedactor()
+        redactor.add("s3cret-value", name="test")
+        redactor.install_logging_filter()
+        stream = io.StringIO()
+        late = logging.StreamHandler(stream)
+        logger = logging.getLogger("sovereign.late-handler")
+        logger.setLevel(logging.INFO)
+        logger.addHandler(late)
+        try:
+            logger.info("the token is %s", "s3cret-value")
+        finally:
+            logger.removeHandler(late)
+        self.assertNotIn("s3cret-value", stream.getvalue())
+
     def test_install_logging_filter_attaches_to_the_root_logger(self):
         redactor = SecretRedactor({"GITHUB_TOKEN": PLACEHOLDER})
         root = logging.getLogger()

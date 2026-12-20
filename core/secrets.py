@@ -197,7 +197,28 @@ class SecretRedactor:
         # The logger itself, once: a logger with no handler still passes records
         # to its parent, and a filter on the logger covers that path too.
         target.addFilter(filter_)
+        # A handler attached after this call is covered by neither of those, and
+        # that is the usual shape of the leak: the library that adds its file
+        # handler at import time is imported later. Redacting at the record means
+        # every handler, present or future, is handed a record with no secret in
+        # it, whatever logger it came through.
+        global _RECORD_FACTORY_INSTALLED
+        if not _RECORD_FACTORY_INSTALLED:
+            previous = logging.getLogRecordFactory()
+
+            def redacting_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+                record = previous(*args, **kwargs)
+                filter_.filter(record)
+                return record
+
+            logging.setLogRecordFactory(redacting_factory)
+            _RECORD_FACTORY_INSTALLED = True
         return filter_
+
+
+#: Whether the record factory has been wrapped. Wrapping it twice would redact
+#: every record twice, which is harmless but says the caller expected otherwise.
+_RECORD_FACTORY_INSTALLED = False
 
 
 class RedactingFilter(logging.Filter):

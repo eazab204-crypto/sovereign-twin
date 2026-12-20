@@ -453,7 +453,10 @@ class DurableApprovalGate(ApprovalGate):
         self._owns_audit = audit is None
         self.audit = audit if audit is not None else AuditLog(
             self.path, redactor=redactor, clock=clock)
-        self._lock = threading.Lock()
+        #: An RLock, not a Lock: every reader here takes it, and a caller that
+        #: already holds it (a spend, or a caller that followed an older
+        #: docstring) must not hang the process.
+        self._lock = threading.RLock()
         self._db = sqlite3.connect(str(self.path), timeout=5.0, check_same_thread=False,
                                    isolation_level=None)
         # busy_timeout first, for the reason spelled out in AuditLog.__init__.
@@ -704,7 +707,7 @@ class DurableApprovalGate(ApprovalGate):
             raise TypeError("pending_token() takes an ActionBinding")
         digest = binding.digest()
         now = float(self.clock())
-        rows = self._rows_locked(digest)
+        rows = self._rows(digest)
         for token, approved_at, expires_at, consumed_at in self._narrow(rows, token_ref):
             if approved_at is not None or consumed_at is not None:
                 continue
@@ -727,7 +730,7 @@ class DurableApprovalGate(ApprovalGate):
             raise TypeError("live_token() takes an ActionBinding")
         digest = binding.digest()
         now = float(self.clock())
-        rows = self._rows_locked(digest)
+        rows = self._rows(digest)
         for token, approved_at, expires_at, consumed_at in self._narrow(rows, token_ref):
             if consumed_at is not None or approved_at is None:
                 continue
@@ -752,7 +755,7 @@ class DurableApprovalGate(ApprovalGate):
         # between two reads cannot make this answer disagree with itself - the
         # shape of the bug that reported a granted approval as expired.
         now = float(self.clock())
-        rows = self._narrow(self._rows_locked(binding.digest()), token_ref)
+        rows = self._narrow(self._rows(binding.digest()), token_ref)
         states = set()
         for token, approved_at, expires_at, consumed_at in rows:
             if consumed_at is not None:
@@ -782,8 +785,14 @@ class DurableApprovalGate(ApprovalGate):
         return [row for row in rows
                 if token_reference(str(row[0])) == token_ref]
 
-    def _rows_locked(self, digest: str) -> List[Tuple[Any, Any, Any, Any]]:
-        """Every approval for one digest, newest first. The caller holds the lock."""
+    def _rows(self, digest: str) -> List[Tuple[Any, Any, Any, Any]]:
+        """Every approval for one digest, newest first. This call takes the lock.
+
+        It used to be called ``_rows_locked`` and to say the caller held the lock,
+        while taking it itself: a caller that believed the docstring and held the
+        lock first would deadlock, because the lock was a plain Lock. The name says
+        what it does now, and the lock is an RLock so that shape cannot hang.
+        """
         with self._lock:
             return self._db.execute(
                 "SELECT token, approved_at, expires_at, consumed_at FROM approvals"

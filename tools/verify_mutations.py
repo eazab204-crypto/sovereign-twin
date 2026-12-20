@@ -2178,6 +2178,22 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'tests.test_phase4c_01.TestPre4C2ReviewFixes.'
         'test_the_driver_does_not_narrow_an_ambiguous_selector_to_the_first_match',
     ),
+    (
+        'the approval reader takes a lock its caller was told to hold',
+        'core/approval.py',
+        '        self._lock = threading.RLock()\n        self._db = sqlite3.connect(str(self.path), timeout=5.0, check_same_thread=False,\n                                   isolation_level=None)\n        # busy_timeout first',
+        '        self._lock = threading.Lock()\n        self._db = sqlite3.connect(str(self.path), timeout=5.0, check_same_thread=False,\n                                   isolation_level=None)\n        # busy_timeout first',
+        'tests.test_phase4c_03b.GateFixture.'
+        'test_a_reader_called_while_the_caller_holds_the_lock_does_not_hang',
+    ),
+    (
+        'a handler attached after the filter is installed is not covered',
+        'core/secrets.py',
+        '        global _RECORD_FACTORY_INSTALLED\n        if not _RECORD_FACTORY_INSTALLED:',
+        '        global _RECORD_FACTORY_INSTALLED\n        if False:',
+        'tests.test_phase4a.TestSecretRedactor.'
+        'test_a_handler_attached_after_the_filter_still_gets_redacted_records',
+    ),
 ]
 
 
