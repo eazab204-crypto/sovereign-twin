@@ -864,6 +864,7 @@ class PlaywrightBrowserDriver:
             tuple(getattr(config, "allowed_domains", ()) or ()),
             _launch_resolver(config).resolve_address,
             proxy=str(getattr(config, "proxy", "") or ""),
+            allow_external=bool(getattr(config, "allow_external_subresources", False)),
         )
         if pin_args:
             launch_kwargs["args"] = pin_args

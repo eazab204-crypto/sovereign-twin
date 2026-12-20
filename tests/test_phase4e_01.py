@@ -321,6 +321,27 @@ class TestTheLaunchPinString(unittest.TestCase):
             launch_pin.launch_args(("a.example",), refuse)
         self.assertIn("a.example", str(caught.exception))
 
+    def test_the_pin_still_fails_every_other_name_by_default(self):
+        from core.browser import launch_pin
+
+        rules = launch_pin.launch_args(("a.example",), lambda url: "93.184.216.34")[0]
+        self.assertIn("MAP a.example 93.184.216.34", rules)
+        self.assertIn("MAP * ~NOTFOUND", rules)
+
+    def test_external_subresources_drop_the_fail_closed_tail_and_keep_the_pin(self):
+        """A real page pulls its fonts from hosts nobody enumerated in advance.
+
+        The named host stays pinned to the address that was validated; what is
+        given up is the guarantee that every other name fails to resolve.
+        """
+        from core.browser import launch_pin
+
+        rules = launch_pin.launch_args(("a.example",), lambda url: "93.184.216.34",
+                                       allow_external=True)[0]
+        self.assertIn("MAP a.example 93.184.216.34", rules)
+        self.assertNotIn("~NOTFOUND", rules)
+        self.assertNotIn("EXCLUDE", rules.upper())
+
     def test_a_proxy_and_a_pin_are_refused_together(self):
         from core.browser.launch_pin import LaunchPinError
         from core.browser import launch_pin

@@ -109,6 +109,7 @@ def launch_args(
     resolve: Callable[[str], str],
     *,
     proxy: str = "",
+    allow_external: bool = False,
 ) -> List[str]:
     """The launch arguments that pin the browser, or an empty list for no pin.
 
@@ -123,4 +124,9 @@ def launch_args(
             "a proxy is configured: it resolves the name itself, so the launch pin "
             "would not apply; run this browser with one or the other")
     mapping, _hosts = pinned_mapping(domains, resolve)
-    return [f"--host-resolver-rules={build_rules(mapping)}"]
+    # ``allow_external`` keeps the pin on the names that were validated and drops
+    # the fail-closed tail, so a page can pull its styles, scripts and fonts from
+    # hosts nobody enumerated in advance. It gives up the guarantee that an
+    # unnamed host cannot resolve, and the request guard - which still refuses
+    # every private, loopback and metadata destination - is what remains.
+    return [f"--host-resolver-rules={build_rules(mapping, fail_closed=not allow_external)}"]
