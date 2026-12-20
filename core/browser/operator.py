@@ -161,6 +161,12 @@ class BrowserConfig:
     #: URL guard stays the boundary, and a browser with no allowlist has nothing
     #: to enumerate.
     allowed_domains: Tuple[str, ...] = ()
+    #: Whether a page may pull styles, scripts and fonts from hosts outside the
+    #: allowlist. Off by default: with it off the launch pin refuses every name
+    #: nobody enumerated, which is the strongest boundary and renders a real site
+    #: bare. On, the pin still holds for the allowed domains and the request guard
+    #: still refuses every private destination, and every request is logged.
+    allow_external_subresources: bool = False
 
     @classmethod
     def from_settings(cls, settings: Any) -> "BrowserConfig":
@@ -186,6 +192,8 @@ class BrowserConfig:
             strict_blind_clicks=bool(getattr(settings, "browser_strict_blind_clicks", False)),
             allowed_domains=tuple(
                 str(domain) for domain in (getattr(settings, "browser_allowed_domains", []) or [])),
+            allow_external_subresources=bool(
+                getattr(settings, "browser_allow_external_subresources", False)),
         )
 
 
@@ -952,6 +960,11 @@ class BrowserOperator:
         )
         self._map: Optional[SoMMap] = None
         self._page: Optional[PageDriver] = None
+        #: Every request the page made, in order: the host it went to, what it was
+        #: for, and whether it was allowed. A policy that lets a page talk to the
+        #: wider internet owes the person an answer to "who did it talk to".
+        self.request_log: List[Dict[str, Any]] = []
+        self._request_log_limit = 500
         self._guard_installed = False
         self._dialog_installed = False
 
@@ -1078,8 +1091,28 @@ class BrowserOperator:
             return False
         if request.is_navigation and request.is_main_frame:
             if not self.policy.domain_allowed(host_of(url)):
+                self._log_request(url, request, allowed=False, reason="not in the allowlist")
                 return False
+        self._log_request(url, request, allowed=True)
         return True
+
+    def _log_request(self, url: str, request: Any, *, allowed: bool, reason: str = "") -> None:
+        """Record one outbound request. Bounded, so a long session cannot grow it."""
+        entry = {
+            "host": host_of(url),
+            "resource_type": str(getattr(request, "resource_type", "") or ""),
+            "navigation": bool(getattr(request, "is_navigation", False)),
+            "allowed": bool(allowed),
+        }
+        if reason:
+            entry["reason"] = reason
+        self.request_log.append(entry)
+        if len(self.request_log) > self._request_log_limit:
+            del self.request_log[: len(self.request_log) - self._request_log_limit]
+
+    def network_log(self) -> List[Dict[str, Any]]:
+        """The requests this page made, oldest first."""
+        return [dict(entry) for entry in self.request_log]
 
     def _check_final_url(self, url: str) -> None:
         """Judge where the browser actually landed.
