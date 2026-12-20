@@ -448,7 +448,7 @@ OK       a .csv deck is read as a tab file: ran 1, passes clean, fails when the 
 
 The block below is `git diff --stat b103cfb..ec23dd5`, taken from git for that range: the whole of Phase 5B, 23 files changed, 5407 insertions(+), 72 deletions(-). This document's own commits come after `ec23dd5` and are not in it.
 
-Two ranges are in play and both are named here rather than left to be inferred. The block is the code range `b103cfb..ec23dd5`. The single diff handed over with this pass is `git diff de84006..<the report commit>`, which is this pass only: the five review findings and the seven items of it, plus this document and the two tools that build it. Everything before `de84006` was handed over with the previous package and is not repeated here, so the two ranges are not the same and neither is presented as the other.
+Two ranges are in play and both are named here rather than left to be inferred. The block is the code range `b103cfb..ec23dd5`. The single diff handed over with this pass is `git diff de84006..<the report commit>`, which is this pass only: the seven items of 5B-fix4 and the last two mutation entries, plus this document and the two tools that build it. Everything before `de84006` was handed over with the previous package and is not repeated here, so the two ranges are not the same and neither is presented as the other.
 
 The report file has a row of its own in the block, and that row is its line count at the commit the range ends on, not at this printing: 456 lines in the block against 481 in the file that ships.
 

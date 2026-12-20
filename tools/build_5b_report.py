@@ -258,8 +258,8 @@ def build(shipped_lines: int = 0) -> str:
     add("Two ranges are in play and both are named here rather than left to be inferred. The "
         f"block is the code range `{start}..{end}`. The single diff handed over with this "
         f"pass is `git diff {HANDOVER_BASE}..<the report commit>`, which is this pass only: "
-        f"the five review findings and the seven items of it, plus this document and the two "
-        "tools that build it. Everything before "
+        "the seven items of 5B-fix4 and the last two mutation entries, plus this document "
+        "and the two tools that build it. Everything before "
         f"`{HANDOVER_BASE}` was handed over with the previous package and is not repeated "
         "here, so the two ranges are not the same and neither is presented as the other.\n")
     add(f"The report file has a row of its own in the block, and that row is its line count "
