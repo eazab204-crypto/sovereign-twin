@@ -239,12 +239,16 @@ def repl(system: Dict[str, Any]) -> int:
         _print_run(report)
 
 
-def run_telegram(system: Dict[str, Any]) -> int:
+def run_telegram(system: Dict[str, Any], *, state_dir: Any = None) -> int:
     """Run the Telegram daemon until SIGINT/SIGTERM."""
     from integrations.telegram_bot import TelegramBot
 
     settings: Settings = system["settings"]
     bot = TelegramBot(system["orchestrator"], settings)
+    # The one process that polls Telegram is also the one that can hear an answer
+    # to a workflow's approval question. Without this the daemon asks nothing and
+    # the question a workflow delivered is answerable only from the shell.
+    bot.approval_channel = telegram_approval_channel(system, state_dir)
     if not bot.configured():
         print("telegram: TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_IDS must both be set.")
         print("          The daemon will not start with an open allowlist.")
@@ -817,6 +821,47 @@ def workflow_adapters(system: dict, *, stage_root: Any = None) -> dict:
     return adapters
 
 
+def telegram_approval_channel(system: dict, state_dir: Any) -> Any:
+    """The owner's own approval channel, or None when it is not configured.
+
+    Two rules decide whether this can exist at all, and both are refusals rather
+    than warnings:
+
+    - the bot token and exactly one allowlisted owner id, because the channel
+      answers one person and a shared inbox is not an owner;
+    - the approval database inside the same state directory the workflow runs
+      from. The gate, the saga store and the audit log are one file by
+      construction, so a channel pointed at another directory would ask a
+      question whose answer the saga could never spend.
+    """
+    from core.approval import AuditLog, DurableApprovalGate
+    from core.connectors import TelegramOwnerApprovalChannel
+    from integrations.telegram_bot import TelegramAPI
+
+    settings = system.get("settings")
+    if settings is None or not getattr(settings, "telegram_configured", lambda: False)():
+        return None
+    owners = sorted({int(value) for value in (settings.telegram_allowed_user_ids or [])})
+    if len(owners) != 1:
+        print("telegram approvals: exactly one allowlisted owner id is required, "
+              f"this has {len(owners)}; approvals stay on the command line.",
+              file=sys.stderr)
+        return None
+    owner = owners[0]
+    directory = Path(state_dir) if state_dir else Path("state")
+    database = directory / "saga.db"
+    gate = DurableApprovalGate(database, redactor=system.get("redactor"))
+    return TelegramOwnerApprovalChannel(
+        TelegramAPI(settings.telegram_bot_token,
+                    getattr(settings, "telegram_api_url", "https://api.telegram.org")),
+        owner_chat_id=owner, owner_user_id=owner, gate=gate,
+        audit=AuditLog(database, redactor=system.get("redactor")),
+        redactor=system.get("redactor"),
+        state_path=directory / "telegram-approvals.json",
+        memory=system.get("memory"),
+    )
+
+
 def workflow_agent(system: dict, *, state_dir: Any = None, stage_root: Any = None,
                    adapters: Optional[dict] = None, channel: Any = None) -> Any:
     """A MasterAgent over the workflows this runtime can run.
@@ -865,7 +910,8 @@ def workflow_command(system: dict, command: str, argv: list, args: Any) -> int:
     opened: list = []
 
     def agent() -> Any:
-        runner = workflow_agent(system, state_dir=args.state_dir, stage_root=args.stage_root)
+        runner = workflow_agent(system, state_dir=args.state_dir, stage_root=args.stage_root,
+                            channel=telegram_approval_channel(system, args.state_dir))
         opened.append(runner)
         return runner
 
@@ -1036,7 +1082,7 @@ def main(argv: Optional[list] = None) -> int:
     if args.check:
         return check_environment(system)
     if args.telegram:
-        return run_telegram(system)
+        return run_telegram(system, state_dir=args.state_dir)
     if args.facts:
         print(system["memory"].get_all_profile_context() or "(nothing stored yet)")
         return 0
