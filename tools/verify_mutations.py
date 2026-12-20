@@ -1026,8 +1026,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'a restarted channel refuses the reference it asked about',
         'core/connectors.py',
-        '        remembered = self.awaiting.get(reference)',
-        '        remembered = None',
+        '        binding = ActionBinding(**dict(remembered["binding"]))',
+        '        binding = None',
         'tests.test_phase4e_01.TestTheApprovalSurvivesARestart.test_an_owner_tap_after_a_restart_still_grants',
     ),
     (
