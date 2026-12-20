@@ -219,13 +219,16 @@ class TestTheGmailWorkflow(WorkflowCase):
 
 class TestTheBrowserWorkflow(WorkflowCase):
     def test_the_whole_workflow_runs_to_completion_after_an_approval(self):
-        browser, delivery, telegram = FakeBrowser(), FakeDelivery(), FakeTelegram()
+        # The fetch returns a summary nothing else in the context mentions, so the
+        # only way it can reach the send step is by the workflow carrying it.
+        fetched = "the page says 42 units are on hand, and 7 are spoken for"
+        browser, delivery, telegram = FakeBrowser(result={"summary": fetched}), \
+            FakeDelivery(), FakeTelegram()
         spec = browser_research_and_deliver(browser=browser, delivery=delivery,
                                             telegram=telegram, stage_root=self.root)
         agent = self.agent({spec.name: spec})
         agent.submit(spec.name, "wf", {"url": "https://example.com/a", "chat_id": 7,
-                                       "workflow_id": "wf", "stage_root": str(self.root),
-                                       "summary_text": "the page"})
+                                       "workflow_id": "wf", "stage_root": str(self.root)})
         paused = agent.run_or_resume("wf", include_token=True)
         self.assertEqual(paused["status"], "AWAITING_APPROVAL")
         self.assertEqual(paused["current_step_index"], 2)
@@ -235,6 +238,9 @@ class TestTheBrowserWorkflow(WorkflowCase):
         self.assertEqual(done["status"], SAGA_COMPLETED)
         self.assertEqual(len(telegram.sent), 1)
         self.assertEqual(telegram.sent[0]["chat_id"], 7)
+        # Not "a send happened": the text that was sent is the text that was
+        # fetched, which is the whole point of the workflow.
+        self.assertEqual(telegram.sent[0]["text"], fetched)
 
     def test_the_pagination_status_is_carried_and_never_says_complete_for_no_next(self):
         browser = FakeBrowser()

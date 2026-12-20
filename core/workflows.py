@@ -118,6 +118,14 @@ def browser_research_and_deliver(*, browser: Any, delivery: Any, telegram: Any,
         artifact = artifact_path_for(context)
         path = Path(artifact)
         data = path.read_bytes() if path.exists() else b""
+        # The step after this one never sees this dict: a saga stores a result
+        # against its own step and does not merge it into the context. So the
+        # summary is written where the next step can derive it, the same way the
+        # artifact path is derived, and what is sent is the bytes on that disk.
+        summary = str(payload.get("summary") or "")
+        summary_path = summary_path_for(context)
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_path.write_text(summary, encoding="utf-8")
         return {
             "initial_url": url,
             "redirect_chain": list(payload.get("redirect_chain") or []),
@@ -128,7 +136,7 @@ def browser_research_and_deliver(*, browser: Any, delivery: Any, telegram: Any,
             # stop the site signalled is completion, and a caller that needs the
             # whole list has to check this rather than the status string.
             "complete": bool(payload.get("complete")),
-            "summary": str(payload.get("summary") or ""),
+            "summary": summary,
             "artifact_path": artifact,
             "artifact_sha256": hashlib.sha256(data).hexdigest() if data else "",
             "artifact_bytes": len(data),
@@ -144,18 +152,41 @@ def browser_research_and_deliver(*, browser: Any, delivery: Any, telegram: Any,
         return str(workflow_stage_dir(context.get("stage_root"),
                                       str(context.get("workflow_id", ""))) / "artifact.bin")
 
+    def summary_path_for(context: Dict[str, Any]) -> Path:
+        """Where this workflow's fetched summary is written, derived not remembered."""
+        return Path(artifact_path_for(context)).with_name("summary.txt")
+
     def stage(context: Dict[str, Any]) -> Dict[str, Any]:
         staged = delivery.stage(artifact_path_for(context))
         return {"staged_path": staged.get("path", ""), "staged_ok": bool(staged.get("ok"))}
 
     def send(context: Dict[str, Any]) -> Dict[str, Any]:
-        return telegram.send_message(context["chat_id"], str(context.get("summary_text") or ""))
+        path = summary_path_for(context)
+        if not path.exists():
+            # Nothing was fetched, so there is nothing to send and no honest
+            # message to invent: the step fails and the saga says so.
+            raise ValueError(
+                f"no fetched summary at {path}: the fetch step did not write one")
+        text = path.read_text(encoding="utf-8")
+        return telegram.send_message(context["chat_id"], text)
+
+    def _fetched_summary(context: Dict[str, Any]) -> str:
+        """The summary as it sits on disk, or an empty string if it is not there.
+
+        The approval is granted for the text that will be sent, so the binding has
+        to hash the same bytes the send step will read.
+        """
+        path = summary_path_for(context)
+        try:
+            return path.read_text(encoding="utf-8")
+        except OSError:
+            return ""
 
     def binding_for(context: Dict[str, Any]) -> ActionBinding:
         return ActionBinding(
             operation="telegram.send",
             target=str(context.get("chat_id", "")),
-            path=f"{context.get('workflow_id', '')}:{canonical_sha256({'summary': context.get('summary_text', '')})}",
+            path=f"{context.get('workflow_id', '')}:{canonical_sha256({'summary': _fetched_summary(context)})}",
         )
 
     return SagaSpec("browser_research_and_deliver", (

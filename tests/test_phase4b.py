@@ -773,6 +773,41 @@ class TestCredentialBridge(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(domain_matches("www.example.com", "example.com"))
         self.assertEqual(registrable_domain("login.example.co.uk"), "example.co.uk")
 
+    async def test_a_declaration_widens_downwards_and_never_sideways(self):
+        # An allowed name covers what is under it, and only that. A name declared
+        # for one host does not cover its parent, its siblings, or a lookalike.
+        self.assertFalse(domain_matches("evil.example.com", "login.example.com"),
+                         "a declaration for login.example.com covered its sibling")
+        self.assertTrue(domain_matches("login.example.com", "login.example.com"))
+        self.assertTrue(domain_matches("example.com", "example.com"))
+        self.assertFalse(domain_matches("example.com", "www.example.com"),
+                         "a declaration for www.example.com covered its parent")
+        self.assertFalse(domain_matches("www.example.com", "login.example.com"))
+        self.assertFalse(domain_matches("evil-example.com", "example.com"))
+        self.assertFalse(domain_matches("example.com.evil.test", "example.com"))
+
+    async def test_two_tenants_of_a_shared_suffix_do_not_cover_each_other(self):
+        # github.io is a public suffix: mysite.github.io and evil.github.io are
+        # two different sites, not one registrable domain.
+        self.assertFalse(domain_matches("evil.github.io", "mysite.github.io"))
+        self.assertFalse(domain_matches("mysite.github.io", "evil.github.io"))
+        self.assertTrue(domain_matches("docs.mysite.github.io", "mysite.github.io"))
+        self.assertEqual(registrable_domain("evil.github.io"), "evil.github.io")
+        self.assertEqual(registrable_domain("a.b.mysite.github.io"), "mysite.github.io")
+
+    async def test_the_public_suffix_list_is_a_snapshot_that_ships_with_the_code(self):
+        from core.browser import public_suffixes
+        from core.browser.credentials import public_suffix
+
+        self.assertRegex(public_suffixes.PUBLIC_SUFFIX_VERSION, r"^\d{4}-\d{2}-\d{2}_")
+        self.assertIn("publicsuffix.org", public_suffixes.PUBLIC_SUFFIX_SOURCE)
+        # A two-level ccTLD, a wildcard rule and a private suffix all resolve.
+        self.assertEqual(public_suffix("login.example.co.uk"), "co.uk")
+        self.assertEqual(public_suffix("example.co.uk"), "co.uk")
+        self.assertEqual(public_suffix("a.b.ck"), "b.ck")
+        self.assertEqual(public_suffix("www.ck"), "ck")
+        self.assertEqual(public_suffix("x.unknownsuffix"), "unknownsuffix")
+
     async def test_http_is_refused_for_a_stored_credential(self):
         vault, _secret = self.vault_with_password()
         bridge = CredentialBridge(vault, redactor=self.redactor, gate=AllowAllGate())
