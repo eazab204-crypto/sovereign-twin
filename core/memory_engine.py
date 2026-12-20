@@ -71,6 +71,7 @@ class MemoryEngine:
 
                 CREATE TABLE IF NOT EXISTS episodic_errors (
                     id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project    TEXT NOT NULL DEFAULT '',
                     task       TEXT NOT NULL,
                     code       TEXT NOT NULL,
                     stderr     TEXT NOT NULL,
@@ -103,6 +104,7 @@ class MemoryEngine:
 
                 CREATE TABLE IF NOT EXISTS run_log (
                     id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project     TEXT NOT NULL DEFAULT '',
                     kind        TEXT NOT NULL,
                     subject     TEXT NOT NULL,
                     status      TEXT NOT NULL,
@@ -113,13 +115,31 @@ class MemoryEngine:
 
                 CREATE INDEX IF NOT EXISTS idx_run_log_kind
                     ON run_log (kind, id);
+
                 """
             )
             self._conn.commit()
 
+        # A database written before the project column existed is migrated in
+        # place: retrieval partitions on it, and a missing column would make every
+        # query against an old file fail rather than return the global rows.
+        for table in ("run_log", "episodic_errors"):
+            columns = {row["name"] for row in
+                       self._conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            if "project" not in columns:
+                with self._lock:
+                    self._conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN project TEXT NOT NULL DEFAULT ''")
+                    self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_run_log_project ON run_log (project, id)")
+            self._conn.commit()
+
     # ------------------------------------------------------------ run log
     def record_run(self, kind: str, subject: str, status: str, *,
-                   detail: str = "", workflow_id: str = "") -> int:
+                   detail: str = "", workflow_id: str = "",
+                   project: str = "") -> int:
         """Write one line about something that actually ran.
 
         The memory this engine already held was written only by the LLM loop, so
@@ -133,10 +153,10 @@ class MemoryEngine:
             raise ValueError("record_run needs a kind")
         with self._lock:
             cursor = self._conn.execute(
-                "INSERT INTO run_log (kind, subject, status, detail, workflow_id, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (name, str(subject or ""), str(status or ""), str(detail or ""),
-                 str(workflow_id or ""), _utc_now()),
+                "INSERT INTO run_log (project, kind, subject, status, detail, workflow_id,"
+                " created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (str(project or ""), name, str(subject or ""), str(status or ""),
+                 str(detail or ""), str(workflow_id or ""), _utc_now()),
             )
             self._conn.commit()
             return int(cursor.lastrowid)
@@ -356,16 +376,20 @@ class MemoryEngine:
         code: str,
         stderr: str,
         fix: Optional[str] = None,
+        *,
+        project: str = "",
     ) -> int:
         """Log a failed script, optionally together with the fix that worked."""
         now = _utc_now()
         with self._lock:
             cursor = self._conn.execute(
                 """
-                INSERT INTO episodic_errors (task, code, stderr, fix, created_at, fixed_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO episodic_errors (project, task, code, stderr, fix,
+                                             created_at, fixed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (task or "", code or "", stderr or "", fix, now, now if fix else None),
+                (str(project or ""), task or "", code or "", stderr or "", fix, now,
+                 now if fix else None),
             )
             self._conn.commit()
         return int(cursor.lastrowid)
@@ -455,6 +479,129 @@ class MemoryEngine:
                 f"  fix: {item['fix'][:600]}"
             )
         return "\n".join(lines) if len(lines) > 1 else ""
+
+    # ---------------------------------------------------------- retrieval
+    #: Retrieval weights. Lexical overlap decides what is about this task,
+    #: recency decides which of several about it is still true, and the kind
+    #: decides which is worth the tokens when the first two tie.
+    RETRIEVAL_OVERLAP_WEIGHT = 0.50
+    RETRIEVAL_RECENCY_WEIGHT = 0.35
+    RETRIEVAL_HALF_LIFE_DAYS = 7.0
+    RETRIEVAL_KIND_WEIGHT = {"fix": 0.25, "approval": 0.05, "team": 0.03, "saga": 0.02}
+    RETRIEVAL_MAX_CHARS = 2400
+
+    @staticmethod
+    def _age_days(stamp: str, now: Optional[Any] = None) -> float:
+        from datetime import datetime, timezone
+
+        try:
+            then = datetime.fromisoformat(str(stamp))
+        except ValueError:
+            return 3650.0
+        if then.tzinfo is None:
+            then = then.replace(tzinfo=timezone.utc)
+        current = now if now is not None else datetime.now(timezone.utc)
+        return max(0.0, (current - then).total_seconds() / 86400.0)
+
+    def retrieve(self, query: str, *, limit: int = 6, project: str = "",
+                 now: Optional[Any] = None) -> List[Dict[str, Any]]:
+        """The memory worth putting in front of this task, ranked and explained.
+
+        Two stores feed it: the error-to-fix log and the run log. Each candidate
+        is scored on three things and the parts are returned with it, so a ranking
+        can be argued with rather than trusted:
+
+          overlap  how much of the query's vocabulary the item contains, damped by
+                   the item's own length so a long row cannot win by bulk
+          recency  a seven-day half-life: an old fix about this task still beats a
+                   fresh row about another one, but not by being ancient
+          kind     a fix is worth more than a run line, and a saga line more than
+                   a team line
+
+        ``project`` partitions the store. Items recorded for this project and items
+        recorded with no project at all are returned; another project's rows are
+        not, because a fix for one repo is not evidence about another.
+        """
+        count = max(1, int(limit))
+        tokens = set(_tokenize(query))
+        wanted = str(project or "")
+        candidates: List[Dict[str, Any]] = []
+
+        with self._lock:
+            error_rows = self._conn.execute(
+                """SELECT id, project, task, stderr, fix, created_at
+                   FROM episodic_errors ORDER BY id DESC LIMIT 400"""
+            ).fetchall()
+            run_rows = self._conn.execute(
+                """SELECT id, project, kind, subject, status, detail, created_at
+                   FROM run_log ORDER BY id DESC LIMIT 400"""
+            ).fetchall()
+
+        for row in error_rows:
+            row_project = str(row["project"] or "")
+            if wanted and row_project not in ("", wanted):
+                continue
+            text = " ".join(str(row[field] or "") for field in ("task", "stderr", "fix"))
+            candidates.append({
+                "kind": "fix",
+                "project": row_project,
+                "subject": str(row["task"] or "")[:120],
+                "text": text,
+                "detail": str(row["fix"] or "")[:300],
+                "created_at": str(row["created_at"] or ""),
+            })
+        for row in run_rows:
+            row_project = str(row["project"] or "")
+            if wanted and row_project not in ("", wanted):
+                continue
+            candidates.append({
+                "kind": str(row["kind"] or "run"),
+                "project": row_project,
+                "subject": str(row["subject"] or "")[:120],
+                "text": " ".join(str(row[field] or "") for field in
+                                 ("kind", "subject", "status", "detail")),
+                "detail": str(row["status"] or ""),
+                "created_at": str(row["created_at"] or ""),
+            })
+
+        scored: List[Dict[str, Any]] = []
+        for item in candidates:
+            item_tokens = set(_tokenize(item["text"]))
+            shared = tokens & item_tokens if tokens else set()
+            overlap = (len(shared) / (len(item_tokens) ** 0.5)) if item_tokens else 0.0
+            if tokens and not shared:
+                # Nothing in common with the task, and old: not worth a line.
+                if self._age_days(item["created_at"], now) > 2.0:
+                    continue
+            age = self._age_days(item["created_at"], now)
+            recency = 0.5 ** (age / self.RETRIEVAL_HALF_LIFE_DAYS)
+            kind_weight = self.RETRIEVAL_KIND_WEIGHT.get(item["kind"], 0.0)
+            score = (self.RETRIEVAL_OVERLAP_WEIGHT * overlap
+                     + self.RETRIEVAL_RECENCY_WEIGHT * recency + kind_weight)
+            scored.append({
+                **item,
+                "score": round(score, 6),
+                "parts": {"overlap": round(overlap, 6), "recency": round(recency, 6),
+                          "kind": kind_weight, "shared": sorted(shared)[:6]},
+            })
+        scored.sort(key=lambda item: (-item["score"], item["created_at"]))
+        return scored[:count]
+
+    def format_retrieval(self, query: str, *, limit: int = 6, project: str = "",
+                         now: Optional[Any] = None) -> str:
+        """The ranked memory as prompt text, bounded and honest about its own cut."""
+        items = self.retrieve(query, limit=limit, project=project, now=now)
+        if not items:
+            return ""
+        lines = ["Memory relevant to this task, best match first:"]
+        for item in items:
+            where = f" [{item['project']}]" if item["project"] else ""
+            lines.append(f"- {item['kind']}{where}: {item['subject']} "
+                         f"({item['detail'][:160]}) score {item['score']:.2f}")
+        text = "\n".join(lines)
+        if len(text) > self.RETRIEVAL_MAX_CHARS:
+            text = text[:self.RETRIEVAL_MAX_CHARS].rstrip() + "\n- (more memory omitted)"
+        return text
 
     # ------------------------------------------------ conversation history
     def add_message(self, session_id: str, role: str, content: str) -> int:

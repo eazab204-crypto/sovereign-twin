@@ -511,7 +511,8 @@ class MasterAgent:
         self._before()
         snapshot = self.orchestrator.create(workflow_id, spec, dict(initial_context or {}))
         self._after()
-        self._remember("saga", workflow_id, "created", detail=spec_name, workflow_id=workflow_id)
+        self._remember("saga", workflow_id, "created", detail=spec_name,
+                       workflow_id=workflow_id, project=spec_name)
         return self._public(snapshot)
 
     def run_or_resume(self, workflow_id: str, *, include_token: bool = False) -> Dict[str, Any]:
@@ -524,7 +525,8 @@ class MasterAgent:
         self._after()
         view = self._deliver(snapshot, spec, include_token=include_token)
         self._remember("saga", workflow_id, str(view.get("status") or ""),
-                       detail=f"step {view.get('current_step_index', '')}", workflow_id=workflow_id)
+                       detail=f"step {view.get('current_step_index', '')}",
+                       workflow_id=workflow_id, project=spec.name)
         return view
 
     def resolve_manual(self, workflow_id: str, step_index: int, outcome: str, note: str = "") -> Dict[str, Any]:
@@ -557,7 +559,7 @@ class MasterAgent:
         return denied
 
     def _remember(self, kind: str, subject: str, status: str, *,
-                  detail: str = "", workflow_id: str = "") -> None:
+                  detail: str = "", workflow_id: str = "", project: str = "") -> None:
         """Write one run line, and never let the writing fail the run.
 
         A memory that is missing, full or corrupt is a gap in the record; it is
@@ -567,7 +569,8 @@ class MasterAgent:
         if not callable(writer):
             return
         try:
-            writer(kind, subject, status, detail=detail, workflow_id=workflow_id)
+            writer(kind, subject, status, detail=detail, workflow_id=workflow_id,
+                   project=project)
         except Exception:  # noqa: BLE001 - the run already happened
             pass
 

@@ -353,3 +353,137 @@ class TestTheLoopReadsMemory(unittest.TestCase):
         self.assertEqual(history[0]["role"], "system")
         self.assertIn("goal 0", history[0]["content"])
         self.assertLessEqual(len(history), 7)
+
+
+class TestRetrieval(MemoryCase):
+    """Ranking is deterministic, explained, and partitioned by project."""
+
+    def seed(self) -> None:
+        self.memory.record_error("push to github failed", "git push", "fatal: not a repo",
+                                 "set the remote and retry", project="repo-a")
+        self.memory.record_run("saga", "wf-github", "FAILED",
+                               detail="github_write_action failed on push", project="repo-a")
+        self.memory.record_run("saga", "wf-mail", "COMPLETED",
+                               detail="gmail draft sent", project="repo-b")
+
+    def test_the_remedy_outranks_the_report(self):
+        self.seed()
+        items = self.memory.retrieve("the push to github failed", limit=3, project="repo-a")
+        # The fix carries what to do next, so it is the first line the model reads.
+        self.assertEqual(items[0]["kind"], "fix")
+        self.assertEqual(items[0]["detail"], "set the remote and retry")
+        self.assertIn("saga", [item["kind"] for item in items])
+        fix = next(item for item in items if item["kind"] == "fix")
+        run = next(item for item in items if item["kind"] == "saga")
+        self.assertGreater(fix["parts"]["kind"], run["parts"]["kind"])
+
+    def test_a_recent_row_beats_an_older_one_with_the_same_overlap(self):
+        old = self.memory.record_run("saga", "wf-github", "COMPLETED", detail="push ok")
+        new = self.memory.record_run("saga", "wf-github", "COMPLETED", detail="push ok")
+        self.assertGreater(new, old)
+        items = self.memory.retrieve("push", limit=2)
+        self.assertGreaterEqual(items[0]["parts"]["recency"], items[1]["parts"]["recency"])
+
+    def test_the_partition_keeps_another_projects_rows_out(self):
+        self.seed()
+        mine = {item["subject"] for item in
+                self.memory.retrieve("push github failed", limit=10, project="repo-a")}
+        theirs = {item["subject"] for item in
+                  self.memory.retrieve("push github failed", limit=10, project="repo-b")}
+        self.assertIn("wf-github", mine)
+        self.assertNotIn("wf-github", theirs)
+        self.assertIn("wf-mail", theirs)
+
+    def test_a_row_with_no_project_is_visible_from_every_project(self):
+        self.memory.record_run("approval", "ref-1", "granted", detail="telegram")
+        for project in ("", "repo-a", "repo-b"):
+            subjects = [item["subject"] for item in
+                        self.memory.retrieve("approval granted", limit=10, project=project)]
+            self.assertIn("ref-1", subjects)
+
+    def test_the_same_query_scores_the_same_twice(self):
+        self.seed()
+        first = self.memory.retrieve("push github failed", limit=5)
+        second = self.memory.retrieve("push github failed", limit=5)
+        self.assertEqual([item["score"] for item in first],
+                         [item["score"] for item in second])
+
+    def test_the_rendered_block_is_bounded_and_empty_when_nothing_matches(self):
+        self.assertEqual(self.memory.format_retrieval("nothing here"), "")
+        for index in range(40):
+            self.memory.record_run("saga", f"wf-{index}", "COMPLETED",
+                                   detail="push " + "z" * 400)
+        text = self.memory.format_retrieval("push", limit=40)
+        self.assertLessEqual(len(text), self.memory.RETRIEVAL_MAX_CHARS + 40)
+        self.assertIn("best match first", text)
+
+    def test_an_old_database_gains_the_project_column(self):
+        import sqlite3
+
+        path = Path(tempfile.mkdtemp()) / "old.db"
+        raw = sqlite3.connect(path)
+        raw.execute("CREATE TABLE run_log (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                    " kind TEXT NOT NULL, subject TEXT NOT NULL, status TEXT NOT NULL,"
+                    " detail TEXT NOT NULL DEFAULT '', workflow_id TEXT NOT NULL DEFAULT '',"
+                    " created_at TEXT NOT NULL)")
+        raw.execute("INSERT INTO run_log (kind, subject, status, created_at)"
+                    " VALUES ('saga', 'old-row', 'COMPLETED', '2026-01-01T00:00:00+00:00')")
+        raw.commit()
+        raw.close()
+        migrated = MemoryEngine(path)
+        self.addCleanup(migrated.close)
+        items = migrated.retrieve("old-row", limit=5)
+        self.assertEqual(items[0]["subject"], "old-row")
+        self.assertEqual(items[0]["project"], "")
+
+
+class TestTheContextUsesRetrieval(unittest.TestCase):
+    def test_this_projects_run_reaches_the_prompt_and_another_projects_does_not(self):
+        import asyncio
+        from config.settings import Settings
+        from core.orchestrator import SovereignOrchestrator
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        memory = MemoryEngine(Path(tmp.name) / "memory.db")
+        self.addCleanup(memory.close)
+        memory.record_run("saga", "wf-mine", "FAILED", detail="push rejected",
+                          project="repo-a")
+        memory.record_run("saga", "wf-theirs", "FAILED", detail="push rejected",
+                          project="repo-b")
+        brain = _RecordingBrain()
+        orch = SovereignOrchestrator(settings=Settings(), router=brain, memory=memory,
+                                     session_id="live", project="repo-a")
+        asyncio.run(orch.run_goal("why did the push fail?"))
+        context = brain.seen[0]["context"]
+        self.assertIn("wf-mine", context)
+        self.assertNotIn("wf-theirs", context)
+
+
+class TestKnownDefectTheGoalIsDuplicated(unittest.TestCase):
+    """Pins current loop behaviour so it cannot change silently.
+
+    The goal is written to the transcript before the history window is built, so
+    it arrives at the model twice: once from the transcript and once as the
+    prompt. It is a real defect and it belongs to the loop, not to memory, so it
+    is recorded here rather than fixed under the memory item. When the loop is
+    fixed this test should be inverted, deliberately.
+    """
+
+    def test_the_goal_still_arrives_twice(self):
+        import asyncio
+        from config.settings import Settings
+        from core.orchestrator import SovereignOrchestrator
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        memory = MemoryEngine(Path(tmp.name) / "memory.db")
+        self.addCleanup(memory.close)
+        brain = _RecordingBrain()
+        orch = SovereignOrchestrator(settings=Settings(), router=brain, memory=memory,
+                                     session_id="dup")
+        asyncio.run(orch.run_goal("the same goal"))
+        messages = brain.seen[0]
+        occurrences = ([turn["content"] for turn in messages["history"]].count("the same goal")
+                       + (1 if messages["goal"] == "the same goal" else 0))
+        self.assertEqual(occurrences, 2)

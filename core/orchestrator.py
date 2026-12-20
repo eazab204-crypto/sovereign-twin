@@ -49,6 +49,7 @@ class SovereignOrchestrator:
         skill_evolver: Optional[SkillEvolver] = None,
         sandbox: Optional[CodeSandboxTool] = None,
         session_id: str = "default",
+        project: str = "",
     ) -> None:
         self.settings = settings
         self.router = router if router is not None else BrainRouter(settings)
@@ -70,7 +71,10 @@ class SovereignOrchestrator:
         )
         if skill_evolver is None:
             self.skills.load_skills()
-        self.session_id = session_id or "default"
+        self.session_id = session_id
+        #: The partition retrieval reads from. Empty means every project's memory,
+        #: which is the right default for a machine that mostly runs one of them.
+        self.project = str(project or "") or "default"
         self.max_self_heal_retries = max(0, int(settings.max_self_heal_retries))
         self.director = CreativeDirector()
         self.tool_errors: List[Dict[str, str]] = []
@@ -143,17 +147,19 @@ class SovereignOrchestrator:
         profile = self.memory.get_all_profile_context()
         if profile:
             parts.append(profile)
-        fixes = self.memory.format_past_fixes(goal, limit=3)
-        if fixes:
-            parts.append(fixes)
-        runs = getattr(self.memory, "format_recent_runs", None)
-        if callable(runs):
-            recent = runs(limit=8)
-            if recent:
-                # What the last few sessions actually did. Without this the run log
-                # is a diary nobody reads, and a workflow that ran last night is
-                # invisible to the one starting now.
-                parts.append(recent)
+        # One ranked retrieval over both stores - the error-to-fix log and the run
+        # log - instead of a fixed "top three fixes" block and a separate run
+        # listing. Overlap, recency and kind decide what earns the tokens, and the
+        # partition keeps another project's history out of this one's prompt.
+        retrieve = getattr(self.memory, "format_retrieval", None)
+        if callable(retrieve):
+            found = retrieve(goal, limit=6, project=self.project)
+            if found:
+                parts.append(found)
+        else:
+            fixes = self.memory.format_past_fixes(goal, limit=3)
+            if fixes:
+                parts.append(fixes)
         skills = self.skills.list_skills()
         if skills:
             names = ", ".join(item["name"] for item in skills)

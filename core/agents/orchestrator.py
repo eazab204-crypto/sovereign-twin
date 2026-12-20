@@ -177,13 +177,13 @@ class SubAgentBridge:
         self._anchor_reconciled = False
 
     def _remember(self, kind: str, subject: str, status: str, *,
-                  detail: str = "") -> None:
+                  detail: str = "", project: str = "") -> None:
         """One run line about a team, and never a reason for the run to fail."""
         writer = getattr(self.memory, "record_run", None)
         if not callable(writer):
             return
         try:
-            writer(kind, subject, status, detail=detail)
+            writer(kind, subject, status, detail=detail, project=project)
         except Exception:  # noqa: BLE001 - the dispatch already happened
             pass
 
@@ -276,7 +276,7 @@ class SubAgentBridge:
                                     approval_receipt=approval_receipt,
                                     extra_roots=extra_roots)
         self._remember("team", chosen.name, str(getattr(result, "status", "")),
-                       detail=str(task_type))
+                       detail=str(task_type), project=str(chosen.team))
         return result
 
     def _dispatch(self, chosen: SubAgentManifest, task_type: str,

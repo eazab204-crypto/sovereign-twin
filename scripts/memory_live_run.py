@@ -71,6 +71,15 @@ def main() -> int:
         agent.close()
     print(f"saga memory_probe -> {status}")
 
+    # A learned fix for this project, and a row belonging to another project that
+    # must not appear in this one's prompt.
+    memory.record_error("the delivery folder push failed", "git push", "fatal: rejected",
+                        "pull --rebase, then push again", project="repo-a")
+    memory.record_run("saga", "repo-a-run", "FAILED", detail="delivery folder push failed",
+                      project="repo-a")
+    memory.record_run("saga", "other-project-run", "COMPLETED",
+                      detail="delivery folder push ok", project="repo-b")
+
     # 2. A long session, so turns actually fall out of the six-turn window.
     for index in range(6):
         memory.add_message("live", "user", f"goal {index}: check the delivery folder")
@@ -80,8 +89,8 @@ def main() -> int:
     settings = Settings()
     brain = RecordingBrain()
     orch = SovereignOrchestrator(settings=settings, router=brain, memory=memory,
-                                 session_id="live")
-    report = asyncio.run(orch.run_goal("what did we do last time?"))
+                                 session_id="live", project="repo-a")
+    report = asyncio.run(orch.run_goal("the delivery folder push failed, what now?"))
     print(f"loop ok={report.get('ok')} steps={len(report.get('steps') or [])}")
 
     messages = brain.seen[0] if brain.seen else []
@@ -91,6 +100,7 @@ def main() -> int:
 
     print("\n--- what memory held before the prompt ---")
     print(runs or "(no runs)")
+    print(memory.format_retrieval("the delivery folder push failed", limit=4, project="repo-a"))
     print(f"session summary lines: {len(summary.splitlines())}")
 
     print("\n--- the prompt the model was handed ---")
@@ -100,10 +110,13 @@ def main() -> int:
               f"{' ...' if len(body) > 120 else ''}")
 
     checks = {
-        "run log in the prompt": bool(runs) and "live-memory-1" in joined,
+        "the saga was recorded": bool(runs) and "live-memory-1" in runs,
+        "a run line for this project is in the prompt": "repo-a-run" in joined,
         "summary in the prompt": bool(summary) and summary.splitlines()[0] in joined,
         "recent turns in the prompt": "goal 5: check the delivery folder" in joined,
         "old turn folded, not dropped": "goal 0: check the delivery folder" in joined,
+        "the learned fix is retrieved": "pull --rebase, then push again" in joined,
+        "another project's row is kept out": "other-project-run" not in joined,
     }
     print("\n--- checks ---")
     for name, ok in checks.items():
