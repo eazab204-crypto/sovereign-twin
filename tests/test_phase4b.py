@@ -773,6 +773,56 @@ class TestCredentialBridge(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(domain_matches("www.example.com", "example.com"))
         self.assertEqual(registrable_domain("login.example.co.uk"), "example.co.uk")
 
+    async def test_a_declaration_widens_downwards_and_never_sideways(self):
+        # An allowed name covers what is under it, and only that. A name declared
+        # for one host does not cover its parent, its siblings, or a lookalike.
+        self.assertFalse(domain_matches("evil.example.com", "login.example.com"),
+                         "a declaration for login.example.com covered its sibling")
+        self.assertTrue(domain_matches("login.example.com", "login.example.com"))
+        self.assertTrue(domain_matches("example.com", "example.com"))
+        self.assertFalse(domain_matches("example.com", "www.example.com"),
+                         "a declaration for www.example.com covered its parent")
+        self.assertFalse(domain_matches("www.example.com", "login.example.com"))
+        self.assertFalse(domain_matches("evil-example.com", "example.com"))
+        self.assertFalse(domain_matches("example.com.evil.test", "example.com"))
+
+    async def test_a_credential_is_never_filled_on_a_public_suffix(self):
+        # github.io and co.uk are shared by every tenant under them, and localhost
+        # belongs to whatever runs here: none of them is one site, so a stored
+        # credential is not filled on one.
+        vault, secret = self.vault_with_password()
+        # A credential whose own declared domain is the shared suffix: this is the
+        # case the guard exists for, because the ordinary domain check would pass.
+        vault.put("github.io.password", secret, note="domain=github.io")
+        bridge = CredentialBridge(vault, redactor=self.redactor, gate=AllowAllGate())
+        with self.assertRaises(DomainMismatch):
+            bridge.resolve("vault://github.io/password", "https://github.io/login")
+        # A real site is unaffected.
+        self.assertTrue(bridge.resolve("vault://example.com/password",
+                                       "https://login.example.com/x"))
+
+    async def test_two_tenants_of_a_shared_suffix_do_not_cover_each_other(self):
+        # github.io is a public suffix: mysite.github.io and evil.github.io are
+        # two different sites, not one registrable domain.
+        self.assertFalse(domain_matches("evil.github.io", "mysite.github.io"))
+        self.assertFalse(domain_matches("mysite.github.io", "evil.github.io"))
+        self.assertTrue(domain_matches("docs.mysite.github.io", "mysite.github.io"))
+        self.assertEqual(registrable_domain("evil.github.io"), "evil.github.io")
+        self.assertEqual(registrable_domain("a.b.mysite.github.io"), "mysite.github.io")
+
+    async def test_the_public_suffix_list_is_a_snapshot_that_ships_with_the_code(self):
+        from core.browser import public_suffixes
+        from core.browser.credentials import public_suffix
+
+        self.assertRegex(public_suffixes.PUBLIC_SUFFIX_VERSION, r"^\d{4}-\d{2}-\d{2}_")
+        self.assertIn("publicsuffix.org", public_suffixes.PUBLIC_SUFFIX_SOURCE)
+        # A two-level ccTLD, a wildcard rule and a private suffix all resolve.
+        self.assertEqual(public_suffix("login.example.co.uk"), "co.uk")
+        self.assertEqual(public_suffix("example.co.uk"), "co.uk")
+        self.assertEqual(public_suffix("a.b.ck"), "b.ck")
+        self.assertEqual(public_suffix("www.ck"), "ck")
+        self.assertEqual(public_suffix("x.unknownsuffix"), "unknownsuffix")
+
     async def test_http_is_refused_for_a_stored_credential(self):
         vault, _secret = self.vault_with_password()
         bridge = CredentialBridge(vault, redactor=self.redactor, gate=AllowAllGate())
@@ -980,6 +1030,24 @@ class TestApprovalPolicy(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
         page.navigate_to("https://example.com/checkout")
         with self.assertRaises(StaleSoMMap):
             await operator.click(mark_id=4, approval_token=challenge.token)
+
+    async def test_the_token_store_does_not_grow_without_bound(self):
+        # A long-lived browser session issues approvals all day. An entry past its
+        # expiry can never be verified again and its nonce can never come back, so
+        # keeping it is a leak with no purpose.
+        from core.browser.policy import ActionContext
+
+        now = [1000.0]
+        store = ApprovalTokenStore(ttl_seconds=30, clock=lambda: now[0])
+        context = ActionContext(action="click", url="https://example.com/checkout",
+                                domain="example.com", target_selector="#pay",
+                                target_label="Pay")
+        for _ in range(200):
+            store.issue(context)
+            now[0] += 1.0
+        self.assertLessEqual(len(store._issued), 31,
+                             "expired approvals were kept and the store grew")
+        self.assertLessEqual(len(store._used), 31)
 
     async def test_a_token_expires(self):
         now = [1000.0]

@@ -84,6 +84,10 @@ class SagaFixture(unittest.TestCase):
             calls.append(("undo", name))
             return {"undone": name}
 
+        # A pivot here is a step that cannot be undone, so it also declares that a
+        # raise from it has to go to a person: the engine refuses a step that says
+        # none of the three, and a fixture that built one would be pinning the hole.
+        kwargs.setdefault("halts_on_raise", not compensate)
         return SagaStep(name=name, execute=execute,
                         compensate=undo if compensate else None, **kwargs)
 
@@ -115,14 +119,21 @@ class TestValidation(SagaFixture):
     def test_bad_ttl_values_are_refused(self):
         for value in (True, float("nan"), float("inf"), 0, -1, "60"):
             with self.subTest(value=value):
-                with self.assertRaises(SagaValidationError):
-                    SagaStep(name="a", execute=lambda ctx: {}, approval_ttl_s=value)
+                with self.assertRaises(SagaValidationError) as caught:
+                    # idempotent, so the TTL rule is the only one that can fire:
+                    # otherwise a step that declares nothing would be refused for
+                    # that reason and this test would prove nothing about the TTL.
+                    SagaStep(name="a", execute=lambda ctx: {}, idempotent=True,
+                             approval_ttl_s=value)
+                self.assertIn("approval_ttl_s", str(caught.exception))
 
     def test_a_negative_or_boolean_retry_count_is_refused(self):
         for value in (-1, True, "2", 1.5):
             with self.subTest(value=value):
-                with self.assertRaises(SagaValidationError):
-                    SagaStep(name="a", execute=lambda ctx: {}, max_retries=value)
+                with self.assertRaises(SagaValidationError) as caught:
+                    SagaStep(name="a", execute=lambda ctx: {}, idempotent=True,
+                             max_retries=value)
+                self.assertIn("max_retries", str(caught.exception))
 
     def test_a_step_that_is_not_idempotent_cannot_ask_for_retries(self):
         with self.assertRaises(SagaValidationError) as caught:
@@ -176,7 +187,7 @@ class TestHappyPath(SagaFixture):
         spec = SagaSpec("three", (self.step("a", calls=calls), self.step("b", calls=calls),
                                   self.step("c", calls=calls)))
         self.orch.create("wf", spec, {"order": 7})
-        snapshot = self.orch.resume("wf")
+        snapshot = self.orch.resume("wf", include_token=True)
         self.assertEqual(snapshot["status"], SAGA_COMPLETED)
         self.assertEqual([step["status"] for step in snapshot["steps"]],
                          [STEP_SUCCEEDED] * 3)
@@ -187,7 +198,7 @@ class TestHappyPath(SagaFixture):
     def test_every_step_event_carries_its_workflow_and_its_step_index(self):
         spec = SagaSpec("three", (self.step("a"), self.step("b"), self.step("c")))
         self.orch.create("wf", spec, {})
-        self.orch.resume("wf")
+        self.orch.resume("wf", include_token=True)
         step_events = [entry for entry in self.audit_entries() if entry["step_index"] is not None]
         for entry in step_events:
             self.assertEqual(entry["workflow_id"], "wf", entry["event"])
@@ -203,7 +214,7 @@ class TestHappyPath(SagaFixture):
         # The process that created the saga is gone before any step runs.
         fresh_store = self.open_store("saga.db")
         fresh = self.open_orch(fresh_store)
-        snapshot = fresh.resume("wf", spec)
+        snapshot = fresh.resume("wf", spec, include_token=True)
         self.assertEqual(snapshot["status"], SAGA_COMPLETED)
         self.assertEqual(calls, [("run", "a"), ("run", "b")])
         ok, why = fresh_store.audit.verify_chain()
@@ -212,7 +223,7 @@ class TestHappyPath(SagaFixture):
     def test_the_snapshot_carries_the_audit_head(self):
         spec = SagaSpec("one", (self.step("a"),))
         self.orch.create("wf", spec, {})
-        snapshot = self.orch.resume("wf")
+        snapshot = self.orch.resume("wf", include_token=True)
         seq, entry_hash = snapshot["audit_head"]
         self.assertGreaterEqual(seq, 3)  # created, started, succeeded, completed
         self.assertEqual(len(entry_hash), 64)
@@ -224,7 +235,7 @@ class TestCompensation(SagaFixture):
         spec = SagaSpec("three", (self.step("a", calls=calls), self.step("b", calls=calls),
                                   self.step("c", calls=calls, fail=True)))
         self.orch.create("wf", spec, {})
-        snapshot = self.orch.resume("wf")
+        snapshot = self.orch.resume("wf", include_token=True)
         self.assertEqual(snapshot["status"], SAGA_COMPENSATED)
         self.assertEqual([call for call in calls if call[0] == "undo"],
                          [("undo", "b"), ("undo", "a")])
@@ -236,7 +247,7 @@ class TestCompensation(SagaFixture):
         spec = SagaSpec("three", (self.step("a", calls=calls, fail=True),
                                   self.step("b", calls=calls), self.step("c", calls=calls)))
         self.orch.create("wf", spec, {})
-        snapshot = self.orch.resume("wf")
+        snapshot = self.orch.resume("wf", include_token=True)
         self.assertEqual(snapshot["status"], SAGA_COMPENSATED)
         self.assertEqual([call for call in calls if call[0] == "undo"], [])
         self.assertEqual([step["status"] for step in snapshot["steps"]],
@@ -250,20 +261,25 @@ class TestPivot(SagaFixture):
                                   self.step("ship", calls=calls, compensate=False),
                                   self.step("c", calls=calls, fail=True)))
         self.orch.create("wf", spec, {})
-        snapshot = self.orch.resume("wf")
+        snapshot = self.orch.resume("wf", include_token=True)
         self.assertEqual(snapshot["status"], SAGA_FAILED_AFTER_PIVOT)
         self.assertTrue(snapshot["pivot_passed"])
         self.assertEqual([call for call in calls if call[0] == "undo"], [("undo", "a")])
         self.assertEqual(snapshot["steps"][1]["status"], STEP_SUCCEEDED)
 
-    def test_a_pivot_that_fails_itself_compensates_the_steps_before_it(self):
+    def test_a_pivot_that_fails_itself_stops_for_a_person_before_compensating(self):
+        # A pivot cannot be undone, so a raise from it may have left a write behind:
+        # the saga halts and a person says whether it happened, instead of marking it
+        # failed and compensating the steps before it over the top of a half-done one.
         calls: List[Any] = []
         spec = SagaSpec("pivot", (self.step("a", calls=calls),
                                   self.step("ship", calls=calls, compensate=False, fail=True)))
         self.orch.create("wf", spec, {})
-        snapshot = self.orch.resume("wf")
-        self.assertEqual(snapshot["status"], SAGA_COMPENSATED)
-        self.assertEqual([call for call in calls if call[0] == "undo"], [("undo", "a")])
+        snapshot = self.orch.resume("wf", include_token=True)
+        self.assertEqual(snapshot["status"], SAGA_NEEDS_MANUAL_REVIEW)
+        self.assertEqual(snapshot["steps"][1]["status"], "NEEDS_MANUAL_REVIEW")
+        self.assertEqual([call for call in calls if call[0] == "undo"], [],
+                         "the step before a possibly-landed write was compensated")
 
 
 class TestCompensatorFailure(SagaFixture):
@@ -284,7 +300,7 @@ class TestCompensatorFailure(SagaFixture):
                                   self.failing_compensator(calls, "b"),
                                   self.step("c", calls=calls, fail=True)))
         self.orch.create("wf", spec, {})
-        snapshot = self.orch.resume("wf")
+        snapshot = self.orch.resume("wf", include_token=True)
         self.assertEqual(snapshot["status"], SAGA_COMPENSATION_FAILED)
         self.assertEqual([call for call in calls if call[0] == "undo"],
                          [("undo", "b"), ("undo", "a")],
@@ -299,7 +315,7 @@ class TestCompensatorFailure(SagaFixture):
                                   self.step("ship", calls=calls, compensate=False),
                                   self.step("c", calls=calls, fail=True)))
         self.orch.create("wf", spec, {})
-        snapshot = self.orch.resume("wf")
+        snapshot = self.orch.resume("wf", include_token=True)
         self.assertEqual(snapshot["status"], SAGA_COMPENSATION_FAILED)
         self.assertTrue(snapshot["pivot_passed"], "the pivot is still recorded")
 
@@ -321,7 +337,7 @@ class TestCompensatorFailure(SagaFixture):
         spec = SagaSpec("retry", (SagaStep(name="a", execute=execute, compensate=undo),
                                   self.step("b", calls=calls, fail=True)))
         self.orch.create("wf", spec, {})
-        first = self.orch.resume("wf")
+        first = self.orch.resume("wf", include_token=True)
         self.assertEqual(first["status"], SAGA_COMPENSATION_FAILED)
         forward_runs = [call for call in calls if call[0] == "run"]
         second = self.orch.retry_compensation("wf")
@@ -334,7 +350,7 @@ class TestCompensatorFailure(SagaFixture):
     def test_retry_compensation_refuses_a_saga_that_did_not_fail(self):
         spec = SagaSpec("one", (self.step("a"),))
         self.orch.create("wf", spec, {})
-        self.orch.resume("wf")
+        self.orch.resume("wf", include_token=True)
         with self.assertRaises(SagaError):
             self.orch.retry_compensation("wf")
 
@@ -360,12 +376,15 @@ class TestCrashRecovery(SagaFixture):
         self.orch.create("wf", spec, {})
         self.leave_running("wf", 0)
         fresh = self.open_orch(self.open_store("saga.db"))
-        snapshot = fresh.resume("wf", spec)
+        snapshot = fresh.resume("wf", spec, include_token=True)
         self.assertEqual(snapshot["status"], SAGA_NEEDS_MANUAL_REVIEW)
         self.assertEqual(snapshot["steps"][0]["status"], STEP_NEEDS_MANUAL_REVIEW)
         self.assertEqual(calls, [], "the step was re-executed after a crash")
 
-    def test_an_idempotent_step_left_running_is_run_again(self):
+    def test_a_step_left_running_is_never_run_again_on_the_strength_of_a_clock(self):
+        # A timer says the runner is gone. It does not say the step did nothing,
+        # and re-running a step a live runner may still be inside is a double
+        # effect, so an abandoned step waits for a person.
         calls: List[Any] = []
         spec = SagaSpec("two", (self.step("a", calls=calls, idempotent=True, max_retries=1,
                                           retryable=lambda exc: True),
@@ -373,12 +392,12 @@ class TestCrashRecovery(SagaFixture):
         self.orch.create("wf", spec, {})
         self.leave_running("wf", 0)
         fresh = self.open_orch(self.open_store("saga.db"))
-        snapshot = fresh.resume("wf", spec)
-        self.assertEqual(snapshot["status"], SAGA_COMPLETED)
-        self.assertEqual(calls, [("run", "a"), ("run", "b")])
-        self.assertEqual(snapshot["steps"][0]["attempt_count"], 2)
+        snapshot = fresh.resume("wf", spec, include_token=True)
+        self.assertEqual(snapshot["status"], SAGA_NEEDS_MANUAL_REVIEW)
+        self.assertEqual(snapshot["steps"][0]["status"], "NEEDS_MANUAL_REVIEW")
+        self.assertEqual(calls, [], "a step that may have run was run again")
 
-    def test_an_idempotent_step_that_used_its_retries_fails_instead_of_running(self):
+    def test_a_step_left_running_that_used_its_retries_also_waits_for_a_person(self):
         calls: List[Any] = []
         spec = SagaSpec("two", (self.step("a", calls=calls, idempotent=True, max_retries=1,
                                           retryable=lambda exc: True),
@@ -386,8 +405,8 @@ class TestCrashRecovery(SagaFixture):
         self.orch.create("wf", spec, {})
         self.leave_running("wf", 0, attempt=2)
         fresh = self.open_orch(self.open_store("saga.db"))
-        snapshot = fresh.resume("wf", spec)
-        self.assertEqual(snapshot["status"], SAGA_COMPENSATED)
+        snapshot = fresh.resume("wf", spec, include_token=True)
+        self.assertEqual(snapshot["status"], SAGA_NEEDS_MANUAL_REVIEW)
         self.assertEqual(calls, [], "a step that is out of retries was run anyway")
 
     def test_a_running_step_younger_than_the_lease_is_not_a_crash(self):
@@ -398,7 +417,7 @@ class TestCrashRecovery(SagaFixture):
         self.orch.create("wf", spec, {})
         self.leave_running("wf", 0, age=1.0)
         fresh = self.open_orch(self.open_store("saga.db"), recovery_after_s=30.0)
-        snapshot = fresh.resume("wf", spec)
+        snapshot = fresh.resume("wf", spec, include_token=True)
         self.assertEqual(snapshot["status"], "RUNNING")
         self.assertEqual(snapshot["steps"][0]["status"], "RUNNING")
         self.assertEqual(calls, [], "a step held by another runner was executed here")
@@ -455,7 +474,7 @@ class TestApproval(SagaFixture):
     def paused(self, calls: List[Any], **kwargs: Any) -> Dict[str, Any]:
         spec = SagaSpec("pay", (self.paying_step(calls, **kwargs),))
         self.orch.create("wf", spec, {"amount": 10})
-        snapshot = self.orch.resume("wf")
+        snapshot = self.orch.resume("wf", include_token=True)
         self.assertEqual(snapshot["status"], SAGA_AWAITING_APPROVAL)
         self.assertEqual(snapshot["steps"][0]["status"], STEP_AWAITING_APPROVAL)
         return snapshot
@@ -478,7 +497,7 @@ class TestApproval(SagaFixture):
         calls: List[Any] = []
         snapshot = self.paused(calls)
         self.assertTrue(self.store.gate.grant(snapshot["approval_token"]))
-        done = self.orch.resume("wf")
+        done = self.orch.resume("wf", include_token=True)
         self.assertEqual(done["status"], SAGA_COMPLETED)
         self.assertEqual(calls, [("run", "pay")])
         binding = ActionBinding("pay", "acme", "/invoices/7")
@@ -498,7 +517,7 @@ class TestApproval(SagaFixture):
             self.store._db.execute("COMMIT")
         tampered = SagaSpec("pay", (self.paying_step(calls, target="someone-else"),))
         self.orch._specs["wf"] = tampered
-        done = self.orch.resume("wf")
+        done = self.orch.resume("wf", include_token=True)
         self.assertEqual(calls, [], "the step ran on an approval granted for another action")
         self.assertEqual(done["steps"][0]["status"], STEP_FAILED)
         self.assertIn("changed after the approval", done["steps"][0]["error"])
@@ -507,7 +526,7 @@ class TestApproval(SagaFixture):
         calls: List[Any] = []
         snapshot = self.paused(calls)
         self.assertTrue(self.store.gate.deny(snapshot["approval_token"], "not today"))
-        done = self.orch.resume("wf")
+        done = self.orch.resume("wf", include_token=True)
         self.assertEqual(calls, [])
         self.assertEqual(done["steps"][0]["status"], STEP_FAILED)
         self.assertIn("spent_or_revoked", done["steps"][0]["error"])
@@ -517,7 +536,7 @@ class TestApproval(SagaFixture):
         snapshot = self.paused(calls, ttl=60)
         self.assertTrue(self.store.gate.grant(snapshot["approval_token"]))
         self.now += 61
-        done = self.orch.resume("wf")
+        done = self.orch.resume("wf", include_token=True)
         self.assertEqual(calls, [])
         self.assertEqual(done["steps"][0]["status"], STEP_FAILED)
         self.assertIn("expired", done["steps"][0]["error"])
@@ -553,7 +572,7 @@ class TestSharedFileAtomicity(SagaFixture):
                         compensate=lambda ctx, res: {})
         spec = SagaSpec("pay", (step,))
         self.orch.create("wf", spec, {})
-        snapshot = self.orch.resume("wf")
+        snapshot = self.orch.resume("wf", include_token=True)
         self.assertTrue(self.store.gate.grant(snapshot["approval_token"]))
         original = self.store.audit._append_locked
 
@@ -562,7 +581,7 @@ class TestSharedFileAtomicity(SagaFixture):
 
         self.store.audit._append_locked = broken  # type: ignore[assignment]
         with self.assertRaises(RuntimeError):
-            self.orch.resume("wf")
+            self.orch.resume("wf", include_token=True)
         self.store.audit._append_locked = original  # type: ignore[assignment]
         after = self.orch.get("wf")
         self.assertEqual(after.status, SAGA_AWAITING_APPROVAL,
@@ -691,7 +710,7 @@ class TestRetry(SagaFixture):
                         retryable=lambda exc: isinstance(exc, TimeoutError))
         spec = SagaSpec("r", (step,))
         self.orch.create("wf", spec, {})
-        snapshot = self.orch.resume("wf")
+        snapshot = self.orch.resume("wf", include_token=True)
         self.assertEqual(snapshot["status"], SAGA_COMPLETED)
         self.assertEqual(snapshot["steps"][0]["attempt_count"], 3)
         self.assertEqual(len(self.sleeps), 2, "the backoff was not taken through the injected sleep")
@@ -703,10 +722,13 @@ class TestRetry(SagaFixture):
             calls.append(("run", "a"))
             raise TimeoutError("transient")
 
-        step = SagaStep(name="a", execute=execute, retryable=lambda exc: True)
+        # A compensator, so the step is not a pivot: this test is about retries, and
+        # a step that declares none of the three is refused before it runs.
+        step = SagaStep(name="a", execute=execute, retryable=lambda exc: True,
+                        compensate=lambda context, result: {"undone": "a"})
         spec = SagaSpec("r", (step,))
         self.orch.create("wf", spec, {})
-        snapshot = self.orch.resume("wf")
+        snapshot = self.orch.resume("wf", include_token=True)
         self.assertEqual(snapshot["status"], SAGA_COMPENSATED)
         self.assertEqual(len(calls), 1, "a non-idempotent step was run again")
         self.assertEqual(self.sleeps, [])
@@ -734,7 +756,7 @@ class TestTheRecoveryGaps(SagaFixture):
                                 self.step("b", calls=calls, fail=True)))
         self.orch.create("wf", spec, {})
         # Both steps ran; the undo of "a" was in flight when the process died.
-        self.orch.resume("wf")
+        self.orch.resume("wf", include_token=True)
         with self.store.lock:
             self.store._db.execute("BEGIN IMMEDIATE")
             self.store._db.execute("UPDATE saga_steps SET status = 'SUCCEEDED'"
@@ -742,7 +764,7 @@ class TestTheRecoveryGaps(SagaFixture):
             self.store._db.execute("COMMIT")
         self.leave_compensating("wf", 0)
         fresh = self.open_orch(self.open_store("saga.db"))
-        snapshot = fresh.resume("wf", spec)
+        snapshot = fresh.resume("wf", spec, include_token=True)
         self.assertEqual(snapshot["status"], SAGA_COMPENSATION_FAILED,
                          "a crashed undo was reported as a clean compensation")
         self.assertEqual(snapshot["steps"][0]["status"], STEP_COMPENSATION_FAILED)
@@ -763,7 +785,7 @@ class TestTheRecoveryGaps(SagaFixture):
         spec = SagaSpec("retry", (SagaStep(name="a", execute=execute, compensate=undo),
                                   self.step("b", fail=True)))
         self.orch.create("wf", spec, {})
-        first = self.orch.resume("wf")
+        first = self.orch.resume("wf", include_token=True)
         self.assertEqual(first["status"], SAGA_COMPENSATION_FAILED)
         second = self.orch.retry_compensation("wf")
         self.assertEqual(attempts["n"], 2, "the retried compensator did not run exactly once more")
@@ -785,6 +807,60 @@ class TestTheGateBoundary(SagaFixture):
         with self.assertRaises(SagaValidationError) as caught:
             SagaStore(self.root / "saga.db", clock=self.clock, gate=gate)
         self.assertIn("clock", str(caught.exception))
+
+
+class TestTheHeartbeat(SagaFixture):
+    """A running step says it is alive, so abandonment is evidence."""
+
+    def stamp(self) -> float:
+        """The row's stamp as another process would read it: a fresh connection."""
+        connection = sqlite3.connect(str(self.store.path))
+        try:
+            return float(connection.execute(
+                "SELECT updated_at FROM saga_steps WHERE workflow_id = 'wf'"
+                " AND step_index = 0").fetchone()[0])
+        finally:
+            connection.close()
+
+    def test_a_running_step_keeps_its_own_stamp_fresh(self):
+        import threading
+        import time
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def execute(context: Dict[str, Any]) -> Dict[str, Any]:
+            started.set()
+            release.wait(10)
+            return {"done": True}
+
+        spec = SagaSpec("slow", (SagaStep(name="slow", execute=execute, idempotent=True),))
+        orch = SagaOrchestrator(self.store, clock=self.clock, sleep=self.sleeps.append,
+                                recovery_after_s=1.5)
+        orch.create("wf", spec, {})
+        runner = threading.Thread(target=lambda: orch.resume("wf"), daemon=True)
+        runner.start()
+        try:
+            self.assertTrue(started.wait(10), "the step never started")
+            before = self.stamp()
+            # The clock moves on while the step is still inside its work, and the
+            # heartbeat is what keeps the row's stamp with it.
+            self.now += 5.0
+            time.sleep(2.2)
+            self.assertGreater(self.stamp(), before, "the running step's stamp never moved")
+            # A second runner on the same file sees a live step, not an abandoned
+            # one: this is the case the heartbeat exists for.
+            second = SagaOrchestrator(self.open_store("saga.db"), clock=self.clock,
+                                      sleep=self.sleeps.append, recovery_after_s=1.5)
+            # A conflict is not raised out of resume: it reports where the saga is,
+            # which is still running, and leaves the step alone.
+            other = second.resume("wf", spec, include_token=True)
+            self.assertEqual(other["status"], "RUNNING")
+            self.assertEqual(other["steps"][0]["status"], "RUNNING",
+                             "a live step was halted because its lease looked old")
+        finally:
+            release.set()
+            runner.join(10)
 
 
 class TestApprovalScoping(SagaFixture):
@@ -814,18 +890,18 @@ class TestApprovalScoping(SagaFixture):
         spec_b = SagaSpec("b", (self.paying("b", second),))
         self.orch.create("wf-a", spec_a, {})
         self.orch.create("wf-b", spec_b, {})
-        paused_a = self.orch.resume("wf-a")
-        paused_b = self.orch.resume("wf-b")
+        paused_a = self.orch.resume("wf-a", include_token=True)
+        paused_b = self.orch.resume("wf-b", include_token=True)
         self.assertEqual(paused_a["status"], SAGA_AWAITING_APPROVAL)
         self.assertEqual(paused_b["status"], SAGA_AWAITING_APPROVAL)
         # Only A's approval is granted. B is resumed first, while A's approval is
         # still live: a digest-only match would let B spend it and run.
         self.assertTrue(self.store.gate.grant(paused_a["approval_token"]))
-        still_b = self.orch.resume("wf-b")
+        still_b = self.orch.resume("wf-b", include_token=True)
         self.assertEqual(still_b["status"], SAGA_AWAITING_APPROVAL,
                          "one saga spent another saga's approval")
         self.assertEqual(second, [], "the wrong saga ran its step")
-        done_a = self.orch.resume("wf-a")
+        done_a = self.orch.resume("wf-a", include_token=True)
         self.assertEqual(done_a["status"], SAGA_COMPLETED)
         self.assertEqual(first, [("run", "a")])
 
@@ -833,11 +909,11 @@ class TestApprovalScoping(SagaFixture):
         calls: List[Any] = []
         spec = SagaSpec("pay", (self.paying("pay", calls),))
         self.orch.create("wf", spec, {})
-        paused = self.orch.resume("wf")
+        paused = self.orch.resume("wf", include_token=True)
         fresh_store = self.open_store("saga.db")
         fresh = self.open_orch(fresh_store)
         self.assertTrue(fresh_store.gate.grant(paused["approval_token"]))
-        done = fresh.resume("wf", spec)
+        done = fresh.resume("wf", spec, include_token=True)
         self.assertEqual(done["status"], SAGA_COMPLETED)
         self.assertEqual(calls, [("run", "pay")])
 
@@ -851,7 +927,7 @@ class TestShutdown(SagaFixture):
                                          compensate=lambda ctx, res: {}),))
         self.orch.create("wf", spec, {})
         with self.assertRaises(KeyboardInterrupt):
-            self.orch.resume("wf")
+            self.orch.resume("wf", include_token=True)
         after = self.orch.get("wf")
         self.assertEqual(after.status, "RUNNING")
         self.assertEqual(after.steps[0].status, "RUNNING",
@@ -890,7 +966,7 @@ class TestPartACleanups(SagaFixture):
                                 self.step("b", fail=True)))
         self.orch.create("wf", spec, {})
         with self.assertRaises(KeyboardInterrupt):
-            self.orch.resume("wf")
+            self.orch.resume("wf", include_token=True)
         after = self.orch.get("wf")
         self.assertEqual(after.steps[0].status, "COMPENSATING",
                          "a shutdown was recorded as a failed compensator")

@@ -52,11 +52,15 @@ VAULT_KEY_PATTERN = re.compile(r"^vault://(?P<alias>[A-Za-z0-9][A-Za-z0-9._-]*)/
 #: suffix list would be better; this covers the common cases and the conservative
 #: direction (treating more of the host as registrable) only ever *narrows* what
 #: matches.
-TWO_LEVEL_SUFFIXES = frozenset({
-    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.eg", "org.eg", "com.sa", "com.tr",
-    "com.au", "net.au", "org.au", "co.nz", "co.jp", "co.in", "co.za", "com.br",
-    "com.mx", "com.ar", "co.il", "com.sg", "com.hk", "co.kr", "com.cn",
-})
+#: The public suffix list is a snapshot that ships with the code, not a table
+#: this module keeps by hand: a hand-kept list of two-level suffixes knows
+#: ``co.uk`` and knows nothing about ``github.io``, which is exactly where a
+#: domain check goes wrong.
+from core.browser.public_suffixes import (
+    EXCEPTION_SUFFIXES,
+    EXACT_SUFFIXES,
+    WILDCARD_SUFFIXES,
+)
 
 
 class CredentialError(RuntimeError):
@@ -103,22 +107,54 @@ def origin_of(url: str) -> str:
     return f"{parts.scheme.lower()}://{parts.hostname.lower()}{port}"
 
 
-def registrable_domain(host: str) -> str:
-    """The last two labels, or three for a known two-level suffix."""
+def public_suffix(host: str) -> str:
+    """The public suffix of ``host``, by the list's own algorithm.
+
+    The longest matching rule wins, a ``!`` exception rule beats every plain one
+    and its suffix is the rule without its first label, and a ``*.`` rule matches
+    one more label than its parent. A host under no rule at all has its last
+    label as the suffix, which is the list's own fallback.
+    """
     labels = [label for label in str(host or "").lower().strip(".").split(".") if label]
-    if len(labels) <= 2:
+    if not labels:
+        return ""
+    exact = [".".join(labels[index:]) for index in range(len(labels))
+             if ".".join(labels[index:]) in EXACT_SUFFIXES]
+    wildcard = [".".join(labels[index:]) for index in range(len(labels) - 1)
+                if ".".join(labels[index + 1:]) in WILDCARD_SUFFIXES]
+    for index in range(len(labels) - 1):
+        if ".".join(labels[index:]) in EXCEPTION_SUFFIXES:
+            return ".".join(labels[index + 1:])
+    matches = exact + wildcard
+    if matches:
+        return max(matches, key=lambda rule: rule.count("."))
+    return labels[-1]
+
+
+def registrable_domain(host: str) -> str:
+    """The public suffix plus the one label in front of it."""
+    labels = [label for label in str(host or "").lower().strip(".").split(".") if label]
+    if not labels:
+        return ""
+    suffix = public_suffix(".".join(labels))
+    if not suffix:
+        return ".".join(labels[-2:])
+    length = suffix.count(".") + 1
+    if len(labels) <= length:
         return ".".join(labels)
-    if ".".join(labels[-2:]) in TWO_LEVEL_SUFFIXES:
-        return ".".join(labels[-3:])
-    return ".".join(labels[-2:])
+    return ".".join(labels[-(length + 1):])
 
 
 def domain_matches(host: str, allowed: str) -> bool:
-    """Exact host, a subdomain of an allowed host, or the same registrable domain.
+    """The host is the allowed name, or a subdomain of it. Nothing else.
 
-    ``example.com`` allows ``www.example.com``. It does not allow
-    ``evil-example.com`` or ``example.com.evil.test``, which is the whole point:
-    a prefix or suffix that merely looks similar is a different domain.
+    ``example.com`` allows ``www.example.com``: a name covers what is under it.
+    ``login.example.com`` allows itself and nothing else, so it does not allow
+    ``example.com``, ``evil.example.com`` or ``example.com.evil.test``, and a
+    prefix that merely looks similar, ``evil-example.com``, is a different
+    domain. The direction matters and is the whole point: a declaration widens
+    downwards and never sideways, so two names that merely share a registrable
+    domain - two tenants of ``github.io``, say - do not cover each other.
     """
     left = str(host or "").lower().strip(".")
     right = str(allowed or "").lower().strip(".")
@@ -126,9 +162,7 @@ def domain_matches(host: str, allowed: str) -> bool:
         return False
     if left == right:
         return True
-    if left.endswith("." + right):
-        return True
-    return registrable_domain(left) == registrable_domain(right)
+    return left.endswith("." + right)
 
 
 @dataclass(frozen=True)
@@ -256,6 +290,15 @@ class CredentialBridge:
         host = host_of(page_url)
         if not host:
             raise DomainMismatch(f"cannot read a host from {page_url!r}")
+        # A host that is its own registrable domain is a public suffix, or a bare
+        # label: "github.io" and "co.uk" are shared by every tenant under them and
+        # "localhost" belongs to whatever is running on this machine. None of them
+        # is one site, so a stored credential is not filled on one - the public
+        # suffix list is what tells the two apart from "example.com".
+        if registrable_domain(host) == public_suffix(host):
+            raise DomainMismatch(
+                f"refusing to fill {ref.alias} on {host}: it is a public suffix, not a "
+                "site, so the name does not identify one owner")
         allowed = self.domains_for(ref)
         if not allowed:
             raise DomainMismatch(

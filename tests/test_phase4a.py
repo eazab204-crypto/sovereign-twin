@@ -192,6 +192,23 @@ class TestSecretRedactor(Phase4Mixin, unittest.TestCase):
         self.assertNotIn(PLACEHOLDER, output)
         self.assertIn(REDACTED, output)
 
+    def test_a_handler_attached_after_the_filter_still_gets_redacted_records(self):
+        # The usual shape of the leak: the library that adds its file handler at
+        # import time is imported after boot installed the filter.
+        redactor = SecretRedactor()
+        redactor.add("s3cret-value", name="test")
+        redactor.install_logging_filter()
+        stream = io.StringIO()
+        late = logging.StreamHandler(stream)
+        logger = logging.getLogger("sovereign.late-handler")
+        logger.setLevel(logging.INFO)
+        logger.addHandler(late)
+        try:
+            logger.info("the token is %s", "s3cret-value")
+        finally:
+            logger.removeHandler(late)
+        self.assertNotIn("s3cret-value", stream.getvalue())
+
     def test_install_logging_filter_attaches_to_the_root_logger(self):
         redactor = SecretRedactor({"GITHUB_TOKEN": PLACEHOLDER})
         root = logging.getLogger()
@@ -363,6 +380,21 @@ class TestEncryptedVault(Phase4Mixin, unittest.TestCase):
         self.assertTrue(vault.delete("A"))
         self.assertFalse(vault.delete("A"))
         self.assertEqual(vault.names(), ["B"])
+
+    def test_an_export_cannot_overwrite_the_vault_or_go_through_a_symlink(self):
+        vault = self.vault()
+        vault.put("GITHUB_TOKEN", PLACEHOLDER)
+        with self.assertRaises(VaultError):
+            vault.export(path=vault.path)
+        real = self.root / "real"
+        real.mkdir()
+        link = self.root / "linked"
+        link.symlink_to(real, target_is_directory=True)
+        with self.assertRaises(VaultError):
+            vault.export(path=link / "backup.vault")
+        # A plain path is still allowed, and it is the resolved one that is written.
+        info = vault.export(path=real / "backup.vault")
+        self.assertEqual(info["path"], str((real / "backup.vault").resolve()))
 
     def test_export_writes_an_encrypted_0600_backup(self):
         vault = self.vault()

@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import List
+from typing import List, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 REPORT = ROOT / "sovereign-twin-4E-report.md"
@@ -33,6 +33,27 @@ def check(name: str, ok: bool, detail: object = "") -> None:
     print(f"{'OK    ' if ok else 'FAILED'}  {name}" + (f": {detail}" if detail != "" else ""))
     if not ok:
         FAILED.append(name)
+
+
+def _mutation_entries_at(head: str) -> int:
+    """How many mutation entries the check held at ``head``, read from that tree."""
+    try:
+        source = git("show", f"{head}:tools/verify_mutations.py")
+    except SystemExit:
+        raise SystemExit(f"tools/verify_mutations.py does not exist at {head}")
+    # Parsed rather than pattern-matched: a count of tuple openers is a count of
+    # how the entries happen to be laid out, and one entry formatted on a single
+    # line made it wrong by one.
+    import ast
+
+    tree = ast.parse(source)
+    for node in tree.body:
+        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "MUTATIONS":
+            return len(node.value.elts)
+        if isinstance(node, ast.Assign) and any(
+                getattr(target, "id", "") == "MUTATIONS" for target in node.targets):
+            return len(node.value.elts)
+    raise SystemExit(f"no MUTATIONS list in tools/verify_mutations.py at {head}")
 
 
 def first_commit_for(tag: str) -> str:
@@ -94,16 +115,20 @@ def main(argv: List[str] | None = None) -> int:
 
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
-    from tools.verify_mutations import MUTATIONS
+    # The list grows with every phase, so this document's mutation count is read
+    # from the check as it stood at the commit the document describes, not from
+    # today's file with entries filtered out of it.
+    entries_at_head = _mutation_entries_at(head)
     block = text.split("## The mutation check")[1].split("\n## ")[0]
     lines = re.findall(r"^OK\s+.*$", block, re.M)
     check("the mutation block holds one line per entry",
-          len(lines) == len(MUTATIONS), f"{len(lines)} lines against {len(MUTATIONS)} entries")
+          len(lines) == entries_at_head,
+          f"{len(lines)} lines against {entries_at_head} entries at {head}")
     check("every mutation line is a kill",
           all("fails when the guard is broken" in line for line in lines),
           "each line says the guard's removal failed its test")
     check("the mutation count in the prose is the list's length",
-          f"{len(MUTATIONS)} mutations" in text, f"{len(MUTATIONS)}")
+          f"{entries_at_head} mutations" in text, f"{entries_at_head}")
 
     items = text.split("## The items")[1].split("\n## ")[0]
     for label, state, tag, _meaning in _items():

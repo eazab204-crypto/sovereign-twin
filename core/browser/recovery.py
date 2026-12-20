@@ -185,7 +185,7 @@ async def run(
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
     rng: Callable[[], float] = random.random,
-    repeatable: bool = True,
+    repeatable: bool = False,
 ) -> Tuple[Any, Dict[str, Any]]:
     """Run one operation, retrying only what may safely be repeated.
 

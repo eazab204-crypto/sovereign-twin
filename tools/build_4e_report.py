@@ -30,17 +30,14 @@ BASE = "c72b7e4"
 #: its range.
 REPORT_HEAD = "0334601"
 
-
 def git(*args: str) -> str:
     done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
     if done.returncode != 0:
         raise SystemExit(f"git {' '.join(args)} failed: {done.stderr.strip()}")
     return done.stdout
 
-
 def head() -> str:
     return git("rev-parse", "--short", REPORT_HEAD).strip()
-
 
 def commit_row(sha: str) -> Tuple[int, str]:
     text = git("show", f"{sha}:README.md")
@@ -48,7 +45,6 @@ def commit_row(sha: str) -> Tuple[int, str]:
     if len(totals) != 1:
         raise SystemExit(f"the README at {sha} states {len(totals)} suite totals")
     return int(totals[0]), git("log", "-1", "--format=%s", sha).strip()
-
 
 def runners() -> Tuple[str, str, int]:
     cached = os.environ.get("RUNNERS_CACHE")
@@ -62,7 +58,6 @@ def runners() -> Tuple[str, str, int]:
         raise SystemExit("the runner cache carries no test counts")
     return head_text.strip(), tail_text.strip(), sum(counts)
 
-
 def pytest_runs() -> Tuple[str, str]:
     cached = os.environ.get("PYTEST_CACHE")
     if not cached or not Path(cached).exists():
@@ -72,7 +67,6 @@ def pytest_runs() -> Tuple[str, str]:
     if not head_text.strip() or not tail_text.strip():
         raise SystemExit("the pytest cache is missing one of the two halves")
     return head_text.strip(), tail_text.strip()
-
 
 def mutations() -> Tuple[str, int]:
     if str(ROOT) not in sys.path:
@@ -95,11 +89,9 @@ def mutations() -> Tuple[str, int]:
         raise SystemExit("the mutation check failed:\n" + done.stdout + done.stderr)
     return done.stdout.strip(), len(MUTATIONS)
 
-
 def own_row(text: str) -> int:
     match = re.search(rf"^\s*{re.escape(OUT.name)}\s*\|\s*(\d+) ", text, re.M)
     return int(match.group(1)) if match else -1
-
 
 def build() -> str:
     start = BASE
@@ -193,7 +185,6 @@ def build() -> str:
         raise SystemExit("the opening line does not name the block's range")
     return text
 
-
 #: The nine items, their state, and the subject prefix of the commit that settled
 #: them. ``None`` means the state is bounded and no commit claims to close it.
 ITEMS: List[Tuple[str, str, str, str]] = [
@@ -209,19 +200,6 @@ ITEMS: List[Tuple[str, str, str, str]] = [
     ("State lock", "closed", "4E-10:", "one writer per state directory, behind a seam that says whether it is cross-process"),
     ("Audit-pin lag reconciliation", "closed", "4E-11:", "a pin left behind by a crash is verified and closed on open, and the reconciliation is reported"),
     ("Telegram approval rehydration", "closed", "4E-12:", "the question is written down without the token, and an owner's tap after a restart still grants"),
-]
-
-NOT_DONE_UNUSED: List[str] = [
-    "**Item 5, audit-pin lag reconciliation - no code.** The chain is verified before "
-    "every state-changing call and the sidecar pin is advanced after it, in a separate "
-    "write, so a crash between the database commit and the pin write leaves the pin one "
-    "step behind. That is safe (a stale pin still verifies against a longer chain) and it "
-    "is still a lag: nothing in this phase reconciles it on open. Left undone rather than "
-    "half-done, and named here so the item list cannot read as complete.",
-    "**Item 6, Telegram restart rehydration - no code.** The owner channel keeps the raw "
-    "approval token under its reference in process memory and drops it when the owner "
-    "answers, so a restart loses it and a resumed saga refuses a stale reference instead "
-    "of re-issuing the prompt. Nothing in this phase changes that.",
 ]
 
 NOT_PROVEN: List[str] = [
@@ -245,13 +223,11 @@ NOT_PROVEN: List[str] = [
     "run that did not happen cannot read as a pass.",
 ]
 
-
 def first_commit_for(tag: str) -> str:
     """The commit that introduced ``tag``, by subject prefix, oldest match first."""
     rows = git("log", "--format=%h %s", f"{BASE}..{REPORT_HEAD}").strip().splitlines()
     matches = [row.split(" ", 1)[0] for row in rows if row.split(" ", 1)[1].startswith(tag)]
     return matches[-1] if matches else "-"
-
 
 def main() -> int:
     for attempt in range(1, 4):
@@ -265,7 +241,6 @@ def main() -> int:
     print(f"report written with its own row at {claimed} lines; it ships at "
           f"{len(text.splitlines())}, and the text says so")
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

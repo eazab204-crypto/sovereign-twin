@@ -392,7 +392,11 @@ class ApprovalTokenStore:
     def __init__(self, ttl_seconds: float = 300.0, clock: Any = None) -> None:
         self.ttl_seconds = float(ttl_seconds)
         self.clock = clock or time.time
-        self._used: set = set()
+        #: Nonces already spent, with the moment each expired. A set that only
+        #: grows is a slow leak in a long-lived browser session, and a nonce that
+        #: has expired can never be verified again, so its record is dead weight
+        #: from the moment it expires.
+        self._used: Dict[str, float] = {}
         self._issued: Dict[str, float] = {}
 
     def issue(self, context: ActionContext, ttl_seconds: Optional[float] = None) -> ApprovalChallenge:
@@ -400,6 +404,7 @@ class ApprovalTokenStore:
         expires_at = self.clock() + float(ttl_seconds or self.ttl_seconds)
         binding = context.binding(nonce, expires_at)
         digest = _sha256(canonical_json(binding))
+        self._prune()
         self._issued[nonce] = expires_at
         return ApprovalChallenge(
             action=context.action,
@@ -412,6 +417,20 @@ class ApprovalTokenStore:
             expires_at=expires_at,
             risk=context.risk,
         )
+
+    def _prune(self) -> None:
+        """Forget the approvals that can no longer be verified either way.
+
+        An expired nonce cannot be spent (verify checks the clock) and cannot be
+        issued again (the nonce is random), so keeping it only grows the store.
+        Pruning on issue keeps the cost proportional to the live window rather
+        than to the lifetime of the process.
+        """
+        now = self.clock()
+        self._issued = {nonce: expiry for nonce, expiry in self._issued.items()
+                        if expiry >= now}
+        self._used = {nonce: expiry for nonce, expiry in self._used.items()
+                      if expiry >= now}
 
     def verify(self, token: str, context: ActionContext) -> ApprovalChallenge:
         """Check a token against the action that is about to run.
@@ -430,18 +449,18 @@ class ApprovalTokenStore:
         _scheme, digest, nonce = parts
         if nonce in self._used:
             raise ApprovalTamperError("this approval token has already been used; approvals are single use")
-        issued_at = self._issued.get(nonce)
-        if issued_at is None:
+        expires_at = self._issued.get(nonce)
+        if expires_at is None:
             raise ApprovalTamperError("this approval token was not issued here")
-        if self.clock() > issued_at:
+        if self.clock() > expires_at:
             raise ApprovalRequiredError("the approval token has expired; request approval again")
-        expected = _sha256(canonical_json(context.binding(nonce, issued_at)))
+        expected = _sha256(canonical_json(context.binding(nonce, expires_at)))
         if not secrets.compare_digest(expected, digest):
             raise ApprovalTamperError(
                 "the approval token does not match this action: the url, the target or the "
                 "arguments changed after it was issued"
             )
-        self._used.add(nonce)
+        self._used[nonce] = expires_at
         return ApprovalChallenge(
             action=context.action,
             domain=context.domain,
@@ -450,7 +469,7 @@ class ApprovalTokenStore:
             target_label=context.target_label,
             digest=digest,
             nonce=nonce,
-            expires_at=issued_at,
+            expires_at=expires_at,
             risk=context.risk,
         )
 

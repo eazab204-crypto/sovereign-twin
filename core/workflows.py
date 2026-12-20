@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional
 
@@ -118,6 +119,14 @@ def browser_research_and_deliver(*, browser: Any, delivery: Any, telegram: Any,
         artifact = artifact_path_for(context)
         path = Path(artifact)
         data = path.read_bytes() if path.exists() else b""
+        # The step after this one never sees this dict: a saga stores a result
+        # against its own step and does not merge it into the context. So the
+        # summary is written where the next step can derive it, the same way the
+        # artifact path is derived, and what is sent is the bytes on that disk.
+        summary = str(payload.get("summary") or "")
+        summary_path = summary_path_for(context)
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_path.write_text(summary, encoding="utf-8")
         return {
             "initial_url": url,
             "redirect_chain": list(payload.get("redirect_chain") or []),
@@ -128,7 +137,7 @@ def browser_research_and_deliver(*, browser: Any, delivery: Any, telegram: Any,
             # stop the site signalled is completion, and a caller that needs the
             # whole list has to check this rather than the status string.
             "complete": bool(payload.get("complete")),
-            "summary": str(payload.get("summary") or ""),
+            "summary": summary,
             "artifact_path": artifact,
             "artifact_sha256": hashlib.sha256(data).hexdigest() if data else "",
             "artifact_bytes": len(data),
@@ -144,18 +153,41 @@ def browser_research_and_deliver(*, browser: Any, delivery: Any, telegram: Any,
         return str(workflow_stage_dir(context.get("stage_root"),
                                       str(context.get("workflow_id", ""))) / "artifact.bin")
 
+    def summary_path_for(context: Dict[str, Any]) -> Path:
+        """Where this workflow's fetched summary is written, derived not remembered."""
+        return Path(artifact_path_for(context)).with_name("summary.txt")
+
     def stage(context: Dict[str, Any]) -> Dict[str, Any]:
         staged = delivery.stage(artifact_path_for(context))
         return {"staged_path": staged.get("path", ""), "staged_ok": bool(staged.get("ok"))}
 
     def send(context: Dict[str, Any]) -> Dict[str, Any]:
-        return telegram.send_message(context["chat_id"], str(context.get("summary_text") or ""))
+        path = summary_path_for(context)
+        if not path.exists():
+            # Nothing was fetched, so there is nothing to send and no honest
+            # message to invent: the step fails and the saga says so.
+            raise ValueError(
+                f"no fetched summary at {path}: the fetch step did not write one")
+        text = path.read_text(encoding="utf-8")
+        return telegram.send_message(context["chat_id"], text)
+
+    def _fetched_summary(context: Dict[str, Any]) -> str:
+        """The summary as it sits on disk, or an empty string if it is not there.
+
+        The approval is granted for the text that will be sent, so the binding has
+        to hash the same bytes the send step will read.
+        """
+        path = summary_path_for(context)
+        try:
+            return path.read_text(encoding="utf-8")
+        except OSError:
+            return ""
 
     def binding_for(context: Dict[str, Any]) -> ActionBinding:
         return ActionBinding(
             operation="telegram.send",
             target=str(context.get("chat_id", "")),
-            path=f"{context.get('workflow_id', '')}:{canonical_sha256({'summary': context.get('summary_text', '')})}",
+            path=f"{context.get('workflow_id', '')}:{canonical_sha256({'summary': _fetched_summary(context)})}",
         )
 
     return SagaSpec("browser_research_and_deliver", (
@@ -167,7 +199,7 @@ def browser_research_and_deliver(*, browser: Any, delivery: Any, telegram: Any,
                  compensate=remove_staged_artifact),
         SagaStep(name="telegram_send_summary", execute=send, compensate=None,
                  idempotent=False, max_retries=0, requires_approval=True,
-                 binding_for=binding_for),
+                 binding_for=binding_for, halts_on_raise=True),
     ))
 
 
@@ -217,7 +249,7 @@ def github_write_action(*, github: Any) -> SagaSpec:
                  max_retries=0, compensate=lambda context, result: {"discarded": True}),
         SagaStep(name="github_apply_write", execute=apply, compensate=None,
                  idempotent=False, max_retries=0, requires_approval=True,
-                 binding_for=binding_for),
+                 binding_for=binding_for, halts_on_raise=True),
     ))
 
 
@@ -232,12 +264,38 @@ def gmail_draft_and_send(*, gmail: Any) -> SagaSpec:
                 "subject_sha256": canonical_sha256({"subject": context.get("subject", "")}),
                 "read_ok": True, "detail_keys": sorted((detail.get("data") or {}).keys())}
 
+    def draft_id_path(context: Dict[str, Any]) -> Path:
+        """Where this workflow records the id of the draft it created.
+
+        A step never sees the previous step's result - the engine hands each one a
+        fresh copy of the creation context - so the id has to be written somewhere
+        the next step can derive. The path is a function of the context alone: the
+        workflow id when the caller supplied one, the thread and the message always.
+        That makes a resume in another process find the same file, and it keeps two
+        sagas with different bodies apart when a caller built the context by hand
+        and left the workflow id out. The digest is the directory name, so nothing
+        caller-supplied becomes a path component.
+        """
+        key = hashlib.sha256(canonical_sha256({
+            "workflow_id": str(context.get("workflow_id", "")),
+            "thread_id": str(context.get("thread_id", "")),
+            "raw": str(context.get("raw_message", "")),
+        }).encode("utf-8")).hexdigest()
+        return Path(tempfile.gettempdir()) / "sovereign-twin-gmail" / key / "draft_id"
+
     def create_draft(context: Dict[str, Any]) -> Dict[str, Any]:
         # Not idempotent and no retries: a crash here must halt for a person
         # rather than create a second draft behind the first.
         created = gmail.create_draft(str(context.get("raw_message", "")))
         draft_id = str(((created.get("result") or {}).get("data") or {}).get("id", ""))
-        return {"draft_id": draft_id,
+        if not draft_id:
+            raise ValueError(
+                "the draft was created without an id, so the send step could not "
+                "commit it and would send a fresh message instead")
+        path = draft_id_path(context)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(draft_id, encoding="utf-8")
+        return {"draft_id": draft_id, "draft_id_path": str(path),
                 "payload_sha256": canonical_sha256({"raw": context.get("raw_message", "")})}
 
     def delete_draft(context: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
@@ -245,11 +303,32 @@ def gmail_draft_and_send(*, gmail: Any) -> SagaSpec:
         if not draft_id:
             return {"deleted": False, "reason": "no draft id in the step result"}
         gmail.delete_draft(draft_id)
+        path = draft_id_path(context)
+        if path.exists():
+            path.unlink()
         return {"deleted": True, "draft_id": draft_id}
 
     def send(context: Dict[str, Any]) -> Dict[str, Any]:
-        return gmail.send_draft(str(context.get("raw_message", "")),
-                                str(context.get("thread_id", "")))
+        """Commit the draft the previous step created, and nothing else.
+
+        Sending the raw message again would be a second message and would leave
+        the draft behind, so the id is read from where the draft step wrote it and
+        the send is refused when it is not there: a fresh message that nobody
+        drafted is worse than a step that stops.
+        """
+        path = draft_id_path(context)
+        try:
+            draft_id = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            draft_id = ""
+        if not draft_id:
+            raise ValueError(
+                f"no draft id at {path}: this step commits the draft the previous "
+                "step created, and there is none to commit")
+        sent = gmail.commit_draft(draft_id)
+        if path.exists():
+            path.unlink()
+        return sent
 
     def binding_for(context: Dict[str, Any]) -> ActionBinding:
         return ActionBinding(
@@ -261,11 +340,16 @@ def gmail_draft_and_send(*, gmail: Any) -> SagaSpec:
     return SagaSpec("gmail_draft_and_send", (
         SagaStep(name="gmail_read_thread", execute=read, idempotent=True,
                  retryable=transient_only, max_retries=2, compensate=nothing_to_undo),
+        # halts_on_raise: the POST may already have created the draft when the
+        # raise happens, and a raise cannot un-create it. Without the flag the step
+        # is marked FAILED, the saga compensates the read before it, and the draft
+        # step's own delete_draft compensator never runs - a draft left in the
+        # mailbox while the saga reports COMPENSATED.
         SagaStep(name="gmail_create_draft", execute=create_draft, idempotent=False,
-                 max_retries=0, compensate=delete_draft),
+                 max_retries=0, compensate=delete_draft, halts_on_raise=True),
         SagaStep(name="gmail_send_draft", execute=send, compensate=None,
                  idempotent=False, max_retries=0, requires_approval=True,
-                 binding_for=binding_for),
+                 binding_for=binding_for, halts_on_raise=True),
     ))
 
 

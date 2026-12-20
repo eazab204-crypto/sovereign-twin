@@ -147,6 +147,72 @@ def _json_bytes(payload: Any, *, name: str,
     return text
 
 
+class _StepHeartbeat:
+    """Keeps a running step's liveness stamp fresh while its work runs.
+
+    Abandonment is a decision about a process nobody can see, so it is made on
+    evidence: a step is only treated as abandoned when the stamp its own runner
+    keeps writing has gone quiet for longer than the lease. The stamp is written
+    on a connection of its own, because the runner that owns the step holds the
+    store's lock across ``execute`` and a thread that waited for that lock would
+    write nothing until the work it is meant to cover had already finished.
+
+    A heartbeat that cannot be written is dropped and tried again on the next
+    tick. If every write fails, the stamp goes stale and a second runner halts the
+    step for a person, which is the fail-safe direction: the cost is a pause, and
+    the alternative is a double effect.
+    """
+
+    def __init__(self, path: Any, workflow_id: str, step_index: int, *,
+                 interval_s: float, clock: Callable[[], float]) -> None:
+        self.path = Path(path)
+        self.workflow_id = workflow_id
+        self.step_index = int(step_index)
+        self.interval_s = max(0.2, float(interval_s))
+        self.clock = clock
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self.written = 0
+        self.failed = 0
+
+    def _tick(self) -> None:
+        try:
+            connection = sqlite3.connect(str(self.path), timeout=5.0)
+        except sqlite3.Error:
+            self.failed += 1
+            return
+        try:
+            connection.execute("PRAGMA busy_timeout=5000")
+            connection.execute(
+                "UPDATE saga_steps SET updated_at = ? WHERE workflow_id = ?"
+                " AND step_index = ? AND status = ?",
+                (float(self.clock()), self.workflow_id, self.step_index, STEP_RUNNING))
+            connection.commit()
+            self.written += 1
+        except sqlite3.Error:
+            self.failed += 1
+        finally:
+            try:
+                connection.close()
+            except sqlite3.Error:
+                pass
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval_s):
+            self._tick()
+
+    def __enter__(self) -> "_StepHeartbeat":
+        self._thread = threading.Thread(target=self._run, name="saga-heartbeat", daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=max(1.0, self.interval_s * 2))
+        return False
+
+
 @dataclass(frozen=True)
 class SagaStep:
     """One step of a saga, and everything that decides how it may be run.
@@ -165,6 +231,16 @@ class SagaStep:
     approval_ttl_s: Optional[float] = None
     retryable: Callable[[BaseException], bool] = never_retry
     max_retries: int = 0
+    #: A raise from this step is treated the way a crash is: the saga stops for a
+    #: person rather than deciding the step did nothing. For a step that writes
+    #: something which cannot be repeated, "it raised" and "it may have written"
+    #: are the same fact, and only a person can say which happened.
+    halts_on_raise: bool = False
+    #: The step only reads. A read can be repeated and can never leave a partial
+    #: effect behind, so it is allowed to fail cleanly without either of the two
+    #: flags above. Declared rather than assumed: ``validate`` refuses a step that
+    #: is neither reversible, nor repeatable, nor a declared read.
+    reads_only: bool = False
 
     @property
     def is_pivot(self) -> bool:
@@ -180,7 +256,7 @@ class SagaStep:
             raise SagaValidationError(f"step {self.name!r}: execute has to be callable")
         if self.compensate is not None and not callable(self.compensate):
             raise SagaValidationError(f"step {self.name!r}: compensate has to be callable or None")
-        for flag in ("idempotent", "requires_approval"):
+        for flag in ("idempotent", "requires_approval", "halts_on_raise", "reads_only"):
             value = getattr(self, flag)
             if not isinstance(value, bool):
                 raise SagaValidationError(f"step {self.name!r}: {flag} has to be a bool")
@@ -205,7 +281,19 @@ class SagaStep:
             # accepting the number would be a promise the engine does not keep.
             raise SagaValidationError(
                 f"step {self.name!r}: a step that is not idempotent cannot retry")
-
+        if (self.compensate is None and not self.idempotent and not self.halts_on_raise
+                and not self.reads_only):
+            # The next workflow will be written by somebody who is not thinking
+            # about this, so the rule lives in the engine rather than in the three
+            # steps somebody happened to think about.
+            raise SagaValidationError(
+                f"step {self.name!r} can neither be undone nor repeated: it has no "
+                "compensate, is not idempotent and does not halt on a raise, so a "
+                "raise from it would be recorded as a clean failure over a write that "
+                "may have landed. Declare one of them - compensate=<callable> if the "
+                "work can be undone, idempotent=True if running it twice is safe, "
+                "halts_on_raise=True if a raise must go to a person, or "
+                "reads_only=True if the step only reads and has no effect to lose.")
 
 @dataclass(frozen=True)
 class SagaSpec:
@@ -590,8 +678,35 @@ class SagaOrchestrator:
         self._specs[workflow_id] = spec
         return self.snapshot(workflow_id)
 
-    def resume(self, workflow_id: str, spec: Optional[SagaSpec] = None) -> Dict[str, Any]:
-        """Advance the saga as far as it will go, then return where it stopped."""
+    def resume(self, workflow_id: str, spec: Optional[SagaSpec] = None, *,
+               include_token: bool = False) -> Dict[str, Any]:
+        """Advance the saga as far as it will go, then return where it stopped.
+
+        ``include_token=False`` leaves the raw token out of the returned snapshot.
+        The raw token is a bearer credential, and a snapshot is exactly the kind of
+        object that ends up in a log line or in front of a model, so a caller that
+        only wants to know where the saga stopped should ask for it to be left out.
+        ``MasterAgent.run_or_resume`` passes the flag through: it needs the token to
+        hand it to the approval channel, and it strips it from what it returns
+        unless its own caller asked.
+
+        The default is False: a bearer token in a snapshot nobody asked for is the
+        thing this parameter exists to prevent, and the callers that need it - the
+        agent that hands it to the approval channel, and the tests that check what
+        an approval is for - say so.
+        """
+        # The store's lock is held across step.execute() on purpose, and the
+        # heartbeat has not changed that yet. The heartbeat removed the reason the
+        # lock was originally defended with - a second runner can no longer mistake
+        # a slow step for an abandoned one, because the stamp it reads is refreshed
+        # by the runner that owns the step - but releasing the lock is still a
+        # change to the engine's concurrency contract, and the claim, the execute
+        # and the recording are one critical section today. Splitting them into
+        # three needs a test with a genuinely separate process on the same file;
+        # this suite runs everything in threads that share one connection, so that
+        # test does not exist yet and releasing the lock on the strength of the
+        # reasoning alone would be the guess this codebase does not accept. What is
+        # missing is that test, not the heartbeat.
         with self.store.lock:
             row = self.store._get_locked(workflow_id)
             if row is None:
@@ -626,7 +741,7 @@ class SagaOrchestrator:
                     "it neither finished nor paused")
             snapshot = self.snapshot(workflow_id)
             token = self._issued.pop(workflow_id, None)
-            if token is not None:
+            if token is not None and include_token:
                 snapshot["approval_token"] = token
             return snapshot
 
@@ -754,7 +869,13 @@ class SagaOrchestrator:
             if age < self.recovery_after_s:
                 raise SagaConflict(
                     f"step {index} of {row.workflow_id!r} is running under another runner")
-            self._recover_locked(row, spec, index, step_row)
+            # Older than the window, so the runner that claimed it is gone as far
+            # as anything here can tell - and that is all a clock can tell. It is
+            # not evidence that the step did nothing, so this never runs the step
+            # again on the strength of a timer: a second runner re-executing a step
+            # that a live one is still inside is a double send or a double spend,
+            # and the cost of asking a person is a pause.
+            self._abandon_locked(row, spec, index, step_row)
             return
         if step_row.status in (STEP_SUCCEEDED, STEP_SKIPPED):
             self.store.transition(
@@ -847,7 +968,26 @@ class SagaOrchestrator:
             row = self.store._get_locked(row.workflow_id)
             step_row = row.step(index)
             try:
-                outcome = step.execute(dict(row.context()))
+                # The stamp this runner keeps on the row while the work runs is
+                # what makes a second runner's abandonment a fact rather than a
+                # guess: a step is only abandoned once its own heartbeat has been
+                # quiet for a whole lease.
+                heartbeat = _StepHeartbeat(
+                    self.store.path, row.workflow_id, index,
+                    interval_s=max(1.0, self.recovery_after_s / 3.0), clock=self.clock)
+                with heartbeat:
+                    if step.requires_approval:
+                        # The approval was spent a moment ago, for this binding. The
+                        # step's plugin gets a receipt for it, and only for as long
+                        # as this call: it is not stored, so a restart cannot replay
+                        # it.
+                        from core.agents.orchestrator import receipt_for
+
+                        digest = self._binding(step, row.context(), index).digest()
+                        with receipt_for(digest, f"saga step {step.name}"):
+                            outcome = step.execute(dict(row.context()))
+                    else:
+                        outcome = step.execute(dict(row.context()))
             except Exception as exc:  # noqa: BLE001 - a step may raise anything
                 reason = self.store._clean(f"{type(exc).__name__}: {exc}")
                 retryable = (step.idempotent and bool(step.retryable(exc))
@@ -863,6 +1003,14 @@ class SagaOrchestrator:
                         step_fields={"attempt_count": step_row.attempt_count + 1,
                                      "error_text": reason})
                     continue
+                if step.halts_on_raise:
+                    # This step writes something that cannot be re-run, so a raise
+                    # is the same fact a crash is: it started, and nothing here can
+                    # say whether the write landed before it stopped. A person is
+                    # asked instead of the saga deciding it did nothing and
+                    # compensating over the top of a half-done write.
+                    self._halt_locked(row, spec, index, reason, step_row)
+                    return
                 self._fail_locked(row, spec, index, reason, step_row)
                 return
             if outcome is None:
@@ -889,33 +1037,41 @@ class SagaOrchestrator:
                              "finished_at": self.clock(), "error_text": ""})
             return
 
-    def _recover_locked(self, row: SagaRow, spec: SagaSpec, index: int,
-                        step_row: StepRow) -> None:
+    def _halt_locked(self, row: SagaRow, spec: SagaSpec, index: int, reason: str,
+                     step_row: StepRow) -> None:
+        """Stop for a person, because the step may have done part of its work."""
         step = spec.steps[index]
-        if not step.idempotent:
-            # Write-ahead intent means the side effect may or may not have
-            # happened. Only a person can say which.
-            self.store.transition(
-                row.workflow_id, expect_status=row.status, expect_version=row.version,
-                new_status=SAGA_NEEDS_MANUAL_REVIEW, event="step_recovery_halted",
-                decision="deny",
-                detail=(f"step {index} ({step.name}) was running when the process stopped "
-                        "and it is not idempotent, so it was neither re-run nor skipped"),
-                step_index=index,
-                step_fields={"status": STEP_NEEDS_MANUAL_REVIEW})
-            return
-        if step_row.attempt_count > step.max_retries:
-            self._fail_locked(row, spec, index,
-                              f"step {index} was running when the process stopped and it has "
-                              f"used its {step.max_retries} retries", step_row)
-            return
         self.store.transition(
             row.workflow_id, expect_status=row.status, expect_version=row.version,
-            new_status=SAGA_RUNNING, event="step_recovered", decision="allow",
-            detail=f"step {index} is idempotent, so it is run again", step_index=index,
-            step_fields={"attempt_count": step_row.attempt_count + 1})
-        fresh = self.store._get_locked(row.workflow_id)
-        self._execute_locked(fresh, spec, index, claimed=True)
+            new_status=SAGA_NEEDS_MANUAL_REVIEW, event="step_raised_while_running",
+            decision="deny",
+            detail=(f"step {index} ({step.name}) raised and it is not idempotent, so it "
+                    f"may have done part of its work: {reason}"),
+            step_index=index,
+            saga_fields={"current_step_index": index},
+            step_fields={"status": STEP_NEEDS_MANUAL_REVIEW,
+                         "error_text": self.store._clean(reason),
+                         "finished_at": self.clock()})
+
+    def _abandon_locked(self, row: SagaRow, spec: SagaSpec, index: int,
+                        step_row: StepRow) -> None:
+        """Stop for a person when the runner that claimed a step is gone.
+
+        The step may have done its work, part of it, or none of it, and only a
+        person can say which. Re-running it on a timeout would be a guess with a
+        double effect at the end of it.
+        """
+        step = spec.steps[index]
+        self.store.transition(
+            row.workflow_id, expect_status=row.status, expect_version=row.version,
+            new_status=SAGA_NEEDS_MANUAL_REVIEW, event="step_recovery_halted",
+            decision="deny",
+            detail=(f"step {index} ({step.name}) was claimed by a runner that has not "
+                    f"updated it for longer than {self.recovery_after_s:g}s, so it was "
+                    "neither re-run nor skipped: a person has to say whether it happened"),
+            step_index=index,
+            step_fields={"status": STEP_NEEDS_MANUAL_REVIEW,
+                         "finished_at": self.clock()})
 
     def _compensate_locked(self, row: SagaRow, spec: SagaSpec) -> None:
         # A compensator that failed is retried only when an operator asked for it

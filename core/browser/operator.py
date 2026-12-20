@@ -2066,6 +2066,10 @@ class BrowserOperator:
             host=host_of(str(page.url)),
             breaker=self.breaker,
             clock=lambda: self.clock(),
+            # A read is repeatable: running it again reads again, and nothing was
+            # dispatched. Said here rather than left to a default, because the
+            # default is now the other way round.
+            repeatable=True,
         )
         if not isinstance(payload, dict) or "records" not in payload:
             raise ExtractionError("browser: the page returned no extraction result")
@@ -2977,6 +2981,8 @@ class BrowserOperator:
             config=self.recovery,
             host=host_of(str(observation.url)),
             breaker=self.breaker,
+            # Locating an element reads the page; it dispatches nothing.
+            repeatable=True,
         )
         payload = resolved.as_dict()
         if self.redactor is not None:

@@ -209,6 +209,24 @@ class TestTheWorkflowSubcommands(CliCase):
             self.assertEqual(code, 0, err)
             self.assertEqual(agent.calls[0]["call"], expected)
 
+    def test_the_exit_code_follows_the_saga_instead_of_always_being_zero(self):
+        # The command used to return 0 whatever the saga ended as, so a run that
+        # ended in FAILED_AFTER_PIVOT was indistinguishable from one that worked.
+        class Ending(FakeAgent):
+            def __init__(self, status: str) -> None:
+                super().__init__()
+                self.ending = status
+
+            def run_or_resume(self, workflow_id: str, **kwargs: Any) -> Dict[str, Any]:
+                return {"workflow_id": workflow_id, "status": self.ending}
+
+        for status, expected in (("COMPLETED", 0), ("AWAITING_APPROVAL", 0),
+                                 ("NEEDS_MANUAL_REVIEW", 3), ("FAILED_AFTER_PIVOT", 1),
+                                 ("COMPENSATED", 1), ("COMPENSATION_FAILED", 1)):
+            code, out, err, _agent = self.run_cli(["resume", "--workflow-id", "wf"],
+                                                  agent=Ending(status))
+            self.assertEqual(code, expected, f"{status} exited {code}: {err}")
+
     def test_resolve_takes_the_workflow_step_and_outcome_positionally(self):
         code, out, err, agent = self.run_cli(
             ["resolve", "wf", "1", "succeeded", "--note", "it went out"])

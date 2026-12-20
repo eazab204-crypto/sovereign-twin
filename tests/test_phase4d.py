@@ -94,6 +94,7 @@ class FakeGmail:
         self.created: List[str] = []
         self.sent: List[str] = []
         self.deleted: List[str] = []
+        self.committed: List[str] = []
 
     def create_draft(self, raw: str) -> Dict[str, Any]:
         self.created.append(raw)
@@ -104,6 +105,14 @@ class FakeGmail:
     def send_draft(self, raw: str, thread_id: str = "") -> Dict[str, Any]:
         self.sent.append(raw)
         return {"ok": True, "action": "send_draft", "result": {}}
+
+    def commit_draft(self, draft_id: str) -> Dict[str, Any]:
+        """Send the draft that already exists, the way the Gmail API does it."""
+        self.committed.append(draft_id)
+        index = int(str(draft_id).rsplit("-", 1)[-1]) - 1
+        if 0 <= index < len(self.created):
+            self.sent.append(self.created[index])
+        return {"ok": True, "action": "commit_draft", "result": {"data": {"id": "msg-1"}}}
 
     def delete_draft(self, draft_id: str) -> Dict[str, Any]:
         self.deleted.append(draft_id)
@@ -162,6 +171,49 @@ class TestTheSpecShapes(unittest.TestCase):
         self.assertFalse(transient_only(RuntimeError("something else")))
 
 
+class TestAStepThatHaltsOnARaise(WorkflowCase):
+    """A write that cannot be repeated is not "a step that did nothing"."""
+
+    @staticmethod
+    def spec(*, halts: bool) -> SagaSpec:
+        def boom(context: Dict[str, Any]) -> Dict[str, Any]:
+            raise RuntimeError("wrote half the row and then stopped")
+
+        return SagaSpec("halting", (SagaStep(name="write", execute=boom,
+                                             idempotent=False, max_retries=0,
+                                             halts_on_raise=halts),))
+
+    def test_a_step_that_declares_it_stops_for_a_person_instead_of_compensating(self):
+        agent = self.agent({"halting": self.spec(halts=True)})
+        agent.submit("halting", "wf", {})
+        snapshot = agent.run_or_resume("wf")
+        self.assertEqual(snapshot["status"], "NEEDS_MANUAL_REVIEW")
+        self.assertEqual(snapshot["steps"][0]["status"], "NEEDS_MANUAL_REVIEW")
+
+    def test_a_step_that_declares_nothing_is_refused_before_it_runs(self):
+        # The rule is the engine's, not the reviewer's: a step that can neither be
+        # undone nor repeated nor declared a read is a hole waiting for the next
+        # workflow somebody writes.
+        from core.saga import SagaValidationError
+
+        with self.assertRaises(SagaValidationError) as caught:
+            self.spec(halts=False)
+        self.assertIn("neither be undone nor repeated", str(caught.exception))
+
+    def test_a_step_that_declares_itself_a_read_keeps_the_clean_failure(self):
+        # A read can be repeated and leaves nothing behind, so it may fail cleanly
+        # without either flag - and it says so rather than being assumed.
+        def boom(context: Dict[str, Any]) -> Dict[str, Any]:
+            raise RuntimeError("the read failed")
+
+        spec = SagaSpec("reading", (SagaStep(name="read", execute=boom,
+                                             idempotent=True, reads_only=True),))
+        agent = self.agent({"reading": spec})
+        agent.submit("reading", "wf", {})
+        snapshot = agent.run_or_resume("wf")
+        self.assertNotEqual(snapshot["status"], "NEEDS_MANUAL_REVIEW")
+
+
 class TestTheGmailWorkflow(WorkflowCase):
     def test_a_crash_in_the_draft_step_halts_and_never_creates_a_second_draft(self):
         gmail = FakeGmail(fail_create=ConnectorPermanentError("the draft could not be created"))
@@ -185,6 +237,77 @@ class TestTheGmailWorkflow(WorkflowCase):
         after = agent.run_or_resume("wf")
         self.assertEqual(after["status"], "COMPENSATED")
         self.assertEqual(gmail.deleted, ["draft-1"], "the draft was left behind")
+
+    def test_a_draft_created_without_an_id_stops_for_a_person(self):
+        # The POST has already created the draft when the id is missing, so the
+        # raise cannot be treated as "nothing happened": without halts_on_raise the
+        # step is marked FAILED, the read before it is compensated, and the draft
+        # stays in the mailbox while the saga reports COMPENSATED.
+        class IdlessGmail(FakeGmail):
+            def create_draft(self, raw: str) -> Dict[str, Any]:
+                self.created.append(raw)
+                return {"ok": True, "result": {"data": {}}}
+
+        gmail = IdlessGmail()
+        agent = self.agent({"gmail_draft_and_send": gmail_draft_and_send(gmail=gmail)})
+        agent.submit("gmail_draft_and_send", "wf", {
+            "thread_id": "t1", "recipient": "owner@example.com", "raw_message": "hello"})
+        # The draft step runs before the approval, so the halt lands there.
+        after = agent.run_or_resume("wf")
+        self.assertEqual(after["status"], "NEEDS_MANUAL_REVIEW")
+        self.assertEqual(after["steps"][1]["status"], "NEEDS_MANUAL_REVIEW")
+        self.assertEqual(gmail.deleted, [], "the draft step compensated itself as if nothing landed")
+
+    def test_the_send_step_commits_the_draft_and_leaves_nothing_in_drafts(self):
+        gmail = FakeGmail()
+        agent = self.agent({"gmail_draft_and_send": gmail_draft_and_send(gmail=gmail)})
+        agent.submit("gmail_draft_and_send", "wf", {
+            "thread_id": "t1", "recipient": "owner@example.com", "raw_message": "hello"})
+        paused = agent.run_or_resume("wf", include_token=True)
+        self.assertTrue(agent.approve_by_token(paused["approval_token"]))
+        done = agent.run_or_resume("wf")
+        self.assertEqual(done["status"], SAGA_COMPLETED)
+        # The id that went to /drafts/send is the id the draft step got back, so
+        # the message the person saw in Drafts is the message that went out.
+        self.assertEqual(gmail.committed, ["draft-1"])
+        self.assertEqual(gmail.sent, ["hello"])
+        self.assertEqual(gmail.deleted, [], "the committed draft was also deleted")
+
+    def test_a_send_with_no_draft_to_commit_is_refused(self):
+        # No draft id on disk means the draft step never ran: sending the raw
+        # message then would be a message nobody drafted.
+        gmail = FakeGmail()
+        spec = gmail_draft_and_send(gmail=gmail)
+        with self.assertRaises(ValueError):
+            spec.step_at(2).execute({"thread_id": "t1", "raw_message": "hello",
+                                     "workflow_id": "nothing-was-drafted"})
+        self.assertEqual(gmail.committed, [])
+        self.assertEqual(gmail.sent, [])
+
+    def test_a_resume_can_be_asked_not_to_hand_out_the_raw_token(self):
+        # The raw token is a bearer credential, and a snapshot is the kind of
+        # object that ends up in a log line. A caller that only wants to know
+        # where the saga stopped asks for it to be left out, and the agent never
+        # returns it unless its own caller asked.
+        gmail = FakeGmail()
+        agent = self.agent({"gmail_draft_and_send": gmail_draft_and_send(gmail=gmail)})
+        context = {"thread_id": "t1", "recipient": "owner@example.com",
+                   "raw_message": "hello"}
+        agent.submit("gmail_draft_and_send", "wf-a", context)
+        quiet = agent.orchestrator.resume("wf-a", include_token=False)
+        self.assertNotIn("approval_token", quiet)
+        self.assertEqual(quiet["status"], "AWAITING_APPROVAL")
+        agent.submit("gmail_draft_and_send", "wf-b", dict(context, raw_message="hello two"))
+        asked = agent.orchestrator.resume("wf-b", include_token=True)
+        self.assertIn("approval_token", asked)
+        agent.submit("gmail_draft_and_send", "wf-c", dict(context, raw_message="hello three"))
+        view = agent.run_or_resume("wf-c")
+        self.assertNotIn("approval_token", view, "the agent returned a token nobody asked for")
+        # And the default itself is the safe side: a caller who says nothing gets
+        # a snapshot with no bearer token in it.
+        agent.submit("gmail_draft_and_send", "wf-d", dict(context, raw_message="hello four"))
+        default = agent.orchestrator.resume("wf-d")
+        self.assertNotIn("approval_token", default)
 
     def test_the_binding_digest_changes_when_the_body_changes(self):
         spec = gmail_draft_and_send(gmail=FakeGmail())
@@ -213,19 +336,27 @@ class TestTheGmailWorkflow(WorkflowCase):
         self.assertTrue(agent.approve_by_token(paused["approval_token"]))
         agent.run_or_resume("wf-a")
         self.assertEqual(len(gmail.sent), 1, "a second send happened")
+        # The send commits the draft the previous step created, so the message in
+        # Drafts is the message that went out and no draft is left behind.
+        self.assertEqual(gmail.committed, ["draft-1"])
+        self.assertEqual(gmail.sent, [context["raw_message"]])
+        self.assertEqual(gmail.deleted, [])
         self.assertNotIn("hellp", gmail.sent)
         self.assertEqual(agent.status("wf-b")["approval"]["state"], "pending")
 
 
 class TestTheBrowserWorkflow(WorkflowCase):
     def test_the_whole_workflow_runs_to_completion_after_an_approval(self):
-        browser, delivery, telegram = FakeBrowser(), FakeDelivery(), FakeTelegram()
+        # The fetch returns a summary nothing else in the context mentions, so the
+        # only way it can reach the send step is by the workflow carrying it.
+        fetched = "the page says 42 units are on hand, and 7 are spoken for"
+        browser, delivery, telegram = FakeBrowser(result={"summary": fetched}), \
+            FakeDelivery(), FakeTelegram()
         spec = browser_research_and_deliver(browser=browser, delivery=delivery,
                                             telegram=telegram, stage_root=self.root)
         agent = self.agent({spec.name: spec})
         agent.submit(spec.name, "wf", {"url": "https://example.com/a", "chat_id": 7,
-                                       "workflow_id": "wf", "stage_root": str(self.root),
-                                       "summary_text": "the page"})
+                                       "workflow_id": "wf", "stage_root": str(self.root)})
         paused = agent.run_or_resume("wf", include_token=True)
         self.assertEqual(paused["status"], "AWAITING_APPROVAL")
         self.assertEqual(paused["current_step_index"], 2)
@@ -235,6 +366,9 @@ class TestTheBrowserWorkflow(WorkflowCase):
         self.assertEqual(done["status"], SAGA_COMPLETED)
         self.assertEqual(len(telegram.sent), 1)
         self.assertEqual(telegram.sent[0]["chat_id"], 7)
+        # Not "a send happened": the text that was sent is the text that was
+        # fetched, which is the whole point of the workflow.
+        self.assertEqual(telegram.sent[0]["text"], fetched)
 
     def test_the_pagination_status_is_carried_and_never_says_complete_for_no_next(self):
         browser = FakeBrowser()

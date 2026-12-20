@@ -510,7 +510,10 @@ class MasterAgent:
     def run_or_resume(self, workflow_id: str, *, include_token: bool = False) -> Dict[str, Any]:
         spec = self._spec_for(workflow_id)
         self._before()
-        snapshot = self.orchestrator.resume(workflow_id, spec)
+        # The token is asked for here whatever the caller wanted, because the
+        # approval channel is handed it; _deliver is what keeps it out of the
+        # returned view unless include_token asked for it.
+        snapshot = self.orchestrator.resume(workflow_id, spec, include_token=True)
         self._after()
         return self._deliver(snapshot, spec, include_token=include_token)
 

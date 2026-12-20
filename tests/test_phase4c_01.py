@@ -1104,6 +1104,16 @@ class TestDownloadHardening(unittest.TestCase):
         self.assertEqual(sanitize_filename(".hidden"), "hidden")
         self.assertEqual(sanitize_filename(""), "download.bin")
 
+    def test_a_name_windows_refuses_is_not_a_name(self):
+        # This build deploys to Windows, where < > " | ? * and : are not file
+        # name characters and a trailing dot or space is dropped: a name that is
+        # legal here and illegal there is not a name that works.
+        self.assertEqual(sanitize_filename('re"port.pdf'), "re_port.pdf")
+        self.assertEqual(sanitize_filename("a<b>c|d?e*f.pdf"), "a_b_c_d_e_f.pdf")
+        self.assertEqual(sanitize_filename("name:stream.txt"), "name_stream.txt")
+        self.assertEqual(sanitize_filename("evil.txt."), "evil.txt")
+        self.assertEqual(sanitize_filename("evil.txt "), "evil.txt")
+
     def test_a_symlinked_destination_is_refused(self):
         real = self.root / "real"
         real.mkdir()
@@ -3268,6 +3278,35 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         driver._locator("#submit", None, ())
         self.assertEqual(stub.seen[-1], "#submit")
 
+    def test_the_driver_does_not_narrow_an_ambiguous_selector_to_the_first_match(self):
+        # A bare selector that matches two elements is ambiguous. Playwright's
+        # strict mode refuses it by name; reaching for .first picks one silently,
+        # and the label that was classified may belong to the other.
+        class StubLocatorPage:
+            def __init__(self) -> None:
+                self.first_reads = 0
+                self.main_frame = None
+
+            def set_default_timeout(self, timeout: int) -> None:
+                return None
+
+            def locator(self, selector: str) -> Any:
+                page = self
+
+                class Handle:
+                    @property
+                    def first(self) -> Any:
+                        page.first_reads += 1
+                        return self
+
+                return Handle()
+
+        stub = StubLocatorPage()
+        driver = PlaywrightPageDriver(stub)
+        driver._locator("#dup", None, ())
+        self.assertEqual(stub.first_reads, 0,
+                         "the driver narrowed an ambiguous selector to the first match")
+
     def test_parse_domains_survives_an_empty_segment_and_a_trailing_pair(self):
         self.assertEqual(parse_domains("domain=a.com, , b.com"), ["a.com", "b.com"])
         self.assertEqual(parse_domains("domain=a.com, b.com env=prod"), ["a.com", "b.com"])
@@ -3341,6 +3380,21 @@ class TestDeclaredMimeMatrix(unittest.TestCase):
     def check(self, name: str, data: bytes, declared: str) -> Any:
         return check_download(self.file(name, data), max_bytes=10**6, name=name,
                               declared_mime=declared)
+
+    def test_an_explicitly_empty_allowlist_allows_nothing(self):
+        # An empty list is a caller saying "nothing", and a restriction that
+        # silently becomes no restriction when it is empty is the one shape a
+        # restriction must never have.
+        path = self.file("report.pdf", b"%PDF-1.4 test")
+        with self.assertRaises(TransferRefused):
+            check_download(path, max_bytes=10**6, name="report.pdf", allowed_extensions=[])
+        with self.assertRaises(TransferRefused):
+            check_download(path, max_bytes=10**6, name="report.pdf",
+                           allowed_extensions=(".txt",))
+        # And the same file with no allowlist at all still passes, which is the
+        # difference between "nothing allowed" and "not configured".
+        self.assertEqual(check_download(path, max_bytes=10**6, name="report.pdf")["mime"],
+                         "application/pdf")
 
     def test_legitimate_declared_types_are_accepted(self):
         cases = [
@@ -3776,6 +3830,10 @@ class TestUploadGuards(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(operator._upload_target(str(path)), path)
 
 
+async def _instant(_seconds: float) -> None:
+    """A sleep that does not sleep, so a retry test costs nothing."""
+
+
 class TestRecovery(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
     """4C-2.2: bounded retry, the error taxonomy, the breaker and readiness."""
 
@@ -3830,6 +3888,37 @@ class TestRecovery(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["count"], 1)
         self.assertEqual(result["recovery"]["attempts"], 3)
         self.assertEqual(result["recovery"]["error_kind"], "timeout")
+
+    async def test_a_run_that_does_not_say_repeatable_is_not_retried(self):
+        # The default has to be the safe side: a retry is only safe when repeating
+        # the work cannot repeat its effect, so a caller says so rather than
+        # inheriting it.
+        from core.browser.recovery import run
+
+        calls = {"n": 0}
+
+        async def operation() -> Any:
+            calls["n"] += 1
+            raise TimeoutError("net::ERR_TIMED_OUT")
+
+        with self.assertRaises(TimeoutError):
+            await run(operation, config=self.fast(max_attempts=3),
+                      sleep=_instant, clock=lambda: 0.0)
+        self.assertEqual(calls["n"], 1, "a run that did not say repeatable was retried")
+
+    async def test_a_run_that_says_repeatable_is_retried(self):
+        from core.browser.recovery import run
+
+        calls = {"n": 0}
+
+        async def operation() -> Any:
+            calls["n"] += 1
+            raise TimeoutError("net::ERR_TIMED_OUT")
+
+        with self.assertRaises(TimeoutError):
+            await run(operation, config=self.fast(max_attempts=3), repeatable=True,
+                      sleep=_instant, clock=lambda: 0.0)
+        self.assertEqual(calls["n"], 3, "a repeatable read was not retried")
 
     async def test_a_policy_refusal_is_not_retried(self):
         page = self.page_that([BrowserPolicyError("refused")])

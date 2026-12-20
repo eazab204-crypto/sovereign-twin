@@ -448,6 +448,333 @@ def check_environment(system: Dict[str, Any]) -> int:
     return 0 if problems == 0 else 1
 
 
+AGENT_COMMANDS = frozenset({"list", "run", "validate"})
+
+
+def discover_agents(system: dict, *, stage_root: Any = None,
+                    workspace_root: Any = None, education_root: Any = None,
+                    office_root: Any = None, marketing_root: Any = None,
+                    business_root: Any = None) -> Any:
+    """The sub-agents this installation can actually build, and nothing invented.
+
+    The same rule as ``workflow_adapters``: a plugin that needs a directory is
+    registered only when that directory was given explicitly, and never with the
+    working directory standing in for one. ``comms`` is registered only when at
+    least one connector client is present, and it declares only the adapters that
+    are.
+    """
+    from core.agents.registry import SubAgentRegistry
+    from core.agents.teams.comms import CommsAgent, MANIFEST as COMMS
+    from core.agents.teams.engineering import EngineeringAgent
+    from core.agents.teams.gamedev_3d import GameDev3DAgent
+    from core.agents.teams.media import MediaAgent
+    from core.agents.teams.research import ResearchAgent
+
+    registry = SubAgentRegistry()
+    tools = system.get("tools") or {}
+    if stage_root is not None:
+        registry.register(MediaAgent())
+        registry.register(GameDev3DAgent())
+        # Research needs a browser client as well as a root: registering it without
+        # one advertised a plugin whose every run was "no browser adapter here".
+        if isinstance(tools, dict) and tools.get("browser") is not None:
+            registry.register(ResearchAgent())
+    if workspace_root is not None:
+        registry.register(EngineeringAgent())
+    # A Wave-2 team appears only when the root it works inside was given, exactly
+    # like the first wave: none of these falls back to the working directory.
+    if education_root is not None:
+        from core.agents.teams.education import EducationAgent
+
+        registry.register(EducationAgent())
+    if office_root is not None:
+        from core.agents.teams.office import OfficeAgent
+
+        registry.register(OfficeAgent())
+    if marketing_root is not None:
+        from core.agents.teams.marketing import MarketingAgent, MarketingHandoffAgent
+
+        registry.register(MarketingAgent())
+        registry.register(MarketingHandoffAgent())
+    if business_root is not None:
+        from core.agents.teams.business import BusinessAgent
+
+        registry.register(BusinessAgent())
+    present = tuple(name for name in ("github", "gmail", "telegram")
+                    if isinstance(tools, dict) and tools.get(name) is not None)
+    if present:
+        # A comms plugin that declares an adapter this runtime lacks would fail at
+        # the first call; declaring only what is here is the honest registration.
+        import dataclasses
+
+        manifest = dataclasses.replace(
+            COMMS, allowed_adapters=present,
+            capabilities=tuple(capability for capability in COMMS.capabilities
+                               if _comms_capability_is_reachable(capability, present)))
+        agent = CommsAgent()
+        agent.manifest = manifest
+        registry.register(agent)
+    return registry
+
+
+def _comms_capability_is_reachable(capability: str, present: Any) -> bool:
+    """Whether a comms capability has a client behind it.
+
+    Derived from the plugin's own tables: a capability is reachable when at least
+    one operation that belongs to it uses an adapter this runtime holds. A second
+    hardcoded map here is how a Telegram-only runtime came to advertise
+    ``comms_read`` with nothing behind it.
+    """
+    from core.agents.teams.comms import OPERATIONS, OPERATION_CAPABILITIES
+
+    present = tuple(present or ())
+    for operation, required in OPERATION_CAPABILITIES.items():
+        if required != capability:
+            continue
+        adapter_name = OPERATIONS[operation][0]
+        if adapter_name in present:
+            return True
+    return False
+
+
+class _CliAudit:
+    """Where a CLI dispatch is recorded when there is no state directory.
+
+    This is the in-memory fallback, used only when ``--state-dir`` is omitted.
+    With a state directory the runtime opens the Phase 4 hash-chained ``AuditLog``
+    in ``agents-audit.db`` and this class is not used at all.
+
+    A gated action is only allowed when its record can be written, so the CLI needs
+    somewhere to write it. This class is the fallback for a run with no
+    ``--state-dir``: the entries live in memory for the one command that made them.
+    With a state dir the runtime opens the Phase 4 hash-chained ``AuditLog``
+    instead, in ``agents-audit.db``, which is the record that gets verified.
+    """
+
+    def __init__(self) -> None:
+        self.events: list = []
+
+    def append(self, event: str, **fields: Any) -> None:
+        self.events.append({"event": event, **fields})
+
+
+class _CliRuntime:
+    """The two things a sub-agent bridge needs: an audit log and a state lock.
+
+    With ``--state-dir`` the log is the Phase 4 hash-chained ``AuditLog``, the
+    same one the rest of the runtime writes, so a CLI dispatch lands in the record
+    whose chain is verified rather than in a second file nothing checks. Without a
+    state dir there is nowhere durable to write, and ``_CliAudit`` keeps the
+    entries in memory for the length of one command - which is said out loud here
+    because a gated action is only allowed when its record can be written.
+    """
+
+    def __init__(self, state_dir: Any = None) -> None:
+        self.state_dir = Path(state_dir) if state_dir else None
+        self.audit = _CliAudit()
+        if self.state_dir is not None:
+            from core.approval import AuditLog
+            from core.state_lock import StateLock
+
+            self.audit = AuditLog(self.state_dir / "agents-audit.db")
+            self.state_lock = StateLock(self.state_dir)
+        else:
+            self.state_lock = None
+
+
+#: Which payload field names the operation each team routes on, and where its
+#: resolver lives. One entry per team that has more than a name-to-name table.
+_OPERATION_FIELDS = {
+    "comms": ("operation", "core.agents.teams.comms", "resolve_comms_capability"),
+    "education": ("action", "core.agents.teams.education", "resolve_education_capability"),
+    "office": ("action", "core.agents.teams.office", "resolve_office_capability"),
+    "marketing": ("action", "core.agents.teams.marketing", "resolve_marketing_capability"),
+    "business": ("action", "core.agents.teams.business", "resolve_business_capability"),
+}
+
+
+#: The root each Wave-2 team works inside, and the CLI flag that sets it.
+_WAVE2_ROOTS = (("education", "education_root"), ("office", "office_root"),
+                ("marketing", "marketing_root"), ("business", "business_root"))
+
+
+def _extra_roots(args: Any) -> dict:
+    """The named roots this command was given, and only those.
+
+    A root that was not passed is absent, never the working directory: a team that
+    needs one reports unavailable instead of reading whatever happens to be here.
+    """
+    return {team: getattr(args, flag, None) for team, flag in _WAVE2_ROOTS
+            if getattr(args, flag, None) is not None}
+
+
+def _operation_resolver(manifest: Any) -> Any:
+    """The resolver for this team's operation table, or None for a single-capability team."""
+    entry = _OPERATION_FIELDS.get(getattr(manifest, "team", ""))
+    if entry is None:
+        return None
+    _field, module_name, attribute = entry
+    if tuple(manifest.capabilities) == ("marketing_handoff",):
+        return None
+    import importlib
+
+    return getattr(importlib.import_module(module_name), attribute)
+
+
+def _capability_for(manifest: Any, payload: dict, requested: Any) -> str:
+    """Which of the plugin's capabilities this run is for.
+
+    The capability is what the dispatch is audited under and what an approval is
+    issued for, so it is not cosmetic: taking the alphabetically first one
+    recorded a GitHub post as ``comms_read``. ``--capability`` says it outright;
+    otherwise the payload's own ``operation`` decides when it names one of them,
+    and a plugin with a single capability needs no help.
+    """
+    from core.agents.contract import ContractError
+
+    declared = tuple(sorted(manifest.capabilities))
+    field = (_OPERATION_FIELDS.get(getattr(manifest, "team", "")) or ("operation",))[0]
+    operation = str((payload or {}).get(field) or "")
+    resolver = _operation_resolver(manifest)
+    if resolver is not None:
+        # One table per team decides this for the CLI, the bridge and the plugin.
+        # The generic rule below only knows capabilities, and a team with
+        # operations that are not one-to-one with its capabilities needs its own.
+        return resolver(operation, requested=requested or None, allowed=declared)
+    if requested:
+        if str(requested) not in declared:
+            raise ContractError(
+                f"{manifest.name} does not declare {requested!r}; it declares {list(declared)}")
+        if operation in declared and operation != str(requested):
+            # The operation is what the plugin will actually do, and the capability
+            # is what the dispatch is audited and approved under. Letting them
+            # disagree records a write as a read: --capability comms_read with
+            # {"operation": "post_github"} was accepted and audited as a read.
+            raise ContractError(
+                f"{manifest.name} was asked for the capability {requested!r} and the operation "
+                f"{operation!r}: the capability has to be the one the operation belongs to")
+        return str(requested)
+    if operation in declared:
+        return operation
+    if len(declared) == 1:
+        return declared[0]
+    raise ContractError(
+        f"{manifest.name} declares {list(declared)}; pass --capability to say which one this "
+        "run is for")
+
+
+def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
+    """The sub-agent subcommands. Every refusal exits non-zero."""
+    import json as _json
+
+    from core.agents.contract import ContractError
+    from core.agents.orchestrator import SubAgentBridge, build_handoff_spec
+
+    extra_roots = _extra_roots(args)
+    registry = discover_agents(system, stage_root=getattr(args, "stage_root", None),
+                               workspace_root=getattr(args, "workspace_root", None),
+                               education_root=getattr(args, "education_root", None),
+                               office_root=getattr(args, "office_root", None),
+                               marketing_root=getattr(args, "marketing_root", None),
+                               business_root=getattr(args, "business_root", None))
+    tools = system.get("tools") or {}
+    if command == "list":
+        for manifest in registry.manifests():
+            print(f"{manifest.name}\t{manifest.team}\t{manifest.side_effects}\t"
+                  f"approval={manifest.needs_approval}\t"
+                  f"capabilities={','.join(sorted(manifest.capabilities))}")
+        if not len(registry):
+            print("no sub-agents are registered: pass --stage-root or --workspace-root")
+        return 0
+    if command == "run":
+        if not argv:
+            print("usage: agents run <agent> <json-input>", file=sys.stderr)
+            return 2
+        name = argv[0]
+        try:
+            payload = _json.loads(argv[1]) if len(argv) > 1 else {}
+        except ValueError as exc:
+            print(f"the input is not JSON: {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(payload, dict):
+            print("the input must be a JSON object", file=sys.stderr)
+            return 2
+        state_dir = getattr(args, "state_dir", None)
+        runtime = _CliRuntime(state_dir)
+        gate = None
+        bridge = None
+        token = None
+        if getattr(args, "token_stdin", False):
+            token = sys.stdin.readline().strip() or None
+        # The gate and the bridge are opened inside the try, so the finally that
+        # closes them runs whatever happens while they are being built.
+        try:
+            if state_dir:
+                from core.approval import DurableApprovalGate
+
+                # The gate is opened on the audit log's own file, with that log, so
+                # a spend and the entry that records it commit together. On two
+                # files they are two transactions, and a crash between them leaves
+                # either a spend nobody recorded or a record of a spend that did
+                # not happen - the combination the saga store refuses for itself.
+                gate = DurableApprovalGate(runtime.audit.path, audit=runtime.audit,
+                                           redactor=system.get("redactor"),
+                                           clock=runtime.audit.clock)
+            bridge = SubAgentBridge(registry=registry, runtime=runtime, gate=gate,
+                                    redactor=system.get("redactor"))
+            manifest = registry.get(name).manifest
+            capability = _capability_for(manifest, payload,
+                                         getattr(args, "capability", None))
+            result = bridge.run(capability, payload, agent=name, approval_token=token,
+                                adapters={key: value for key, value in tools.items()
+                                          if key in manifest.allowed_adapters},
+                                stage_root=getattr(args, "stage_root", None),
+                                workspace_root=getattr(args, "workspace_root", None),
+                                extra_roots=extra_roots)
+        except (ContractError, LookupError) as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 1
+        finally:
+            if gate is not None:
+                gate.close()
+            close = getattr(runtime.audit, "close", None)
+            if callable(close):
+                close()
+        print(_json.dumps(result.as_dict(), indent=2, sort_keys=True))
+        return 0 if result.status == "completed" else 1
+    if command == "validate":
+        if not argv:
+            print("usage: agents validate <json-pipeline>", file=sys.stderr)
+            return 2
+        try:
+            plan = _json.loads(argv[0])
+        except ValueError as exc:
+            print(f"the pipeline is not JSON: {exc}", file=sys.stderr)
+            return 2
+        steps = plan.get("steps") if isinstance(plan, dict) else plan
+        if not isinstance(steps, list) or not steps:
+            print("a pipeline needs a non-empty steps list", file=sys.stderr)
+            return 2
+        if any(not isinstance(step, dict) for step in steps):
+            print("every step must be a JSON object", file=sys.stderr)
+            return 2
+        bridge = SubAgentBridge(registry=registry, runtime=None,
+                                redactor=system.get("redactor"))
+        try:
+            for step in steps:
+                bridge.router.route(str(step.get("task_type") or ""), agent=step.get("agent"))
+            build_handoff_spec("validated", steps, bridge=bridge,
+                               stage_root=getattr(args, "stage_root", None),
+                               extra_roots=extra_roots)
+        except (ContractError, LookupError) as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 1
+        print(f"{len(steps)} step(s) validated")
+        return 0
+    print(f"unknown agents command {command!r}", file=sys.stderr)
+    return 2
+
+
 WORKFLOW_COMMANDS = frozenset({"run", "resume", "approve", "deny", "resolve",
                               "retry-comp", "status", "verify-audit"})
 
@@ -508,6 +835,27 @@ def workflow_agent(system: dict, *, state_dir: Any = None, stage_root: Any = Non
                             redactor=system.get("redactor"), approval_channel=channel)
 
 
+def _workflow_exit_code(snapshot: dict) -> int:
+    """What the shell should see for a workflow that was just advanced.
+
+    ``agents run`` returns 0 only when the pipeline completed, and the workflow
+    commands used to return 0 whatever the saga ended as: a run that ended in
+    FAILED_AFTER_PIVOT looked exactly like a run that worked. Three answers:
+
+    0  the saga completed, or it paused for an approval that this command has
+       just printed the token for - a pause is not an ending, and the operator
+       still has an action to take;
+    3  the saga halted for a person to say whether a step's work happened;
+    1  anything else, which is every ending that is not a success.
+    """
+    status = str((snapshot or {}).get("status") or "")
+    if status in ("COMPLETED", "AWAITING_APPROVAL"):
+        return 0
+    if status == "NEEDS_MANUAL_REVIEW":
+        return 3
+    return 1
+
+
 def workflow_command(system: dict, command: str, argv: list, args: Any) -> int:
     """The workflow subcommands. Every failure exits non-zero and prints no secret."""
     from core.saga import SagaError
@@ -535,14 +883,14 @@ def workflow_command(system: dict, command: str, argv: list, args: Any) -> int:
                 context.setdefault("stage_root", args.stage_root)
             runner = agent()
             runner.submit(spec_name, args.workflow_id, context)
-            print(json.dumps(runner.run_or_resume(args.workflow_id), indent=2,
-                             ensure_ascii=False, default=str))
-            return 0
+            snapshot = runner.run_or_resume(args.workflow_id)
+            print(json.dumps(snapshot, indent=2, ensure_ascii=False, default=str))
+            return _workflow_exit_code(snapshot)
         if command == "resume":
             runner = agent()
-            print(json.dumps(runner.run_or_resume(_require_id(args)), indent=2,
-                             ensure_ascii=False, default=str))
-            return 0
+            snapshot = runner.run_or_resume(_require_id(args))
+            print(json.dumps(snapshot, indent=2, ensure_ascii=False, default=str))
+            return _workflow_exit_code(snapshot)
         if command in ("approve", "deny"):
             token = _read_token(args)
             runner = agent()
@@ -650,8 +998,23 @@ def main(argv: Optional[list] = None) -> int:
                         help="JSON file with the workflow context (or '-' for stdin)")
     parser.add_argument("--state-dir", help="directory holding the saga database")
     parser.add_argument("--stage-root", help="the delivery root a workflow may write inside")
+    parser.add_argument("--education-root", default=None,
+                        help="the root the education team may read and write inside")
+    parser.add_argument("--office-root", default=None,
+                        help="the root the office team may read and write inside")
+    parser.add_argument("--marketing-root", default=None,
+                        help="the root the marketing team may read and write inside")
+    parser.add_argument("--business-root", default=None,
+                        help="the root the business team may read and write inside")
+    parser.add_argument("--workspace-root",
+                        help="the directory a sub-agent may inspect; never defaults to the cwd")
+    # One flag, shared: the workflow approve command and a gated sub-agent run both
+    # read a token from stdin, and a second definition of it made argparse refuse
+    # to build the parser at all.
     parser.add_argument("--token-stdin", action="store_true",
-                        help="read the approval token from stdin")
+                        help="read an approval token from stdin")
+    parser.add_argument("--capability",
+                        help="which of the plugin's capabilities this run is for")
     parser.add_argument("--reason", default="", help="why an approval was denied")
     parser.add_argument("--note", default="", help="an operator note for resolve")
 
@@ -662,6 +1025,9 @@ def main(argv: Optional[list] = None) -> int:
 
     if args.command and args.command[0] in WORKFLOW_COMMANDS:
         return workflow_command(system, args.command[0], args.command[1:], args)
+    if args.command and args.command[0] == "agents":
+        return agent_command(system, args.command[1] if len(args.command) > 1 else "list",
+                             args.command[2:], args)
     if args.command and args.command[0] == "vault":
         system["_out"] = args.out
         return vault_command(system, args.command[1:])

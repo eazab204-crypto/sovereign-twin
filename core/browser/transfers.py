@@ -88,12 +88,22 @@ def sniff(head: bytes) -> str:
     return "application/octet-stream"
 
 
+#: The characters Windows refuses in a file name, plus the colon that would make
+#: ``name:stream`` an alternate data stream there. This build deploys to Windows,
+#: so a name that is legal here and illegal there is not a name that works.
+_WINDOWS_ILLEGAL = re.compile(r'[<>"|?*:]')
+
+
 def sanitize_filename(suggested: str, *, fallback: str = "download.bin") -> str:
     """A name that cannot climb out of its directory or lie about itself."""
     raw = str(suggested or "")
     raw = _CONTROL.sub("", raw).replace("\\", "/")
     name = raw.split("/")[-1].strip()
     name = name.replace("\x00", "")
+    name = _WINDOWS_ILLEGAL.sub("_", name)
+    # Windows also drops a trailing dot or space, so "evil.txt." and "evil.txt"
+    # would be one file there and two here.
+    name = name.rstrip(" .")
     name = name.strip().strip(".")
     if not name or name in (".", ".."):
         return fallback
@@ -207,7 +217,7 @@ def check_download(
             (str(item).lower() if str(item).startswith(".") else "." + str(item).lower())
             for item in allowed_extensions
         }
-        if allowed and extension not in allowed:
+        if extension not in allowed:
             raise TransferRefused(f"{extension or 'no extension'} is not an allowed download type")
     with path.open("rb") as handle:
         # A script tag can sit past the first 512 bytes of an SVG or an HTML file.
@@ -340,6 +350,6 @@ def check_upload(
             (str(item).lower() if str(item).startswith(".") else "." + str(item).lower())
             for item in allowed_extensions
         }
-        if allowed and extension not in allowed:
+        if extension not in allowed:
             raise TransferRefused(f"{extension or 'no extension'} is not an allowed upload type")
     return {"path": str(resolved), "name": name, "size": size}

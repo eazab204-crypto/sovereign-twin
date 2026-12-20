@@ -107,6 +107,17 @@ class TestAnApprovalIsBoundToItsAction(GateFixture):
 
 
 class TestAnApprovalIsSpentOnce(GateFixture):
+    def test_a_reader_called_while_the_caller_holds_the_lock_does_not_hang(self):
+        # _rows used to be called _rows_locked and to say the caller held the
+        # lock, while taking it itself. A caller that believed it and held the
+        # lock first deadlocked, because the lock was a plain Lock.
+        gate = self.open_gate()
+        binding = ActionBinding(operation="pay", target="acme", path="/invoices/7")
+        gate.issue(binding)
+        with gate._lock:
+            state = gate.describe(binding)
+        self.assertEqual(state, "pending")
+
     def test_a_second_consume_is_refused(self):
         binding = ActionBinding("pay", "acme", "/invoices/7")
         self.granted(self.gate, binding)
