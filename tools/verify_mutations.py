@@ -2068,6 +2068,22 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
      '        headers, rows = read_table(text, path)',
      '        headers, rows = read_table(text, path, delimiter="\\t")',
      'tests.test_phase5b_01.TestTheEducationTeam.test_a_tab_inside_a_csv_field_does_not_change_the_parse'),
+    (
+        'a declaration widens sideways to the whole registrable domain',
+        'core/browser/credentials.py',
+        '    return left.endswith("." + right)',
+        '    return left.endswith("." + right) or registrable_domain(left) == registrable_domain(right)',
+        'tests.test_phase4b.TestCredentialBridge.'
+        'test_a_declaration_widens_downwards_and_never_sideways',
+    ),
+    (
+        'the sent summary is read from the context instead of the fetched file',
+        'core/workflows.py',
+        '        text = path.read_text(encoding="utf-8")',
+        '        text = str(context.get("summary_text") or "")',
+        'tests.test_phase4d.TestTheBrowserWorkflow.'
+        'test_the_whole_workflow_runs_to_completion_after_an_approval',
+    ),
 ]
 
 
