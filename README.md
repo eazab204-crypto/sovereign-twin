@@ -169,7 +169,7 @@ sovereign-twin/
 │   ├── test_phase5_02.py the five first-wave teams, held to what they claim: 102 unit tests
 │   ├── test_phase5b_01.py the shared machinery, the Wave-2 roots, education and office: 50 unit tests
 │   ├── test_phase5b_02.py the marketing, business and handoff teams, through the CLI and a saga: 57 unit tests
-│   └── test_phase6_memory.py the run log, and the sagas and team dispatches that write to it: 8 unit tests
+│   └── test_phase6_memory.py the run log, and the sagas and team dispatches that write to it: 10 unit tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
 ├── main.py                  interactive console, vault CLI, --check
@@ -686,14 +686,14 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-1450 tests, no network and no API keys: 59 for the core, 80 for the studio and
+1452 tests, no network and no API keys: 59 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 61 for the
 Stage 4 vault, the redactor and the approval gate, 95 for the browser operator,
 file delivery, the DNS guard and the network log, 316 for the Phase 4C-0 fixes and Phase 4C-1
 (iframes, open shadow DOM, native dialogs, keyboard, pointer and visual
 grounding), 66 for the durable approval gate, the hash-chained audit log and the diffstat check, 57 for the saga orchestrator, 56 for the Phase 4D unified runtime, the audit anchor and the spec registry, 57 for the connector guards, the pinned transport and the Telegram reply path, 49 for the pinned fetch, the pinned browser launch, the CDN pin option, the state lock, the pin reconciliation, the approval rehydration and the live smoke script, 68 for the Phase 5A plugin contract, registry, approval floor, sandbox, routing and handoff, 102 for the five first-wave teams, the agents CLI and the restart approval, 27 for the three canonical workflows, 28 for the workflow CLI, 50 for the shared
 Wave-2 machinery, the named roots, education and office, 57 for the marketing and
-business teams, the handoff and the saga that runs it, 8 for the run log and
+business teams, the handoff and the saga that runs it, 10 for the run log and
 the sagas and team dispatches that now write to it, and
 62 that execute the in-page JavaScript in Node against jsdom or
 a purpose-built stub - those 62 skip on a machine with no Node or no jsdom, and

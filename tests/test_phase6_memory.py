@@ -129,5 +129,70 @@ class TestATeamDispatchLeavesATrace(MemoryCase):
         self.assertEqual(self.memory.recent_runs(5), [])
 
 
+class _StubGithub:
+    """Enough of the github adapter for the read step; nothing leaves the process."""
+
+    def __init__(self) -> None:
+        self.calls = []
+
+    def request(self, method, path, payload=None):
+        self.calls.append((method, path))
+        return {"result": {"head_sha": "0" * 40}}
+
+
+class TestTheCliFactoryWiresMemory(unittest.TestCase):
+    """main.workflow_agent is what every `workflow` command goes through."""
+
+    def test_a_workflow_started_through_the_cli_factory_is_in_memory(self):
+        import main as cli
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        memory = MemoryEngine(root / "memory.db")
+        self.addCleanup(memory.close)
+        system = {"memory": memory, "redactor": None, "tools": {}}
+        agent = cli.workflow_agent(system, state_dir=root / "state",
+                                   adapters={"github": _StubGithub()})
+        try:
+            agent.submit("github_write_action", "wf-cli", {
+                "workflow_id": "wf-cli",
+                "read_path": "/repos/o/r/pulls/1",
+                "write_path": "/repos/o/r/issues/1/comments",
+                "action_kind": "comment",
+                "repo": "o/r",
+                "target_ref": "1",
+                "body": "hello",
+            })
+            view = agent.run_or_resume("wf-cli")
+        finally:
+            agent.close()
+        self.assertEqual(view["status"], "AWAITING_APPROVAL")
+        rows = memory.recent_runs(10, kind="saga")
+        self.assertTrue(rows, "the CLI factory did not pass memory into the agent")
+        self.assertEqual({row["subject"] for row in rows}, {"wf-cli"})
+        self.assertIn("AWAITING_APPROVAL", [row["status"] for row in rows])
+
+    def test_the_same_factory_without_a_memory_key_still_builds_an_agent(self):
+        import main as cli
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        agent = cli.workflow_agent({"redactor": None, "tools": {}}, state_dir=root / "state",
+                                   adapters={"github": _StubGithub()})
+        try:
+            # No memory key in the system dict means no memory, not a failure.
+            self.assertIsNone(agent.memory)
+            agent.submit("github_write_action", "wf-cli-2", {
+                "workflow_id": "wf-cli-2", "read_path": "/repos/o/r/pulls/1",
+                "write_path": "/repos/o/r/issues/1/comments", "action_kind": "comment",
+                "repo": "o/r", "target_ref": "1", "body": "hello",
+            })
+            self.assertEqual(agent.run_or_resume("wf-cli-2")["status"], "AWAITING_APPROVAL")
+        finally:
+            agent.close()
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

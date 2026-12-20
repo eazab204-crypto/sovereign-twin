@@ -721,7 +721,8 @@ def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
                                            redactor=system.get("redactor"),
                                            clock=runtime.audit.clock)
             bridge = SubAgentBridge(registry=registry, runtime=runtime, gate=gate,
-                                    redactor=system.get("redactor"))
+                                    redactor=system.get("redactor"),
+                                    memory=system.get("memory"))
             manifest = registry.get(name).manifest
             capability = _capability_for(manifest, payload,
                                          getattr(args, "capability", None))
@@ -832,7 +833,8 @@ def workflow_agent(system: dict, *, state_dir: Any = None, stage_root: Any = Non
     specs = build_workflows(stage_root=stage_root, **adapters)
     directory = Path(state_dir) if state_dir else Path("state")
     return MasterAgent.open(directory, specs=specs,
-                            redactor=system.get("redactor"), approval_channel=channel)
+                            redactor=system.get("redactor"), approval_channel=channel,
+                            memory=system.get("memory"))
 
 
 def _workflow_exit_code(snapshot: dict) -> int:
