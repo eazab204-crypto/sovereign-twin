@@ -598,7 +598,7 @@ class SagaOrchestrator:
         return self.snapshot(workflow_id)
 
     def resume(self, workflow_id: str, spec: Optional[SagaSpec] = None, *,
-               include_token: bool = True) -> Dict[str, Any]:
+               include_token: bool = False) -> Dict[str, Any]:
         """Advance the saga as far as it will go, then return where it stopped.
 
         ``include_token=False`` leaves the raw token out of the returned snapshot.
@@ -609,10 +609,10 @@ class SagaOrchestrator:
         hand it to the approval channel, and it strips it from what it returns
         unless its own caller asked.
 
-        The default is True because thirteen existing tests and the engine's own
-        callers read the token from this snapshot, and flipping it would change a
-        contract this pass was told not to change. Flipping it is a one-line change
-        once that is authorised.
+        The default is False: a bearer token in a snapshot nobody asked for is the
+        thing this parameter exists to prevent, and the callers that need it - the
+        agent that hands it to the approval channel, and the tests that check what
+        an approval is for - say so.
         """
         with self.store.lock:
             row = self.store._get_locked(workflow_id)

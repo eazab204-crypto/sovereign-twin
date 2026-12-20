@@ -270,6 +270,11 @@ class TestTheGmailWorkflow(WorkflowCase):
         agent.submit("gmail_draft_and_send", "wf-c", dict(context, raw_message="hello three"))
         view = agent.run_or_resume("wf-c")
         self.assertNotIn("approval_token", view, "the agent returned a token nobody asked for")
+        # And the default itself is the safe side: a caller who says nothing gets
+        # a snapshot with no bearer token in it.
+        agent.submit("gmail_draft_and_send", "wf-d", dict(context, raw_message="hello four"))
+        default = agent.orchestrator.resume("wf-d")
+        self.assertNotIn("approval_token", default)
 
     def test_the_binding_digest_changes_when_the_body_changes(self):
         spec = gmail_draft_and_send(gmail=FakeGmail())

@@ -1363,12 +1363,12 @@ class TestTheHandoffIsTyped(unittest.TestCase):
         self.addCleanup(store.close)
         orch = SagaOrchestrator(store)
         orch.create("wf", spec, {"workflow_id": "wf"})
-        paused = orch.resume("wf", spec)
+        paused = orch.resume("wf", spec, include_token=True)
         self.assertEqual(paused["status"], "AWAITING_APPROVAL")
         self.assertEqual(github.calls, [], "the write ran before the owner answered")
 
         self.assertTrue(store.gate.grant(str(paused["approval_token"])))
-        done = orch.resume("wf", spec)
+        done = orch.resume("wf", spec, include_token=True)
         self.assertEqual(done["status"], "COMPLETED")
         self.assertEqual(github.calls, ["/repos/acme/repo/issues"],
                          "the step ran once, on the approval the saga spent")

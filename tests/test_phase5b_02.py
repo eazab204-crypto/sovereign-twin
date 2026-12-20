@@ -267,12 +267,12 @@ class TestTheHandoffThroughASaga(unittest.TestCase):
 
     def run_to_the_end(self, orch: Any, store: Any, spec: Any) -> Any:
         orch.create("wf", spec, {"workflow_id": "wf"})
-        state = orch.resume("wf", spec)
+        state = orch.resume("wf", spec, include_token=True)
         grants = 0
         while state["status"] == "AWAITING_APPROVAL":
             self.assertTrue(store.gate.grant(str(state["approval_token"])))
             grants += 1
-            state = orch.resume("wf", spec)
+            state = orch.resume("wf", spec, include_token=True)
             self.assertLessEqual(grants, 3, "the saga kept asking for approvals")
         return state, grants
 
@@ -296,12 +296,12 @@ class TestTheHandoffThroughASaga(unittest.TestCase):
         # The same spec object, a second workflow: its first step must not pick up
         # the output the first workflow's first step left behind.
         orch.create("wf2", spec, {"workflow_id": "wf2"})
-        state = orch.resume("wf2", spec)
+        state = orch.resume("wf2", spec, include_token=True)
         grants = 0
         while state["status"] == "AWAITING_APPROVAL":
             self.assertTrue(store.gate.grant(str(state["approval_token"])))
             grants += 1
-            state = orch.resume("wf2", spec)
+            state = orch.resume("wf2", spec, include_token=True)
         self.assertEqual(state["status"], "COMPLETED", state.get("error"))
         self.assertEqual(len(github.calls), 2)
         self.assertEqual(github.calls[1][2]["body"], "first body")
