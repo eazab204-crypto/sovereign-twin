@@ -611,13 +611,18 @@ def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
                                 workflow_id=workflow,
                                 approval_receipt=active_receipt(),
                                 extra_roots=extra_roots)
-            carried[(workflow, index + 1)] = (dict(result.output), bool(result.untrusted))
             payload = {"__handoff__": dict(result.output),
                        "untrusted": bool(result.untrusted or tainted),
                        "status": result.status}
             if result.status != "completed":
                 raise ContractError(f"{label}: {result.agent} returned {result.status}: "
                                     f"{result.error}")
+            # Only a completed step's output is carried: a failed step's empty or
+            # partial answer must not become the next step's input. The taint is
+            # stored as well as passed on, so a step whose own result does not
+            # mention it still carries the upstream taint forward.
+            carried[(workflow, index + 1)] = (dict(result.output),
+                                              bool(result.untrusted or tainted))
             return payload
 
         def undo(context: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:

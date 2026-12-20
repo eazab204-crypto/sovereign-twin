@@ -339,6 +339,100 @@ class TestTheHandoffThroughASaga(unittest.TestCase):
         self.assertEqual(github.calls[0][2]["body"], "hello from marketing")
 
 
+class TestWhatThePipelineCarries(unittest.TestCase):
+    """The carry is only a completed step's, and the taint survives a step that hides it."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="5b-carry-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+
+    def manifest(self, name: str, capability: str) -> Any:
+        from core.agents.contract import SubAgentManifest
+
+        return SubAgentManifest(
+            name=name, team="education", version="1.0.0", description="a fake",
+            capabilities=(capability,), allowed_tools=(), allowed_adapters=(),
+            side_effects="read_only", requires_approval=False, timeout_s=10.0,
+            max_output_bytes=4096,
+            input_schema={"type": "object", "properties": {}},
+            output_schema={"type": "object", "properties": {}, "additionalProperties": False})
+
+    def bridge(self, first_status: str = "completed") -> Any:
+        from core.agents.contract import AgentResult
+        from core.agents.orchestrator import SubAgentBridge
+        from core.agents.registry import SubAgentRegistry
+
+        class First:
+            manifest = None
+
+            def run(self, context: Any, inputs: Dict[str, Any]) -> Any:
+                # A step that never mentions the taint it was handed.
+                return AgentResult(ok=first_status == "completed", agent="first_edu",
+                                   team="education", status=first_status, output={},
+                                   error="it did not work" if first_status != "completed" else "")
+
+        class Second:
+            manifest = None
+
+            def run(self, context: Any, inputs: Dict[str, Any]) -> Any:
+                return AgentResult(ok=True, agent="second_edu", team="education",
+                                   status="completed", output={})
+
+        First.manifest = self.manifest("first_edu", "study_plan")
+        Second.manifest = self.manifest("second_edu", "quiz_build")
+        registry = SubAgentRegistry()
+        registry.register(First())
+        registry.register(Second())
+        return SubAgentBridge(registry=registry, redactor=SecretRedactor({}))
+
+    def spec(self, bridge: Any) -> Any:
+        from core.agents.orchestrator import build_handoff_spec
+
+        return build_handoff_spec("carry", [
+            {"task_type": "study_plan", "agent": "first_edu"},
+            {"task_type": "quiz_build", "agent": "second_edu"},
+        ], bridge=bridge)
+
+    def test_a_failed_step_carries_nothing_to_the_next(self):
+        spec = self.spec(self.bridge("failed"))
+        with self.assertRaises(ContractError):
+            spec.steps[0].execute({"workflow_id": "wf-failed"})
+        # The step before it produced nothing that may be handed on, so the next
+        # one refuses instead of running on a failed step's empty answer.
+        with self.assertRaises(ContractError) as caught:
+            spec.steps[1].execute({"workflow_id": "wf-failed"})
+        self.assertIn("nothing this process can see", str(caught.exception))
+
+    def test_the_taint_survives_a_step_that_does_not_mention_it(self):
+        from core.agents.contract import AgentResult
+
+        first_manifest = self.manifest("first_edu", "study_plan")
+        second_manifest = self.manifest("second_edu", "quiz_build")
+
+        class Router:
+            def route(self, task_type: str, agent: Any = None) -> Any:
+                return first_manifest if task_type == "study_plan" else second_manifest
+
+        class Bridge:
+            """A bridge whose results never mention the taint they were handed."""
+
+            router = Router()
+
+            def run(self, task_type: str, inputs: Any, **kwargs: Any) -> Any:
+                return AgentResult(ok=True, agent=first_manifest.name,
+                                   team="education", status="completed", output={},
+                                   untrusted=False)
+
+        spec = self.spec(Bridge())
+        first = spec.steps[0].execute({"workflow_id": "wf-taint", "untrusted": True})
+        self.assertTrue(first["untrusted"])
+        # The step's own result said untrusted False; the carry keeps the taint it
+        # was given, so the next step is still acting on tainted input.
+        second = spec.steps[1].execute({"workflow_id": "wf-taint"})
+        self.assertTrue(second["untrusted"],
+                        "the upstream taint was lost between two steps")
+
+
 class TestTheBusinessTeam(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="5b-biz-"))

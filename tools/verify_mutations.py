@@ -1992,6 +1992,16 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
      'CAP_CHARS = CAP_BYTES',
      'CAP_CHARS = 100_000',
      'tests.test_phase5b_01.TestTheSharedMachinery.test_a_plain_ascii_file_between_the_two_caps_is_whole'),
+    ('a failed step is carried to the next one',
+     'core/agents/orchestrator.py',
+     '            if result.status != "completed":\n                raise ContractError(f"{label}: {result.agent} returned {result.status}: "',
+     '            if False:\n                raise ContractError(f"{label}: {result.agent} returned {result.status}: "',
+     'tests.test_phase5b_02.TestWhatThePipelineCarries.test_a_failed_step_carries_nothing_to_the_next'),
+    ('the carried taint is dropped when the step does not repeat it',
+     'core/agents/orchestrator.py',
+     '            carried[(workflow, index + 1)] = (dict(result.output),\n                                              bool(result.untrusted or tainted))',
+     '            carried[(workflow, index + 1)] = (dict(result.output), bool(result.untrusted))',
+     'tests.test_phase5b_02.TestWhatThePipelineCarries.test_the_taint_survives_a_step_that_does_not_mention_it'),
 ]
 
 
