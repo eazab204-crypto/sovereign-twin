@@ -79,8 +79,8 @@ def main(argv: list = None) -> int:
         # Report whether the snapshot is current without writing anything. The
         # honest way to find out is to fetch and compare, and this mode is for a
         # person asking, not for a build step.
-        if str(TARGET.parent.parent) not in sys.path:
-            sys.path.insert(0, str(TARGET.parent.parent))
+        if str(TARGET.parents[2]) not in sys.path:
+            sys.path.insert(0, str(TARGET.parents[2]))
         from core.browser import public_suffixes
 
         same = (version, commit) == (public_suffixes.PUBLIC_SUFFIX_VERSION,
