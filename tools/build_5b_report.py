@@ -28,7 +28,11 @@ BASE = "b103cfb"
 #: report's own commits are not part of the range it describes, so the numbers do
 #: not move when the document is committed - the same reason the 4D and 4E documents pin
 #: their ranges.
-REPORT_HEAD = "9e8f317"
+REPORT_HEAD = "ec23dd5"
+
+#: The commit the diff handed over with this pass starts from: the tip of the
+#: previous package, whose diff already covered everything before it.
+HANDOVER_BASE = "de84006"
 
 def git(*args: str) -> str:
     done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
@@ -204,6 +208,31 @@ def build(shipped_lines: int = 0) -> str:
     error_kills = len(re.findall(r"^OK\(err\)", mutation_text, re.M))
     add(f"Of those, {assertion_kills} are kills by a failed assertion of the named test and "
         f"{error_kills} are kills where the mutated code raised inside it.\n")
+    add("The two are not equally strong, and the difference is worth naming rather than "
+        "leaving to the label. Six of the "
+        f"{error_kills} raise inside the named test on a secondary consequence of the broken "
+        "guard rather than on the refusal the test asserts: entries 104, 109, 116, 121, 193 "
+        "and 270. In each of those the guard's removal breaks something else the same test "
+        "touches, so the test dies, but it dies before it reaches the assertion it exists "
+        "for. A reader who treats every `OK(err)` line as the refusal being proven would be "
+        "reading those six as stronger than they are.\n")
+    add("An entry is only allowed to name a line that occurs exactly once in its file. The "
+        "check counts the occurrences of every `old` string before it runs anything and "
+        "refuses a non-unique one as MISMATCH, because a string that appears twice silently "
+        "mutates the first site and reports a kill it did not earn. Four entries in this pass "
+        "had that shape and were widened with their surrounding lines until each named one "
+        "site.\n")
+    add("The check also refuses a traceback whose frame is `<module>` in a repository file: a "
+        "mutated module that crashes on import has not been tested, it has failed to load, "
+        "and that is a MISMATCH rather than a kill. The count above would otherwise include "
+        "crashes that never reached a test.\n")
+    add("Every entry was run on a machine with two environment requirements met: a `jsdom` "
+        "installation reachable at `/tmp/jsh` or through `JSDOM_HOME`, and a Chromium that "
+        "the harness can launch. Seven of the entries exercise the browser or the JavaScript "
+        "bridge and report MISMATCH when either is missing, because their tests skip or fail "
+        "to launch rather than kill. The harness prints its environment note before it runs "
+        "anything, so a run on a bare machine says why those seven are not kills instead of "
+        "letting them read as defects in the guards.\n")
     add("```")
     add(mutation_text)
     add("```\n")
@@ -224,17 +253,18 @@ def build(shipped_lines: int = 0) -> str:
 
     add("## The diff\n")
     add(f"The block below is `git diff --stat {start}..{end}`, taken from git for that "
-        "range, and it is the same range the diff handed over with this document covers: "
-        f"{code_stat}. This document's own commits come after `{end}` and are not in it, "
-        "so the block and the handed-over diff describe the same code and nobody has to "
-        "reconcile two ranges. The report file has a row of its own in the block, and that "
-        "row is its line count at the commit the range ends on, not at this printing: "
-        f"{_own_row_at(end)} lines in the block against {shipped_lines} in the file that "
-        "ships. Two "
-        "ranges are in play and both are named here: this block is the code range "
-        f"`{start}..{end}`, and the single diff handed over with the pass is "
-        f"`git diff {start}..<the report commit>`, which is this range plus this document and "
-        "the two tools that build it.\n")
+        f"range: the whole of Phase 5B, {code_stat}. This document's own commits come after "
+        f"`{end}` and are not in it.\n")
+    add("Two ranges are in play and both are named here rather than left to be inferred. The "
+        f"block is the code range `{start}..{end}`. The single diff handed over with this "
+        f"pass is `git diff {HANDOVER_BASE}..<the report commit>`, which is this pass only: "
+        f"the five review findings and the seven items of it, plus this document and the two "
+        "tools that build it. Everything before "
+        f"`{HANDOVER_BASE}` was handed over with the previous package and is not repeated "
+        "here, so the two ranges are not the same and neither is presented as the other.\n")
+    add(f"The report file has a row of its own in the block, and that row is its line count "
+        f"at the commit the range ends on, not at this printing: {_own_row_at(end)} lines in "
+        f"the block against {shipped_lines} in the file that ships.\n")
     add("```")
     add(diffstat)
     add("```\n")
@@ -292,6 +322,18 @@ ITEMS: List[Tuple[str, str, str, str]] = [
      "no tax credit on a loss, channel limits matched without case, and one named-root rule for the context and the bridge"),
     ("5B-fix2-5, cash flow through the bridge", "closed", "5B-fix2-5:",
      "the positive and the negative case run through the dispatch and the receipt, not only through validate_output"),
+    ("5B-fix3-1, a kill is the entry's own test", "closed", "5B-fix3-1:",
+     "a FAIL naming another test, and a tree that no longer loads, are both MISMATCH"),
+    ("5B-fix3-2, a kill that leaves the tree unloadable", "closed", "5B-fix3-2:",
+     "an import failure is a MISMATCH whatever it names"),
+    ("5B-fix3-3, the report says what the harness measures", "closed", "5B-fix3-3:",
+     "the kill label, the two kinds of kill, and the range the block covers"),
+    ("5B-fix3-4, the two kinds of kill fit the page", "closed", "5B-fix3-4:",
+     "a shorter label so the line does not clip the right margin"),
+    ("5B-fix4-1, a crash is not a kill and a date is a date", "closed", "5B-fix4-1:",
+     "a `<module>` frame refused, a non-unique `old` refused, the ledger compares dates, the deck delimiter follows the suffix, four entries widened, and the environment note printed"),
+    ("5B-fix4-2, the last two entries name one site each", "closed", "5B-fix4-2:",
+     "the dot-root entry and the unrooted-plugin entry widened until each kills"),
     ("the report and its verifier", "closed", "",
      "every number here is re-derived by `tools/verify_5b_report.py`, which fails on the first disagreement"),
 ]

@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 5B, the second wave of teams
 
-Branch `feat/phase5b-teams`, on top of `b103cfb` (the Phase 5A report tip, left as it shipped). This document covers 30 commits and this report, 1403 tests, 294 mutations, and the diff block below, which is `git diff --stat b103cfb..9e8f317`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase5b-teams`, on top of `b103cfb` (the Phase 5A report tip, left as it shipped). This document covers 33 commits and this report, 1407 tests, 298 mutations, and the diff block below, which is `git diff --stat b103cfb..ec23dd5`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
 
 ## What this phase was for
 
@@ -32,6 +32,12 @@ Phase 5A put five specialists on the Phase 4 runtime. Phase 5B adds the four tea
 | 5B-fix2-3, a deck reads every format it writes | closed | `4cfda0f` | .json, .csv, .tsv and .md each have their own import, and a budget under one slot is refused |
 | 5B-fix2-4, a loss, a channel limit and a root | closed | `54e199d` | no tax credit on a loss, channel limits matched without case, and one named-root rule for the context and the bridge |
 | 5B-fix2-5, cash flow through the bridge | closed | `6419d4a` | the positive and the negative case run through the dispatch and the receipt, not only through validate_output |
+| 5B-fix3-1, a kill is the entry's own test | closed | `a0894bd` | a FAIL naming another test, and a tree that no longer loads, are both MISMATCH |
+| 5B-fix3-2, a kill that leaves the tree unloadable | closed | `893981d` | an import failure is a MISMATCH whatever it names |
+| 5B-fix3-3, the report says what the harness measures | closed | `e35b0ba` | the kill label, the two kinds of kill, and the range the block covers |
+| 5B-fix3-4, the two kinds of kill fit the page | closed | `9e8f317` | a shorter label so the line does not clip the right margin |
+| 5B-fix4-1, a crash is not a kill and a date is a date | closed | `29f9f31` | a `<module>` frame refused, a non-unique `old` refused, the ledger compares dates, the deck delimiter follows the suffix, four entries widened, and the environment note printed |
+| 5B-fix4-2, the last two entries name one site each | closed | `ec23dd5` | the dot-root entry and the unrooted-plugin entry widened until each kills |
 | the report and its verifier | closed | `-` | every number here is re-derived by `tools/verify_5b_report.py`, which fails on the first disagreement |
 
 ## The commits
@@ -68,7 +74,10 @@ Phase 5A put five specialists on the Phase 4 runtime. Phase 5B adds the four tea
 | `893981d` | 5B-fix3-2: a mutation that leaves the tree unloadable is not a kill either | 1403 |
 | `e35b0ba` | 5B-fix3-3: the report says what the harness now measures | 1403 |
 | `9e8f317` | 5B-fix3-4: the two kinds of kill fit the page | 1403 |
-| this document | the report as it ships, and no test | 1403 |
+| `de84006` | 5B-fix3-5: the report, rebuilt against 9e8f317 | 1403 |
+| `29f9f31` | 5B-fix4-1: a module-level crash is not a kill, a date is a date, and an entry names one site | 1407 |
+| `ec23dd5` | 5B-fix4-2: widen the last two mutation entries to a single site each | 1407 |
+| this document | the report as it ships, and no test | 1407 |
 
 ## The two runners
 
@@ -77,26 +86,34 @@ Both are the same halves of the same suite, run separately so one command never 
 The first runner (unittest), both halves:
 
 ```
-Ran 792 tests in 63.630s
+Ran 792 tests in 73.746s
 OK
 
-Ran 611 tests in 54.032s
+Ran 615 tests in 62.917s
 OK
 ```
 
 The second runner (pytest), the same halves:
 
 ```
-792 passed, 1 warning, 126 subtests passed in 66.84s (0:01:06)
+792 passed, 1 warning, 126 subtests passed in 75.26s (0:01:15)
 
-611 passed, 1 warning, 5 subtests passed in 55.47s
+615 passed, 1 warning, 5 subtests passed in 64.79s (0:01:04)
 ```
 
 ## The mutation check
 
-294 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and then, with the guard broken, either fails an assertion of its own or raises inside itself; the two are printed differently so the count does not hide the difference. A mutated tree that cannot be loaded, an ERROR from a module that no longer parses, and a FAIL naming some other test are all MISMATCH: a test that never ran is not a kill.
+298 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and then, with the guard broken, either fails an assertion of its own or raises inside itself; the two are printed differently so the count does not hide the difference. A mutated tree that cannot be loaded, an ERROR from a module that no longer parses, and a FAIL naming some other test are all MISMATCH: a test that never ran is not a kill.
 
-Of those, 256 are kills by a failed assertion of the named test and 38 are kills where the mutated code raised inside it.
+Of those, 260 are kills by a failed assertion of the named test and 38 are kills where the mutated code raised inside it.
+
+The two are not equally strong, and the difference is worth naming rather than leaving to the label. Six of the 38 raise inside the named test on a secondary consequence of the broken guard rather than on the refusal the test asserts: entries 104, 109, 116, 121, 193 and 270. In each of those the guard's removal breaks something else the same test touches, so the test dies, but it dies before it reaches the assertion it exists for. A reader who treats every `OK(err)` line as the refusal being proven would be reading those six as stronger than they are.
+
+An entry is only allowed to name a line that occurs exactly once in its file. The check counts the occurrences of every `old` string before it runs anything and refuses a non-unique one as MISMATCH, because a string that appears twice silently mutates the first site and reports a kill it did not earn. Four entries in this pass had that shape and were widened with their surrounding lines until each named one site.
+
+The check also refuses a traceback whose frame is `<module>` in a repository file: a mutated module that crashes on import has not been tested, it has failed to load, and that is a MISMATCH rather than a kill. The count above would otherwise include crashes that never reached a test.
+
+Every entry was run on a machine with two environment requirements met: a `jsdom` installation reachable at `/tmp/jsh` or through `JSDOM_HOME`, and a Chromium that the harness can launch. Seven of the entries exercise the browser or the JavaScript bridge and report MISMATCH when either is missing, because their tests skip or fail to launch rather than kill. The harness prints its environment note before it runs anything, so a run on a bare machine says why those seven are not kills instead of letting them read as defects in the guards.
 
 ```
 OK(err)  the origin guard reads the live page instead of the initial URL: ran 1, passes clean, raises inside the test
@@ -393,6 +410,10 @@ OK       a loss gets a tax credit: ran 1, passes clean, fails when the guard is 
 OK       channel limits are matched case-sensitively: ran 1, passes clean, fails when the guard is broken
 OK       two channel limits normalising to one name are accepted: ran 1, passes clean, fails when the guard is broken
 OK       a root is only found under the team key: ran 1, passes clean, fails when the guard is broken
+OK       a date is compared as text: ran 1, passes clean, fails when the guard is broken
+OK       two undated rows match on the date: ran 1, passes clean, fails when the guard is broken
+OK       a date that is not a date is compared anyway: ran 1, passes clean, fails when the guard is broken
+OK       a .csv deck is read as a tab file: ran 1, passes clean, fails when the guard is broken
 ```
 
 ## What is not done
@@ -425,32 +446,36 @@ OK       a root is only found under the team key: ran 1, passes clean, fails whe
 
 ## The diff
 
-The block below is `git diff --stat b103cfb..9e8f317`, taken from git for that range, and it is the same range the diff handed over with this document covers: 23 files changed, 5259 insertions(+), 66 deletions(-). This document's own commits come after `9e8f317` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges. The report file has a row of its own in the block, and that row is its line count at the commit the range ends on, not at this printing: 454 lines in the block against 456 in the file that ships. Two ranges are in play and both are named here: this block is the code range `b103cfb..9e8f317`, and the single diff handed over with the pass is `git diff b103cfb..<the report commit>`, which is this range plus this document and the two tools that build it.
+The block below is `git diff --stat b103cfb..ec23dd5`, taken from git for that range: the whole of Phase 5B, 23 files changed, 5407 insertions(+), 72 deletions(-). This document's own commits come after `ec23dd5` and are not in it.
+
+Two ranges are in play and both are named here rather than left to be inferred. The block is the code range `b103cfb..ec23dd5`. The single diff handed over with this pass is `git diff de84006..<the report commit>`, which is this pass only: the five review findings and the seven items of it, plus this document and the two tools that build it. Everything before `de84006` was handed over with the previous package and is not repeated here, so the two ranges are not the same and neither is presented as the other.
+
+The report file has a row of its own in the block, and that row is its line count at the commit the range ends on, not at this printing: 456 lines in the block against 481 in the file that ships.
 
 ```
  README.md                        |  10 +-
  core/agents/contract.py          |  18 +-
  core/agents/orchestrator.py      | 104 ++++-
  core/agents/sandbox.py           |  37 +-
- core/agents/teams/_common.py     | 231 +++++++++++
- core/agents/teams/business.py    | 394 ++++++++++++++++++
+ core/agents/teams/_common.py     | 231 ++++++++++
+ core/agents/teams/business.py    | 419 ++++++++++++++++++
  core/agents/teams/comms.py       |  12 +-
- core/agents/teams/education.py   | 446 ++++++++++++++++++++
+ core/agents/teams/education.py   | 449 ++++++++++++++++++++
  core/agents/teams/engineering.py |  11 +-
  core/agents/teams/gamedev_3d.py  |   8 +
- core/agents/teams/marketing.py   | 459 +++++++++++++++++++++
+ core/agents/teams/marketing.py   | 459 ++++++++++++++++++++
  core/agents/teams/media.py       |   6 +-
  core/agents/teams/office.py      | 310 ++++++++++++++
  main.py                          | 106 ++++-
- sovereign-twin-5b-report.md      | 454 ++++++++++++++++++++
+ sovereign-twin-5b-report.md      | 456 ++++++++++++++++++++
  tests/test_phase5_01.py          |   4 +-
  tests/test_phase5_02.py          |  73 +++-
- tests/test_phase5b_01.py         | 633 ++++++++++++++++++++++++++++
- tests/test_phase5b_02.py         | 867 +++++++++++++++++++++++++++++++++++++++
- tools/build_5b_report.py         | 352 ++++++++++++++++
+ tests/test_phase5b_01.py         | 644 ++++++++++++++++++++++++++++
+ tests/test_phase5b_02.py         | 894 +++++++++++++++++++++++++++++++++++++++
+ tools/build_5b_report.py         | 352 +++++++++++++++
  tools/verify_5_report.py         |  36 ++
  tools/verify_5b_report.py        | 236 +++++++++++
- tools/verify_mutations.py        | 518 ++++++++++++++++++++++-
- 23 files changed, 5259 insertions(+), 66 deletions(-)
+ tools/verify_mutations.py        | 604 +++++++++++++++++++++++++-
+ 23 files changed, 5407 insertions(+), 72 deletions(-)
 ```
 
