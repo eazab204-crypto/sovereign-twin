@@ -221,6 +221,21 @@ class TestTheGmailWorkflow(WorkflowCase):
         self.assertEqual(gmail.committed, [])
         self.assertEqual(gmail.sent, [])
 
+    def test_a_resume_does_not_return_the_raw_token_unless_it_was_asked_for(self):
+        # The raw token is a bearer credential. A caller that only wanted to know
+        # where the saga stopped must not be handed it.
+        gmail = FakeGmail()
+        agent = self.agent({"gmail_draft_and_send": gmail_draft_and_send(gmail=gmail)})
+        context = {"thread_id": "t1", "recipient": "owner@example.com",
+                   "raw_message": "hello"}
+        agent.submit("gmail_draft_and_send", "wf-a", context)
+        quiet = agent.orchestrator.resume("wf-a")
+        self.assertNotIn("approval_token", quiet)
+        self.assertEqual(quiet["status"], "AWAITING_APPROVAL")
+        agent.submit("gmail_draft_and_send", "wf-b", dict(context, raw_message="hello two"))
+        asked = agent.orchestrator.resume("wf-b", include_token=True)
+        self.assertIn("approval_token", asked)
+
     def test_the_binding_digest_changes_when_the_body_changes(self):
         spec = gmail_draft_and_send(gmail=FakeGmail())
         binding_for = spec.step_at(2).binding_for

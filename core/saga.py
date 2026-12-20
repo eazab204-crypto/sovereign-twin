@@ -590,8 +590,17 @@ class SagaOrchestrator:
         self._specs[workflow_id] = spec
         return self.snapshot(workflow_id)
 
-    def resume(self, workflow_id: str, spec: Optional[SagaSpec] = None) -> Dict[str, Any]:
-        """Advance the saga as far as it will go, then return where it stopped."""
+    def resume(self, workflow_id: str, spec: Optional[SagaSpec] = None, *,
+               include_token: bool = False) -> Dict[str, Any]:
+        """Advance the saga as far as it will go, then return where it stopped.
+
+        A token issued by this call is only put in the returned snapshot when the
+        caller asked for it. The raw token is a bearer credential: a caller that
+        merely wanted to know where the saga stopped should not be holding it, and
+        a snapshot is exactly the kind of object that ends up in a log line or in
+        front of a model. ``MasterAgent.run_or_resume`` asks for it because it has
+        to hand it to the approval channel, and it strips it from what it returns.
+        """
         with self.store.lock:
             row = self.store._get_locked(workflow_id)
             if row is None:
@@ -626,7 +635,7 @@ class SagaOrchestrator:
                     "it neither finished nor paused")
             snapshot = self.snapshot(workflow_id)
             token = self._issued.pop(workflow_id, None)
-            if token is not None:
+            if token is not None and include_token:
                 snapshot["approval_token"] = token
             return snapshot
 

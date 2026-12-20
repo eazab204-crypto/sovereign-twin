@@ -2116,6 +2116,14 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'tests.test_phase4d_cli.TestTheWorkflowSubcommands.'
         'test_the_exit_code_follows_the_saga_instead_of_always_being_zero',
     ),
+    (
+        'a resume hands out the raw approval token whether or not it was asked for',
+        'core/saga.py',
+        '            if token is not None and include_token:',
+        '            if token is not None:',
+        'tests.test_phase4d.TestTheGmailWorkflow.'
+        'test_a_resume_does_not_return_the_raw_token_unless_it_was_asked_for',
+    ),
 ]
 
 
