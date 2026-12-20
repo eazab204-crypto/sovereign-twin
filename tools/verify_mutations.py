@@ -2140,6 +2140,14 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'tests.test_phase4c_01.TestRecovery.'
         'test_a_run_that_does_not_say_repeatable_is_not_retried',
     ),
+    (
+        'a step a runner abandoned is run again because a clock says so',
+        'core/saga.py',
+        '            self._abandon_locked(row, spec, index, step_row)',
+        '            self._execute_locked(row, spec, index, claimed=True)',
+        'tests.test_phase4c_04.TestCrashRecovery.'
+        'test_a_step_left_running_is_never_run_again_on_the_strength_of_a_clock',
+    ),
 ]
 
 

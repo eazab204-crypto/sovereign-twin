@@ -365,7 +365,10 @@ class TestCrashRecovery(SagaFixture):
         self.assertEqual(snapshot["steps"][0]["status"], STEP_NEEDS_MANUAL_REVIEW)
         self.assertEqual(calls, [], "the step was re-executed after a crash")
 
-    def test_an_idempotent_step_left_running_is_run_again(self):
+    def test_a_step_left_running_is_never_run_again_on_the_strength_of_a_clock(self):
+        # A timer says the runner is gone. It does not say the step did nothing,
+        # and re-running a step a live runner may still be inside is a double
+        # effect, so an abandoned step waits for a person.
         calls: List[Any] = []
         spec = SagaSpec("two", (self.step("a", calls=calls, idempotent=True, max_retries=1,
                                           retryable=lambda exc: True),
@@ -374,11 +377,11 @@ class TestCrashRecovery(SagaFixture):
         self.leave_running("wf", 0)
         fresh = self.open_orch(self.open_store("saga.db"))
         snapshot = fresh.resume("wf", spec, include_token=True)
-        self.assertEqual(snapshot["status"], SAGA_COMPLETED)
-        self.assertEqual(calls, [("run", "a"), ("run", "b")])
-        self.assertEqual(snapshot["steps"][0]["attempt_count"], 2)
+        self.assertEqual(snapshot["status"], SAGA_NEEDS_MANUAL_REVIEW)
+        self.assertEqual(snapshot["steps"][0]["status"], "NEEDS_MANUAL_REVIEW")
+        self.assertEqual(calls, [], "a step that may have run was run again")
 
-    def test_an_idempotent_step_that_used_its_retries_fails_instead_of_running(self):
+    def test_a_step_left_running_that_used_its_retries_also_waits_for_a_person(self):
         calls: List[Any] = []
         spec = SagaSpec("two", (self.step("a", calls=calls, idempotent=True, max_retries=1,
                                           retryable=lambda exc: True),
@@ -387,7 +390,7 @@ class TestCrashRecovery(SagaFixture):
         self.leave_running("wf", 0, attempt=2)
         fresh = self.open_orch(self.open_store("saga.db"))
         snapshot = fresh.resume("wf", spec, include_token=True)
-        self.assertEqual(snapshot["status"], SAGA_COMPENSATED)
+        self.assertEqual(snapshot["status"], SAGA_NEEDS_MANUAL_REVIEW)
         self.assertEqual(calls, [], "a step that is out of retries was run anyway")
 
     def test_a_running_step_younger_than_the_lease_is_not_a_crash(self):

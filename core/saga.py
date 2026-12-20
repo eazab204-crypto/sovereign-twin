@@ -776,7 +776,13 @@ class SagaOrchestrator:
             if age < self.recovery_after_s:
                 raise SagaConflict(
                     f"step {index} of {row.workflow_id!r} is running under another runner")
-            self._recover_locked(row, spec, index, step_row)
+            # Older than the window, so the runner that claimed it is gone as far
+            # as anything here can tell - and that is all a clock can tell. It is
+            # not evidence that the step did nothing, so this never runs the step
+            # again on the strength of a timer: a second runner re-executing a step
+            # that a live one is still inside is a double send or a double spend,
+            # and the cost of asking a person is a pause.
+            self._abandon_locked(row, spec, index, step_row)
             return
         if step_row.status in (STEP_SUCCEEDED, STEP_SKIPPED):
             self.store.transition(
@@ -945,33 +951,24 @@ class SagaOrchestrator:
                          "error_text": self.store._clean(reason),
                          "finished_at": self.clock()})
 
-    def _recover_locked(self, row: SagaRow, spec: SagaSpec, index: int,
+    def _abandon_locked(self, row: SagaRow, spec: SagaSpec, index: int,
                         step_row: StepRow) -> None:
+        """Stop for a person when the runner that claimed a step is gone.
+
+        The step may have done its work, part of it, or none of it, and only a
+        person can say which. Re-running it on a timeout would be a guess with a
+        double effect at the end of it.
+        """
         step = spec.steps[index]
-        if not step.idempotent:
-            # Write-ahead intent means the side effect may or may not have
-            # happened. Only a person can say which.
-            self.store.transition(
-                row.workflow_id, expect_status=row.status, expect_version=row.version,
-                new_status=SAGA_NEEDS_MANUAL_REVIEW, event="step_recovery_halted",
-                decision="deny",
-                detail=(f"step {index} ({step.name}) was running when the process stopped "
-                        "and it is not idempotent, so it was neither re-run nor skipped"),
-                step_index=index,
-                step_fields={"status": STEP_NEEDS_MANUAL_REVIEW})
-            return
-        if step_row.attempt_count > step.max_retries:
-            self._fail_locked(row, spec, index,
-                              f"step {index} was running when the process stopped and it has "
-                              f"used its {step.max_retries} retries", step_row)
-            return
         self.store.transition(
             row.workflow_id, expect_status=row.status, expect_version=row.version,
-            new_status=SAGA_RUNNING, event="step_recovered", decision="allow",
-            detail=f"step {index} is idempotent, so it is run again", step_index=index,
-            step_fields={"attempt_count": step_row.attempt_count + 1})
-        fresh = self.store._get_locked(row.workflow_id)
-        self._execute_locked(fresh, spec, index, claimed=True)
+            new_status=SAGA_NEEDS_MANUAL_REVIEW, event="step_recovery_halted",
+            decision="deny",
+            detail=(f"step {index} ({step.name}) was claimed by a runner that has not "
+                    f"updated it for longer than {self.recovery_after_s:g}s, so it was "
+                    "neither re-run nor skipped: a person has to say whether it happened"),
+            step_index=index,
+            step_fields={"status": STEP_NEEDS_MANUAL_REVIEW})
 
     def _compensate_locked(self, row: SagaRow, spec: SagaSpec) -> None:
         # A compensator that failed is retried only when an operator asked for it
