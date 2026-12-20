@@ -2156,8 +2156,7 @@ def run(start: int = 0, end: int = None) -> int:
                 # The named test ran and the mutated code raised inside it. That is
                 # the guard being load-bearing, and it is labelled apart from an
                 # assertion failure so the report can say how many of each there are.
-                print(f"OK(error) {name}: ran {ran}, passes clean, raises inside the named "
-                      "test when the guard is broken")
+                print(f"OK(err)  {name}: ran {ran}, passes clean, raises inside the test")
             else:
                 print(f"MISMATCH {name}: the mutated tree failed "
                       f"{failed_test(done.stdout + done.stderr) or errored_test(done.stdout + done.stderr) or 'no test'}"

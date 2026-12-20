@@ -201,7 +201,7 @@ def build(shipped_lines: int = 0) -> str:
         "longer parses, and a FAIL naming some other test are all MISMATCH: a test that never "
         "ran is not a kill.\n")
     assertion_kills = len(re.findall(r"^OK\s+", mutation_text, re.M))
-    error_kills = len(re.findall(r"^OK\(error\)", mutation_text, re.M))
+    error_kills = len(re.findall(r"^OK\(err\)", mutation_text, re.M))
     add(f"Of those, {assertion_kills} are kills by a failed assertion of the named test and "
         f"{error_kills} are kills where the mutated code raised inside it.\n")
     add("```")

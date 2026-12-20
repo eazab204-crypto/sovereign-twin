@@ -150,17 +150,17 @@ def main(argv: List[str] | None = None) -> int:
         sys.path.insert(0, str(ROOT))
     entries_at_head = _mutation_entries_at(head)
     block = text.split("## The mutation check")[1].split("\n## ")[0]
-    lines = re.findall(r"^OK(?:\(error\))?\s+.*$", block, re.M)
+    lines = re.findall(r"^OK(?:\(err\))?\s+.*$", block, re.M)
     check("the mutation block holds one line per entry",
           len(lines) == entries_at_head,
           f"{len(lines)} lines against {entries_at_head} entries at {head}")
     check("every mutation line is a kill",
           all("passes clean" in line and ("fails when the guard is broken" in line
-                                          or "raises inside the named test" in line)
+                                          or "raises inside the test" in line)
               for line in lines),
           "each line says the guard's removal failed or raised in its own test")
     assertion_kills = len(re.findall(r"^OK\s+", block, re.M))
-    error_kills = len(re.findall(r"^OK\(error\)", block, re.M))
+    error_kills = len(re.findall(r"^OK\(err\)", block, re.M))
     check("the prose states the same split the block has",
           f"{assertion_kills} are kills by a failed assertion" in text
           and f"{error_kills} are kills where the mutated code raised" in text,
