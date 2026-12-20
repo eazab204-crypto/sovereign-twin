@@ -405,6 +405,64 @@ class TestTheOwnerChannel(unittest.TestCase):
         self.assertEqual(self.gate.granted, ["raw-token-value"])
         self.assertEqual(channel.pending, {}, "the token stayed in memory after the answer")
 
+    def test_a_typed_reply_approves_the_only_pending_request(self):
+        """The delivered question has no button, so a phone sends text, not a callback."""
+        channel = self.channel()
+        self.deliver(channel)
+        update = {"message": {"text": "Approve", "from": {"id": 11}, "chat": {"id": 7}}}
+        self.assertTrue(channel.handle_update(update))
+        self.assertEqual(self.gate.granted, ["raw-token-value"])
+        self.assertEqual(channel.pending, {})
+
+    def test_a_typed_deny_refuses_it(self):
+        channel = self.channel()
+        self.deliver(channel)
+        update = {"message": {"text": "deny", "from": {"id": 11}, "chat": {"id": 7}}}
+        self.assertTrue(channel.handle_update(update))
+        self.assertEqual(self.gate.denied, ["raw-token-value"])
+        self.assertEqual(self.gate.granted, [])
+
+    def test_the_arabic_words_are_answers_too(self):
+        for word, attribute in (("موافق", "granted"), ("ارفض", "denied")):
+            channel = self.channel()
+            self.deliver(channel)
+            update = {"message": {"text": word, "from": {"id": 11}, "chat": {"id": 7}}}
+            self.assertTrue(channel.handle_update(update), msg=word)
+            self.assertEqual(getattr(self.gate, attribute), ["raw-token-value"], msg=word)
+
+    def test_chatter_is_not_an_approval(self):
+        channel = self.channel()
+        self.deliver(channel)
+        update = {"message": {"text": "thanks, later", "from": {"id": 11}, "chat": {"id": 7}}}
+        self.assertIsNone(channel.handle_update(update))
+        self.assertEqual(self.gate.granted, [])
+        self.assertEqual(self.gate.denied, [])
+
+    def test_a_bare_reply_with_two_pending_approvals_is_refused(self):
+        """A bare "approve" with two questions out would spend the wrong token."""
+        channel = self.channel()
+        self.deliver(channel)
+        channel.deliver_request(workflow_id="wf2", step_name="send",
+                                binding=ActionBinding(operation="send", target="owner"),
+                                expires_at=1234.0, token_ref="ref-2", raw_token="raw-token-2")
+        update = {"message": {"text": "approve", "from": {"id": 11}, "chat": {"id": 7}}}
+        with self.assertRaises(ConnectorPermanentError):
+            channel.handle_update(update)
+        self.assertEqual(self.gate.granted, [])
+        # Naming the reference resolves it.
+        update = {"message": {"text": "approve ref-2", "from": {"id": 11}, "chat": {"id": 7}}}
+        self.assertTrue(channel.handle_update(update))
+        self.assertEqual(self.gate.granted, ["raw-token-2"])
+
+    def test_the_owner_gets_a_confirmation_after_deciding(self):
+        channel = self.channel()
+        self.deliver(channel)
+        update = {"message": {"text": "approve", "from": {"id": 11}, "chat": {"id": 7}}}
+        channel.handle_update(update)
+        self.assertEqual(len(self.api.sent), 2, "the question and then the answer")
+        self.assertIn("approved", self.api.sent[1]["text"])
+        self.assertNotIn("raw-token-value", json.dumps(self.api.sent))
+
     def test_an_unknown_reference_is_refused(self):
         channel = self.channel()
         update = {"callback_query": {"data": "approve:nope",

@@ -570,10 +570,45 @@ class TelegramOwnerApprovalChannel:
         text = (f"approval needed: workflow {workflow_id}\n"
                 f"step {step_name}\n"
                 f"action {binding.operation} {target}\n"
-                f"reference {token_ref}\nexpires {expires_at}")
+                f"reference {token_ref}\nexpires {expires_at}\n\n"
+                f'reply "approve" to allow this once, or "deny" to refuse.\n'
+                f"للموافقة اكتب approve، وللرفض اكتب deny")
         # callback_data carries the reference, never the token: Telegram caps it at
         # 64 bytes and it is echoed back through the client's own metadata.
         self.api.send_message(self.owner_chat_id, text)
+
+    #: The words a person types on a phone, in the language he is thinking in.
+    APPROVE_WORDS = frozenset({"approve", "approved", "yes", "y", "ok", "okay", "allow",
+                               "موافق", "وافق", "تمام", "ايوه", "أيوه", "اوك", "أوك"})
+    DENY_WORDS = frozenset({"deny", "denied", "no", "n", "refuse", "reject",
+                            "ارفض", "أرفض", "رفض", "لا", "لأ"})
+
+    def _reply_action(self, text: str) -> Tuple[Optional[str], str]:
+        """A typed reply, as ``(action, reference)``; a bare word needs no reference."""
+        words = str(text or "").strip().split()
+        if not words:
+            return None, ""
+        head = words[0].strip().lower().strip("!.,،؟?")
+        reference = words[1].strip() if len(words) > 1 else ""
+        if head in self.APPROVE_WORDS:
+            return "approve", reference
+        if head in self.DENY_WORDS:
+            return "deny", reference
+        return None, ""
+
+    def _only_pending_reference(self) -> str:
+        """The reference a bare word answers, or a refusal.
+
+        With two questions outstanding a bare "approve" would spend a token on an
+        action nobody was asked about, which is worse than asking again.
+        """
+        if len(self.awaiting) == 1:
+            return str(next(iter(self.awaiting)))
+        if not self.awaiting:
+            raise ConnectorPermanentError(
+                "no approval is pending, so there is nothing for this reply to answer")
+        raise ConnectorPermanentError(
+            f"{len(self.awaiting)} approvals are pending: name the reference in the reply")
 
     def _authorized(self, update: Mapping[str, Any]) -> bool:
         message = update.get("message") or update.get("callback_query") or {}
@@ -596,12 +631,32 @@ class TelegramOwnerApprovalChannel:
                                   detail="an update from outside the owner allowlist was refused")
             return None
         data = str(((update.get("callback_query") or {}).get("data")) or "").strip()
-        action, _, reference = data.partition(":")
+        if data:
+            action, _, reference = data.partition(":")
+        else:
+            # A typed reply. The delivered question is a plain message with no
+            # button, so a callback_query never arrives from a phone: reading only
+            # callback_query left the owner with no way to answer at all.
+            action, reference = self._reply_action(
+                str(((update.get("message") or {}).get("text")) or ""))
+            if action is not None and not reference:
+                reference = self._only_pending_reference()
         if action not in ("approve", "deny") or not reference:
             return None
         if action == "approve":
-            return self.gate.grant(self._token_for(reference))
-        return self.gate.deny(self._token_for(reference), "denied by the owner")
+            decided = self.gate.grant(self._token_for(reference))
+        else:
+            decided = self.gate.deny(self._token_for(reference), "denied by the owner")
+        # The answer goes back to the person who gave it, because a decision that
+        # produced no visible reply reads as a message that was never received.
+        try:
+            self.api.send_message(
+                self.owner_chat_id,
+                (f"approved: reference {reference} is now allowed once" if decided else
+                 f"refused: reference {reference} was not approved, nothing was written"))
+        except Exception:  # noqa: BLE001 - a failed confirmation must not undo a decision
+            pass
+        return decided
 
     def _token_for(self, reference: str) -> str:
         # The gate's tokens are opaque; the reference maps to the approval the
