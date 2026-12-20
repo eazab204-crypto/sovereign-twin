@@ -381,6 +381,21 @@ class TestEncryptedVault(Phase4Mixin, unittest.TestCase):
         self.assertFalse(vault.delete("A"))
         self.assertEqual(vault.names(), ["B"])
 
+    def test_an_export_cannot_overwrite_the_vault_or_go_through_a_symlink(self):
+        vault = self.vault()
+        vault.put("GITHUB_TOKEN", PLACEHOLDER)
+        with self.assertRaises(VaultError):
+            vault.export(path=vault.path)
+        real = self.root / "real"
+        real.mkdir()
+        link = self.root / "linked"
+        link.symlink_to(real, target_is_directory=True)
+        with self.assertRaises(VaultError):
+            vault.export(path=link / "backup.vault")
+        # A plain path is still allowed, and it is the resolved one that is written.
+        info = vault.export(path=real / "backup.vault")
+        self.assertEqual(info["path"], str((real / "backup.vault").resolve()))
+
     def test_export_writes_an_encrypted_0600_backup(self):
         vault = self.vault()
         vault.put("GITHUB_TOKEN", PLACEHOLDER)

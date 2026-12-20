@@ -420,6 +420,22 @@ class EncryptedCredentialVault:
         self.ensure_loaded()
         self.require_master_key()
         target = Path(path) if path is not None else self.default_export_path()
+        # The caller names the path - taking a backup somewhere else is the point
+        # of the command - but two targets are refused: the vault file itself, so
+        # an export can never overwrite the vault it is exporting, and a path
+        # reached through a symlinked directory, so the path that was checked is
+        # the path that gets written. The default export sits beside the vault by
+        # design, which is why the bound is the vault file and not its directory.
+        if target.parent.is_symlink():
+            raise VaultError(
+                f"refusing to export through the symlinked directory {target.parent}: "
+                "the path that was checked would not be the path that is written")
+        resolved = target.resolve()
+        if resolved == self.path.resolve():
+            raise VaultError(
+                f"refusing to export over the vault itself ({resolved}): an export "
+                "must not overwrite the file it is a copy of")
+        target = resolved
         payload = {
             "kind": "sovereign-twin-vault-export",
             "exported_at": time.time(),

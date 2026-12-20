@@ -2186,6 +2186,30 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'tests.test_phase4a.TestSecretRedactor.'
         'test_a_handler_attached_after_the_filter_still_gets_redacted_records',
     ),
+    (
+        'the CLI spends an approval the audit log never recorded',
+        'main.py',
+        '                gate = DurableApprovalGate(runtime.audit.path, audit=runtime.audit,',
+        '                gate = DurableApprovalGate(Path(state_dir) / "approvals.db",',
+        'tests.test_phase5_02.TestDiscoveryAndTheCLI.'
+        'test_the_cli_exits_non_zero_when_a_plugin_is_unavailable',
+    ),
+    (
+        'an export may overwrite the vault it is a copy of',
+        'core/vault.py',
+        '        if resolved == self.path.resolve():',
+        '        if False:',
+        'tests.test_phase4a.TestEncryptedVault.'
+        'test_an_export_cannot_overwrite_the_vault_or_go_through_a_symlink',
+    ),
+    (
+        'an export is written through a symlinked directory',
+        'core/vault.py',
+        '        if target.parent.is_symlink():',
+        '        if False:',
+        'tests.test_phase4a.TestEncryptedVault.'
+        'test_an_export_cannot_overwrite_the_vault_or_go_through_a_symlink',
+    ),
 ]
 
 

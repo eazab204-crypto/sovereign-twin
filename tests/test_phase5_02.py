@@ -601,7 +601,10 @@ class TestDiscoveryAndTheCLI(unittest.TestCase):
                                            ["gamedev_3d", '{"assets": []}'], args)
         self.assertEqual(first, 1)
 
-        gate = DurableApprovalGate(state / "approvals.db")
+        # The CLI's gate and its audit log are one file: a spend and the entry
+        # that records it commit together, so the token is issued where the CLI
+        # will look for it.
+        gate = DurableApprovalGate(state / "agents-audit.db")
         manifest = self.cli.discover_agents(self.system(), stage_root=self.stage).get(
             "gamedev_3d").manifest
         token = str(gate.issue(approval_binding(manifest, "asset_validate",

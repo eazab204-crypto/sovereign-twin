@@ -712,7 +712,14 @@ def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
             if state_dir:
                 from core.approval import DurableApprovalGate
 
-                gate = DurableApprovalGate(Path(state_dir) / "approvals.db")
+                # The gate is opened on the audit log's own file, with that log, so
+                # a spend and the entry that records it commit together. On two
+                # files they are two transactions, and a crash between them leaves
+                # either a spend nobody recorded or a record of a spend that did
+                # not happen - the combination the saga store refuses for itself.
+                gate = DurableApprovalGate(runtime.audit.path, audit=runtime.audit,
+                                           redactor=system.get("redactor"),
+                                           clock=runtime.audit.clock)
             bridge = SubAgentBridge(registry=registry, runtime=runtime, gate=gate,
                                     redactor=system.get("redactor"))
             manifest = registry.get(name).manifest
