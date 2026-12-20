@@ -28,7 +28,7 @@ BASE = "b103cfb"
 #: report's own commits are not part of the range it describes, so the numbers do
 #: not move when the document is committed - the same reason the 4D and 4E documents pin
 #: their ranges.
-REPORT_HEAD = "6419d4a"
+REPORT_HEAD = "893981d"
 
 def git(*args: str) -> str:
     done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
@@ -108,11 +108,25 @@ def mutations() -> Tuple[str, int]:
         raise SystemExit("the mutation check failed:\n" + done.stdout + done.stderr)
     return done.stdout.strip(), entries
 
+def _own_row_at(commit: str) -> int:
+    """The report file's line count in its own row at ``commit``, from git."""
+    stat = git("diff", "--stat", f"{BASE}..{commit}")
+    match = re.search(rf"^\s*{re.escape(OUT.name)}\s*\|\s*(\d+) ", stat, re.M)
+    return int(match.group(1)) if match else -1
+
+
 def own_row(text: str) -> int:
     match = re.search(rf"^\s*{re.escape(OUT.name)}\s*\|\s*(\d+) ", text, re.M)
     return int(match.group(1)) if match else -1
 
-def build() -> str:
+def build(shipped_lines: int = 0) -> str:
+    """The document, with ``shipped_lines`` being this build's own final line count.
+
+    The report has a row of its own in the diff block, and that row is its length at
+    the commit the range ends on. Saying both numbers is the honest version, and the
+    second one can only be known after a build, so the caller passes back what the
+    last pass measured.
+    """
     start = BASE
     end = head()
     shas = [sha for sha in git("log", "--format=%h", f"{start}..{end}").strip().splitlines()]
@@ -180,8 +194,16 @@ def build() -> str:
 
     add("## The mutation check\n")
     add(f"{mutation_count} entries, each one a guard removed from a copy of the tree with "
-        "the named test run against it. A line is only OK when that test passes on the "
-        "clean tree and fails with the guard broken, and when it actually ran.\n")
+        "the named test run against it. A line is only OK when that test passes on the clean "
+        "tree and then, with the guard broken, either fails an assertion of its own or raises "
+        "inside itself; the two are printed differently so the count does not hide the "
+        "difference. A mutated tree that cannot be loaded, an ERROR from a module that no "
+        "longer parses, and a FAIL naming some other test are all MISMATCH: a test that never "
+        "ran is not a kill.\n")
+    assertion_kills = len(re.findall(r"^OK\s+", mutation_text, re.M))
+    error_kills = len(re.findall(r"^OK\(error\)", mutation_text, re.M))
+    add(f"Of those, {assertion_kills} are kills by a failed assertion of the named test and "
+        f"{error_kills} are kills where the mutated code raised inside it.\n")
     add("```")
     add(mutation_text)
     add("```\n")
@@ -206,7 +228,9 @@ def build() -> str:
         f"{code_stat}. This document's own commits come after `{end}` and are not in it, "
         "so the block and the handed-over diff describe the same code and nobody has to "
         "reconcile two ranges. The report file has a row of its own in the block, and that "
-        "row is its line count at the commit the range ends on, not at this printing. Two "
+        "row is its line count at the commit the range ends on, not at this printing: "
+        f"{_own_row_at(end)} lines in the block against {shipped_lines} in the file that "
+        "ships. Two "
         "ranges are in play and both are named here: this block is the code range "
         f"`{start}..{end}`, and the single diff handed over with the pass is "
         f"`git diff {start}..<the report commit>`, which is this range plus this document and "
@@ -256,8 +280,8 @@ ITEMS: List[Tuple[str, str, str, str]] = [
      "duplicate headers refused, header-only files keep their columns, the cap applies after filter and sort, and a GitHub post carries its body"),
     ("5B-fix1-4, the shared writer and the ledger", "closed", "5B-fix1-4:",
      "an absolute or climbing path refused before disk, symlink components checked, a deck that round-trips, an anchored currency"),
-    ("5B-fix1-5, five mutation entries follow their lines", "closed", "5B-fix1-5:",
-     "the entries whose guarded line moved now name the new line, and still kill"),
+    ("5B-fix1-5, five mutation entries follow their lines", "closed", "",
+     "four entries in `587aac4` and the fifth in `4c93990`; each names the new line and still kills"),
     ("5B-fix2-1, one table reader", "closed", "5B-fix2-1:",
      "business reads its CSV the way office does: duplicate header and unnamed extra field refused, and a 120 KB ASCII file is whole"),
     ("5B-fix2-2, only a completed step is carried", "closed", "5B-fix2-2:",
@@ -310,14 +334,16 @@ def first_commit_for(tag: str) -> str:
     return matches[-1] if matches else "-"
 
 def main() -> int:
+    shipped = 0
     for attempt in range(1, 4):
-        text = build()
+        text = build(shipped)
         OUT.write_text(text, encoding="utf-8")
         claimed = own_row(text)
         if claimed in (-1, len(text.splitlines())):
             print(f"report {len(text)} bytes, {len(text.splitlines())} lines, "
                   f"range {BASE}..{head()} (settled after {attempt} pass(es))")
             return 0
+        shipped = len(text.splitlines())
     print(f"report written with its own row at {claimed} lines; it ships at "
           f"{len(text.splitlines())}, and the text says so")
     return 0

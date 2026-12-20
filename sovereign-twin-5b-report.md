@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 5B, the second wave of teams
 
-Branch `feat/phase5b-teams`, on top of `b103cfb` (the Phase 5A report tip, left as it shipped). This document covers 25 commits and this report, 1403 tests, 294 mutations, and the diff block below, which is `git diff --stat b103cfb..6419d4a`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase5b-teams`, on top of `b103cfb` (the Phase 5A report tip, left as it shipped). This document covers 28 commits and this report, 1403 tests, 294 mutations, and the diff block below, which is `git diff --stat b103cfb..893981d`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
 
 ## What this phase was for
 
@@ -26,7 +26,7 @@ Phase 5A put five specialists on the Phase 4 runtime. Phase 5B adds the four tea
 | 5B-fix1-2, a plan that adds up | closed | `2a3a27e` | a topic's quarter-hour slots are divided across its days, and a quiz keeps its choice text |
 | 5B-fix1-3, a table read as written and a body that arrives | closed | `cceac50` | duplicate headers refused, header-only files keep their columns, the cap applies after filter and sort, and a GitHub post carries its body |
 | 5B-fix1-4, the shared writer and the ledger | closed | `08273c6` | an absolute or climbing path refused before disk, symlink components checked, a deck that round-trips, an anchored currency |
-| 5B-fix1-5, five mutation entries follow their lines | closed | `587aac4` | the entries whose guarded line moved now name the new line, and still kill |
+| 5B-fix1-5, five mutation entries follow their lines | closed | `-` | four entries in `587aac4` and the fifth in `4c93990`; each names the new line and still kills |
 | 5B-fix2-1, one table reader | closed | `c0e5fc6` | business reads its CSV the way office does: duplicate header and unnamed extra field refused, and a 120 KB ASCII file is whole |
 | 5B-fix2-2, only a completed step is carried | closed | `4ec0e2a` | a failed step leaves nothing for the next one, and the stored taint keeps what the step was handed |
 | 5B-fix2-3, a deck reads every format it writes | closed | `4cfda0f` | .json, .csv, .tsv and .md each have their own import, and a budget under one slot is refused |
@@ -63,6 +63,9 @@ Phase 5A put five specialists on the Phase 4 runtime. Phase 5B adds the four tea
 | `4cfda0f` | 5B-fix2-3: a deck reads every format it writes, and a budget under one slot is refused | 1399 |
 | `54e199d` | 5B-fix2-4: a loss, a channel limit and a root, read the same way twice | 1402 |
 | `6419d4a` | 5B-fix2-5: cash flow through the bridge, not only through validate_output | 1403 |
+| `0910316` | 5B-fix2-6: the Phase 5B report for this pass | 1403 |
+| `a0894bd` | 5B-fix3-1: a kill is the entry's own test failing, and two entries now do | 1403 |
+| `893981d` | 5B-fix3-2: a mutation that leaves the tree unloadable is not a kill either | 1403 |
 | this document | the report as it ships, and no test | 1403 |
 
 ## The two runners
@@ -72,36 +75,38 @@ Both are the same halves of the same suite, run separately so one command never 
 The first runner (unittest), both halves:
 
 ```
-Ran 792 tests in 83.280s
+Ran 792 tests in 63.630s
 OK
 
-Ran 611 tests in 57.125s
+Ran 611 tests in 54.032s
 OK
 ```
 
 The second runner (pytest), the same halves:
 
 ```
-792 passed, 1 warning, 126 subtests passed in 84.38s (0:01:24)
+792 passed, 1 warning, 126 subtests passed in 66.84s (0:01:06)
 
-611 passed, 1 warning, 5 subtests passed in 58.32s
+611 passed, 1 warning, 5 subtests passed in 55.47s
 ```
 
 ## The mutation check
 
-294 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and fails with the guard broken, and when it actually ran.
+294 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and then, with the guard broken, either fails an assertion of its own or raises inside itself; the two are printed differently so the count does not hide the difference. A mutated tree that cannot be loaded, an ERROR from a module that no longer parses, and a FAIL naming some other test are all MISMATCH: a test that never ran is not a kill.
+
+Of those, 256 are kills by a failed assertion of the named test and 38 are kills where the mutated code raised inside it.
 
 ```
-OK       the origin guard reads the live page instead of the initial URL: ran 1, passes clean, fails when the guard is broken
+OK(error) the origin guard reads the live page instead of the initial URL: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a pattern the linear engine refuses is compiled anyway: ran 1, passes clean, fails when the guard is broken
 OK       the pattern byte cap is dropped: ran 1, passes clean, fails when the guard is broken
 OK       the subject byte cap is dropped: ran 1, passes clean, fails when the guard is broken
 OK       a missing engine falls back to the backtracking one: ran 1, passes clean, fails when the guard is broken
 OK       the stream stops counting bytes: ran 1, passes clean, fails when the guard is broken
 OK       the consent climb stops at the shadow boundary: ran 1, passes clean, fails when the guard is broken
-OK       the click resolves the label in the top document: ran 1, passes clean, fails when the guard is broken
+OK(error) the click resolves the label in the top document: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       the download stops forwarding the allowlist: ran 1, passes clean, fails when the guard is broken
-OK       the stored-hint path skips the destructive label check: ran 1, passes clean, fails when the guard is broken
+OK(error) the stored-hint path skips the destructive label check: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       the session restore forgets the guardrail: ran 1, passes clean, fails when the guard is broken
 OK       a stored pagination hint is never consulted: ran 1, passes clean, fails when the guard is broken
 OK       a Mach-O claim over unknown bytes is accepted: ran 1, passes clean, fails when the guard is broken
@@ -112,7 +117,7 @@ OK       the deep DOM truncation is not reported: ran 1, passes clean, fails whe
 OK       the consent negation loses the English forms: ran 1, passes clean, fails when the guard is broken
 OK       a store from another schema is opened anyway: ran 1, passes clean, fails when the guard is broken
 OK       the download's method is assumed to be GET: ran 1, passes clean, fails when the guard is broken
-OK       the hop check compares every hop with the page, not with the hop before it: ran 1, passes clean, fails when the guard is broken
+OK(error) the hop check compares every hop with the page, not with the hop before it: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       an empty allowlist widens the configured one back to the denylist: ran 1, passes clean, fails when the guard is broken
 OK       a success lifts a quarantine: ran 1, passes clean, fails when the guard is broken
 OK       the redirect chain is not kept on the result: ran 1, passes clean, fails when the guard is broken
@@ -123,9 +128,9 @@ OK       the audit hash does not cover the entry before it: ran 1, passes clean,
 OK       the approval row is stored before it is redacted: ran 1, passes clean, fails when the guard is broken
 OK       the chain verifier accepts what it is shown: ran 1, passes clean, fails when the guard is broken
 OK       a directly appended entry is stored unredacted: ran 1, passes clean, fails when the guard is broken
-OK       the audit append takes no write lock: ran 1, passes clean, fails when the guard is broken
-OK       the approval and its audit entry commit separately: ran 1, passes clean, fails when the guard is broken
-OK       a redirect to a scheme other than http is followed: ran 1, passes clean, fails when the guard is broken
+OK(error) the audit append takes no write lock: ran 1, passes clean, raises inside the named test when the guard is broken
+OK(error) the approval and its audit entry commit separately: ran 1, passes clean, raises inside the named test when the guard is broken
+OK(error) a redirect to a scheme other than http is followed: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       one URL asked for with two methods is replayed as one of them: ran 1, passes clean, fails when the guard is broken
 OK       the pagination hint is looked up under a dotted host: ran 1, passes clean, fails when the guard is broken
 OK       the denial reason skips the gate's redactor: ran 1, passes clean, fails when the guard is broken
@@ -142,7 +147,7 @@ OK       compensation runs in ascending order: ran 1, passes clean, fails when t
 OK       a saga past a pivot is reported as compensated: ran 1, passes clean, fails when the guard is broken
 OK       a failed compensator is reported as compensated: ran 1, passes clean, fails when the guard is broken
 OK       a non-idempotent step left running is run again: ran 1, passes clean, fails when the guard is broken
-OK       the audit entry commits outside the transition: ran 1, passes clean, fails when the guard is broken
+OK(error) the audit entry commits outside the transition: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a changed action can spend an approval granted for another: ran 1, passes clean, fails when the guard is broken
 OK       the saga stores what it was given without redacting it: ran 1, passes clean, fails when the guard is broken
 OK       retry_compensation runs on a saga that never failed: ran 1, passes clean, fails when the guard is broken
@@ -162,16 +167,16 @@ OK       the approval token stays in the public view: ran 1, passes clean, fails
 OK       a registry key may disagree with its spec name: ran 1, passes clean, fails when the guard is broken
 OK       a token reference is invented from the step name: ran 1, passes clean, fails when the guard is broken
 OK       the delivered expiry is dropped: ran 1, passes clean, fails when the guard is broken
-OK       an unnamed action is delivered as unknown: ran 1, passes clean, fails when the guard is broken
+OK(error) an unnamed action is delivered as unknown: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a vault built with another redactor is accepted: ran 1, passes clean, fails when the guard is broken
-OK       something that is not a vault is accepted: ran 1, passes clean, fails when the guard is broken
+OK(error) something that is not a vault is accepted: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a credential key nested in a list is accepted: ran 1, passes clean, fails when the guard is broken
 OK       a credential key nested in a mapping is accepted: ran 1, passes clean, fails when the guard is broken
 OK       status does not re-redact the approval it attaches: ran 1, passes clean, fails when the guard is broken
 OK       a refused open leaks its runtime: ran 1, passes clean, fails when the guard is broken
 OK       a pin on an empty log is not compared: ran 1, passes clean, fails when the guard is broken
 OK       a first entry may chain from anywhere: ran 1, passes clean, fails when the guard is broken
-OK       a log with no first entry is accepted: ran 1, passes clean, fails when the guard is broken
+OK(error) a log with no first entry is accepted: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a float anchor sequence is accepted: ran 1, passes clean, fails when the guard is broken
 OK       a mismatched token reference is accepted: ran 1, passes clean, fails when the guard is broken
 OK       a redirect is followed instead of refused: ran 1, passes clean, fails when the guard is broken
@@ -191,29 +196,29 @@ OK       a transport error keeps the token in its message: ran 1, passes clean, 
 OK       the owner channel sends the raw target: ran 1, passes clean, fails when the guard is broken
 OK       a foreign callback actor is audited without an id: ran 1, passes clean, fails when the guard is broken
 OK       a permanent error is retried: ran 1, passes clean, fails when the guard is broken
-OK       the draft step may retry: ran 1, passes clean, fails when the guard is broken
+OK(error) the draft step may retry: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a read step counts as a pivot: ran 1, passes clean, fails when the guard is broken
 OK       a workflow id may escape the stage root: ran 1, passes clean, fails when the guard is broken
 OK       an artifact outside the root is unlinked: ran 1, passes clean, fails when the guard is broken
 OK       the approval binding ignores the payload: ran 1, passes clean, fails when the guard is broken
-OK       a token may arrive as an argument: ran 1, passes clean, fails when the guard is broken
+OK(error) a token may arrive as an argument: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       the token may be read without the stdin flag: ran 1, passes clean, fails when the guard is broken
 OK       the stage root may default to the working directory: ran 1, passes clean, fails when the guard is broken
 OK       a relative dot is a delivery root: ran 1, passes clean, fails when the guard is broken
 OK       a failed audit check exits zero: ran 1, passes clean, fails when the guard is broken
-OK       check is no longer dispatched: ran 1, passes clean, fails when the guard is broken
+OK(error) check is no longer dispatched: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       the pinned connection dials the name instead of the checked address: ran 1, passes clean, fails when the guard is broken
 OK       the transport resolves the name a second time at send: ran 1, passes clean, fails when the guard is broken
 OK       SNI carries the address instead of the name: ran 1, passes clean, fails when the guard is broken
-OK       a resolved address is used without being checked: ran 1, passes clean, fails when the guard is broken
-OK       the pinned address is computed and then not used: ran 1, passes clean, fails when the guard is broken
+OK(error) a resolved address is used without being checked: ran 1, passes clean, raises inside the named test when the guard is broken
+OK(error) the pinned address is computed and then not used: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       the SNI extension is not set, so the handshake names the address: ran 1, passes clean, fails when the guard is broken
-OK       the Host header is not set, so the pinned request asks for the address: ran 1, passes clean, fails when the guard is broken
-OK       a hop with no pin is fetched unpinned instead of being refused: ran 1, passes clean, fails when the guard is broken
+OK(error) the Host header is not set, so the pinned request asks for the address: ran 1, passes clean, raises inside the named test when the guard is broken
+OK(error) a hop with no pin is fetched unpinned instead of being refused: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       the operator judges each hop but does not pin the fetch to it: ran 1, passes clean, fails when the guard is broken
 OK       the launch rules stop failing closed, so unlisted hosts resolve normally: ran 1, passes clean, fails when the guard is broken
 OK       a wildcard domain is pinned as though it were concrete: ran 1, passes clean, fails when the guard is broken
-OK       the launch pin is built and then not passed to the browser: ran 1, passes clean, fails when the guard is broken
+OK(error) the launch pin is built and then not passed to the browser: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a proxy and a pin are combined, so the pin silently does nothing: ran 1, passes clean, fails when the guard is broken
 OK       a host the guardrail refused is mapped anyway: ran 1, passes clean, fails when the guard is broken
 OK       a missing next control is reported as a completed walk again: ran 1, passes clean, fails when the guard is broken
@@ -225,8 +230,8 @@ OK       the browser and delivery adapters are never discovered: ran 1, passes c
 OK       the live smoke script reports a pass when it never ran: ran 1, passes clean, fails when the guard is broken
 OK       the state directory is opened without taking the lock: ran 1, passes clean, fails when the guard is broken
 OK       a lagging pin is left behind on open: ran 1, passes clean, fails when the guard is broken
-OK       a runtime with no pin never gets one: ran 1, passes clean, fails when the guard is broken
-OK       a restarted channel refuses the reference it asked about: ran 1, passes clean, fails when the guard is broken
+OK(error) a runtime with no pin never gets one: ran 1, passes clean, raises inside the named test when the guard is broken
+OK(error) a restarted channel refuses the reference it asked about: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       the pending approval is remembered with its token in the file: ran 1, passes clean, fails when the guard is broken
 OK       the gate hands back a token for an approval nobody has answered: ran 1, passes clean, fails when the guard is broken
 OK       a wildcard permission is accepted in a manifest: ran 1, passes clean, fails when the guard is broken
@@ -240,14 +245,14 @@ OK       the output is stored without being redacted: ran 1, passes clean, fails
 OK       an undeclared tool is reachable from the sandbox: ran 1, passes clean, fails when the guard is broken
 OK       a traversal out of the stage root is allowed: ran 1, passes clean, fails when the guard is broken
 OK       a symlink out of the stage root is followed: ran 1, passes clean, fails when the guard is broken
-OK       a missing root silently becomes the working directory: ran 1, passes clean, fails when the guard is broken
+OK(error) a missing root silently becomes the working directory: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       taint is dropped when a result says it is clean: ran 1, passes clean, fails when the guard is broken
 OK       an ambiguous capability silently picks the first claimant: ran 1, passes clean, fails when the guard is broken
-OK       an unknown capability falls through to something: ran 1, passes clean, fails when the guard is broken
+OK(error) an unknown capability falls through to something: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a gated plugin runs without an approval: ran 1, passes clean, fails when the guard is broken
 OK       the handoff drops the upstream taint: ran 1, passes clean, fails when the guard is broken
 OK       the research team reports an unproven walk as complete: ran 1, passes clean, fails when the guard is broken
-OK       the engineering team inspects a workspace it was never given: ran 1, passes clean, fails when the guard is broken
+OK(error) the engineering team inspects a workspace it was never given: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a missing 3D engine is reported as a successful build: ran 1, passes clean, fails when the guard is broken
 OK       media claims to render without an engine: ran 1, passes clean, fails when the guard is broken
 OK       a comms write is reported as a read: ran 1, passes clean, fails when the guard is broken
@@ -270,7 +275,7 @@ OK       a handoff step is not marked as an approval-gated pivot: ran 1, passes 
 OK       a refused output is not audited: ran 1, passes clean, fails when the guard is broken
 OK       a gated dispatch is recorded only after it has run: ran 1, passes clean, fails when the guard is broken
 OK       a token is granted before it is checked against the binding: ran 1, passes clean, fails when the guard is broken
-OK       a handoff is passed on whole and breaks the next strict schema: ran 1, passes clean, fails when the guard is broken
+OK(error) a handoff is passed on whole and breaks the next strict schema: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       the workflow id never reaches the browser: ran 1, passes clean, fails when the guard is broken
 OK       a run is dispatched under the first capability the plugin declares: ran 1, passes clean, fails when the guard is broken
 OK       a list answer from a connector becomes an empty result: ran 1, passes clean, fails when the guard is broken
@@ -278,14 +283,14 @@ OK       an explicit zero entry budget becomes the default: ran 1, passes clean,
 OK       an explicit zero byte cap becomes the default: ran 1, passes clean, fails when the guard is broken
 OK       a file is staged into the delivery root without being asked: ran 1, passes clean, fails when the guard is broken
 OK       a wildcard is allowed in approval_tools: ran 1, passes clean, fails when the guard is broken
-OK       an output that is not an object is passed to dict(): ran 1, passes clean, fails when the guard is broken
+OK(error) an output that is not an object is passed to dict(): ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a capability that disagrees with the operation is accepted: ran 1, passes clean, fails when the guard is broken
 OK       a gated step does not say who cleared its gate: ran 1, passes clean, fails when the guard is broken
 OK       a url outside the declared domains is fetched anyway: ran 1, passes clean, fails when the guard is broken
-OK       the output schema is applied to an answer that never happened: ran 1, passes clean, fails when the guard is broken
+OK(error) the output schema is applied to an answer that never happened: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a result from another team is accepted: ran 1, passes clean, fails when the guard is broken
-OK       a value JSON cannot carry reaches the serialiser: ran 1, passes clean, fails when the guard is broken
-OK       a manifest does not list the domains and tools it declares: ran 1, passes clean, fails when the guard is broken
+OK(error) a value JSON cannot carry reaches the serialiser: ran 1, passes clean, raises inside the named test when the guard is broken
+OK(error) a manifest does not list the domains and tools it declares: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a secret in a key is written out in the clear: ran 1, passes clean, fails when the guard is broken
 OK       a boolean is written as a triangle count: ran 1, passes clean, fails when the guard is broken
 OK       a negative entry budget returns an empty listing: ran 1, passes clean, fails when the guard is broken
@@ -293,10 +298,10 @@ OK       staging that cannot happen reports success: ran 1, passes clean, fails 
 OK       an absolute path is refused without a record: ran 1, passes clean, fails when the guard is broken
 OK       a required input that is only an optional output passes the build: ran 1, passes clean, fails when the guard is broken
 OK       a github operation without the path the adapter needs is sent anyway: ran 1, passes clean, fails when the guard is broken
-OK       the cli builds its audit log from the raw state_dir string: ran 1, passes clean, fails when the guard is broken
+OK(error) the cli builds its audit log from the raw state_dir string: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a receipt is not checked for reuse: ran 1, passes clean, fails when the guard is broken
 OK       a receipt is claimed for a binding it was not issued for: ran 1, passes clean, fails when the guard is broken
-OK       a string is accepted where a receipt is required: ran 1, passes clean, fails when the guard is broken
+OK(error) a string is accepted where a receipt is required: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a comms operation is allowed under another capability: ran 1, passes clean, fails when the guard is broken
 OK       the plugin does not check the capability it is run under: ran 1, passes clean, fails when the guard is broken
 OK       a github operation accepts any http method: ran 1, passes clean, fails when the guard is broken
@@ -309,7 +314,7 @@ OK       a handoff compares only the top level type: ran 1, passes clean, fails 
 OK       a negative triangle budget is accepted: ran 1, passes clean, fails when the guard is broken
 OK       a saga step runs without the receipt for the approval it spent: ran 1, passes clean, fails when the guard is broken
 OK       an enum compares values with == instead of by type: ran 1, passes clean, fails when the guard is broken
-OK       an unconstrained producer is accepted into an enum consumer: ran 1, passes clean, fails when the guard is broken
+OK(error) an unconstrained producer is accepted into an enum consumer: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       an optional shared property is not compared: ran 1, passes clean, fails when the guard is broken
 OK       a refused receipt is not recorded: ran 1, passes clean, fails when the guard is broken
 OK       a github path keeps the whitespace around it: ran 1, passes clean, fails when the guard is broken
@@ -320,7 +325,7 @@ OK       a symlink destination is written through: ran 1, passes clean, fails wh
 OK       an existing file is replaced without being asked: ran 1, passes clean, fails when the guard is broken
 OK       an executable extension is written: ran 1, passes clean, fails when the guard is broken
 OK       a CSV cell keeps the character a spreadsheet reads as a formula: ran 1, passes clean, fails when the guard is broken
-OK       a float is accepted where a decimal string was required: ran 1, passes clean, fails when the guard is broken
+OK(error) a float is accepted where a decimal string was required: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a capped read splits a character: ran 1, passes clean, fails when the guard is broken
 OK       the resolver accepts a capability the operation does not belong to: ran 1, passes clean, fails when the guard is broken
 OK       the SM-2 interval loses its one-day floor: ran 1, passes clean, fails when the guard is broken
@@ -339,10 +344,10 @@ OK       break even divides by a contribution that is not positive: ran 1, passe
 OK       an invoice with a discrepancy completes: ran 1, passes clean, fails when the guard is broken
 OK       a ledger accepts an entry in another currency: ran 1, passes clean, fails when the guard is broken
 OK       a ledger accepts the same ref twice: ran 1, passes clean, fails when the guard is broken
-OK       the handoff is not carried to the step after it: ran 1, passes clean, fails when the guard is broken
+OK(error) the handoff is not carried to the step after it: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a Wave-2 team is registered without the root it works in: ran 1, passes clean, fails when the guard is broken
-OK       a Phase 5A team's resolver entry defaults to an empty string: ran 1, passes clean, fails when the guard is broken
-OK       a positive cash flow is held to a schema that cannot carry a null: ran 1, passes clean, fails when the guard is broken
+OK(error) a Phase 5A team's resolver entry defaults to an empty string: ran 1, passes clean, raises inside the named test when the guard is broken
+OK(error) a positive cash flow is held to a schema that cannot carry a null: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a burn that rounds to zero is reported with no runway: ran 1, passes clean, fails when the guard is broken
 OK       a financial file over the read cap is half read: ran 1, passes clean, fails when the guard is broken
 OK       a cash flow read from a file is not marked untrusted: ran 1, passes clean, fails when the guard is broken
@@ -357,12 +362,12 @@ OK       a table with duplicate headers is accepted: ran 1, passes clean, fails 
 OK       a row with more fields than headers drops the extra ones: ran 1, passes clean, fails when the guard is broken
 OK       the row cap is not applied: ran 1, passes clean, fails when the guard is broken
 OK       break even divides through a float: ran 1, passes clean, fails when the guard is broken
-OK       the carried handoff ignores the workflow it belongs to: ran 1, passes clean, fails when the guard is broken
+OK(error) the carried handoff ignores the workflow it belongs to: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a Wave-2 artifact is checked against no root: ran 1, passes clean, fails when the guard is broken
 OK       a write is allowed an extension the action does not declare: ran 1, passes clean, fails when the guard is broken
 OK       a sponsored post with custom terms gets no disclosure check: ran 1, passes clean, fails when the guard is broken
 OK       a currency may carry a trailing newline: ran 1, passes clean, fails when the guard is broken
-OK       a post_github body is parked where the adapter never looks: ran 1, passes clean, fails when the guard is broken
+OK(error) a post_github body is parked where the adapter never looks: ran 1, passes clean, raises inside the named test when the guard is broken
 OK       a singular artifact is not checked against its root: ran 1, passes clean, fails when the guard is broken
 OK       a symlink under the root is written through: ran 1, passes clean, fails when the guard is broken
 OK       a file of exactly the cap reads as truncated: ran 1, passes clean, fails when the guard is broken
@@ -418,7 +423,7 @@ OK       a root is only found under the team key: ran 1, passes clean, fails whe
 
 ## The diff
 
-The block below is `git diff --stat b103cfb..6419d4a`, taken from git for that range, and it is the same range the diff handed over with this document covers: 22 files changed, 5031 insertions(+), 62 deletions(-). This document's own commits come after `6419d4a` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges. The report file has a row of its own in the block, and that row is its line count at the commit the range ends on, not at this printing. Two ranges are in play and both are named here: this block is the code range `b103cfb..6419d4a`, and the single diff handed over with the pass is `git diff b103cfb..<the report commit>`, which is this range plus this document and the two tools that build it.
+The block below is `git diff --stat b103cfb..893981d`, taken from git for that range, and it is the same range the diff handed over with this document covers: 23 files changed, 5220 insertions(+), 66 deletions(-). This document's own commits come after `893981d` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges. The report file has a row of its own in the block, and that row is its line count at the commit the range ends on, not at this printing: 448 lines in the block against 454 in the file that ships. Two ranges are in play and both are named here: this block is the code range `b103cfb..893981d`, and the single diff handed over with the pass is `git diff b103cfb..<the report commit>`, which is this range plus this document and the two tools that build it.
 
 ```
  README.md                        |  10 +-
@@ -435,14 +440,15 @@ The block below is `git diff --stat b103cfb..6419d4a`, taken from git for that r
  core/agents/teams/media.py       |   6 +-
  core/agents/teams/office.py      | 310 ++++++++++++++
  main.py                          | 106 ++++-
- sovereign-twin-5b-report.md      | 418 +++++++++++++++++++
+ sovereign-twin-5b-report.md      | 448 ++++++++++++++++++++
  tests/test_phase5_01.py          |   4 +-
  tests/test_phase5_02.py          |  73 +++-
  tests/test_phase5b_01.py         | 633 ++++++++++++++++++++++++++++
  tests/test_phase5b_02.py         | 867 +++++++++++++++++++++++++++++++++++++++
- tools/build_5b_report.py         | 305 ++++++++++++++
- tools/verify_5b_report.py        | 192 +++++++++
- tools/verify_mutations.py        | 449 +++++++++++++++++++-
- 22 files changed, 5031 insertions(+), 62 deletions(-)
+ tools/build_5b_report.py         | 326 +++++++++++++++
+ tools/verify_5_report.py         |  36 ++
+ tools/verify_5b_report.py        | 228 ++++++++++
+ tools/verify_mutations.py        | 519 ++++++++++++++++++++++-
+ 23 files changed, 5220 insertions(+), 66 deletions(-)
 ```
 
