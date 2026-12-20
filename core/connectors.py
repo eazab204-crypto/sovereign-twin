@@ -528,6 +528,12 @@ class LocalCliApprovalChannel:
 class TelegramOwnerApprovalChannel:
     """One owner, one DM, and the token never in the message or the button.
 
+    Known limitation, stated rather than hidden: the state file is written whole
+    by whichever channel asks last, so two processes holding two outstanding
+    questions can lose each other's entries. A tap for a lost entry is refused
+    even though the gate still holds the approval - a lost question, never a
+    wrong grant, because the grant itself is the gate's single UPDATE.
+
     Fail closed: no allowlisted integer ``owner_chat_id`` and ``owner_user_id``
     means no channel at all. Every incoming update is checked against both before
     it can approve or deny anything, and a foreign actor is audited as a denial.

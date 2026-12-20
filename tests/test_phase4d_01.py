@@ -373,10 +373,6 @@ class TestTheRedactorIsWired(AnchorCase):
         self.assertIn("redacted", json.dumps(snapshot).lower())
 
 
-if __name__ == "__main__":  # pragma: no cover
-    unittest.main()
-
-
 class TestTheDeliveredRequestMatchesTheStoredOne(AnchorCase):
     def test_the_delivered_reference_is_the_stored_one(self):
         channel = FakeChannel()
@@ -669,3 +665,6 @@ class TestTheAnchorRejectsCorruptPins(AnchorCase):
         store.advance((1, "hash1"))
         self.assertTrue((self.dir / (ANCHOR_FILENAME + ".lock")).exists(),
                         "no lock file, so two processes could race the pin")
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

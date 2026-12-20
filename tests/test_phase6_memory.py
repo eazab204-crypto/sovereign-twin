@@ -486,10 +486,6 @@ class TestKnownDefectTheGoalIsDuplicated(unittest.TestCase):
                        + (1 if messages["goal"] == "the same goal" else 0))
         self.assertEqual(occurrences, 2)
 
-if __name__ == "__main__":  # pragma: no cover
-    unittest.main()
-
-
 class TestARunIsVisibleToTheLoopThatFollowsIt(unittest.TestCase):
     """The regression the review found: two vocabularies, one invisible run log."""
 
@@ -524,3 +520,6 @@ class TestARunIsVisibleToTheLoopThatFollowsIt(unittest.TestCase):
             asyncio.run(orchestrator.run_goal("what happened last time?"))
             self.assertIn("wf-visible", brain.seen[-1]["context"],
                           f"the run was invisible with project={project!r}")
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

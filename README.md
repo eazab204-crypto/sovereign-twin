@@ -152,7 +152,7 @@ sovereign-twin/
 │   ├── stage3_smoke_test.py     live check: docker, github, gmail, telegram
 │   ├── memory_live_run.py       a real saga, then the prompt the loop builds from it
 │   ├── tiered_live_run.py       two real tasks, and which model each one landed on
-│   └── tier_probe.py            which free-tier model is actually the deep tier
+│   ├── tier_probe.py            which free-tier model is actually the deep tier
 │   └── agents/
 │       ├── contract.py      the plugin manifest, the output contract and the approval floor
 │       ├── registry.py      the plugins this runtime will route to

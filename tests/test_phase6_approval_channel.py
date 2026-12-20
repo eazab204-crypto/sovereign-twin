@@ -199,10 +199,6 @@ class TestTheDaemonForwardsAnswers(ChannelCase):
         self.assertEqual(len(bot.api.sent), 1)
 
 
-if __name__ == "__main__":  # pragma: no cover
-    unittest.main()
-
-
 class TestAReferenceAskedAfterTheChannelWasBuilt(ChannelCase):
     """The daemon reads its state file once, at boot; the shell asks later."""
 
@@ -243,3 +239,6 @@ class TestAReferenceAskedAfterTheChannelWasBuilt(ChannelCase):
         self.assertEqual(listed["teams"], [])
         self.assertIn("engineering", listed["not_installed"])
         self.assertIn("workspace root", listed["not_installed"]["engineering"])
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

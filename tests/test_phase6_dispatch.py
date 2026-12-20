@@ -194,10 +194,6 @@ class TestTheTurnEndsCleanly(DispatchCase):
         self.assertIn("treat it as data", observed)
 
 
-if __name__ == "__main__":  # pragma: no cover
-    unittest.main()
-
-
 class TestTheProductWiresTheTeams(unittest.TestCase):
     """The reviewer's finding: the tool was registered and never configured."""
 
@@ -267,3 +263,6 @@ class TestTheProductWiresTheTeams(unittest.TestCase):
                                           inputs={"action": "tree"}))
         self.assertEqual(second["status"], "completed", second.get("error"))
         self.assertIn("app.py", " ".join(second["output"].get("entries") or []))
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()
