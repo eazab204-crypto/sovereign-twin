@@ -203,18 +203,27 @@ class SecretRedactor:
         # every handler, present or future, is handed a record with no secret in
         # it, whatever logger it came through.
         global _RECORD_FACTORY_INSTALLED
+        if filter_ not in _RECORD_FILTERS:
+            # Every redactor that installs a filter is remembered, not only the
+            # first: a second vault or a second redactor must redact its own
+            # secrets in records that a handler attached later receives.
+            _RECORD_FILTERS.append(filter_)
         if not _RECORD_FACTORY_INSTALLED:
             previous = logging.getLogRecordFactory()
 
             def redacting_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
                 record = previous(*args, **kwargs)
-                filter_.filter(record)
+                for installed in _RECORD_FILTERS:
+                    installed.filter(record)
                 return record
 
             logging.setLogRecordFactory(redacting_factory)
             _RECORD_FACTORY_INSTALLED = True
         return filter_
 
+
+#: The filters the record factory applies, in the order they were installed.
+_RECORD_FILTERS: list = []
 
 #: Whether the record factory has been wrapped. Wrapping it twice would redact
 #: every record twice, which is harmless but says the caller expected otherwise.
