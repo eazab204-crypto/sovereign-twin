@@ -1016,6 +1016,24 @@ class TestApprovalPolicy(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(StaleSoMMap):
             await operator.click(mark_id=4, approval_token=challenge.token)
 
+    async def test_the_token_store_does_not_grow_without_bound(self):
+        # A long-lived browser session issues approvals all day. An entry past its
+        # expiry can never be verified again and its nonce can never come back, so
+        # keeping it is a leak with no purpose.
+        from core.browser.policy import ActionContext
+
+        now = [1000.0]
+        store = ApprovalTokenStore(ttl_seconds=30, clock=lambda: now[0])
+        context = ActionContext(action="click", url="https://example.com/checkout",
+                                domain="example.com", target_selector="#pay",
+                                target_label="Pay")
+        for _ in range(200):
+            store.issue(context)
+            now[0] += 1.0
+        self.assertLessEqual(len(store._issued), 31,
+                             "expired approvals were kept and the store grew")
+        self.assertLessEqual(len(store._used), 31)
+
     async def test_a_token_expires(self):
         now = [1000.0]
         store = ApprovalTokenStore(ttl_seconds=30, clock=lambda: now[0])

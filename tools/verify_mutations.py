@@ -2163,6 +2163,13 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '    name = name',
         'tests.test_phase4c_01.TestDownloadHardening.test_a_name_windows_refuses_is_not_a_name',
     ),
+    (
+        'the approval store keeps every nonce it has ever issued',
+        'core/browser/policy.py',
+        '        self._prune()\n        self._issued[nonce] = expires_at',
+        '        self._issued[nonce] = expires_at',
+        'tests.test_phase4b.TestApprovalPolicy.test_the_token_store_does_not_grow_without_bound',
+    ),
 ]
 
 
