@@ -176,7 +176,7 @@ class DispatchTeamTool(BaseTool):
                           "needs_approval": manifest.needs_approval})
         return {"ok": True, "action": "list", "teams": teams,
                 "dispatches_left": max(0, self.budget - self.dispatched.get(self.session, 0)),
-                "not_installed": list(self.notes)}
+                "not_installed": dict(self.notes)}
 
     def _ask_owner(self, team: str, capability: str, inputs: Dict[str, Any],
                    result: Any) -> Dict[str, Any]:

@@ -691,6 +691,13 @@ class TelegramOwnerApprovalChannel:
         # tapped - which is the whole reason the question is written down.
         remembered = self.awaiting.get(reference)
         if remembered is None:
+            # The question may have been asked by another process after this one
+            # started - the shell asks, the daemon answers - and this channel read
+            # its state file once, at construction. Re-read before refusing, or a
+            # 24/7 daemon receives the tap and does nothing with it.
+            self.awaiting = self._load_state()
+            remembered = self.awaiting.get(reference)
+        if remembered is None:
             raise ConnectorPermanentError(
                 f"no approval is pending under the reference {reference!r}")
         binding = ActionBinding(**dict(remembered["binding"]))

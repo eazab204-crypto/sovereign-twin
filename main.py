@@ -83,10 +83,11 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         skill_evolver=skills,
         sandbox=sandbox,
         session_id=session_id,
-        # Retrieval partitions on this only when it is set explicitly. The working
-        # directory was the wrong key: the writers are sagas and teams, which do not
-        # know it, so a row tagged with a spec name was invisible to a reader named
-        # after a directory. Empty means one pool, which is what this installation is.
+        # Retrieval partitions on this only when it is non-empty, and it is a
+        # constructor argument: nothing in the CLI sets it, and there is no setting
+        # or environment key for it. The writers are sagas and teams, which cannot
+        # know which project the operator is in, so tagging their rows with one made
+        # them invisible to a reader named differently. Empty means one pool.
         project=str(getattr(settings, "project", "") or ""),
     )
     return {

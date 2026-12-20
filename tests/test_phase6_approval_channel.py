@@ -201,3 +201,45 @@ class TestTheDaemonForwardsAnswers(ChannelCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class TestAReferenceAskedAfterTheChannelWasBuilt(ChannelCase):
+    """The daemon reads its state file once, at boot; the shell asks later."""
+
+    def test_a_channel_built_before_the_question_still_answers_it(self):
+        from core.approval import token_reference
+
+        daemon_channel = self.channel()          # built first, as a daemon would
+        asking_channel = self.channel()          # the shell process, later
+        binding = ActionBinding(operation="comment", target="o/r", path="1:abc")
+        token, reference = self.issue(binding)
+        asking_channel.deliver_request(workflow_id="wf", step_name="github_apply_write",
+                                       binding=binding, expires_at=10 ** 9,
+                                       token_ref=reference, raw_token=token)
+        self.assertNotIn(reference, daemon_channel.awaiting,
+                         "the daemon channel already knew the reference, so this proves nothing")
+        self.assertTrue(daemon_channel.handle_update(self.approve_update(reference)))
+        gate = DurableApprovalGate(self.root / "saga.db")
+        try:
+            self.assertIsNotNone(gate.live_token(binding),
+                                 "the answer reached a channel that did not know the question")
+        finally:
+            gate.close()
+
+    def test_the_reasons_for_a_missing_team_reach_the_model(self):
+        import argparse
+        import asyncio
+        import main as cli
+        from config.settings import Settings
+
+        root = self.root
+        system = cli.build_system(Settings(data_dir=root))
+        self.addCleanup(system["memory"].close)
+        args = argparse.Namespace(workspace_root=None, stage_root=None, education_root=None,
+                                  office_root=None, marketing_root=None, business_root=None)
+        cli.wire_teams(system, args, state_dir=root)
+        tool = system["orchestrator"]._resolve_tool("dispatch_team")
+        listed = asyncio.run(tool.execute(action="list"))
+        self.assertEqual(listed["teams"], [])
+        self.assertIn("engineering", listed["not_installed"])
+        self.assertIn("workspace root", listed["not_installed"]["engineering"])
