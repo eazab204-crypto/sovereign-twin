@@ -3278,6 +3278,35 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         driver._locator("#submit", None, ())
         self.assertEqual(stub.seen[-1], "#submit")
 
+    def test_the_driver_does_not_narrow_an_ambiguous_selector_to_the_first_match(self):
+        # A bare selector that matches two elements is ambiguous. Playwright's
+        # strict mode refuses it by name; reaching for .first picks one silently,
+        # and the label that was classified may belong to the other.
+        class StubLocatorPage:
+            def __init__(self) -> None:
+                self.first_reads = 0
+                self.main_frame = None
+
+            def set_default_timeout(self, timeout: int) -> None:
+                return None
+
+            def locator(self, selector: str) -> Any:
+                page = self
+
+                class Handle:
+                    @property
+                    def first(self) -> Any:
+                        page.first_reads += 1
+                        return self
+
+                return Handle()
+
+        stub = StubLocatorPage()
+        driver = PlaywrightPageDriver(stub)
+        driver._locator("#dup", None, ())
+        self.assertEqual(stub.first_reads, 0,
+                         "the driver narrowed an ambiguous selector to the first match")
+
     def test_parse_domains_survives_an_empty_segment_and_a_trailing_pair(self):
         self.assertEqual(parse_domains("domain=a.com, , b.com"), ["a.com", "b.com"])
         self.assertEqual(parse_domains("domain=a.com, b.com env=prod"), ["a.com", "b.com"])

@@ -2170,6 +2170,14 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '        self._issued[nonce] = expires_at',
         'tests.test_phase4b.TestApprovalPolicy.test_the_token_store_does_not_grow_without_bound',
     ),
+    (
+        'an ambiguous selector is narrowed to the first match',
+        'core/browser/driver.py',
+        '        if self._is_main(frame_id):\n            return self._page.locator(scoped)',
+        '        if self._is_main(frame_id):\n            return self._page.locator(scoped).first',
+        'tests.test_phase4c_01.TestPre4C2ReviewFixes.'
+        'test_the_driver_does_not_narrow_an_ambiguous_selector_to_the_first_match',
+    ),
 ]
 
 

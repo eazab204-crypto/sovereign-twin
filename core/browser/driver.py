@@ -415,9 +415,13 @@ class PlaywrightPageDriver:
         is the same path the scanner recorded and the label reader walks.
         """
         scoped = " >> ".join([*shadow_path, selector]) if shadow_path else selector
+        # No ``.first``: a selector that matches two elements is ambiguous, and
+        # Playwright's strict mode refuses it by name instead of picking whichever
+        # comes first. Picking silently is how an action lands on the wrong button
+        # while the label that was classified came from the other one.
         if self._is_main(frame_id):
-            return self._page.locator(scoped).first
-        return self._frame(frame_id).locator(scoped).first
+            return self._page.locator(scoped)
+        return self._frame(frame_id).locator(scoped)
 
     # ------------------------------------------------------------- actions
     async def goto(self, url: str) -> None:
