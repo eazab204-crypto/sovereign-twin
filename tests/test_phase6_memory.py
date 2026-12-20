@@ -313,7 +313,7 @@ class _RecordingBrain:
         return None
 
     async def aplan_tool_call(self, *, goal, context, tools, observations, history=None,
-                              mode=None):
+                              mode=None, tier=None):
         self.seen.append({"context": context, "history": list(history or []), "goal": goal})
         return {"type": "final", "content": "noted"}
 

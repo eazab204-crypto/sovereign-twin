@@ -379,6 +379,7 @@ class SovereignOrchestrator:
                     # A short factual question does not need the same budget as a
                     # refactor review, and the reasons are kept for the report.
                     mode=tier.tier.mode,
+                    tier=tier.tier.name,
                 )
             except BrainError as exc:
                 report = {
@@ -388,8 +389,10 @@ class SovereignOrchestrator:
                     "errors": getattr(exc, "errors", []),
                     "steps": steps,
                     "tier": tier.as_dict(),
-                    "review": {"passed": verdict.ok, "revisions": revisions,
-                               "problems": verdict.problems},
+                    # The brain failed before there was an answer to review, so the
+                    # review says that rather than naming a verdict that never ran.
+                    "review": {"passed": False, "revisions": 0,
+                               "problems": ["the brain failed before an answer existed"]},
                     "skills_promoted": promotions,
                 }
                 self.last_run = report
@@ -415,6 +418,7 @@ class SovereignOrchestrator:
                             observations=observations,
                             history=history,
                             mode=tier.tier.mode,
+                            tier=tier.tier.name,
                         )
                     except BrainError:
                         break

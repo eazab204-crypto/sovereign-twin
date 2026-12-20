@@ -86,7 +86,7 @@ class _Router:
         return None
 
     async def aplan_tool_call(self, *, goal, context, tools, observations, history=None,
-                              mode=None):
+                              mode=None, tier=None):
         self.calls += 1
         self.last_prompt = context
         answer = self.answers.pop(0) if self.answers else self.answers_last
@@ -135,3 +135,46 @@ class TestTheLoopRevises(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class TestTheTierChoosesTheModel(unittest.TestCase):
+    """A tier that does not change which model is asked is only a token budget."""
+
+    def router(self, tier_models):
+        from core.brain_router import BrainRouter, ProviderSpec
+
+        specs = [ProviderSpec(name="gemini", kind="gemini", model="gemini-pro", api_key="k"),
+                 ProviderSpec(name="gemini", kind="gemini", model="gemini-flash", api_key="k")]
+        router = BrainRouter(Settings(), providers=specs, tier_models=tier_models)
+        router.asked = []
+
+        async def fake_post(spec, messages, temperature, max_output_tokens):
+            router.asked.append(spec.model)
+            if spec.model == "gemini-pro" and getattr(router, "pro_fails", False):
+                raise RuntimeError("quota")
+            return '{"type": "final", "content": "ok"}'
+
+        router._post_async = fake_post
+        return router
+
+    def test_a_light_task_asks_the_light_model(self):
+        router = self.router({"light": "gemini-flash", "deep": "gemini-pro"})
+        asyncio.run(router.aplan_tool_call(goal="what time is it", tier="light"))
+        self.assertEqual(router.asked, ["gemini-flash"])
+
+    def test_a_deep_task_asks_the_deep_model(self):
+        router = self.router({"light": "gemini-flash", "deep": "gemini-pro"})
+        asyncio.run(router.aplan_tool_call(goal="review this design", tier="deep"))
+        self.assertEqual(router.asked, ["gemini-pro"])
+
+    def test_an_unconfigured_tier_falls_back_to_the_chain(self):
+        router = self.router({})
+        asyncio.run(router.aplan_tool_call(goal="anything", tier="deep"))
+        self.assertEqual(router.asked, ["gemini-pro"], "the chain order, unchanged")
+
+    def test_a_tier_model_that_fails_falls_through_rather_than_failing(self):
+        router = self.router({"light": "gemini-flash", "deep": "gemini-pro"})
+        router.pro_fails = True
+        answer = asyncio.run(router.aplan_tool_call(goal="review this", tier="deep"))
+        self.assertEqual(router.asked, ["gemini-pro", "gemini-flash"])
+        self.assertEqual(answer["content"], "ok")

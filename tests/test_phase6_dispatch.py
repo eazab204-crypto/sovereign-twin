@@ -164,7 +164,7 @@ class _DispatchRouter:
         return None
 
     async def aplan_tool_call(self, *, goal, context, tools, observations, history=None,
-                              mode=None):
+                              mode=None, tier=None):
         self.calls += 1
         return {"type": "tool_call", "tool": "dispatch_team",
                 "arguments": {"action": "run", "team": "writer", "capability": "do",

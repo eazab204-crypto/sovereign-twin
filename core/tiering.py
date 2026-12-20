@@ -46,7 +46,9 @@ class Tier:
 
 
 TIERS = {
-    "light": Tier("light", 512, "fast"),
+    # "balanced" is the router's own name for the cheap mode; a tier cannot invent
+    # a mode the router does not know.
+    "light": Tier("light", 512, "balanced"),
     "standard": Tier("standard", 1024, "precise"),
     "deep": Tier("deep", 2048, "precise"),
 }

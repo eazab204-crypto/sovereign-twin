@@ -188,6 +188,7 @@ class BrainRouter:
         settings: Settings,
         providers: Optional[Iterable[ProviderSpec]] = None,
         redactor: Optional[SecretRedactor] = None,
+        tier_models: Optional[Dict[str, str]] = None,
     ) -> None:
         self.settings = settings
         #: Every outbound payload passes through this before it leaves the
@@ -197,10 +198,41 @@ class BrainRouter:
         self.providers: List[ProviderSpec] = (
             list(providers) if providers is not None else self._build_providers()
         )
+        #: Which model answers which tier, e.g. {"light": "gemini-flash", "deep":
+        #: "gemini-pro"}. A tier with no model here falls back to the chain order,
+        #: so a machine with one model still works and simply does not tier.
+        self.tier_models: Dict[str, str] = dict(tier_models or {})
+        # A tier names a model, and a model the chain does not carry cannot be
+        # asked. Each tier model is added as a spec of the same kind and key as the
+        # first provider, so "deep" really is a different model rather than a
+        # different budget for the same one.
+        if self.tier_models and self.providers:
+            template = self.providers[0]
+            known = {spec.model for spec in self.providers}
+            for model in dict.fromkeys(self.tier_models.values()):
+                if model and model not in known:
+                    self.providers.append(ProviderSpec(
+                        name=template.name, kind=template.kind, model=model,
+                        api_key=template.api_key, base_url=template.base_url,
+                        extra_headers=dict(template.extra_headers)))
         self.last_errors: List[str] = []
         self.last_provider: Optional[str] = None
 
     # ------------------------------------------------------------ providers
+    def order_for_tier(self, tier: Optional[str]) -> List[ProviderSpec]:
+        """The providers to try for a tier, the tier's model first.
+
+        Nothing is removed: a tier whose model fails or is not configured falls
+        through to the rest of the chain, because a smaller answer is better than
+        no answer. What the tier buys is *which* model is asked first.
+        """
+        wanted = self.tier_models.get(str(tier or ""))
+        if not wanted:
+            return list(self.providers)
+        preferred = [spec for spec in self.providers if spec.model == wanted]
+        rest = [spec for spec in self.providers if spec.model != wanted]
+        return preferred + rest
+
     def _build_providers(self) -> List[ProviderSpec]:
         specs: List[ProviderSpec] = []
         for name in self.settings.provider_chain():
@@ -456,13 +488,14 @@ class BrainRouter:
         temperature: float = 0.2,
         max_output_tokens: int = 2048,
         mode: Optional[str] = None,
+        tier: Optional[str] = None,
     ) -> str:
         """Synchronous completion, walking the fallback chain."""
         temperature = self.resolve_temperature(mode, temperature)
         self.require_provider()
         messages = self._build_messages(prompt, system, history)
         errors: List[str] = []
-        for spec in self.providers:
+        for spec in self.order_for_tier(tier):
             try:
                 text = self._post_sync(spec, messages, temperature, max_output_tokens)
                 self.last_provider = spec.label()
@@ -483,13 +516,14 @@ class BrainRouter:
         temperature: float = 0.2,
         max_output_tokens: int = 2048,
         mode: Optional[str] = None,
+        tier: Optional[str] = None,
     ) -> str:
-        """Asynchronous completion, walking the fallback chain."""
+        """Asynchronous completion, walking the chain from the tier's model."""
         temperature = self.resolve_temperature(mode, temperature)
         self.require_provider()
         messages = self._build_messages(prompt, system, history)
         errors: List[str] = []
-        for spec in self.providers:
+        for spec in self.order_for_tier(tier):
             try:
                 text = await self._post_async(spec, messages, temperature, max_output_tokens)
                 self.last_provider = spec.label()
@@ -594,8 +628,9 @@ class BrainRouter:
         observations: Optional[Iterable[str]] = None,
         history: Optional[Iterable[Dict[str, str]]] = None,
         mode: Optional[str] = "precise",
+        tier: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Async twin of :meth:`plan_tool_call`."""
+        """Async twin of :meth:`plan_tool_call`, at the tier the task earned."""
         prompt = self._planning_prompt(goal, context, tools or [], observations)
         raw = await self.acomplete(
             prompt,
@@ -604,6 +639,7 @@ class BrainRouter:
             temperature=0.1,
             max_output_tokens=2048,
             mode=mode,
+            tier=tier,
         )
         try:
             return self._normalise_decision(extract_json(raw))
