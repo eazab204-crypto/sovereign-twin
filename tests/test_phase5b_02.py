@@ -607,6 +607,41 @@ class TestTheBusinessTeam(unittest.TestCase):
             "right_entries": []})
         self.assertEqual(duplicate.status, "failed")
 
+    def test_cash_flow_runs_through_the_bridge(self):
+        from core.agents.orchestrator import (SubAgentBridge, active_receipt,
+                                              approval_binding, receipt_for)
+        from core.agents.registry import SubAgentRegistry
+
+        class Audit:
+            def __init__(self) -> None:
+                self.events: List[Dict[str, Any]] = []
+
+            def append(self, event: str, **fields: Any) -> None:
+                self.events.append({"event": event, **fields})
+
+        class Runtime:
+            audit = Audit()
+
+        manifest = BusinessAgent().manifest
+        registry = SubAgentRegistry()
+        registry.register(BusinessAgent())
+        bridge = SubAgentBridge(registry=registry, runtime=Runtime(),
+                                redactor=SecretRedactor({}))
+        for inputs, expected in (
+                ({"action": "cashflow_summary", "currency": "USD",
+                  "starting_cash": "1000.00", "periods": 3,
+                  "entries": [{"amount": "10.00"}]}, None),
+                ({"action": "cashflow_summary", "currency": "USD",
+                  "starting_cash": "1000.00", "periods": 2,
+                  "entries": [{"amount": "-300.00"}]}, "4")):
+            digest = approval_binding(manifest, "cashflow_summary", inputs).digest()
+            with receipt_for(digest, "a cash flow step"):
+                result = bridge.run("cashflow_summary", inputs,
+                                    extra_roots={"business": self.root},
+                                    approval_receipt=active_receipt())
+            self.assertEqual(result.status, "completed", result.error)
+            self.assertEqual(result.output["runway_periods"], expected)
+
     def test_a_cash_flow_answer_passes_its_own_output_schema(self):
         from core.agents.contract import validate_output
 
