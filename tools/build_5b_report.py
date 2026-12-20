@@ -28,7 +28,7 @@ BASE = "b103cfb"
 #: report's own commits are not part of the range it describes, so the numbers do
 #: not move when the document is committed - the same reason the 4D and 4E documents pin
 #: their ranges.
-REPORT_HEAD = "4c93990"
+REPORT_HEAD = "6419d4a"
 
 def git(*args: str) -> str:
     done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
@@ -206,7 +206,11 @@ def build() -> str:
         f"{code_stat}. This document's own commits come after `{end}` and are not in it, "
         "so the block and the handed-over diff describe the same code and nobody has to "
         "reconcile two ranges. The report file has a row of its own in the block, and that "
-        "row is its line count at the commit the range ends on, not at this printing.\n")
+        "row is its line count at the commit the range ends on, not at this printing. Two "
+        "ranges are in play and both are named here: this block is the code range "
+        f"`{start}..{end}`, and the single diff handed over with the pass is "
+        f"`git diff {start}..<the report commit>`, which is this range plus this document and "
+        "the two tools that build it.\n")
     add("```")
     add(diffstat)
     add("```\n")
@@ -252,8 +256,18 @@ ITEMS: List[Tuple[str, str, str, str]] = [
      "duplicate headers refused, header-only files keep their columns, the cap applies after filter and sort, and a GitHub post carries its body"),
     ("5B-fix1-4, the shared writer and the ledger", "closed", "5B-fix1-4:",
      "an absolute or climbing path refused before disk, symlink components checked, a deck that round-trips, an anchored currency"),
-    ("5B-fix1-5, four mutation entries follow their lines", "closed", "5B-fix1-5:",
+    ("5B-fix1-5, five mutation entries follow their lines", "closed", "5B-fix1-5:",
      "the entries whose guarded line moved now name the new line, and still kill"),
+    ("5B-fix2-1, one table reader", "closed", "5B-fix2-1:",
+     "business reads its CSV the way office does: duplicate header and unnamed extra field refused, and a 120 KB ASCII file is whole"),
+    ("5B-fix2-2, only a completed step is carried", "closed", "5B-fix2-2:",
+     "a failed step leaves nothing for the next one, and the stored taint keeps what the step was handed"),
+    ("5B-fix2-3, a deck reads every format it writes", "closed", "5B-fix2-3:",
+     ".json, .csv, .tsv and .md each have their own import, and a budget under one slot is refused"),
+    ("5B-fix2-4, a loss, a channel limit and a root", "closed", "5B-fix2-4:",
+     "no tax credit on a loss, channel limits matched without case, and one named-root rule for the context and the bridge"),
+    ("5B-fix2-5, cash flow through the bridge", "closed", "5B-fix2-5:",
+     "the positive and the negative case run through the dispatch and the receipt, not only through validate_output"),
     ("the report and its verifier", "closed", "",
      "every number here is re-derived by `tools/verify_5b_report.py`, which fails on the first disagreement"),
 ]
@@ -277,6 +291,13 @@ NOT_PROVEN: List[str] = [
     "**`timeout_s` is declared and checked but not enforced.** Every manifest has one, the "
     "manifest refuses a value outside its range, and nothing in Phase 5B interrupts a plugin "
     "that runs past it: the bridge calls `plugin.run()` synchronously.",
+    "**A Markdown deck cannot carry a line break inside a card.** The `.md` export writes "
+    "`Q:` and `A:` lines and the import reads exactly that, so a card whose front or back "
+    "contains a newline does not survive the round trip; `.json`, `.csv` and `.tsv` do, and a "
+    "test pins both halves of that.",
+    "**`margin_calc` gives no tax credit on a loss.** Tax is zero when operating profit is "
+    "not positive, so `net_profit` never rises above the loss the period made. This plugin "
+    "models an operating period, not a tax return, and a credit is not modelled.",
     "**`tools/smoke_live_connectors.py` has never made a live call in this repository.** It "
     "needs real keys and exits 2 when none are configured, so a run that did not happen cannot "
     "read as a pass.",

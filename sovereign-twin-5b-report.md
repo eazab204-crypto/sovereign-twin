@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 5B, the second wave of teams
 
-Branch `feat/phase5b-teams`, on top of `b103cfb` (the Phase 5A report tip, left as it shipped). This document covers 19 commits and this report, 1388 tests, 279 mutations, and the diff block below, which is `git diff --stat b103cfb..4c93990`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
+Branch `feat/phase5b-teams`, on top of `b103cfb` (the Phase 5A report tip, left as it shipped). This document covers 25 commits and this report, 1403 tests, 294 mutations, and the diff block below, which is `git diff --stat b103cfb..6419d4a`. Every number is read from the artefact it describes when this document is built, and the build stops if two of them disagree.
 
 ## What this phase was for
 
@@ -26,7 +26,12 @@ Phase 5A put five specialists on the Phase 4 runtime. Phase 5B adds the four tea
 | 5B-fix1-2, a plan that adds up | closed | `2a3a27e` | a topic's quarter-hour slots are divided across its days, and a quiz keeps its choice text |
 | 5B-fix1-3, a table read as written and a body that arrives | closed | `cceac50` | duplicate headers refused, header-only files keep their columns, the cap applies after filter and sort, and a GitHub post carries its body |
 | 5B-fix1-4, the shared writer and the ledger | closed | `08273c6` | an absolute or climbing path refused before disk, symlink components checked, a deck that round-trips, an anchored currency |
-| 5B-fix1-5, four mutation entries follow their lines | closed | `587aac4` | the entries whose guarded line moved now name the new line, and still kill |
+| 5B-fix1-5, five mutation entries follow their lines | closed | `587aac4` | the entries whose guarded line moved now name the new line, and still kill |
+| 5B-fix2-1, one table reader | closed | `c0e5fc6` | business reads its CSV the way office does: duplicate header and unnamed extra field refused, and a 120 KB ASCII file is whole |
+| 5B-fix2-2, only a completed step is carried | closed | `4ec0e2a` | a failed step leaves nothing for the next one, and the stored taint keeps what the step was handed |
+| 5B-fix2-3, a deck reads every format it writes | closed | `4cfda0f` | .json, .csv, .tsv and .md each have their own import, and a budget under one slot is refused |
+| 5B-fix2-4, a loss, a channel limit and a root | closed | `54e199d` | no tax credit on a loss, channel limits matched without case, and one named-root rule for the context and the bridge |
+| 5B-fix2-5, cash flow through the bridge | closed | `6419d4a` | the positive and the negative case run through the dispatch and the receipt, not only through validate_output |
 | the report and its verifier | closed | `-` | every number here is re-derived by `tools/verify_5b_report.py`, which fails on the first disagreement |
 
 ## The commits
@@ -52,7 +57,13 @@ Phase 5A put five specialists on the Phase 4 runtime. Phase 5B adds the four tea
 | `08273c6` | 5B-fix1-4: the last of the polish, in the shared machinery and the ledger | 1388 |
 | `587aac4` | 5B-fix1-5: four mutation entries follow the lines they guard | 1388 |
 | `4c93990` | 5B-fix1-5: the taint mutation follows the line it guards too | 1388 |
-| this document | the report as it ships, and no test | 1388 |
+| `dc45cc1` | 5B-fix1-6: the Phase 5B report, rebuilt for this pass | 1388 |
+| `c0e5fc6` | 5B-fix2-1: one table reader, shared by office and business | 1392 |
+| `4ec0e2a` | 5B-fix2-2: only a completed step is carried, and the taint is stored | 1394 |
+| `4cfda0f` | 5B-fix2-3: a deck reads every format it writes, and a budget under one slot is refused | 1399 |
+| `54e199d` | 5B-fix2-4: a loss, a channel limit and a root, read the same way twice | 1402 |
+| `6419d4a` | 5B-fix2-5: cash flow through the bridge, not only through validate_output | 1403 |
+| this document | the report as it ships, and no test | 1403 |
 
 ## The two runners
 
@@ -61,24 +72,24 @@ Both are the same halves of the same suite, run separately so one command never 
 The first runner (unittest), both halves:
 
 ```
-Ran 792 tests in 66.105s
+Ran 792 tests in 83.280s
 OK
 
-Ran 596 tests in 56.381s
+Ran 611 tests in 57.125s
 OK
 ```
 
 The second runner (pytest), the same halves:
 
 ```
-792 passed, 1 warning, 126 subtests passed in 69.32s (0:01:09)
+792 passed, 1 warning, 126 subtests passed in 84.38s (0:01:24)
 
-596 passed, 1 warning, 5 subtests passed in 55.65s
+611 passed, 1 warning, 5 subtests passed in 58.32s
 ```
 
 ## The mutation check
 
-279 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and fails with the guard broken, and when it actually ran.
+294 entries, each one a guard removed from a copy of the tree with the named test run against it. A line is only OK when that test passes on the clean tree and fails with the guard broken, and when it actually ran.
 
 ```
 OK       the origin guard reads the live page instead of the initial URL: ran 1, passes clean, fails when the guard is broken
@@ -360,6 +371,21 @@ OK       a deck import reads its own header as a card: ran 1, passes clean, fail
 OK       a currency may carry a trailing newline: ran 1, passes clean, fails when the guard is broken
 OK       an empty currency in a row defaults to the reconciliation's: ran 1, passes clean, fails when the guard is broken
 OK       a ledger mismatch does not say why it is one: ran 1, passes clean, fails when the guard is broken
+OK       a table with duplicate headers is accepted: ran 1, passes clean, fails when the guard is broken
+OK       a table row with unnamed extra fields is accepted: ran 1, passes clean, fails when the guard is broken
+OK       an entry that is not an object is accepted: ran 1, passes clean, fails when the guard is broken
+OK       the character cap is half the byte cap: ran 1, passes clean, fails when the guard is broken
+OK       a failed step is carried to the next one: ran 1, passes clean, fails when the guard is broken
+OK       the carried taint is dropped when the step does not repeat it: ran 1, passes clean, fails when the guard is broken
+OK       a .csv deck is read as Markdown: ran 1, passes clean, fails when the guard is broken
+OK       a .json deck is read as Markdown: ran 1, passes clean, fails when the guard is broken
+OK       any extension is read as Markdown: ran 1, passes clean, fails when the guard is broken
+OK       a budget under one slot returns an empty plan: ran 1, passes clean, fails when the guard is broken
+OK       a .csv deck may repeat a header: ran 1, passes clean, fails when the guard is broken
+OK       a loss gets a tax credit: ran 1, passes clean, fails when the guard is broken
+OK       channel limits are matched case-sensitively: ran 1, passes clean, fails when the guard is broken
+OK       two channel limits normalising to one name are accepted: ran 1, passes clean, fails when the guard is broken
+OK       a root is only found under the team key: ran 1, passes clean, fails when the guard is broken
 ```
 
 ## What is not done
@@ -384,35 +410,39 @@ OK       a ledger mismatch does not say why it is one: ran 1, passes clean, fail
 
 - **`timeout_s` is declared and checked but not enforced.** Every manifest has one, the manifest refuses a value outside its range, and nothing in Phase 5B interrupts a plugin that runs past it: the bridge calls `plugin.run()` synchronously.
 
+- **A Markdown deck cannot carry a line break inside a card.** The `.md` export writes `Q:` and `A:` lines and the import reads exactly that, so a card whose front or back contains a newline does not survive the round trip; `.json`, `.csv` and `.tsv` do, and a test pins both halves of that.
+
+- **`margin_calc` gives no tax credit on a loss.** Tax is zero when operating profit is not positive, so `net_profit` never rises above the loss the period made. This plugin models an operating period, not a tax return, and a credit is not modelled.
+
 - **`tools/smoke_live_connectors.py` has never made a live call in this repository.** It needs real keys and exits 2 when none are configured, so a run that did not happen cannot read as a pass.
 
 ## The diff
 
-The block below is `git diff --stat b103cfb..4c93990`, taken from git for that range, and it is the same range the diff handed over with this document covers: 22 files changed, 4556 insertions(+), 61 deletions(-). This document's own commits come after `4c93990` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges. The report file has a row of its own in the block, and that row is its line count at the commit the range ends on, not at this printing.
+The block below is `git diff --stat b103cfb..6419d4a`, taken from git for that range, and it is the same range the diff handed over with this document covers: 22 files changed, 5031 insertions(+), 62 deletions(-). This document's own commits come after `6419d4a` and are not in it, so the block and the handed-over diff describe the same code and nobody has to reconcile two ranges. The report file has a row of its own in the block, and that row is its line count at the commit the range ends on, not at this printing. Two ranges are in play and both are named here: this block is the code range `b103cfb..6419d4a`, and the single diff handed over with the pass is `git diff b103cfb..<the report commit>`, which is this range plus this document and the two tools that build it.
 
 ```
  README.md                        |  10 +-
  core/agents/contract.py          |  18 +-
- core/agents/orchestrator.py      |  98 ++++--
- core/agents/sandbox.py           |  24 +-
- core/agents/teams/_common.py     | 201 ++++++++++++
- core/agents/teams/business.py    | 380 +++++++++++++++++++++
+ core/agents/orchestrator.py      | 104 ++++-
+ core/agents/sandbox.py           |  37 +-
+ core/agents/teams/_common.py     | 231 +++++++++++
+ core/agents/teams/business.py    | 394 ++++++++++++++++++
  core/agents/teams/comms.py       |  12 +-
- core/agents/teams/education.py   | 418 ++++++++++++++++++++++++
+ core/agents/teams/education.py   | 446 ++++++++++++++++++++
  core/agents/teams/engineering.py |  11 +-
  core/agents/teams/gamedev_3d.py  |   8 +
- core/agents/teams/marketing.py   | 447 +++++++++++++++++++++++++
+ core/agents/teams/marketing.py   | 459 +++++++++++++++++++++
  core/agents/teams/media.py       |   6 +-
- core/agents/teams/office.py      | 322 ++++++++++++++++++
- main.py                          | 106 +++++-
- sovereign-twin-5b-report.md      | 373 +++++++++++++++++++++
+ core/agents/teams/office.py      | 310 ++++++++++++++
+ main.py                          | 106 ++++-
+ sovereign-twin-5b-report.md      | 418 +++++++++++++++++++
  tests/test_phase5_01.py          |   4 +-
- tests/test_phase5_02.py          |  73 ++++-
- tests/test_phase5b_01.py         | 558 +++++++++++++++++++++++++++++++
- tests/test_phase5b_02.py         | 688 +++++++++++++++++++++++++++++++++++++++
- tools/build_5b_report.py         | 294 +++++++++++++++++
- tools/verify_5b_report.py        | 192 +++++++++++
- tools/verify_mutations.py        | 374 ++++++++++++++++++++-
- 22 files changed, 4556 insertions(+), 61 deletions(-)
+ tests/test_phase5_02.py          |  73 +++-
+ tests/test_phase5b_01.py         | 633 ++++++++++++++++++++++++++++
+ tests/test_phase5b_02.py         | 867 +++++++++++++++++++++++++++++++++++++++
+ tools/build_5b_report.py         | 305 ++++++++++++++
+ tools/verify_5b_report.py        | 192 +++++++++
+ tools/verify_mutations.py        | 449 +++++++++++++++++++-
+ 22 files changed, 5031 insertions(+), 62 deletions(-)
 ```
 
