@@ -95,7 +95,9 @@ sovereign-twin/
 ├── core/
 │   ├── brain_router.py      Gemini / Groq / OpenRouter / local, fallback chain,
 │   │                        safe JSON extraction, tool calling, code repair
-│   ├── memory_engine.py     SQLite: profile, episodic errors, transcript
+│   ├── memory_engine.py     SQLite: profile, episodic errors, transcript, run log,
+│   │                        session summaries, ranked retrieval
+│   ├── code_map.py          a Python tree from the syntax tree: defs, calls, impact
 │   ├── skill_evolver.py     load, validate, promote and hot-register skills
 │   ├── creative_director.py palettes, layout rules, prompt and 3D art direction
 │   ├── orchestrator.py      the thinking loop and its self-healing
@@ -123,6 +125,7 @@ sovereign-twin/
 │   ├── doc_architect.py     docx / xlsx / pptx / pdf: create, edit, read
 │   ├── game_3d_studio.py    Blender bpy scenes, Unity C# scripts
 │   ├── media_bridge.py      image / edit / video client for the GPU worker
+│   ├── code_map_tool.py     the map as a tool the planner can call
 │   └── research_tutor.py    free web research + the four-section tutor
 ├── colab_worker/
 │   ├── gpu_server.py        FastAPI worker: /health, /generate-image,
@@ -171,7 +174,8 @@ sovereign-twin/
 │   ├── test_phase5b_01.py the shared machinery, the Wave-2 roots, education and office: 50 unit tests
 │   ├── test_phase5b_02.py the marketing, business and handoff teams, through the CLI and a saga: 57 unit tests
 │   ├── test_phase6_memory.py the run log, summarisation, ranked retrieval, and the runs that write to them: 29 unit tests
-│   └── test_phase6_approval_channel.py the owner's approval answered from Telegram, across processes: 9 unit tests
+│   ├── test_phase6_approval_channel.py the owner's approval answered from Telegram, across processes: 9 unit tests
+│   └── test_phase6_code_map.py the syntax-tree map, and the tool that reaches it: 13 unit tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
 ├── main.py                  interactive console, vault CLI, --check
@@ -688,7 +692,7 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-1480 tests, no network and no API keys: 59 for the core, 80 for the studio and
+1493 tests, no network and no API keys: 59 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 61 for the
 Stage 4 vault, the redactor and the approval gate, 95 for the browser operator,
 file delivery, the DNS guard and the network log, 316 for the Phase 4C-0 fixes and Phase 4C-1
@@ -696,7 +700,8 @@ file delivery, the DNS guard and the network log, 316 for the Phase 4C-0 fixes a
 grounding), 66 for the durable approval gate, the hash-chained audit log and the diffstat check, 57 for the saga orchestrator, 56 for the Phase 4D unified runtime, the audit anchor and the spec registry, 57 for the connector guards, the pinned transport and the Telegram reply path, 49 for the pinned fetch, the pinned browser launch, the CDN pin option, the state lock, the pin reconciliation, the approval rehydration and the live smoke script, 68 for the Phase 5A plugin contract, registry, approval floor, sandbox, routing and handoff, 102 for the five first-wave teams, the agents CLI and the restart approval, 27 for the three canonical workflows, 28 for the workflow CLI, 50 for the shared
 Wave-2 machinery, the named roots, education and office, 57 for the marketing and
 business teams, the handoff and the saga that runs it, 29 for the run log, summarisation and ranked retrieval, 9 for the approval
-channel the daemon now feeds, and
+channel the daemon now feeds, 13 for the syntax-tree code map and the tool that
+reaches it, and
 the sagas and team dispatches that write to them, and
 62 that execute the in-page JavaScript in Node against jsdom or
 a purpose-built stub - those 62 skip on a machine with no Node or no jsdom, and
