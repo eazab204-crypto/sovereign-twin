@@ -1110,7 +1110,7 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         'the handoff drops the upstream taint',
         'core/agents/orchestrator.py',
-        '                       "untrusted": bool(result.untrusted or context.get("untrusted")),',
+        '                       "untrusted": bool(result.untrusted or tainted),',
         '                       "untrusted": False,',
         'tests.test_phase5_01.TestTheBridge.test_a_handoff_carries_the_output_and_the_taint',
     ),
