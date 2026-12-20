@@ -84,6 +84,10 @@ class SagaFixture(unittest.TestCase):
             calls.append(("undo", name))
             return {"undone": name}
 
+        # A pivot here is a step that cannot be undone, so it also declares that a
+        # raise from it has to go to a person: the engine refuses a step that says
+        # none of the three, and a fixture that built one would be pinning the hole.
+        kwargs.setdefault("halts_on_raise", not compensate)
         return SagaStep(name=name, execute=execute,
                         compensate=undo if compensate else None, **kwargs)
 
@@ -256,14 +260,19 @@ class TestPivot(SagaFixture):
         self.assertEqual([call for call in calls if call[0] == "undo"], [("undo", "a")])
         self.assertEqual(snapshot["steps"][1]["status"], STEP_SUCCEEDED)
 
-    def test_a_pivot_that_fails_itself_compensates_the_steps_before_it(self):
+    def test_a_pivot_that_fails_itself_stops_for_a_person_before_compensating(self):
+        # A pivot cannot be undone, so a raise from it may have left a write behind:
+        # the saga halts and a person says whether it happened, instead of marking it
+        # failed and compensating the steps before it over the top of a half-done one.
         calls: List[Any] = []
         spec = SagaSpec("pivot", (self.step("a", calls=calls),
                                   self.step("ship", calls=calls, compensate=False, fail=True)))
         self.orch.create("wf", spec, {})
         snapshot = self.orch.resume("wf", include_token=True)
-        self.assertEqual(snapshot["status"], SAGA_COMPENSATED)
-        self.assertEqual([call for call in calls if call[0] == "undo"], [("undo", "a")])
+        self.assertEqual(snapshot["status"], SAGA_NEEDS_MANUAL_REVIEW)
+        self.assertEqual(snapshot["steps"][1]["status"], "NEEDS_MANUAL_REVIEW")
+        self.assertEqual([call for call in calls if call[0] == "undo"], [],
+                         "the step before a possibly-landed write was compensated")
 
 
 class TestCompensatorFailure(SagaFixture):
@@ -706,7 +715,10 @@ class TestRetry(SagaFixture):
             calls.append(("run", "a"))
             raise TimeoutError("transient")
 
-        step = SagaStep(name="a", execute=execute, retryable=lambda exc: True)
+        # A compensator, so the step is not a pivot: this test is about retries, and
+        # a step that declares none of the three is refused before it runs.
+        step = SagaStep(name="a", execute=execute, retryable=lambda exc: True,
+                        compensate=lambda context, result: {"undone": "a"})
         spec = SagaSpec("r", (step,))
         self.orch.create("wf", spec, {})
         snapshot = self.orch.resume("wf", include_token=True)

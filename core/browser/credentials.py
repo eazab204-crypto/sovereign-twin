@@ -290,6 +290,15 @@ class CredentialBridge:
         host = host_of(page_url)
         if not host:
             raise DomainMismatch(f"cannot read a host from {page_url!r}")
+        # A host that is its own registrable domain is a public suffix, or a bare
+        # label: "github.io" and "co.uk" are shared by every tenant under them and
+        # "localhost" belongs to whatever is running on this machine. None of them
+        # is one site, so a stored credential is not filled on one - the public
+        # suffix list is what tells the two apart from "example.com".
+        if registrable_domain(host) == public_suffix(host):
+            raise DomainMismatch(
+                f"refusing to fill {ref.alias} on {host}: it is a public suffix, not a "
+                "site, so the name does not identify one owner")
         allowed = self.domains_for(ref)
         if not allowed:
             raise DomainMismatch(

@@ -190,15 +190,28 @@ class TestAStepThatHaltsOnARaise(WorkflowCase):
         self.assertEqual(snapshot["status"], "NEEDS_MANUAL_REVIEW")
         self.assertEqual(snapshot["steps"][0]["status"], "NEEDS_MANUAL_REVIEW")
 
-    def test_a_step_that_does_not_declare_it_keeps_the_old_ending(self):
-        # The flag is off by default: a step that failed its own validation
-        # genuinely did nothing, and its compensator can run.
-        agent = self.agent({"halting": self.spec(halts=False)})
-        agent.submit("halting", "wf", {})
+    def test_a_step_that_declares_nothing_is_refused_before_it_runs(self):
+        # The rule is the engine's, not the reviewer's: a step that can neither be
+        # undone nor repeated nor declared a read is a hole waiting for the next
+        # workflow somebody writes.
+        from core.saga import SagaValidationError
+
+        with self.assertRaises(SagaValidationError) as caught:
+            self.spec(halts=False)
+        self.assertIn("neither be undone nor repeated", str(caught.exception))
+
+    def test_a_step_that_declares_itself_a_read_keeps_the_clean_failure(self):
+        # A read can be repeated and leaves nothing behind, so it may fail cleanly
+        # without either flag - and it says so rather than being assumed.
+        def boom(context: Dict[str, Any]) -> Dict[str, Any]:
+            raise RuntimeError("the read failed")
+
+        spec = SagaSpec("reading", (SagaStep(name="read", execute=boom,
+                                             idempotent=True, reads_only=True),))
+        agent = self.agent({"reading": spec})
+        agent.submit("reading", "wf", {})
         snapshot = agent.run_or_resume("wf")
         self.assertNotEqual(snapshot["status"], "NEEDS_MANUAL_REVIEW")
-        self.assertIn(snapshot["status"], ("COMPENSATED", "COMPENSATING",
-                                           "FAILED_AFTER_PIVOT", "COMPENSATION_FAILED"))
 
 
 class TestTheGmailWorkflow(WorkflowCase):
@@ -224,6 +237,26 @@ class TestTheGmailWorkflow(WorkflowCase):
         after = agent.run_or_resume("wf")
         self.assertEqual(after["status"], "COMPENSATED")
         self.assertEqual(gmail.deleted, ["draft-1"], "the draft was left behind")
+
+    def test_a_draft_created_without_an_id_stops_for_a_person(self):
+        # The POST has already created the draft when the id is missing, so the
+        # raise cannot be treated as "nothing happened": without halts_on_raise the
+        # step is marked FAILED, the read before it is compensated, and the draft
+        # stays in the mailbox while the saga reports COMPENSATED.
+        class IdlessGmail(FakeGmail):
+            def create_draft(self, raw: str) -> Dict[str, Any]:
+                self.created.append(raw)
+                return {"ok": True, "result": {"data": {}}}
+
+        gmail = IdlessGmail()
+        agent = self.agent({"gmail_draft_and_send": gmail_draft_and_send(gmail=gmail)})
+        agent.submit("gmail_draft_and_send", "wf", {
+            "thread_id": "t1", "recipient": "owner@example.com", "raw_message": "hello"})
+        # The draft step runs before the approval, so the halt lands there.
+        after = agent.run_or_resume("wf")
+        self.assertEqual(after["status"], "NEEDS_MANUAL_REVIEW")
+        self.assertEqual(after["steps"][1]["status"], "NEEDS_MANUAL_REVIEW")
+        self.assertEqual(gmail.deleted, [], "the draft step compensated itself as if nothing landed")
 
     def test_the_send_step_commits_the_draft_and_leaves_nothing_in_drafts(self):
         gmail = FakeGmail()

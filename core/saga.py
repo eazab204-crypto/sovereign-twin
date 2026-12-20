@@ -168,10 +168,13 @@ class SagaStep:
     #: A raise from this step is treated the way a crash is: the saga stops for a
     #: person rather than deciding the step did nothing. For a step that writes
     #: something which cannot be repeated, "it raised" and "it may have written"
-    #: are the same fact, and only a person can say which happened. Off by default,
-    #: because a step that is idempotent can simply be run again and a step that
-    #: failed its own validation genuinely did nothing.
+    #: are the same fact, and only a person can say which happened.
     halts_on_raise: bool = False
+    #: The step only reads. A read can be repeated and can never leave a partial
+    #: effect behind, so it is allowed to fail cleanly without either of the two
+    #: flags above. Declared rather than assumed: ``validate`` refuses a step that
+    #: is neither reversible, nor repeatable, nor a declared read.
+    reads_only: bool = False
 
     @property
     def is_pivot(self) -> bool:
@@ -187,7 +190,7 @@ class SagaStep:
             raise SagaValidationError(f"step {self.name!r}: execute has to be callable")
         if self.compensate is not None and not callable(self.compensate):
             raise SagaValidationError(f"step {self.name!r}: compensate has to be callable or None")
-        for flag in ("idempotent", "requires_approval", "halts_on_raise"):
+        for flag in ("idempotent", "requires_approval", "halts_on_raise", "reads_only"):
             value = getattr(self, flag)
             if not isinstance(value, bool):
                 raise SagaValidationError(f"step {self.name!r}: {flag} has to be a bool")
@@ -212,7 +215,19 @@ class SagaStep:
             # accepting the number would be a promise the engine does not keep.
             raise SagaValidationError(
                 f"step {self.name!r}: a step that is not idempotent cannot retry")
-
+        if (self.compensate is None and not self.idempotent and not self.halts_on_raise
+                and not self.reads_only):
+            # The next workflow will be written by somebody who is not thinking
+            # about this, so the rule lives in the engine rather than in the three
+            # steps somebody happened to think about.
+            raise SagaValidationError(
+                f"step {self.name!r} can neither be undone nor repeated: it has no "
+                "compensate, is not idempotent and does not halt on a raise, so a "
+                "raise from it would be recorded as a clean failure over a write that "
+                "may have landed. Declare one of them - compensate=<callable> if the "
+                "work can be undone, idempotent=True if running it twice is safe, "
+                "halts_on_raise=True if a raise must go to a person, or "
+                "reads_only=True if the step only reads and has no effect to lose.")
 
 @dataclass(frozen=True)
 class SagaSpec:
@@ -976,7 +991,8 @@ class SagaOrchestrator:
                     f"updated it for longer than {self.recovery_after_s:g}s, so it was "
                     "neither re-run nor skipped: a person has to say whether it happened"),
             step_index=index,
-            step_fields={"status": STEP_NEEDS_MANUAL_REVIEW})
+            step_fields={"status": STEP_NEEDS_MANUAL_REVIEW,
+                         "finished_at": self.clock()})
 
     def _compensate_locked(self, row: SagaRow, spec: SagaSpec) -> None:
         # A compensator that failed is retried only when an operator asked for it

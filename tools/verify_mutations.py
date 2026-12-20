@@ -2210,6 +2210,27 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'tests.test_phase4a.TestEncryptedVault.'
         'test_an_export_cannot_overwrite_the_vault_or_go_through_a_symlink',
     ),
+    (
+        'a draft created without an id is recorded as a clean failure',
+        'core/workflows.py',
+        '                 max_retries=0, compensate=delete_draft, halts_on_raise=True),',
+        '                 max_retries=0, compensate=delete_draft),',
+        'tests.test_phase4d.TestTheGmailWorkflow.test_a_draft_created_without_an_id_stops_for_a_person',
+    ),
+    (
+        'a credential is filled on a public suffix',
+        'core/browser/credentials.py',
+        '        if registrable_domain(host) == public_suffix(host):',
+        '        if False:',
+        'tests.test_phase4b.TestCredentialBridge.test_a_credential_is_never_filled_on_a_public_suffix',
+    ),
+    (
+        'a step that can neither be undone nor repeated is accepted',
+        'core/saga.py',
+        '        if (self.compensate is None and not self.idempotent and not self.halts_on_raise\n                and not self.reads_only):',
+        '        if False:',
+        'tests.test_phase4d.TestAStepThatHaltsOnARaise.test_a_step_that_declares_nothing_is_refused_before_it_runs',
+    ),
 ]
 
 

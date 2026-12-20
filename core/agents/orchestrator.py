@@ -644,6 +644,11 @@ def build_handoff_spec(name: str, steps: Sequence[Mapping[str, Any]], *,
         reversible = manifest.side_effects not in ("external_write", "destructive")
         return SagaStep(label, execute, undo if reversible else None,
                         idempotent=reversible,
+                        # A write outside this machine cannot be undone and cannot
+                        # be repeated, so a raise from it is the same fact a crash
+                        # is: the effect may have landed, and only a person can say.
+                        # The saga refuses a step that declares none of the three.
+                        halts_on_raise=not reversible,
                         requires_approval=manifest.needs_approval,
                         binding_for=binding_for if manifest.needs_approval else None)
 

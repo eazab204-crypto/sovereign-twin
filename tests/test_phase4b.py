@@ -786,6 +786,21 @@ class TestCredentialBridge(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
         self.assertFalse(domain_matches("evil-example.com", "example.com"))
         self.assertFalse(domain_matches("example.com.evil.test", "example.com"))
 
+    async def test_a_credential_is_never_filled_on_a_public_suffix(self):
+        # github.io and co.uk are shared by every tenant under them, and localhost
+        # belongs to whatever runs here: none of them is one site, so a stored
+        # credential is not filled on one.
+        vault, secret = self.vault_with_password()
+        # A credential whose own declared domain is the shared suffix: this is the
+        # case the guard exists for, because the ordinary domain check would pass.
+        vault.put("github.io.password", secret, note="domain=github.io")
+        bridge = CredentialBridge(vault, redactor=self.redactor, gate=AllowAllGate())
+        with self.assertRaises(DomainMismatch):
+            bridge.resolve("vault://github.io/password", "https://github.io/login")
+        # A real site is unaffected.
+        self.assertTrue(bridge.resolve("vault://example.com/password",
+                                       "https://login.example.com/x"))
+
     async def test_two_tenants_of_a_shared_suffix_do_not_cover_each_other(self):
         # github.io is a public suffix: mysite.github.io and evil.github.io are
         # two different sites, not one registrable domain.

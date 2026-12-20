@@ -340,8 +340,13 @@ def gmail_draft_and_send(*, gmail: Any) -> SagaSpec:
     return SagaSpec("gmail_draft_and_send", (
         SagaStep(name="gmail_read_thread", execute=read, idempotent=True,
                  retryable=transient_only, max_retries=2, compensate=nothing_to_undo),
+        # halts_on_raise: the POST may already have created the draft when the
+        # raise happens, and a raise cannot un-create it. Without the flag the step
+        # is marked FAILED, the saga compensates the read before it, and the draft
+        # step's own delete_draft compensator never runs - a draft left in the
+        # mailbox while the saga reports COMPENSATED.
         SagaStep(name="gmail_create_draft", execute=create_draft, idempotent=False,
-                 max_retries=0, compensate=delete_draft),
+                 max_retries=0, compensate=delete_draft, halts_on_raise=True),
         SagaStep(name="gmail_send_draft", execute=send, compensate=None,
                  idempotent=False, max_retries=0, requires_approval=True,
                  binding_for=binding_for, halts_on_raise=True),

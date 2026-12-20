@@ -63,6 +63,10 @@ def approval_step(name: str = "send") -> SagaStep:
         name=name,
         execute=execute,
         requires_approval=True,
+        # A send is a write that cannot be undone or repeated, so a raise from it
+        # goes to a person. The engine refuses a step that declares none of the
+        # three, and this fixture is a step, not an exception to the rule.
+        halts_on_raise=True,
         binding_for=lambda context: ActionBinding(operation="send", target="owner"),
     )
 
@@ -300,6 +304,7 @@ class TestTheAgentFacade(AnchorCase):
             name="send-two",
             execute=lambda context: {"sent": 2},
             requires_approval=True,
+            halts_on_raise=True,
             binding_for=lambda context: ActionBinding(operation="send", target="second"),
         )
         agent = self.agent(specs={"w": SagaSpec("w", (approval_step(), second))}, channel=channel)
@@ -430,7 +435,7 @@ class TestTheDeliveredRequestMatchesTheStoredOne(AnchorCase):
         # reachable through a step that lost its binding afterwards. That is
         # exactly the shape a guard is for, and it is tested rather than assumed.
         nameless = SagaStep(name="nameless", execute=lambda context: {},
-                            requires_approval=True,
+                            requires_approval=True, halts_on_raise=True,
                             binding_for=lambda context: ActionBinding(operation="send"))
         object.__setattr__(nameless, "binding_for", None)
         with self.assertRaises(SagaError):
@@ -438,7 +443,8 @@ class TestTheDeliveredRequestMatchesTheStoredOne(AnchorCase):
 
     def test_a_binding_that_is_not_an_action_binding_is_refused(self):
         wrong = SagaStep(name="wrong", execute=lambda context: {},
-                         requires_approval=True, binding_for=lambda context: "send")
+                         requires_approval=True, halts_on_raise=True,
+                         binding_for=lambda context: "send")
         with self.assertRaises(SagaError):
             MasterAgent._binding_for(wrong, {}, 0)
 
@@ -450,7 +456,8 @@ class TestTheDeliveredRequestMatchesTheStoredOne(AnchorCase):
             return ActionBinding(operation="send", target=str(context.get("who")))
 
         step = SagaStep(name="send", execute=lambda context: {"sent": True},
-                        requires_approval=True, binding_for=binding_for)
+                        requires_approval=True, binding_for=binding_for,
+                        halts_on_raise=True)
         agent = MasterAgent.open(self.dir / "state", specs={"w": SagaSpec("w", (step,))},
                                  clock=Clock(), approval_channel=FakeChannel())
         self.addCleanup(agent.close)
@@ -527,7 +534,7 @@ class TestTheSmallerBugs(AnchorCase):
     def test_status_redacts_the_approval_it_attaches(self):
         secret = "ghp-abcdefghijklmnopqrstuvwxyz0123456789"
         step = SagaStep(name="send", execute=lambda context: {"sent": True},
-                        requires_approval=True,
+                        requires_approval=True, halts_on_raise=True,
                         binding_for=lambda context: ActionBinding(operation="send",
                                                                   target=secret))
         redactor = SecretRedactor({})
