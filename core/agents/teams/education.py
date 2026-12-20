@@ -158,19 +158,33 @@ def _study_plan(inputs: Mapping[str, Any]) -> Dict[str, Any]:
     order = sorted(range(len(raw)), key=lambda index: (-(raw[index] - floors[index]), index))
     for index in order[:remainder]:
         floors[index] += 1
-    sessions: List[Dict[str, Any]] = []
+    # Which days each topic is taught on: the same contiguous split as before, but
+    # a topic that spans several days has its quarter-hour slots divided between
+    # them instead of being given the whole allocation on each one. With more days
+    # than topics that split is what stops the sessions from summing to more than
+    # the budget the caller asked for.
+    owned: Dict[int, List[int]] = {index: [] for index in range(len(names))}
     for day in range(days):
         start_index = (day * len(names)) // days
         end_index = ((day + 1) * len(names)) // days
-        chunk = list(range(start_index, max(end_index, start_index + 1)))[:len(names)]
-        for index in chunk:
-            if floors[index] <= 0:
+        for index in range(start_index, max(end_index, start_index + 1)):
+            if index < len(names):
+                owned[index].append(day)
+    sessions: List[Dict[str, Any]] = []
+    for index, name in enumerate(names):
+        if floors[index] <= 0 or not owned[index]:
+            continue
+        share, spare = divmod(floors[index], len(owned[index]))
+        for position, day in enumerate(owned[index]):
+            slots_today = share + (1 if position < spare else 0)
+            if slots_today <= 0:
                 continue
-            entry: Dict[str, Any] = {"day": day + 1, "topic": names[index],
-                                     "hours": floors[index] / 4.0}
+            entry: Dict[str, Any] = {"day": day + 1, "topic": name,
+                                     "hours": slots_today / 4.0}
             if start is not None:
                 entry["date"] = (start + timedelta(days=day)).isoformat()
             sessions.append(entry)
+    sessions.sort(key=lambda entry: (entry["day"], names.index(entry["topic"])))
     allocated = sum(floors) / 4.0
     return {"action": "study_plan", "sessions": sessions, "total_hours": allocated,
             "note": (f"{len(sessions)} sessions across {days} days, {allocated:g} of "
@@ -215,6 +229,7 @@ def _quiz_build(inputs: Mapping[str, Any], context: Any) -> Dict[str, Any]:
         if not isinstance(choices, list) or len(choices) < 2:
             raise ContractError(f"item {index} needs at least two choices")
         keys: List[str] = []
+        kept: List[Dict[str, Any]] = []
         for choice in choices:
             if not isinstance(choice, Mapping):
                 raise ContractError(f"item {index} has a choice that is not an object")
@@ -226,12 +241,18 @@ def _quiz_build(inputs: Mapping[str, Any], context: Any) -> Dict[str, Any]:
             if not str(choice.get("text") or "").strip():
                 raise ContractError(f"item {index} has an empty choice {key!r}")
             keys.append(key)
+            # The text of the choice is what a learner reads; a quiz that keeps
+            # only the keys is a quiz nobody can sit.
+            kept.append({"key": key, "text": str(choice.get("text")).strip()})
         answer = str(item.get("answer_key") or "").strip()
         if answer not in keys:
             raise ContractError(
                 f"item {index} answers {answer!r}, which is not one of its choices {keys}")
-        checked.append({"prompt": prompt, "choices": [{"key": key} for key in keys],
-                        "answer_key": answer})
+        entry: Dict[str, Any] = {"prompt": prompt, "choices": kept, "answer_key": answer}
+        explanation = item.get("explanation")
+        if explanation is not None and str(explanation).strip():
+            entry["explanation"] = str(explanation).strip()
+        checked.append(entry)
     return {"action": "quiz_build", "items": checked, "count": len(checked),
             "untrusted": untrusted}
 

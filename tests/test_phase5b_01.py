@@ -200,13 +200,22 @@ class TestTheEducationTeam(unittest.TestCase):
         return self.agent.run(self.ctx(action), payload)
 
     def test_a_plan_allocates_exactly_the_hours_it_was_given(self):
-        result = self.run_action("study_plan", {
-            "topics": [{"name": "algebra", "weight": 2}, {"name": "geometry", "weight": 1}],
-            "total_hours": 6, "days": 3, "start_date": "2026-01-05"})
-        self.assertEqual(result.status, "completed")
-        self.assertEqual(result.output["total_hours"], 6.0)
-        self.assertTrue(result.output["sessions"])
-        self.assertEqual(result.output["sessions"][0]["date"], "2026-01-05")
+        topics = [{"name": "algebra", "weight": 2}, {"name": "geometry", "weight": 1},
+                  {"name": "history", "weight": 1}]
+        # More days than topics, one day per topic, and fewer days than topics: the
+        # sessions have to sum to the budget every time, or a plan that says six
+        # hours hands over ten.
+        for days, names in ((3, topics[:2]), (3, topics), (2, topics)):
+            result = self.run_action("study_plan", {
+                "topics": names, "total_hours": 6, "days": days,
+                "start_date": "2026-01-05"})
+            self.assertEqual(result.status, "completed", result.error)
+            self.assertEqual(result.output["total_hours"], 6.0)
+            self.assertEqual(sum(session["hours"] for session in result.output["sessions"]),
+                             6.0, (days, len(names)))
+            for session in result.output["sessions"]:
+                self.assertEqual(round(session["hours"] * 4), session["hours"] * 4)
+            self.assertEqual(result.output["sessions"][0]["date"], "2026-01-05")
 
     def test_an_impossible_plan_is_refused(self):
         for inputs in ({"topics": [], "total_hours": 6, "days": 3},
@@ -223,8 +232,14 @@ class TestTheEducationTeam(unittest.TestCase):
     def test_a_quiz_whose_answer_is_not_a_choice_is_refused(self):
         good = {"items": [{"prompt": "2+2?", "choices": [{"key": "a", "text": "4"},
                                                          {"key": "b", "text": "5"}],
-                           "answer_key": "a"}]}
-        self.assertEqual(self.run_action("quiz_build", good).status, "completed")
+                           "answer_key": "a", "explanation": "because four"}]}
+        built = self.run_action("quiz_build", good)
+        self.assertEqual(built.status, "completed")
+        # The choice text is what a learner reads, and the explanation is what they
+        # get when they are wrong: neither is dropped on the way through.
+        self.assertEqual(built.output["items"][0]["choices"],
+                         [{"key": "a", "text": "4"}, {"key": "b", "text": "5"}])
+        self.assertEqual(built.output["items"][0]["explanation"], "because four")
         for broken in ({"answer_key": "z"}, {"answer_key": ""}, {"choices": [{"key": "a", "text": "4"}]},
                        {"choices": [{"key": "a", "text": "4"}, {"key": "a", "text": "5"}]}):
             item = dict(good["items"][0])

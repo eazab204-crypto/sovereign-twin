@@ -1872,6 +1872,16 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
      '                if truncated:\n                    raise ContractError(\n                        f"{inputs[\'body_path\']!r} exceeds the read cap; refusing to forward "',
      '                if False:\n                    raise ContractError(\n                        f"{inputs[\'body_path\']!r} exceeds the read cap; refusing to forward "',
      'tests.test_phase5b_02.TestTheMarketingHandoff.test_a_body_over_the_read_cap_is_never_forwarded'),
+    ('a topic spanning several days gets its whole allocation on each',
+     'core/agents/teams/education.py',
+     '        share, spare = divmod(floors[index], len(owned[index]))',
+     '        share, spare = floors[index], 0',
+     'tests.test_phase5b_01.TestTheEducationTeam.test_a_plan_allocates_exactly_the_hours_it_was_given'),
+    ('a quiz choice keeps only its key',
+     'core/agents/teams/education.py',
+     '            kept.append({"key": key, "text": str(choice.get("text")).strip()})',
+     '            kept.append({"key": key})',
+     'tests.test_phase5b_01.TestTheEducationTeam.test_a_quiz_whose_answer_is_not_a_choice_is_refused'),
 ]
 
 
