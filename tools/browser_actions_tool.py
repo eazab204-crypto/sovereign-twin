@@ -128,6 +128,7 @@ class BrowserActionsTool(BaseTool):
             extracted = self.client.call("extract", mode="text") or {}
             text = str(extracted.get("content") or "")
             return {"ok": True, "action": "read", "text": text[: self.text_limit],
+                    "url": str(extracted.get("url") or ""),
                     "truncated": len(text) > self.text_limit}
         if action == "search":
             # A search *inside* the site: the site's own box, not a search engine.

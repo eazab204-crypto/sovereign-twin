@@ -49,6 +49,9 @@ class FakeClient:
                 raise ApprovalRequiredError("needs approval", challenge=self.challenge)
         if action == "observe":
             return {"ok": True, "text": "url: about:blank | title: a page", "observation": {}}
+        if action == "extract":
+            return {"ok": True, "content": "Call 555 during office hours.",
+                    "characters": 30, "url": "https://shop.test/contact"}
         return {"ok": True, "action": action}
 
     def actions(self) -> List[str]:
@@ -72,6 +75,14 @@ class TestThePlannerCanDriveTheBrowser(unittest.TestCase):
         self.assertEqual(client.actions(), ["navigate", "observe"])
         self.assertEqual(client.calls[0]["url"], "https://example.test/a")
         self.assertIn("title", result["text"])
+
+    def test_read_carries_the_address_of_the_page_it_read(self):
+        """A read with no address cannot be told from an invented page."""
+        client = FakeClient()
+        result = run(BrowserActionsTool(client), action="read")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["text"], "Call 555 during office hours.")
+        self.assertEqual(result["url"], "https://shop.test/contact")
 
     def test_search_uses_the_sites_own_box_and_submits_it(self):
         client = FakeClient()

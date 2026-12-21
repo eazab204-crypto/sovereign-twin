@@ -200,6 +200,7 @@ def report_from_tool_result(assignment: WorkerAssignment, result: Any) -> Worker
     # own text is the page, and the tool's `text` can be a summary of it.
     observation = data.get("observation") if isinstance(data.get("observation"), Mapping) else {}
     text = str(observation.get("text") or data.get("text") or "").strip()
+    url = str(data.get("url") or observation.get("url") or "").strip()
     error = str(data.get("error") or "")
     did = [assignment.job] if assignment.job else []
     found: List[str] = []
@@ -207,6 +208,10 @@ def report_from_tool_result(assignment: WorkerAssignment, result: Any) -> Worker
         # What the page or the tool said, as it said it, trimmed to a readable
         # length. It is data, not a conclusion: the brain composes the answer.
         found = [text[:1200]]
+        if url and url not in text:
+            # The address the worker actually read, from the tool's own result -
+            # the guard checks a claim naming a page against this and nothing else.
+            found = [f"url: {url}\n{text[:1200]}"]
     blocked: List[str] = []
     needs: List[str] = []
     if not ok:

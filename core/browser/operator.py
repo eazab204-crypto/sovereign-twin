@@ -2155,7 +2155,11 @@ class BrowserOperator:
         if self.redactor is not None:
             content = self.redactor.redact(content)
         return self._result(
-            "extract", risk, challenge, {"mode": mode, "content": content, "characters": len(content)}
+            "extract", risk, challenge,
+            # The address belongs to the read: without it an answer that cites the
+            # page it just read cannot be told from one that invented a page.
+            {"mode": mode, "content": content, "characters": len(content),
+             "url": str(page.url)},
         )
 
     async def tabs(

@@ -165,6 +165,53 @@ class TestTheBrainHandsOffAndComposes(unittest.TestCase):
         self.assertFalse(reply.finished, "the model's own job sentence was taken as evidence")
         self.assertTrue(any("nothing was looked up" in item for item in reply.open_items))
 
+    def test_a_read_only_turn_that_names_the_page_it_read_is_finished(self):
+        """The ordinary second message: 'read' comes back with the address it read."""
+        class ReadTool:
+            def __init__(self):
+                self.calls = []
+
+            def schema(self):
+                return {"name": "browser", "parameters": {"type": "object", "properties": {}}}
+
+            async def execute(self, **kwargs):
+                self.calls.append(kwargs)
+                return {"ok": True, "action": "read",
+                        "text": "Call 555 during office hours.",
+                        "url": "https://shop.test/contact"}
+
+        tool = ReadTool()
+        router = ScriptedRouter([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "read the contact page", "action": "read"}},
+            {"type": "final", "content": "https://shop.test/contact says call 555."},
+        ])
+        brain = ConversationBrain(session_id="chat-1", router=router, memory=RecordingMemory(),
+                                  tools={"browser": tool})
+        reply = brain.handle("read their contact page and tell me the number")
+        self.assertTrue(reply.finished, "a page the worker read was called a fabrication")
+        self.assertEqual(reply.open_items, [])
+        self.assertIn("url: https://shop.test/contact", reply.reports[0].found[0])
+
+    def test_a_read_only_turn_that_names_a_page_it_did_not_read_is_not_finished(self):
+        class ReadTool:
+            async def execute(self, **kwargs):
+                return {"ok": True, "action": "read",
+                        "text": "Call 555 during office hours.",
+                        "url": "https://shop.test/contact"}
+
+        router = ScriptedRouter([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "read the contact page", "action": "read"}},
+            {"type": "final", "content": "https://other.test/ says call 555."},
+            {"type": "final", "content": "https://other.test/ says call 555."},
+        ])
+        brain = ConversationBrain(session_id="chat-1", router=router, memory=RecordingMemory(),
+                                  tools={"browser": ReadTool()})
+        reply = brain.handle("what is their number")
+        self.assertFalse(reply.finished)
+        self.assertTrue(any("nothing was looked up" in item for item in reply.open_items))
+
     def test_the_page_the_browser_reported_is_evidence(self):
         """The URL the browser itself reported is what makes a claim checkable."""
         brain, router, _, tool = self.brain([
