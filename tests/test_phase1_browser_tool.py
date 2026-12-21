@@ -286,9 +286,11 @@ class TestAnApprovedActionRunsOnTheRetry(unittest.TestCase):
                 super().__init__(refuse="click")
                 self.taken = 0
 
-            def take_approved_token(self, reference=""):
+            def take_approved_token(self, reference="", *, action="", path=""):
                 self.taken += 1
-                return "the-owners-token" if reference else None
+                # No reference: a run that ended cannot carry one, so the action
+                # and the element are what collect the yes.
+                return "the-owners-token" if self.taken > 1 else None
 
         client = Client()
         tool = BrowserActionsTool(client)
@@ -452,3 +454,29 @@ class TestTheReferenceIsWhatCollectsTheYes(unittest.TestCase):
         self.assertIsNotNone(broker.approved_token(second))
         self.assertIsNone(broker.approved_token(first),
                           "one page's yes was released for another page's question")
+
+
+class TestTheQuestionSurvivesTheRunThatAskedIt(unittest.TestCase):
+    """The reviewer's blocker: a run ends when it asks, so the next one could not
+    name the question and the owner was asked twice for one action."""
+
+    def test_the_reference_reaches_the_transcript_of_the_run_that_asked(self):
+        import tempfile
+        from pathlib import Path
+
+        from config.settings import Settings
+        from core.memory_engine import MemoryEngine
+        from core.orchestrator import SovereignOrchestrator
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        memory = MemoryEngine(Path(tmp.name) / "memory.db")
+        self.addCleanup(memory.close)
+        orchestrator = SovereignOrchestrator(settings=Settings(), memory=memory,
+                                             session_id="ask")
+        answer = orchestrator._awaiting_answer({"note": "waiting for the owner's approval",
+                                                "reference": "ref-123"})
+        self.assertIn("ref-123", answer)
+        self.assertIn("run the same action again", answer)
+        # and a question that was never asked carries no reference
+        self.assertNotIn("reference", orchestrator._awaiting_answer({"note": "refused"}))

@@ -220,6 +220,22 @@ class SovereignOrchestrator:
         return self.memory.history_with_summary(sid, keep_recent=6)
 
     @staticmethod
+    def _awaiting_answer(result: Dict[str, Any]) -> str:
+        """What the transcript says about a run that stopped to ask.
+
+        The reference goes into the answer on purpose. A run ends when it asks,
+        and tool results are not carried into the next one, so without this the
+        owner's yes answers a question the next run cannot name - and it asks him
+        the same thing again.
+        """
+        note = str(result.get("note") or "waiting for the owner's approval")
+        reference = str(result.get("reference") or "")
+        if reference:
+            return (f"{note} (reference {reference}; when he says yes, run the same "
+                    f"action again with reference {reference})")
+        return note
+
+    @staticmethod
     def _observation(result: Dict[str, Any]) -> str:
         tool = result.get("tool") or "tool"
         if result.get("untrusted"):
@@ -477,7 +493,7 @@ class SovereignOrchestrator:
                     "ok": False,
                     "goal": goal,
                     "status": "awaiting_approval",
-                    "answer": str(result.get("note") or "waiting for the owner's approval"),
+                    "answer": self._awaiting_answer(result),
                     "reference": result.get("reference", ""),
                     "steps": steps,
                     "tier": tier.as_dict(),

@@ -664,7 +664,7 @@ class TelegramOwnerApprovalChannel:
             try:
                 self.api.send_message(
                     self.owner_chat_id,
-                    f"that question expired, ask me again ({exc})")
+                    "that question expired, ask me again")
             except Exception:  # noqa: BLE001 - a failed reply must not raise
                 pass
             # The caller still sees the refusal: the tap answered nothing, and a

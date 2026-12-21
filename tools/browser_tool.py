@@ -100,7 +100,8 @@ class BrowserApprovalBroker:
         return reference
 
     # ------------------------------------------------------------- answering
-    def approved_token(self, reference: str = "") -> Optional[str]:
+    def approved_token(self, reference: str = "", *, action: str = "",
+                       path: str = "") -> Optional[str]:
         """The token for the question ``reference``, if the owner has said yes.
 
         The caller names the question it is retrying. Without a name nothing is
@@ -108,9 +109,23 @@ class BrowserApprovalBroker:
         defect this replaces, and a click on one page must never spend the yes
         given for another.
         """
-        if not reference or self.gate is None:
+        if self.gate is None:
             return None
-        entry = self.pending.get(str(reference))
+        entry = None
+        key = str(reference or "")
+        if key:
+            entry = self.pending.get(key)
+        else:
+            # No reference: the caller is retrying the same action after a run
+            # that ended, and a run that ended cannot carry one. Match the action
+            # and the element instead - and refuse when two questions match, so a
+            # yes given for one page is never spent on another.
+            candidates = [ref for ref, stored in self.pending.items()
+                          if stored["binding"].operation == action
+                          and (not path or stored["binding"].path == path)]
+            if len(candidates) == 1:
+                key = candidates[0]
+                entry = self.pending[key]
         if entry is None:
             return None
         binding = entry["binding"]
@@ -120,8 +135,8 @@ class BrowserApprovalBroker:
         # spend it is not swallowed: an approval that stays live is a second
         # action the owner never agreed to.
         self.gate.consume(binding)
-        self.pending.pop(str(reference), None)
-        if self.last_reference == str(reference):
+        self.pending.pop(key, None)
+        if self.last_reference == key:
             self.last_reference = ""
         return str(entry["token"])
 
@@ -373,11 +388,17 @@ class BrowserTool:
         if policy is not None:
             policy.on_challenge = self.broker.ask
 
-    def take_approved_token(self, reference: str = "") -> Optional[str]:
-        """The token for the question the caller is retrying, if he said yes."""
+    def take_approved_token(self, reference: str = "", *, action: str = "",
+                            path: str = "") -> Optional[str]:
+        """The token for the question the caller is retrying, if he said yes.
+
+        A reference names it exactly. Without one the action and the element do,
+        which is what lets a run that ended - and so could not carry a reference
+        forward - still collect the answer to the question it asked.
+        """
         if self.broker is None:
             return None
-        return self.broker.approved_token(reference)
+        return self.broker.approved_token(reference, action=action, path=path)
 
     def call(self, action: str, **kwargs: Any) -> Dict[str, Any]:
         """Run one operator action on the browser thread and return its dict.

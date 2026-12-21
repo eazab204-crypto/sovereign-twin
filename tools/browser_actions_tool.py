@@ -23,6 +23,13 @@ from typing import Any, Dict
 
 from tools.base_tool import BaseTool, ToolError
 
+#: The tool's action names, and the operator action each one runs. The broker
+#: matches a pending question by the operator's name, because that is what the
+#: policy recorded when it asked.
+POLICY_ACTION = {"open": "navigate", "observe": "observe", "click": "click",
+                 "type": "type_text", "press": "press_key", "select": "select_option",
+                 "download": "download", "upload": "upload_file", "search": "type_text"}
+
 #: What a caller may ask the browser to do, and what each one needs.
 ACTIONS = ("open", "observe", "click", "type", "press", "select", "download",
            "upload", "search")
@@ -68,14 +75,15 @@ class BrowserActionsTool(BaseTool):
             raise ToolError(f"browser: unknown action {action!r}; choose one of {list(ACTIONS)}")
         token = kwargs.get("approval_token") or None
         reference = str(kwargs.get("reference") or "").strip()
-        if token is None and reference:
+        if token is None:
             # The caller is retrying the question it was handed. The grant lives
             # in the gate, never in the model, and only that question's yes can be
             # spent - observing the page in between must not collect it.
             take = getattr(self.client, "take_approved_token", None)
             if callable(take):
                 try:
-                    token = take(reference)
+                    token = take(reference, action=POLICY_ACTION.get(action, action),
+                                 path=str(kwargs.get("selector") or ""))
                 except Exception:  # noqa: BLE001 - no answer is no token
                     token = None
         try:
@@ -167,6 +175,9 @@ class BrowserActionsTool(BaseTool):
                 "challenge": challenge,
                 "reference": reference,
                 "asked": bool(reference),
+                "note": ("waiting for the owner's approval: run this same action again "
+                         "once he says yes" if reference else
+                         "this action was refused and cannot be approved in this process"),
                 "error": str(exc),
                 "hint": hint,
             }
