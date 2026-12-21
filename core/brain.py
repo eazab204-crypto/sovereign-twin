@@ -283,10 +283,10 @@ class ConversationBrain:
                 return self._finish(reply)
             if decision.get("type") != "tool_call":
                 answer = str(decision.get("content") or "").strip()
-                if not reply.reports and _names_a_page(answer):
+                if _talks_about_a_site(answer) and not _grounded(reply, answer):
                     if not asked_about_a_page:
-                        # It said what a page contains without ever opening one.
-                        # Ask once more, and say what was missing.
+                        # It said what a page contains without one being opened, or
+                        # about a page no worker touched. Ask once more, naming the gap.
                         asked_about_a_page = True
                         text = (text + "\n\nNothing has been looked up yet: use a tool to "
                                 "open the site before saying what it contains.")
@@ -294,7 +294,7 @@ class ConversationBrain:
                     reply.answer = answer
                     reply.open_items.append(
                         "nothing was looked up: this answer came from the model, "
-                        "not from the site")
+                        "not from a page")
                     break
                 reply.answer = answer
                 break
@@ -467,13 +467,40 @@ def _busy_wait(exc: BaseException, default: float) -> float:
     return max(0.0, float(default))
 
 
-#: An answer that names a page is a claim about what that page says.
-_PAGE_IN_ANSWER_RE = re.compile(r"https?://|www\.", re.IGNORECASE)
+#: Words that make an answer a claim about what a page says. A model almost never
+#: pastes the URL of a page it did not open, so a URL is not the test.
+_SITE_TALK_RE = re.compile(
+    r"\b(site|website|web ?page|page|homepage|url|listing|menu|article)\b", re.IGNORECASE)
+_URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+|www\.[^\s\"'<>)\]]", re.IGNORECASE)
 
 
-def _names_a_page(answer: str) -> bool:
-    """Whether the answer talks about a page, which has to have been opened."""
-    return bool(_PAGE_IN_ANSWER_RE.search(str(answer or "")))
+def _talks_about_a_site(answer: str) -> bool:
+    """Whether the answer says what some page contains."""
+    text = str(answer or "")
+    return bool(_SITE_TALK_RE.search(text) or _URL_RE.search(text))
+
+
+def _grounded(reply: "BrainReply", answer: str) -> bool:
+    """Whether what the answer says about pages came back from a worker.
+
+    Two ways an answer can be ungrounded: no worker brought anything back at all,
+    or the answer talks about a page no worker touched while it did bring
+    something back - one good read does not vouch for a second invented site.
+    """
+    found = [item for report in reply.reports
+             for item in report.found if item and str(item).strip() != "none"]
+    if not found:
+        return False
+    looked_at = " ".join(
+        [str(item) for report in reply.reports for item in
+         list(report.did) + list(report.found) + list(report.blocked)]
+        + [str(value) for assignment in reply.assignments
+           for value in (assignment.scope, assignment.inputs.get("url", ""))]
+    )
+    for url in _URL_RE.findall(str(answer or "")):
+        if url.rstrip("/.,)") not in looked_at:
+            return False
+    return True
 
 
 def _model_busy(exc: BaseException) -> bool:

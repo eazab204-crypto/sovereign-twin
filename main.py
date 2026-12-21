@@ -203,8 +203,17 @@ def _print_run(report: Dict[str, Any]) -> None:
         print("\n=== WAITING FOR APPROVAL ===")
         print(report.get("answer") or report.get("error") or "waiting for the owner's approval")
     else:
-        print("\n=== STOPPED ===")
-        print(report.get("error") or "unknown failure")
+        answer = str(report.get("answer") or "").strip()
+        if answer:
+            # A blocked worker, a thin report or a busy model still produced words
+            # he should read. "unknown failure" printed over them hides the answer.
+            print("\n=== ANSWER (not finished) ===")
+            print(answer)
+        else:
+            print("\n=== STOPPED ===")
+            print(report.get("error") or "unknown failure")
+        for line in report.get("open_items") or []:
+            print(f"  - {line}")
         for line in report.get("errors") or []:
             print(f"  - {line}")
     for step in report.get("steps") or []:

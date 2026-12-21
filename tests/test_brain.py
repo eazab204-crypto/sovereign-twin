@@ -119,6 +119,34 @@ class TestTheBrainHandsOffAndComposes(unittest.TestCase):
         self.assertFalse(reply.finished)
         self.assertTrue(any("nothing was looked up" in item for item in reply.open_items))
 
+    def test_an_answer_about_a_site_with_no_url_in_it_is_still_held_back(self):
+        """The ordinary shape of a fabrication: no worker ran, and no URL pasted."""
+        brain, router, _, tool = self.brain([
+            {"type": "final", "content": "Their site says the museum is closed on Mondays."},
+            {"type": "final", "content": "Their site says the museum is closed on Mondays."},
+        ])
+        reply = brain.handle("is the museum open on Monday")
+        self.assertEqual(tool.calls, [], "nothing was opened")
+        self.assertFalse(reply.finished)
+        self.assertTrue(any("nothing was looked up" in item for item in reply.open_items))
+        self.assertIn("Nothing has been looked up yet", router.goals[-1])
+
+    def test_one_good_read_does_not_vouch_for_another_site(self):
+        """A real read, then a claim about a site nobody touched: still not done."""
+        brain, router, _, tool = self.brain([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "read the shop page", "action": "observe",
+                           "url": "https://shop.test/"}},
+            {"type": "final", "content": "The shop page says open daily, and "
+                                        "https://other.test/ says closed on Mondays."},
+            {"type": "final", "content": "The shop page says open daily, and "
+                                        "https://other.test/ says closed on Mondays."},
+        ])
+        reply = brain.handle("read the shop page and tell me the opening hours")
+        self.assertEqual(len(reply.reports), 1, "the worker did run, and brought something back")
+        self.assertFalse(reply.finished)
+        self.assertTrue(any("nothing was looked up" in item for item in reply.open_items))
+
     def test_a_plain_answer_with_no_page_in_it_is_not_held_back(self):
         brain, router, _, tool = self.brain([{"type": "final", "content": "Two and two is four."}])
         reply = brain.handle("what is two plus two")
@@ -520,3 +548,44 @@ class TestTheAnswerWhenTheModelGoesQuiet(unittest.TestCase):
         self.assertIn("Tanta is in the Delta.", reply.answer,
                       "the work was done and the answer said nothing happened")
         self.assertIn("model is busy", reply.answer.lower())
+
+
+class TestThePlannerPrompt(unittest.TestCase):
+    def test_the_planner_is_told_to_answer_from_the_report(self):
+        from core.brain_router import PLANNING_SYSTEM_PROMPT
+
+        self.assertIn("Answer with what the report found", PLANNING_SYSTEM_PROMPT)
+        self.assertNotIn("answer with what you know", PLANNING_SYSTEM_PROMPT.lower(),
+                         "the prompt leaned towards answering from memory")
+
+
+class TestTheConsole(unittest.TestCase):
+    """What he actually sees in the terminal."""
+
+    def printed(self, report):
+        import contextlib
+        import io
+
+        import main
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main._print_run(report)
+        return out.getvalue()
+
+    def test_an_unfinished_reply_shows_the_answer_he_was_given(self):
+        printed = self.printed({
+            "ok": False,
+            "answer": "The model is busy, so I cannot put this in my own words yet. "
+                      "What the work found:\n- Tanta is a city in the Nile Delta.",
+            "open_items": ["the model was busy, so this is the report itself"],
+            "steps": [], "reports": [], "assignments": [],
+        })
+        self.assertIn("Tanta is a city in the Nile Delta", printed)
+        self.assertIn("the model was busy", printed)
+        self.assertNotIn("unknown failure", printed)
+
+    def test_a_reply_with_nothing_in_it_still_says_unknown_failure(self):
+        printed = self.printed({"ok": False, "answer": "", "open_items": [],
+                                "steps": [], "reports": [], "assignments": []})
+        self.assertIn("unknown failure", printed)

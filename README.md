@@ -160,7 +160,7 @@ sovereign-twin/
 │       ├── orchestrator.py  deterministic routing and the bridge into the runtime
 │       └── teams/           research, engineering, gamedev_3d, media and comms
 ├── tests/
-│   ├── test_stage1.py       core: 63 unit tests
+│   ├── test_stage1.py       core: 66 unit tests
 │   ├── test_stage2.py       studio + creative director: 80 unit tests
 │   ├── test_review_fixes.py code-review fixes: 44 unit tests
 │   ├── test_stage3.py       connectors, container sandbox, daemon: 108 unit tests
@@ -176,7 +176,7 @@ sovereign-twin/
 │   ├── test_phase4d_cli.py the workflow CLI: 28 unit tests
 │   ├── test_phase4e_01.py pinned connector transport, pinned download fetch, pinned browser launch, state lock, approval rehydration, 49 unit tests
 │   ├── test_phase5_01.py the plugin contract, the registry, the approval floor and the worker report: 76 unit tests
-│   ├── test_brain.py the brain that owns a conversation, the worker report and one real request end to end: 26 unit tests
+│   ├── test_brain.py the brain that owns a conversation, the worker report and one real request end to end: 31 unit tests
 │   ├── test_phase5_02.py the five first-wave teams, held to what they claim: 102 unit tests
 │   ├── test_phase5b_01.py the shared machinery, the Wave-2 roots, education and office: 50 unit tests
 │   ├── test_phase5b_02.py the marketing, business and handoff teams, through the CLI and a saga: 57 unit tests
@@ -778,12 +778,12 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-1656 tests, no network and no API keys: 63 for the core, 80 for the studio and
+1664 tests, no network and no API keys: 66 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 61 for the
 Stage 4 vault, the redactor and the approval gate, 95 for the browser operator,
 file delivery, the DNS guard and the network log, 317 for the Phase 4C-0 fixes and Phase 4C-1
 (iframes, open shadow DOM, native dialogs, keyboard, pointer and visual
-grounding), 66 for the durable approval gate, the hash-chained audit log and the diffstat check, 57 for the saga orchestrator, 56 for the Phase 4D unified runtime, the audit anchor and the spec registry, 57 for the connector guards, the pinned transport and the Telegram reply path, 49 for the pinned fetch, the pinned browser launch, the CDN pin option, the state lock, the pin reconciliation, the approval rehydration and the live smoke script, 76 for the Phase 5A plugin contract, registry, approval floor, sandbox, routing and handoff, 26 for the brain and its workers, 102 for the five first-wave teams, the agents CLI and the restart approval, 27 for the three canonical workflows, 28 for the workflow CLI, 50 for the shared
+grounding), 66 for the durable approval gate, the hash-chained audit log and the diffstat check, 57 for the saga orchestrator, 56 for the Phase 4D unified runtime, the audit anchor and the spec registry, 57 for the connector guards, the pinned transport and the Telegram reply path, 49 for the pinned fetch, the pinned browser launch, the CDN pin option, the state lock, the pin reconciliation, the approval rehydration and the live smoke script, 76 for the Phase 5A plugin contract, registry, approval floor, sandbox, routing and handoff, 31 for the brain and its workers, 102 for the five first-wave teams, the agents CLI and the restart approval, 27 for the three canonical workflows, 28 for the workflow CLI, 50 for the shared
 Wave-2 machinery, the named roots, education and office, 57 for the marketing and
 business teams, the handoff and the saga that runs it, 28 for the run log, summarisation and ranked retrieval, 11 for the approval
 channel the daemon now feeds, 13 for the syntax-tree code map and the tool that

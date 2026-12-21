@@ -63,6 +63,10 @@ def _ran_out_of_thinking_room(exc: BaseException) -> bool:
     return "spent its budget reasoning" in str(exc)
 
 
+class ModelNotFound(BrainError):
+    """A provider answered 404: the configured model name does not exist."""
+
+
 class AllProvidersFailed(BrainError):
     """Every provider in the chain failed; ``errors`` says how each one did."""
 
@@ -193,7 +197,7 @@ To answer:
 Rules:
 - Use the code_sandbox tool for anything that needs computing, files or verification.
 - Write complete, runnable Python; print the result you want to see.
-- Never invent tool output. If a tool failed and you cannot fix it, answer with what you know.
+- Never invent tool output. Answer with what the report found, and say what is missing.
 """
 
 
@@ -468,6 +472,9 @@ class BrainRouter:
                 )
         if response.status_code >= 400:
             body = response.text[:400].replace("\n", " ")
+            if response.status_code == 404:
+                raise ModelNotFound(
+                    f"{spec.name} has no model {spec.model!r} (HTTP 404): {body}")
             raise BrainError(f"HTTP {response.status_code}: {body}")
         data = response.json()
         return self._parse_gemini(data) if spec.kind == "gemini" else self._parse_openai(data)
@@ -497,9 +504,21 @@ class BrainRouter:
                 )
         if response.status_code >= 400:
             body = response.text[:400].replace("\n", " ")
+            if response.status_code == 404:
+                raise ModelNotFound(
+                    f"{spec.name} has no model {spec.model!r} (HTTP 404): {body}")
             raise BrainError(f"HTTP {response.status_code}: {body}")
         data = response.json()
         return self._parse_gemini(data) if spec.kind == "gemini" else self._parse_openai(data)
+
+    @staticmethod
+    def _raise_if_every_model_is_dead(dead: List[str], errors: List[str]) -> None:
+        """A dead model name on a fresh clone must shout, not look like an outage."""
+        if dead and len(dead) == len(errors):
+            raise ModelNotFound(
+                "no configured model name exists any more - fix the model name in "
+                "settings (.env: GROQ_MODEL / GEMINI_MODEL):\n" + "\n".join(errors)
+            )
 
     def _misfire_attempts(self) -> int:
         """One ask, plus the retries a model's own bad output earns."""
@@ -542,6 +561,7 @@ class BrainRouter:
         self.require_provider()
         messages = self._build_messages(prompt, system, history)
         errors: List[str] = []
+        dead: List[str] = []
         for spec in self.order_for_tier(tier):
             budget = int(max_output_tokens)
             for attempt in range(self._misfire_attempts()):
@@ -557,8 +577,11 @@ class BrainRouter:
                     if _model_misfired(exc) and attempt + 1 < self._misfire_attempts():
                         continue
                     errors.append(f"{spec.label()} -> {self._describe(exc)}")
+                    if isinstance(exc, ModelNotFound):
+                        dead.append(spec.label())
                     break
         self.last_errors = errors
+        self._raise_if_every_model_is_dead(dead, errors)
         raise AllProvidersFailed(
             "every provider in the chain failed:\n" + "\n".join(errors), errors
         )
@@ -578,6 +601,7 @@ class BrainRouter:
         self.require_provider()
         messages = self._build_messages(prompt, system, history)
         errors: List[str] = []
+        dead: List[str] = []
         for spec in self.order_for_tier(tier):
             budget = int(max_output_tokens)
             for attempt in range(self._misfire_attempts()):
@@ -593,8 +617,11 @@ class BrainRouter:
                     if _model_misfired(exc) and attempt + 1 < self._misfire_attempts():
                         continue
                     errors.append(f"{spec.label()} -> {self._describe(exc)}")
+                    if isinstance(exc, ModelNotFound):
+                        dead.append(spec.label())
                     break
         self.last_errors = errors
+        self._raise_if_every_model_is_dead(dead, errors)
         raise AllProvidersFailed(
             "every provider in the chain failed:\n" + "\n".join(errors), errors
         )

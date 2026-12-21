@@ -24,6 +24,7 @@ from core.brain_router import (  # noqa: E402
     AllProvidersFailed,
     BrainError,
     BrainRouter,
+    ModelNotFound,
     NoProviderConfigured,
     extract_json,
     strip_code_fences,
@@ -518,7 +519,7 @@ class TestBrainRouterParsing(unittest.TestCase):
 
             self.assertEqual(text, "from the fallback")
             self.assertEqual(calls, ["gemini", "groq"])
-            self.assertEqual(router.last_provider, "groq:llama-3.3-70b-versatile")
+            self.assertEqual(router.last_provider, "groq:openai/gpt-oss-120b")
             self.assertTrue(router.last_errors)
 
     def test_all_providers_failing_raises_with_details(self):
@@ -594,7 +595,7 @@ class TestBrainRouterParsing(unittest.TestCase):
 
             self.assertEqual(text, "the answer")
             self.assertEqual(calls, ["groq", "groq"])
-            self.assertEqual(router.last_provider, "groq:llama-3.3-70b-versatile")
+            self.assertEqual(router.last_provider, "groq:openai/gpt-oss-120b")
 
     def test_a_misfire_that_never_clears_moves_on_and_says_so(self):
         """Three asks, then the chain moves on rather than dying on the spot."""
@@ -651,6 +652,92 @@ class TestBrainRouterParsing(unittest.TestCase):
                 BrainRouter._post_sync = original
 
             self.assertEqual(calls, ["groq"])
+
+    def test_the_default_model_names_are_ones_that_answer_today(self):
+        """llama-3.3-70b-versatile and gemini-2.0-flash both answered 404 on a live key."""
+        with tempfile.TemporaryDirectory() as tmp:
+            loaded = Settings.load(
+                env_file=Path(tmp) / "none.env",
+                overrides={
+                    "workspace_dir": Path(tmp) / "w",
+                    "data_dir": Path(tmp) / "d",
+                    "skills_dir": Path(tmp) / "s",
+                },
+            )
+        self.assertEqual(Settings().groq_model, "openai/gpt-oss-120b")
+        self.assertEqual(loaded.groq_model, "openai/gpt-oss-120b")
+        # The env defaults and the dataclass defaults have drifted apart before:
+        # a fresh clone took the env one and got the dead name.
+        self.assertEqual(loaded.gemini_model, Settings().gemini_model)
+        self.assertEqual(Settings().primary_provider, "groq", "Groq answered; it goes first")
+        self.assertEqual(loaded.primary_provider, "groq")
+
+    def test_a_dead_model_name_is_named_rather_than_swallowed(self):
+        """A fresh clone with a dead name must say which name, not look like an outage."""
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings.load(
+                env_file=Path(tmp) / "none.env",
+                overrides={
+                    "workspace_dir": Path(tmp) / "w",
+                    "data_dir": Path(tmp) / "d",
+                    "skills_dir": Path(tmp) / "s",
+                    "primary_provider": "groq",
+                    "gemini_api_key": "",
+                    "groq_api_key": "q",
+                    "local_llm_url": "",
+                },
+            )
+            router = BrainRouter(settings)
+
+            def dead_name(self, spec, messages, temperature, max_output_tokens):
+                raise ModelNotFound(
+                    f"{spec.name} has no model {spec.model!r} (HTTP 404): does not exist"
+                )
+
+            original = BrainRouter._post_sync
+            BrainRouter._post_sync = dead_name
+            try:
+                with self.assertRaises(ModelNotFound) as caught:
+                    router.complete("hello")
+            finally:
+                BrainRouter._post_sync = original
+
+            message = str(caught.exception)
+            self.assertIn("openai/gpt-oss-120b", message)
+            self.assertIn("GROQ_MODEL", message)
+
+    def test_a_dead_model_falls_through_to_one_that_answers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings.load(
+                env_file=Path(tmp) / "none.env",
+                overrides={
+                    "workspace_dir": Path(tmp) / "w",
+                    "data_dir": Path(tmp) / "d",
+                    "skills_dir": Path(tmp) / "s",
+                    "primary_provider": "groq",
+                    "gemini_api_key": "g",
+                    "groq_api_key": "q",
+                    "local_llm_url": "",
+                },
+            )
+            router = BrainRouter(settings)
+            calls = []
+
+            def dead_groq(self, spec, messages, temperature, max_output_tokens):
+                calls.append(spec.name)
+                if spec.name == "groq":
+                    raise ModelNotFound("groq has no model 'x' (HTTP 404): does not exist")
+                return "from the fallback"
+
+            original = BrainRouter._post_sync
+            BrainRouter._post_sync = dead_groq
+            try:
+                text = router.complete("hello")
+            finally:
+                BrainRouter._post_sync = original
+
+            self.assertEqual(text, "from the fallback")
+            self.assertEqual(calls, ["groq", "gemini"])
 
     def test_a_model_that_reasoned_its_budget_away_is_asked_with_more_room(self):
         """gpt-oss on Groq thinks out of the same budget: an empty answer is not a dead provider."""
