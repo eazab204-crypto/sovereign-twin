@@ -176,7 +176,7 @@ sovereign-twin/
 │   ├── test_phase4d_cli.py the workflow CLI: 28 unit tests
 │   ├── test_phase4e_01.py pinned connector transport, pinned download fetch, pinned browser launch, state lock, approval rehydration, 49 unit tests
 │   ├── test_phase5_01.py the plugin contract, the registry, the approval floor and the worker report: 76 unit tests
-│   ├── test_brain.py the brain that owns a conversation, the worker report and one real request end to end: 31 unit tests
+│   ├── test_brain.py the brain that owns a conversation, the worker report and one real request end to end: 34 unit tests
 │   ├── test_phase5_02.py the five first-wave teams, held to what they claim: 102 unit tests
 │   ├── test_phase5b_01.py the shared machinery, the Wave-2 roots, education and office: 50 unit tests
 │   ├── test_phase5b_02.py the marketing, business and handoff teams, through the CLI and a saga: 57 unit tests
@@ -377,6 +377,16 @@ The brain has a matching creativity dial: `mode="creative"` runs at
 temperature 0.85 (brainstorming, design, analogies), `mode="precise"` at 0.15
 (code, tool calls), `balanced` at 0.4. Tool calls and code repair always run
 precise; the tutor runs creative; research runs precise.
+
+**What the no-evidence guard does and does not catch.** When the brain composes
+an answer, anything it says about a page has to be backed by what a worker came
+back with - the page text, or the URL the browser itself reported. An answer
+with no worker behind it, or one naming a page nobody opened, is asked once more
+and then reported to the owner as "nothing was looked up" instead of being
+called done. It is a reading of words, not proof: a claim about a *different
+page of a site that was read*, written without naming that page ("their contact
+page says call 555"), still passes. Treat that as a known limit, not a
+guarantee.
 
 ```json
 {"action": "generate_image", "prompt": "a liver", "style": "medical"}
@@ -778,12 +788,12 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-1664 tests, no network and no API keys: 66 for the core, 80 for the studio and
+1667 tests, no network and no API keys: 66 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 61 for the
 Stage 4 vault, the redactor and the approval gate, 95 for the browser operator,
 file delivery, the DNS guard and the network log, 317 for the Phase 4C-0 fixes and Phase 4C-1
 (iframes, open shadow DOM, native dialogs, keyboard, pointer and visual
-grounding), 66 for the durable approval gate, the hash-chained audit log and the diffstat check, 57 for the saga orchestrator, 56 for the Phase 4D unified runtime, the audit anchor and the spec registry, 57 for the connector guards, the pinned transport and the Telegram reply path, 49 for the pinned fetch, the pinned browser launch, the CDN pin option, the state lock, the pin reconciliation, the approval rehydration and the live smoke script, 76 for the Phase 5A plugin contract, registry, approval floor, sandbox, routing and handoff, 31 for the brain and its workers, 102 for the five first-wave teams, the agents CLI and the restart approval, 27 for the three canonical workflows, 28 for the workflow CLI, 50 for the shared
+grounding), 66 for the durable approval gate, the hash-chained audit log and the diffstat check, 57 for the saga orchestrator, 56 for the Phase 4D unified runtime, the audit anchor and the spec registry, 57 for the connector guards, the pinned transport and the Telegram reply path, 49 for the pinned fetch, the pinned browser launch, the CDN pin option, the state lock, the pin reconciliation, the approval rehydration and the live smoke script, 76 for the Phase 5A plugin contract, registry, approval floor, sandbox, routing and handoff, 34 for the brain and its workers, 102 for the five first-wave teams, the agents CLI and the restart approval, 27 for the three canonical workflows, 28 for the workflow CLI, 50 for the shared
 Wave-2 machinery, the named roots, education and office, 57 for the marketing and
 business teams, the handoff and the saga that runs it, 28 for the run log, summarisation and ranked retrieval, 11 for the approval
 channel the daemon now feeds, 13 for the syntax-tree code map and the tool that

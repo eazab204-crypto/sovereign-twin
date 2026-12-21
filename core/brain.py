@@ -491,12 +491,11 @@ def _grounded(reply: "BrainReply", answer: str) -> bool:
              for item in report.found if item and str(item).strip() != "none"]
     if not found:
         return False
-    looked_at = " ".join(
-        [str(item) for report in reply.reports for item in
-         list(report.did) + list(report.found) + list(report.blocked)]
-        + [str(value) for assignment in reply.assignments
-           for value in (assignment.scope, assignment.inputs.get("url", ""))]
-    )
+    # Only what a worker came back with counts. `did` is the model's own job
+    # sentence and `scope` its own argument, so a job that merely names a URL
+    # would vouch for a page nobody opened. The page's own URL arrives inside the
+    # browser's observation text, which is worker-returned and safe to use.
+    looked_at = " ".join(str(item) for item in found)
     for url in _URL_RE.findall(str(answer or "")):
         if url.rstrip("/.,)") not in looked_at:
             return False

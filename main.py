@@ -212,8 +212,11 @@ def _print_run(report: Dict[str, Any]) -> None:
         else:
             print("\n=== STOPPED ===")
             print(report.get("error") or "unknown failure")
-        for line in report.get("open_items") or []:
-            print(f"  - {line}")
+        if answer and "Still open:" not in answer:
+            # `_finish` already wrote the open items into the answer; printing
+            # them again makes the same list appear twice.
+            for line in report.get("open_items") or []:
+                print(f"  - {line}")
         for line in report.get("errors") or []:
             print(f"  - {line}")
     for step in report.get("steps") or []:

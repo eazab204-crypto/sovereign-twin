@@ -147,6 +147,40 @@ class TestTheBrainHandsOffAndComposes(unittest.TestCase):
         self.assertFalse(reply.finished)
         self.assertTrue(any("nothing was looked up" in item for item in reply.open_items))
 
+    def test_the_models_own_job_sentence_is_not_evidence(self):
+        """A job that names a URL is the model's words, not a page anybody opened."""
+        brain, router, _, tool = self.brain([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "check https://y.test/contact", "scope": "https://y.test/contact",
+                           "action": "read", "url": "https://y.test/contact"}},
+            {"type": "final", "content": "https://y.test/contact says call 555 during office hours."},
+            {"type": "final", "content": "https://y.test/contact says call 555 during office hours."},
+        ])
+        # The worker brought back words, but nothing that names this page: the URL
+        # lives only in the job sentence and the scope, which are the model's own.
+        brain.runner = lambda assignment: WorkerReport(
+            did=[assignment.job], found=["Call 555 during office hours."], changed=["none"],
+            blocked=["none"], needs=["none"])
+        reply = brain.handle("what is their contact number")
+        self.assertFalse(reply.finished, "the model's own job sentence was taken as evidence")
+        self.assertTrue(any("nothing was looked up" in item for item in reply.open_items))
+
+    def test_the_page_the_browser_reported_is_evidence(self):
+        """The URL the browser itself reported is what makes a claim checkable."""
+        brain, router, _, tool = self.brain([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "read the contact page", "action": "read",
+                           "url": "https://shop.test/contact"}},
+            {"type": "final", "content": "https://shop.test/contact says call 555."},
+        ])
+        brain.runner = lambda assignment: WorkerReport(
+            did=["read the contact page"],
+            found=["url: https://shop.test/contact\nCall 555 during office hours."],
+            changed=["none"], blocked=["none"], needs=["none"])
+        reply = brain.handle("what is their contact number")
+        self.assertTrue(reply.finished, "the page the browser reported is evidence")
+        self.assertEqual(reply.answer, "https://shop.test/contact says call 555.")
+
     def test_a_plain_answer_with_no_page_in_it_is_not_held_back(self):
         brain, router, _, tool = self.brain([{"type": "final", "content": "Two and two is four."}])
         reply = brain.handle("what is two plus two")
@@ -584,6 +618,16 @@ class TestTheConsole(unittest.TestCase):
         self.assertIn("Tanta is a city in the Nile Delta", printed)
         self.assertIn("the model was busy", printed)
         self.assertNotIn("unknown failure", printed)
+
+    def test_the_open_items_are_printed_once(self):
+        """`_finish` writes them into the answer; the console must not repeat them."""
+        printed = self.printed({
+            "ok": False,
+            "answer": "Here is what came back.\n\nStill open:\n- nothing was looked up",
+            "open_items": ["nothing was looked up"],
+            "steps": [], "reports": [], "assignments": [],
+        })
+        self.assertEqual(printed.count("nothing was looked up"), 1)
 
     def test_a_reply_with_nothing_in_it_still_says_unknown_failure(self):
         printed = self.printed({"ok": False, "answer": "", "open_items": [],
