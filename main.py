@@ -76,6 +76,7 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         cpu_seconds=settings.sandbox_cpu_seconds,
         max_output_bytes=settings.sandbox_max_output_bytes,
     )
+    tools, tool_errors = _build_connector_clients(settings, redactor)
     orchestrator = SovereignOrchestrator(
         settings=settings,
         router=router,
@@ -98,7 +99,47 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         "skills": skills,
         "sandbox": sandbox,
         "orchestrator": orchestrator,
+        # The clients the outward-facing teams and the workflow adapters reach
+        # through. Built here rather than per command, because a team whose whole
+        # job is talking to a connector could never install when nothing built one.
+        "tools": tools,
+        "tool_errors": tool_errors,
     }
+
+
+def _build_connector_clients(settings: Settings, redactor: Any) -> tuple:
+    """The connector clients this installation can build, and the ones it cannot.
+
+    A bad token must leave a recorded gap, not a client that silently cannot
+    authenticate and not a boot that dies: each construction is caught, and the
+    failure is carried in ``tool_errors`` so ``--check`` can say it out loud.
+    """
+    tools: Dict[str, Any] = {}
+    errors: list = []
+    if getattr(settings, "github_token", ""):
+        try:
+            from tools.github_connector import GitHubConnectorTool
+
+            tools["github"] = GitHubConnectorTool(settings)
+        except Exception as exc:  # noqa: BLE001 - a recorded gap, not a dead boot
+            errors.append({"tool": "github", "error": str(exc)})
+    if getattr(settings, "gmail_credentials_path", "") and getattr(settings, "gmail_token_path", ""):
+        try:
+            from tools.gmail_connector import GmailConnectorTool
+
+            tools["gmail"] = GmailConnectorTool(settings)
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"tool": "gmail", "error": str(exc)})
+    if getattr(settings, "telegram_configured", lambda: False)():
+        try:
+            from integrations.telegram_bot import TelegramAPI
+
+            tools["telegram"] = TelegramAPI(
+                settings.telegram_bot_token,
+                getattr(settings, "telegram_api_url", "https://api.telegram.org"))
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"tool": "telegram", "error": str(exc)})
+    return tools, errors
 
 
 def _parse_value(raw: str) -> Any:
@@ -138,6 +179,8 @@ def describe_tools(system: Dict[str, Any]) -> str:
         lines.append(f"  - {tool.name}: {tool.description}")
     for failure in orchestrator.tool_errors:
         lines.append(f"  ! {failure['tool']} failed to load: {failure['error']}")
+    for failure in system.get("tool_errors", []):
+        lines.append(f"  ! {failure['tool']} connector failed to build: {failure['error']}")
     brief = orchestrator.director.brief()
     lines.append(
         "creative director: palettes "
@@ -486,6 +529,23 @@ def discover_agents(system: dict, *, stage_root: Any = None,
 
     registry = SubAgentRegistry()
     tools = system.get("tools") or {}
+    # A root the operator did not name falls back to the team's own directory
+    # under the workspace, created on demand. A team that only installs when a
+    # flag is passed is a team that silently does not exist; the fallback is still
+    # a real directory the operator can see, never the working directory.
+    settings = system.get("settings")
+
+    def root_for(given: Any, setting: str) -> Any:
+        if given is not None:
+            return given
+        return getattr(settings, setting, None) if settings is not None else None
+
+    stage_root = root_for(stage_root, "stage_dir")
+    workspace_root = root_for(workspace_root, "workspace_dir")
+    education_root = root_for(education_root, "education_dir")
+    office_root = root_for(office_root, "office_dir")
+    marketing_root = root_for(marketing_root, "marketing_dir")
+    business_root = root_for(business_root, "business_dir")
     if stage_root is not None:
         registry.register(MediaAgent())
         registry.register(GameDev3DAgent())
@@ -910,7 +970,8 @@ def wire_teams(system: dict, args: Any = None, *, channel: Any = None,
     if gate is None:
         gate = DurableApprovalGate(directory / "saga.db",
                                    redactor=system.get("redactor"))
-    orchestrator.configure_teams(registry=registry, roots=roots, channel=channel, gate=gate)
+    orchestrator.configure_teams(registry=registry, roots=roots, channel=channel, gate=gate,
+                                 adapters=workflow_adapters(system, stage_root=roots["stage"]))
     tool = orchestrator._resolve_tool("dispatch_team")
     if tool is not None:
         tool.notes = _teams_not_installed(system, roots, registry)

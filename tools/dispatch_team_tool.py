@@ -74,6 +74,9 @@ class DispatchTeamTool(BaseTool):
         #: Why a team that exists in the tree is not installed here. A tool that
         #: silently offers seven of ten teams looks complete and is not.
         self.notes: Dict[str, str] = {}
+        #: The clients this runtime built, handed to the bridge for the teams that
+        #: declare them. Empty means a team that needs one reports unavailable.
+        self.adapters: Dict[str, Any] = {}
 
     # ------------------------------------------------------------------ bridge
     def _bridge(self) -> Any:
@@ -144,6 +147,7 @@ class DispatchTeamTool(BaseTool):
         try:
             result = bridge.run(
                 capability, inputs, agent=team,
+                adapters=self.adapters or None,
                 approval_token=kwargs.get("approval_token") or None,
                 stage_root=self.roots.get("stage"),
                 workspace_root=self.roots.get("workspace"),

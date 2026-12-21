@@ -90,7 +90,8 @@ class SovereignOrchestrator:
 
     # ------------------------------------------------------------- tools
     def configure_teams(self, *, registry: Any = None, roots: Optional[Dict[str, Any]] = None,
-                        channel: Any = None, gate: Any = None) -> None:
+                        channel: Any = None, gate: Any = None,
+                        adapters: Optional[Dict[str, Any]] = None) -> None:
         """Hand the dispatch tool the teams this installation can build.
 
         Called once, after the command line has chosen the roots, because the
@@ -109,6 +110,11 @@ class SovereignOrchestrator:
             tool.channel = channel
         if gate is not None:
             tool.gate = gate
+        if adapters is not None:
+            # A team that installs and then cannot reach its client is not
+            # reachable. The adapters this runtime built go to the bridge, which
+            # hands each plugin only the ones its manifest declares.
+            tool.adapters = dict(adapters)
     def _build_core_tools(self) -> List[BaseTool]:
         """Every built-in capability, wired at boot. One bad tool never blocks the rest."""
         tools: List[BaseTool] = [self.sandbox]
