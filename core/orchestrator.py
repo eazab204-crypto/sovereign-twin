@@ -53,7 +53,6 @@ class SovereignOrchestrator:
         skill_evolver: Optional[SkillEvolver] = None,
         sandbox: Optional[CodeSandboxTool] = None,
         session_id: str = "default",
-        project: str = "",
     ) -> None:
         self.settings = settings
         self.router = router if router is not None else BrainRouter(settings)
@@ -76,9 +75,6 @@ class SovereignOrchestrator:
         if skill_evolver is None:
             self.skills.load_skills()
         self.session_id = session_id
-        #: The partition retrieval reads from. Empty means every project's memory,
-        #: which is the right default for a machine that mostly runs one of them.
-        self.project = str(project or "")
         #: How many times one answer may be revised before it is delivered as it
         #: is. One by default: a second opinion, not a spinning loop.
         self.critic_rounds = 1
@@ -90,7 +86,8 @@ class SovereignOrchestrator:
 
     # ------------------------------------------------------------- tools
     def configure_teams(self, *, registry: Any = None, roots: Optional[Dict[str, Any]] = None,
-                        channel: Any = None, gate: Any = None) -> None:
+                        channel: Any = None, gate: Any = None,
+                        adapters: Optional[Dict[str, Any]] = None) -> None:
         """Hand the dispatch tool the teams this installation can build.
 
         Called once, after the command line has chosen the roots, because the
@@ -109,6 +106,11 @@ class SovereignOrchestrator:
             tool.channel = channel
         if gate is not None:
             tool.gate = gate
+        if adapters is not None:
+            # A team that installs and then cannot reach its client is not
+            # reachable. The adapters this runtime built go to the bridge, which
+            # hands each plugin only the ones its manifest declares.
+            tool.adapters = dict(adapters)
     def _build_core_tools(self) -> List[BaseTool]:
         """Every built-in capability, wired at boot. One bad tool never blocks the rest."""
         tools: List[BaseTool] = [self.sandbox]
@@ -188,17 +190,10 @@ class SovereignOrchestrator:
             parts.append(profile)
         # One ranked retrieval over both stores - the error-to-fix log and the run
         # log - instead of a fixed "top three fixes" block and a separate run
-        # listing. Overlap, recency and kind decide what earns the tokens, and the
-        # partition keeps another project's history out of this one's prompt.
-        retrieve = getattr(self.memory, "format_retrieval", None)
-        if callable(retrieve):
-            found = retrieve(goal, limit=6, project=self.project)
-            if found:
-                parts.append(found)
-        else:
-            fixes = self.memory.format_past_fixes(goal, limit=3)
-            if fixes:
-                parts.append(fixes)
+        # listing. Overlap, recency and kind decide what earns the tokens.
+        found = self.memory.format_retrieval(goal, limit=6)
+        if found:
+            parts.append(found)
         skills = self.skills.list_skills()
         if skills:
             names = ", ".join(item["name"] for item in skills)
@@ -207,17 +202,9 @@ class SovereignOrchestrator:
 
     def _history(self, session_id: Optional[str] = None) -> List[Dict[str, str]]:
         sid = session_id or self.session_id
-        compose = getattr(self.memory, "history_with_summary", None)
-        if callable(compose):
-            # The condensed past plus the recent turns, so a long session stops
-            # losing its beginning the moment it passes six turns.
-            return compose(sid, keep_recent=6)
-        turns = self.memory.get_recent_messages(sid, limit=6)
-        return [
-            {"role": turn["role"], "content": turn["content"]}
-            for turn in turns
-            if turn.get("role") in ("user", "assistant") and turn.get("content")
-        ]
+        # The condensed past plus the recent turns, so a long session stops
+        # losing its beginning the moment it passes six turns.
+        return self.memory.history_with_summary(sid, keep_recent=6)
 
     @staticmethod
     def _observation(result: Dict[str, Any]) -> str:

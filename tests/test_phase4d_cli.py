@@ -321,12 +321,15 @@ class TestTheAdaptersAreDiscoveredNotInvented(unittest.TestCase):
         self.assertIs(adapters.get("browser"), browser)
         self.assertIs(adapters.get("delivery"), delivery)
 
-    def test_without_a_stage_root_they_are_not_discovered(self):
-        # The asymmetry that remains, and why: a directory nobody chose is not a
-        # delivery root, so these two stay absent until a caller names one.
+    def test_without_a_stage_root_delivery_is_not_discovered_but_the_browser_is(self):
+        # The split that remains, and why: a directory nobody chose is not a
+        # delivery root, so delivery stays absent until a caller names one. The
+        # browser is not a directory - it launches on its own first use - so
+        # holding it back until a stage root was named kept the team that reads
+        # pages from installing at all.
         adapters = cli.workflow_adapters(
             {"tools": {"browser": object(), "delivery": object()}})
-        self.assertNotIn("browser", adapters)
+        self.assertIn("browser", adapters)
         self.assertNotIn("delivery", adapters)
 
 

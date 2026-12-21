@@ -90,6 +90,14 @@ class Settings(BaseModel):
     project_root: Path = PROJECT_ROOT
 
     workspace_dir: Path = PROJECT_ROOT / "workspace"
+    #: The root each team works inside when the operator names none. A team that
+    #: only installs when a flag is passed is a team that silently does not exist.
+    teams_dir: Path = PROJECT_ROOT / "workspace" / "teams"
+    stage_dir: Path = PROJECT_ROOT / "workspace" / "teams" / "stage"
+    education_dir: Path = PROJECT_ROOT / "workspace" / "teams" / "education"
+    office_dir: Path = PROJECT_ROOT / "workspace" / "teams" / "office"
+    marketing_dir: Path = PROJECT_ROOT / "workspace" / "teams" / "marketing"
+    business_dir: Path = PROJECT_ROOT / "workspace" / "teams" / "business"
     sandbox_dir: Path = PROJECT_ROOT / "workspace" / "sandbox"
     outputs_dir: Path = PROJECT_ROOT / "workspace" / "outputs"
     skills_dir: Path = PROJECT_ROOT / "skills"
@@ -204,6 +212,12 @@ class Settings(BaseModel):
         for path in (
             self.project_root,
             self.workspace_dir,
+            self.teams_dir,
+            self.stage_dir,
+            self.education_dir,
+            self.office_dir,
+            self.marketing_dir,
+            self.business_dir,
             self.sandbox_dir,
             self.outputs_dir,
             self.skills_dir,

@@ -69,11 +69,13 @@ class DispatchTeamTool(BaseTool):
         #: chat's dispatches spend the other's budget, and a new turn in one chat must
         #: not be refused because of what it did this morning.
         self.dispatched: Dict[str, int] = {}
-        self.depth = 0
         self.session = ""
         #: Why a team that exists in the tree is not installed here. A tool that
         #: silently offers seven of ten teams looks complete and is not.
         self.notes: Dict[str, str] = {}
+        #: The clients this runtime built, handed to the bridge for the teams that
+        #: declare them. Empty means a team that needs one reports unavailable.
+        self.adapters: Dict[str, Any] = {}
 
     # ------------------------------------------------------------------ bridge
     def _bridge(self) -> Any:
@@ -105,10 +107,6 @@ class DispatchTeamTool(BaseTool):
         """A new turn starts with a fresh budget for that session."""
         self.session = str(session or "")
         self.dispatched[self.session] = 0
-        self.depth = 0
-
-    def reset_run(self) -> None:  # kept for callers that only know "a run started"
-        self.begin_run(self.session)
 
     # ------------------------------------------------------------------- calls
     async def execute(self, **kwargs: Any) -> Dict[str, Any]:
@@ -117,11 +115,6 @@ class DispatchTeamTool(BaseTool):
             return self._list()
         if action != "run":
             raise ToolError(f"unknown dispatch_team action {action!r}")
-        if self.depth > 0:
-            # A team running its own goal must not dispatch another team: the
-            # budget bounds a run, and this bounds the recursion inside it.
-            return {"ok": False, "status": "refused", "untrusted": False,
-                    "error": "a team cannot dispatch another team from inside its own run"}
         used = self.dispatched.get(self.session, 0)
         if used >= self.budget:
             return {"ok": False, "status": "refused", "untrusted": False,
@@ -140,17 +133,14 @@ class DispatchTeamTool(BaseTool):
 
         bridge = self._bridge()
         self.dispatched[self.session] = used + 1
-        self.depth += 1
-        try:
-            result = bridge.run(
-                capability, inputs, agent=team,
-                approval_token=kwargs.get("approval_token") or None,
-                stage_root=self.roots.get("stage"),
-                workspace_root=self.roots.get("workspace"),
-                extra_roots=self.roots.get("extra") or None,
-            )
-        finally:
-            self.depth -= 1
+        result = bridge.run(
+            capability, inputs, agent=team,
+            adapters=self.adapters or None,
+            approval_token=kwargs.get("approval_token") or None,
+            stage_root=self.roots.get("stage"),
+            workspace_root=self.roots.get("workspace"),
+            extra_roots=self.roots.get("extra") or None,
+        )
         payload = {
             "ok": bool(getattr(result, "ok", False)),
             "status": str(getattr(result, "status", "")),
@@ -166,15 +156,16 @@ class DispatchTeamTool(BaseTool):
         return payload
 
     def _list(self) -> Dict[str, Any]:
-        if self.registry is None:
-            return {"ok": True, "action": "list", "teams": [],
-                    "note": "no roots were given, so no team is installed"}
+        """One shape, wired or not: a caller reads the same keys either way."""
         teams: List[Dict[str, Any]] = []
-        for manifest in self.registry.manifests():
-            teams.append({"team": manifest.name, "capabilities": sorted(manifest.capabilities),
-                          "side_effects": manifest.side_effects,
-                          "needs_approval": manifest.needs_approval})
+        if self.registry is not None:
+            for manifest in self.registry.manifests():
+                teams.append({"team": manifest.name,
+                              "capabilities": sorted(manifest.capabilities),
+                              "side_effects": manifest.side_effects,
+                              "needs_approval": manifest.needs_approval})
         return {"ok": True, "action": "list", "teams": teams,
+                "wired": self.registry is not None,
                 "dispatches_left": max(0, self.budget - self.dispatched.get(self.session, 0)),
                 "not_installed": dict(self.notes)}
 

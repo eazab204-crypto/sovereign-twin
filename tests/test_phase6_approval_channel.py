@@ -229,7 +229,13 @@ class TestAReferenceAskedAfterTheChannelWasBuilt(ChannelCase):
         from config.settings import Settings
 
         root = self.root
-        system = cli.build_system(Settings(data_dir=root))
+        # Point every team root at a directory that does not exist, so a team
+        # really is missing here rather than merely unconfigured.
+        empty = root / "no-teams"
+        system = cli.build_system(Settings(
+            data_dir=root, workspace_dir=empty, teams_dir=empty, stage_dir=empty,
+            education_dir=empty, office_dir=empty, marketing_dir=empty,
+            business_dir=empty))
         self.addCleanup(system["memory"].close)
         args = argparse.Namespace(workspace_root=None, stage_root=None, education_root=None,
                                   office_root=None, marketing_root=None, business_root=None)

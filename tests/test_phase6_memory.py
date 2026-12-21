@@ -354,19 +354,19 @@ class TestTheLoopReadsMemory(unittest.TestCase):
 
 
 class TestRetrieval(MemoryCase):
-    """Ranking is deterministic, explained, and partitioned by project."""
+    """Ranking is deterministic and explained."""
 
     def seed(self) -> None:
         self.memory.record_error("push to github failed", "git push", "fatal: not a repo",
-                                 "set the remote and retry", project="repo-a")
+                                 "set the remote and retry")
         self.memory.record_run("saga", "wf-github", "FAILED",
-                               detail="github_write_action failed on push", project="repo-a")
+                               detail="github_write_action failed on push")
         self.memory.record_run("saga", "wf-mail", "COMPLETED",
-                               detail="gmail draft sent", project="repo-b")
+                               detail="gmail draft sent")
 
     def test_the_remedy_outranks_the_report(self):
         self.seed()
-        items = self.memory.retrieve("the push to github failed", limit=3, project="repo-a")
+        items = self.memory.retrieve("the push to github failed", limit=3)
         # The fix carries what to do next, so it is the first line the model reads.
         self.assertEqual(items[0]["kind"], "fix")
         self.assertEqual(items[0]["detail"], "set the remote and retry")
@@ -381,23 +381,6 @@ class TestRetrieval(MemoryCase):
         self.assertGreater(new, old)
         items = self.memory.retrieve("push", limit=2)
         self.assertGreaterEqual(items[0]["parts"]["recency"], items[1]["parts"]["recency"])
-
-    def test_the_partition_keeps_another_projects_rows_out(self):
-        self.seed()
-        mine = {item["subject"] for item in
-                self.memory.retrieve("push github failed", limit=10, project="repo-a")}
-        theirs = {item["subject"] for item in
-                  self.memory.retrieve("push github failed", limit=10, project="repo-b")}
-        self.assertIn("wf-github", mine)
-        self.assertNotIn("wf-github", theirs)
-        self.assertIn("wf-mail", theirs)
-
-    def test_a_row_with_no_project_is_visible_from_every_project(self):
-        self.memory.record_run("approval", "ref-1", "granted", detail="telegram")
-        for project in ("", "repo-a", "repo-b"):
-            subjects = [item["subject"] for item in
-                        self.memory.retrieve("approval granted", limit=10, project=project)]
-            self.assertIn("ref-1", subjects)
 
     def test_the_same_query_scores_the_same_twice(self):
         self.seed()
@@ -415,7 +398,7 @@ class TestRetrieval(MemoryCase):
         self.assertLessEqual(len(text), self.memory.RETRIEVAL_MAX_CHARS + 40)
         self.assertIn("best match first", text)
 
-    def test_an_old_database_gains_the_project_column(self):
+    def test_a_database_without_the_project_column_still_opens(self):
         import sqlite3
 
         path = Path(tempfile.mkdtemp()) / "old.db"
@@ -428,34 +411,36 @@ class TestRetrieval(MemoryCase):
                     " VALUES ('saga', 'old-row', 'COMPLETED', '2026-01-01T00:00:00+00:00')")
         raw.commit()
         raw.close()
-        migrated = MemoryEngine(path)
-        self.addCleanup(migrated.close)
-        items = migrated.retrieve("old-row", limit=5)
+        opened = MemoryEngine(path)
+        self.addCleanup(opened.close)
+        items = opened.retrieve("old-row", limit=5)
         self.assertEqual(items[0]["subject"], "old-row")
-        self.assertEqual(items[0]["project"], "")
 
+    def test_a_database_written_with_the_project_column_still_opens(self):
+        # Every file written by the version that had the partition carries the
+        # column. Nothing drops it, so the only thing that matters is that a row
+        # written then is still readable and a row written now still lands.
+        import sqlite3
 
-class TestTheContextUsesRetrieval(unittest.TestCase):
-    def test_this_projects_run_reaches_the_prompt_and_another_projects_does_not(self):
-        import asyncio
-        from config.settings import Settings
-        from core.orchestrator import SovereignOrchestrator
-
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        memory = MemoryEngine(Path(tmp.name) / "memory.db")
-        self.addCleanup(memory.close)
-        memory.record_run("saga", "wf-mine", "FAILED", detail="push rejected",
-                          project="repo-a")
-        memory.record_run("saga", "wf-theirs", "FAILED", detail="push rejected",
-                          project="repo-b")
-        brain = _RecordingBrain()
-        orch = SovereignOrchestrator(settings=Settings(), router=brain, memory=memory,
-                                     session_id="live", project="repo-a")
-        asyncio.run(orch.run_goal("why did the push fail?"))
-        context = brain.seen[0]["context"]
-        self.assertIn("wf-mine", context)
-        self.assertNotIn("wf-theirs", context)
+        path = Path(tempfile.mkdtemp()) / "tagged.db"
+        raw = sqlite3.connect(path)
+        raw.execute("CREATE TABLE run_log (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                    " project TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL,"
+                    " subject TEXT NOT NULL, status TEXT NOT NULL,"
+                    " detail TEXT NOT NULL DEFAULT '', workflow_id TEXT NOT NULL DEFAULT '',"
+                    " created_at TEXT NOT NULL)")
+        raw.execute("INSERT INTO run_log (project, kind, subject, status, created_at)"
+                    " VALUES ('repo-a', 'saga', 'tagged-row', 'COMPLETED',"
+                    " '2026-01-01T00:00:00+00:00')")
+        raw.commit()
+        raw.close()
+        opened = MemoryEngine(path)
+        self.addCleanup(opened.close)
+        subjects = [item["subject"] for item in opened.retrieve("tagged-row", limit=5)]
+        self.assertIn("tagged-row", subjects)
+        opened.record_run("saga", "written-after", "COMPLETED", detail="tagged-row again")
+        subjects = [item["subject"] for item in opened.retrieve("tagged-row", limit=10)]
+        self.assertIn("written-after", subjects)
 
 
 class TestKnownDefectTheGoalIsDuplicated(unittest.TestCase):
@@ -489,7 +474,7 @@ class TestKnownDefectTheGoalIsDuplicated(unittest.TestCase):
 class TestARunIsVisibleToTheLoopThatFollowsIt(unittest.TestCase):
     """The regression the review found: two vocabularies, one invisible run log."""
 
-    def test_a_saga_run_reaches_the_next_prompt_whatever_the_project_is(self):
+    def test_a_saga_run_reaches_the_next_prompt(self):
         import asyncio
         from config.settings import Settings
         from core.master_agent import MasterAgent
@@ -513,13 +498,11 @@ class TestARunIsVisibleToTheLoopThatFollowsIt(unittest.TestCase):
             agent.close()
 
         brain = _RecordingBrain()
-        for project in ("", "some-directory-name"):
-            orchestrator = SovereignOrchestrator(settings=Settings(), router=brain,
-                                                 memory=memory, session_id="probe",
-                                                 project=project)
-            asyncio.run(orchestrator.run_goal("what happened last time?"))
-            self.assertIn("wf-visible", brain.seen[-1]["context"],
-                          f"the run was invisible with project={project!r}")
+        orchestrator = SovereignOrchestrator(settings=Settings(), router=brain,
+                                             memory=memory, session_id="probe")
+        asyncio.run(orchestrator.run_goal("what happened last time?"))
+        self.assertIn("wf-visible", brain.seen[-1]["context"],
+                      "the run was invisible to the loop that followed it")
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

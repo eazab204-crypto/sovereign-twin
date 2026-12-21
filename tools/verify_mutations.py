@@ -36,6 +36,22 @@ ROOT = Path(__file__).resolve().parent.parent
 
 MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
+        'the browser client opens a session the moment it is built',
+        'tools/browser_tool.py',
+        '        self._closed = False\n        self._lock = threading.Lock()',
+        '        self._closed = False\n        self._lock = threading.Lock()\n        self._operator_for()',
+        'tests.test_teams_install.TestTheBrowserLaunchesOnlyWhenUsed'
+        '.test_constructing_the_client_opens_no_session',
+    ),
+    (
+        'the browser client launches a second browser for the second page',
+        'tools/browser_tool.py',
+        '            if self._operator is not None:\n                return self._operator',
+        '            if False:\n                return self._operator',
+        'tests.test_teams_install.TestTheBrowserLaunchesOnlyWhenUsed'
+        '.test_the_first_use_opens_one_session_and_the_next_reuses_it',
+    ),
+    (
         'phase 6: the run log accepts a blank kind',
         'core/memory_engine.py',
         '        if not name:\n            raise ValueError("record_run needs a kind")',
@@ -989,10 +1005,18 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'tests.test_phase4e_01.TestTheBrowserCopyIsDeleted.test_a_finished_copy_is_deleted',
     ),
     (
-        'the browser and delivery adapters are never discovered',
+        'the browser adapter waits for a stage root again',
         'main.py',
-        '    if stage_root is not None:\n        for name in ("browser", "delivery"):',
-        '    if False:\n        for name in ("browser", "delivery"):',
+        '    browser = tools.get("browser") if isinstance(tools, dict) else None\n    if browser is not None:',
+        '    browser = None\n    if browser is not None:',
+        'tests.test_teams_install.TestResearchReadsARealPage'
+        '.test_a_dispatch_through_the_product_path_reads_the_page',
+    ),
+    (
+        'the delivery adapter is never discovered',
+        'main.py',
+        '    if stage_root is not None:\n        delivery = tools.get("delivery")',
+        '    if False:\n        delivery = tools.get("delivery")',
         'tests.test_phase4d_cli.TestTheAdaptersAreDiscoveredNotInvented.test_the_browser_and_delivery_adapters_are_discovered_too',
     ),
     (

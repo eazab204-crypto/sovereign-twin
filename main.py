@@ -13,6 +13,7 @@ Run it, type a goal, watch the twin plan, execute, heal itself and remember.
 from __future__ import annotations
 
 import argparse
+import atexit
 import asyncio
 import json
 import os
@@ -76,6 +77,7 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         cpu_seconds=settings.sandbox_cpu_seconds,
         max_output_bytes=settings.sandbox_max_output_bytes,
     )
+    tools, tool_errors = _build_connector_clients(settings, redactor)
     orchestrator = SovereignOrchestrator(
         settings=settings,
         router=router,
@@ -83,12 +85,6 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         skill_evolver=skills,
         sandbox=sandbox,
         session_id=session_id,
-        # Retrieval partitions on this only when it is non-empty, and it is a
-        # constructor argument: nothing in the CLI sets it, and there is no setting
-        # or environment key for it. The writers are sagas and teams, which cannot
-        # know which project the operator is in, so tagging their rows with one made
-        # them invisible to a reader named differently. Empty means one pool.
-        project=str(getattr(settings, "project", "") or ""),
     )
     return {
         "settings": settings,
@@ -98,7 +94,71 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         "skills": skills,
         "sandbox": sandbox,
         "orchestrator": orchestrator,
+        # The clients the outward-facing teams and the workflow adapters reach
+        # through. Built here rather than per command, because a team whose whole
+        # job is talking to a connector could never install when nothing built one.
+        "tools": tools,
+        "tool_errors": tool_errors,
     }
+
+
+def _build_connector_clients(settings: Settings, redactor: Any) -> tuple:
+    """The connector clients this installation can build, and the ones it cannot.
+
+    A bad token must leave a recorded gap, not a client that silently cannot
+    authenticate and not a boot that dies: each construction is caught, and the
+    failure is carried in ``tool_errors`` so ``--check`` can say it out loud.
+    """
+    tools: Dict[str, Any] = {}
+    errors: list = []
+    # The browser is a client now, not a session: constructing it launches
+    # nothing, so a boot that never reads a page never starts a browser, and a
+    # team that reads pages can install without one having been launched.
+    # The delivery engine, rooted at the workspace: media stages a file into its
+    # own root under that workspace, so the engine's own allowlist covers it. It
+    # is only handed to the teams when a stage root was resolved - the gate stays
+    # in workflow_adapters, where a directory nobody chose is still not a root.
+    try:
+        from core.connectors import FileDeliveryAdapter
+        from core.files.delivery import engine_from_settings
+
+        tools["delivery"] = FileDeliveryAdapter(engine_from_settings(settings, redactor))
+    except Exception as exc:  # noqa: BLE001
+        errors.append({"tool": "delivery", "error": str(exc)})
+    try:
+        from tools.browser_tool import BrowserTool
+
+        tools["browser"] = BrowserTool(settings, redactor=redactor)
+        # A daemon that started without a browser and never used one has nothing
+        # to close; one that did launch is closed on the way out, because a
+        # Chromium that outlives the process is a leaked process.
+        atexit.register(tools["browser"].close)
+    except Exception as exc:  # noqa: BLE001
+        errors.append({"tool": "browser", "error": str(exc)})
+    if getattr(settings, "github_token", ""):
+        try:
+            from tools.github_connector import GitHubConnectorTool
+
+            tools["github"] = GitHubConnectorTool(settings)
+        except Exception as exc:  # noqa: BLE001 - a recorded gap, not a dead boot
+            errors.append({"tool": "github", "error": str(exc)})
+    if getattr(settings, "gmail_credentials_path", "") and getattr(settings, "gmail_token_path", ""):
+        try:
+            from tools.gmail_connector import GmailConnectorTool
+
+            tools["gmail"] = GmailConnectorTool(settings)
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"tool": "gmail", "error": str(exc)})
+    if getattr(settings, "telegram_configured", lambda: False)():
+        try:
+            from integrations.telegram_bot import TelegramAPI
+
+            tools["telegram"] = TelegramAPI(
+                settings.telegram_bot_token,
+                getattr(settings, "telegram_api_url", "https://api.telegram.org"))
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"tool": "telegram", "error": str(exc)})
+    return tools, errors
 
 
 def _parse_value(raw: str) -> Any:
@@ -138,6 +198,11 @@ def describe_tools(system: Dict[str, Any]) -> str:
         lines.append(f"  - {tool.name}: {tool.description}")
     for failure in orchestrator.tool_errors:
         lines.append(f"  ! {failure['tool']} failed to load: {failure['error']}")
+    for failure in system.get("tool_errors", []):
+        lines.append(f"  ! {failure['tool']} connector failed to build: {failure['error']}")
+    browser = (system.get("tools") or {}).get("browser")
+    if browser is not None and hasattr(browser, "describe"):
+        lines.append(f"  - {browser.describe()}")
     brief = orchestrator.director.brief()
     lines.append(
         "creative director: palettes "
@@ -457,12 +522,71 @@ def check_environment(system: Dict[str, Any]) -> int:
     print(f"  registered values            {redactor.count if redactor else 0}")
     print(f"  token patterns               {len(__import__('core.secrets', fromlist=['TOKEN_PATTERNS']).TOKEN_PATTERNS)}")
 
+    print("\nconnectors")
+    tools = system.get("tools") or {}
+    browser = tools.get("browser")
+    if browser is not None and hasattr(browser, "describe"):
+        # The browser is a client that starts nothing until it is used, so what
+        # matters here is whether it has launched, and why not if it cannot.
+        print(f"  browser                      {browser.describe().split(': ', 1)[-1]}")
+    for name in sorted(tools):
+        if name != "browser":
+            print(f"  {name:<28} built")
+    for failure in system.get("tool_errors", []):
+        print(f"  {failure['tool']:<28} FAILED: {failure['error']}")
+        problems += 1
+    if not tools:
+        print("  (none)                       no connector client could be built")
+
     print("\nresult")
     print(f"  {'OK' if problems == 0 else f'{problems} problem(s)'}")
     return 0 if problems == 0 else 1
 
 
 AGENT_COMMANDS = frozenset({"list", "run", "validate"})
+
+
+def resolve_team_roots(system: dict, args: Any = None, *,
+                       overrides: Optional[dict] = None) -> Dict[str, Any]:
+    """Where each team's root is. One answer, for installing and for dispatching.
+
+    There used to be two: `discover_agents` fell back to the settings while
+    `wire_teams` read the command line alone, so a team could install against
+    `workspace/teams/office` and then be dispatched with `office_root=None` and
+    refuse every call. A flag still wins, a setting whose directory is really
+    there comes second, and nothing else is a root - a team pointed at a path
+    that does not exist is not installed, and says why.
+    """
+    settings = system.get("settings")
+    overrides = overrides or {}
+
+    def pick(key: str, flag: str, setting: str) -> Any:
+        given = overrides.get(key)
+        if given is None and args is not None:
+            given = getattr(args, flag, None)
+        if given is not None:
+            return given
+        path = getattr(settings, setting, None) if settings is not None else None
+        if path is None:
+            return None
+        try:
+            return path if Path(path).is_dir() else None
+        except TypeError:
+            return path
+
+    roots = {
+        "stage": pick("stage", "stage_root", "stage_dir"),
+        "workspace": pick("workspace", "workspace_root", "workspace_dir"),
+        "education": pick("education", "education_root", "education_dir"),
+        "office": pick("office", "office_root", "office_dir"),
+        "marketing": pick("marketing", "marketing_root", "marketing_dir"),
+        "business": pick("business", "business_root", "business_dir"),
+    }
+    # The bridge looks a Wave-2 team's root up by team name, so the resolved
+    # defaults have to travel with the dispatch, not only with the install.
+    roots["extra"] = {team: roots[team] for team, _flag in _WAVE2_ROOTS
+                      if roots.get(team) is not None}
+    return roots
 
 
 def discover_agents(system: dict, *, stage_root: Any = None,
@@ -486,6 +610,19 @@ def discover_agents(system: dict, *, stage_root: Any = None,
 
     registry = SubAgentRegistry()
     tools = system.get("tools") or {}
+    # One resolver, shared with wire_teams: a team must not be installed against
+    # one root and dispatched against another.
+    roots = resolve_team_roots(system, overrides={
+        "stage": stage_root, "workspace": workspace_root,
+        "education": education_root, "office": office_root,
+        "marketing": marketing_root, "business": business_root,
+    })
+    stage_root = roots["stage"]
+    workspace_root = roots["workspace"]
+    education_root = roots["education"]
+    office_root = roots["office"]
+    marketing_root = roots["marketing"]
+    business_root = roots["business"]
     if stage_root is not None:
         registry.register(MediaAgent())
         registry.register(GameDev3DAgent())
@@ -612,16 +749,6 @@ _WAVE2_ROOTS = (("education", "education_root"), ("office", "office_root"),
                 ("marketing", "marketing_root"), ("business", "business_root"))
 
 
-def _extra_roots(args: Any) -> dict:
-    """The named roots this command was given, and only those.
-
-    A root that was not passed is absent, never the working directory: a team that
-    needs one reports unavailable instead of reading whatever happens to be here.
-    """
-    return {team: getattr(args, flag, None) for team, flag in _WAVE2_ROOTS
-            if getattr(args, flag, None) is not None}
-
-
 def _operation_resolver(manifest: Any) -> Any:
     """The resolver for this team's operation table, or None for a single-capability team."""
     entry = _OPERATION_FIELDS.get(getattr(manifest, "team", ""))
@@ -684,13 +811,14 @@ def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
     from core.agents.contract import ContractError
     from core.agents.orchestrator import SubAgentBridge, build_handoff_spec
 
-    extra_roots = _extra_roots(args)
-    registry = discover_agents(system, stage_root=getattr(args, "stage_root", None),
-                               workspace_root=getattr(args, "workspace_root", None),
-                               education_root=getattr(args, "education_root", None),
-                               office_root=getattr(args, "office_root", None),
-                               marketing_root=getattr(args, "marketing_root", None),
-                               business_root=getattr(args, "business_root", None))
+    resolved = resolve_team_roots(system, args)
+    extra_roots = dict(resolved["extra"])
+    registry = discover_agents(system, stage_root=resolved["stage"],
+                               workspace_root=resolved["workspace"],
+                               education_root=resolved["education"],
+                               office_root=resolved["office"],
+                               marketing_root=resolved["marketing"],
+                               business_root=resolved["business"])
     tools = system.get("tools") or {}
     if command == "list":
         for manifest in registry.manifests():
@@ -801,11 +929,13 @@ def workflow_adapters(system: dict, *, stage_root: Any = None) -> dict:
     workflow that needs it is simply not registered, and asking for it fails with
     the list of what this runtime knows.
 
-    The browser and delivery adapters are discovered the same way as the three
-    service ones, but only when a stage root is given: those two need a directory
-    somebody chose, and the stage root is that choice. Without one they are
-    absent, which is the same answer a missing client gives - never a directory
-    this code picked for itself.
+    The delivery adapter is discovered the same way as the three service ones,
+    but only when a stage root is given: it needs a directory somebody chose, and
+    the stage root is that choice. Without one it is absent, which is the same
+    answer a missing client gives - never a directory this code picked for itself.
+    The browser is the exception, and the reason is that it is not a directory: it
+    launches on its own first use, so holding it back until a stage root was named
+    kept the team that reads pages from installing at all.
     """
     from core.connectors import GmailAdapter, GitHubAdapter, TelegramAdapter
 
@@ -824,10 +954,15 @@ def workflow_adapters(system: dict, *, stage_root: Any = None) -> dict:
             except Exception:  # noqa: BLE001 - an unusable client is simply absent
                 continue
     if stage_root is not None:
-        for name in ("browser", "delivery"):
-            client = tools.get(name) if isinstance(tools, dict) else None
-            if client is not None:
-                adapters[name] = client
+        delivery = tools.get("delivery") if isinstance(tools, dict) else None
+        if delivery is not None:
+            adapters["delivery"] = delivery
+    # Not a directory, so it does not wait for one: the browser launches on its
+    # own first use. Without this a team that reads pages could still only install
+    # when the operator named a stage directory at startup.
+    browser = tools.get("browser") if isinstance(tools, dict) else None
+    if browser is not None:
+        adapters["browser"] = browser
     return adapters
 
 
@@ -886,19 +1021,19 @@ def wire_teams(system: dict, args: Any = None, *, channel: Any = None,
     orchestrator = system.get("orchestrator")
     if orchestrator is None:
         return 0
-    roots = {
-        "stage": getattr(args, "stage_root", None),
-        "workspace": getattr(args, "workspace_root", None),
-        "extra": _extra_roots(args) if args is not None else {},
-    }
+    resolved = resolve_team_roots(system, args)
+    # The tool gets the roots the registry was built from - the same dict, not a
+    # second reading of the command line, or a team installs and then cannot run.
+    roots = {"stage": resolved["stage"], "workspace": resolved["workspace"],
+             "extra": dict(resolved["extra"])}
     registry = discover_agents(
         system,
-        stage_root=roots["stage"],
-        workspace_root=roots["workspace"],
-        education_root=getattr(args, "education_root", None),
-        office_root=getattr(args, "office_root", None),
-        marketing_root=getattr(args, "marketing_root", None),
-        business_root=getattr(args, "business_root", None),
+        stage_root=resolved["stage"],
+        workspace_root=resolved["workspace"],
+        education_root=resolved["education"],
+        office_root=resolved["office"],
+        marketing_root=resolved["marketing"],
+        business_root=resolved["business"],
     )
     directory = Path(state_dir) if state_dir else Path("state")
     if channel is None:
@@ -910,14 +1045,15 @@ def wire_teams(system: dict, args: Any = None, *, channel: Any = None,
     if gate is None:
         gate = DurableApprovalGate(directory / "saga.db",
                                    redactor=system.get("redactor"))
-    orchestrator.configure_teams(registry=registry, roots=roots, channel=channel, gate=gate)
+    orchestrator.configure_teams(registry=registry, roots=roots, channel=channel, gate=gate,
+                                 adapters=workflow_adapters(system, stage_root=roots["stage"]))
     tool = orchestrator._resolve_tool("dispatch_team")
     if tool is not None:
-        tool.notes = _teams_not_installed(system, roots, registry)
+        tool.notes = _teams_not_installed(system, registry)
     return len(registry)
 
 
-def _teams_not_installed(system: dict, roots: dict, registry: Any) -> Dict[str, str]:
+def _teams_not_installed(system: dict, registry: Any) -> Dict[str, str]:
     """Which of the ten teams are not installed here, and the reason.
 
     discover_agents registers a team only when the root or the client it works
@@ -943,9 +1079,9 @@ def _teams_not_installed(system: dict, roots: dict, registry: Any) -> Dict[str, 
         if name not in installed:
             reasons[name] = f"needs a {label}"
     if "comms" not in installed:
-        reasons["comms"] = ("needs at least one connector client; build_system does not "
-                            "construct connectors, so this team is unreachable from the "
-                            "boot path until it does")
+        reasons["comms"] = ("no connector credential is set; set GITHUB_TOKEN, the Gmail "
+                            "credentials and token paths, or TELEGRAM_BOT_TOKEN and "
+                            "restart, and this team installs")
     return reasons
 
 

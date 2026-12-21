@@ -562,7 +562,7 @@ class MasterAgent:
         return denied
 
     def _remember(self, kind: str, subject: str, status: str, *,
-                  detail: str = "", workflow_id: str = "", project: str = "") -> None:
+                  detail: str = "", workflow_id: str = "") -> None:
         """Write one run line, and never let the writing fail the run.
 
         A memory that is missing, full or corrupt is a gap in the record; it is
@@ -572,8 +572,7 @@ class MasterAgent:
         if not callable(writer):
             return
         try:
-            writer(kind, subject, status, detail=detail, workflow_id=workflow_id,
-                   project=project)
+            writer(kind, subject, status, detail=detail, workflow_id=workflow_id)
         except Exception:  # noqa: BLE001 - the run already happened
             pass
 
