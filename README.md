@@ -185,7 +185,7 @@ sovereign-twin/
 │   ├── test_phase6_routing.py tiered routing, the tier's model, and a critic that reads the goal: 24 unit tests
 │   ├── test_phase6_dispatch.py the planner dispatching a team, its budget, its approval and its wiring: 11 unit tests
 │   ├── test_phase6_research.py multi-hop research and cross-checked claims, on fixtures: 16 unit tests
-│   └── test_teams_install.py every team installing from settings, the lazy browser client, and dispatches through the wired tool: 16 unit tests
+│   └── test_teams_install.py every team installing from settings, the lazy browser client, the roots the teams are dispatched with, and the dispatches through the wired tool: 20 unit tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
 ├── main.py                  interactive console, vault CLI, --check
@@ -702,7 +702,7 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-1561 tests, no network and no API keys: 59 for the core, 80 for the studio and
+1565 tests, no network and no API keys: 59 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 61 for the
 Stage 4 vault, the redactor and the approval gate, 95 for the browser operator,
 file delivery, the DNS guard and the network log, 316 for the Phase 4C-0 fixes and Phase 4C-1
@@ -712,7 +712,7 @@ Wave-2 machinery, the named roots, education and office, 57 for the marketing an
 business teams, the handoff and the saga that runs it, 28 for the run log, summarisation and ranked retrieval, 11 for the approval
 channel the daemon now feeds, 13 for the syntax-tree code map and the tool that
 reaches it, 24 for tiered routing, the tier's model and the critic that reads the goal, 11 for the
-planner dispatching a team, 16 for multi-hop research and cross-checked claims, 16 for every team installing, the lazy browser client and the dispatches through the wired tool, and
+planner dispatching a team, 16 for multi-hop research and cross-checked claims, 20 for every team installing, the lazy browser client, the roots the teams are dispatched with and the dispatches through the wired tool, and
 62 that execute the in-page JavaScript in Node against jsdom or
 a purpose-built stub - those 62 skip on a machine with no Node or no jsdom, and
 `TestNodeReallyRuns` fails rather than skips when Node is there and jsdom is not.

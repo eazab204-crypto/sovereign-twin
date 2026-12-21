@@ -13,6 +13,8 @@ backup*.json
 data/*.db
 data/*.db-wal
 data/*.db-shm
+# Team roots are created at boot by ensure_dirs(); they hold working files.
+workspace/teams/
 workspace/sandbox/*
 workspace/outputs/*
 workspace/render_check/*

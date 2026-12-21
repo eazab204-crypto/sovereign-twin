@@ -114,6 +114,17 @@ def _build_connector_clients(settings: Settings, redactor: Any) -> tuple:
     # The browser is a client now, not a session: constructing it launches
     # nothing, so a boot that never reads a page never starts a browser, and a
     # team that reads pages can install without one having been launched.
+    # The delivery engine, rooted at the workspace: media stages a file into its
+    # own root under that workspace, so the engine's own allowlist covers it. It
+    # is only handed to the teams when a stage root was resolved - the gate stays
+    # in workflow_adapters, where a directory nobody chose is still not a root.
+    try:
+        from core.connectors import FileDeliveryAdapter
+        from core.files.delivery import engine_from_settings
+
+        tools["delivery"] = FileDeliveryAdapter(engine_from_settings(settings, redactor))
+    except Exception as exc:  # noqa: BLE001
+        errors.append({"tool": "delivery", "error": str(exc)})
     try:
         from tools.browser_tool import BrowserTool
 
@@ -535,6 +546,49 @@ def check_environment(system: Dict[str, Any]) -> int:
 AGENT_COMMANDS = frozenset({"list", "run", "validate"})
 
 
+def resolve_team_roots(system: dict, args: Any = None, *,
+                       overrides: Optional[dict] = None) -> Dict[str, Any]:
+    """Where each team's root is. One answer, for installing and for dispatching.
+
+    There used to be two: `discover_agents` fell back to the settings while
+    `wire_teams` read the command line alone, so a team could install against
+    `workspace/teams/office` and then be dispatched with `office_root=None` and
+    refuse every call. A flag still wins, a setting whose directory is really
+    there comes second, and nothing else is a root - a team pointed at a path
+    that does not exist is not installed, and says why.
+    """
+    settings = system.get("settings")
+    overrides = overrides or {}
+
+    def pick(key: str, flag: str, setting: str) -> Any:
+        given = overrides.get(key)
+        if given is None and args is not None:
+            given = getattr(args, flag, None)
+        if given is not None:
+            return given
+        path = getattr(settings, setting, None) if settings is not None else None
+        if path is None:
+            return None
+        try:
+            return path if Path(path).is_dir() else None
+        except TypeError:
+            return path
+
+    roots = {
+        "stage": pick("stage", "stage_root", "stage_dir"),
+        "workspace": pick("workspace", "workspace_root", "workspace_dir"),
+        "education": pick("education", "education_root", "education_dir"),
+        "office": pick("office", "office_root", "office_dir"),
+        "marketing": pick("marketing", "marketing_root", "marketing_dir"),
+        "business": pick("business", "business_root", "business_dir"),
+    }
+    # The bridge looks a Wave-2 team's root up by team name, so the resolved
+    # defaults have to travel with the dispatch, not only with the install.
+    roots["extra"] = {team: roots[team] for team, _flag in _WAVE2_ROOTS
+                      if roots.get(team) is not None}
+    return roots
+
+
 def discover_agents(system: dict, *, stage_root: Any = None,
                     workspace_root: Any = None, education_root: Any = None,
                     office_root: Any = None, marketing_root: Any = None,
@@ -556,34 +610,19 @@ def discover_agents(system: dict, *, stage_root: Any = None,
 
     registry = SubAgentRegistry()
     tools = system.get("tools") or {}
-    # A root the operator did not name falls back to the team's own directory
-    # under the workspace, created on demand. A team that only installs when a
-    # flag is passed is a team that silently does not exist; the fallback is still
-    # a real directory the operator can see, never the working directory.
-    settings = system.get("settings")
-
-    def root_for(given: Any, setting: str) -> Any:
-        if given is not None:
-            return given
-        path = getattr(settings, setting, None) if settings is not None else None
-        # A setting whose directory is not there is not a root: registering a team
-        # against it would install a plugin whose every run fails on a missing
-        # path. ensure_dirs() creates the defaults at boot, so the product path
-        # always has them; a caller that points a setting at nothing gets the
-        # team's own recorded reason instead of a broken install.
-        if path is None:
-            return None
-        try:
-            return path if Path(path).is_dir() else None
-        except TypeError:
-            return path
-
-    stage_root = root_for(stage_root, "stage_dir")
-    workspace_root = root_for(workspace_root, "workspace_dir")
-    education_root = root_for(education_root, "education_dir")
-    office_root = root_for(office_root, "office_dir")
-    marketing_root = root_for(marketing_root, "marketing_dir")
-    business_root = root_for(business_root, "business_dir")
+    # One resolver, shared with wire_teams: a team must not be installed against
+    # one root and dispatched against another.
+    roots = resolve_team_roots(system, overrides={
+        "stage": stage_root, "workspace": workspace_root,
+        "education": education_root, "office": office_root,
+        "marketing": marketing_root, "business": business_root,
+    })
+    stage_root = roots["stage"]
+    workspace_root = roots["workspace"]
+    education_root = roots["education"]
+    office_root = roots["office"]
+    marketing_root = roots["marketing"]
+    business_root = roots["business"]
     if stage_root is not None:
         registry.register(MediaAgent())
         registry.register(GameDev3DAgent())
@@ -782,13 +821,14 @@ def agent_command(system: dict, command: str, argv: list, args: Any) -> int:
     from core.agents.contract import ContractError
     from core.agents.orchestrator import SubAgentBridge, build_handoff_spec
 
-    extra_roots = _extra_roots(args)
-    registry = discover_agents(system, stage_root=getattr(args, "stage_root", None),
-                               workspace_root=getattr(args, "workspace_root", None),
-                               education_root=getattr(args, "education_root", None),
-                               office_root=getattr(args, "office_root", None),
-                               marketing_root=getattr(args, "marketing_root", None),
-                               business_root=getattr(args, "business_root", None))
+    resolved = resolve_team_roots(system, args)
+    extra_roots = dict(resolved["extra"])
+    registry = discover_agents(system, stage_root=resolved["stage"],
+                               workspace_root=resolved["workspace"],
+                               education_root=resolved["education"],
+                               office_root=resolved["office"],
+                               marketing_root=resolved["marketing"],
+                               business_root=resolved["business"])
     tools = system.get("tools") or {}
     if command == "list":
         for manifest in registry.manifests():
@@ -899,11 +939,13 @@ def workflow_adapters(system: dict, *, stage_root: Any = None) -> dict:
     workflow that needs it is simply not registered, and asking for it fails with
     the list of what this runtime knows.
 
-    The browser and delivery adapters are discovered the same way as the three
-    service ones, but only when a stage root is given: those two need a directory
-    somebody chose, and the stage root is that choice. Without one they are
-    absent, which is the same answer a missing client gives - never a directory
-    this code picked for itself.
+    The delivery adapter is discovered the same way as the three service ones,
+    but only when a stage root is given: it needs a directory somebody chose, and
+    the stage root is that choice. Without one it is absent, which is the same
+    answer a missing client gives - never a directory this code picked for itself.
+    The browser is the exception, and the reason is that it is not a directory: it
+    launches on its own first use, so holding it back until a stage root was named
+    kept the team that reads pages from installing at all.
     """
     from core.connectors import GmailAdapter, GitHubAdapter, TelegramAdapter
 
@@ -922,13 +964,12 @@ def workflow_adapters(system: dict, *, stage_root: Any = None) -> dict:
             except Exception:  # noqa: BLE001 - an unusable client is simply absent
                 continue
     if stage_root is not None:
-        for name in ("browser", "delivery"):
-            client = tools.get(name) if isinstance(tools, dict) else None
-            if client is not None:
-                adapters[name] = client
-    # The browser client is not a directory, so it does not wait for a stage root:
-    # it launches on its own first use. Without this a team that reads pages could
-    # still only install when the operator named a stage directory at startup.
+        delivery = tools.get("delivery") if isinstance(tools, dict) else None
+        if delivery is not None:
+            adapters["delivery"] = delivery
+    # Not a directory, so it does not wait for one: the browser launches on its
+    # own first use. Without this a team that reads pages could still only install
+    # when the operator named a stage directory at startup.
     browser = tools.get("browser") if isinstance(tools, dict) else None
     if browser is not None:
         adapters["browser"] = browser
@@ -990,19 +1031,19 @@ def wire_teams(system: dict, args: Any = None, *, channel: Any = None,
     orchestrator = system.get("orchestrator")
     if orchestrator is None:
         return 0
-    roots = {
-        "stage": getattr(args, "stage_root", None),
-        "workspace": getattr(args, "workspace_root", None),
-        "extra": _extra_roots(args) if args is not None else {},
-    }
+    resolved = resolve_team_roots(system, args)
+    # The tool gets the roots the registry was built from - the same dict, not a
+    # second reading of the command line, or a team installs and then cannot run.
+    roots = {"stage": resolved["stage"], "workspace": resolved["workspace"],
+             "extra": dict(resolved["extra"])}
     registry = discover_agents(
         system,
-        stage_root=roots["stage"],
-        workspace_root=roots["workspace"],
-        education_root=getattr(args, "education_root", None),
-        office_root=getattr(args, "office_root", None),
-        marketing_root=getattr(args, "marketing_root", None),
-        business_root=getattr(args, "business_root", None),
+        stage_root=resolved["stage"],
+        workspace_root=resolved["workspace"],
+        education_root=resolved["education"],
+        office_root=resolved["office"],
+        marketing_root=resolved["marketing"],
+        business_root=resolved["business"],
     )
     directory = Path(state_dir) if state_dir else Path("state")
     if channel is None:
@@ -1048,9 +1089,9 @@ def _teams_not_installed(system: dict, roots: dict, registry: Any) -> Dict[str, 
         if name not in installed:
             reasons[name] = f"needs a {label}"
     if "comms" not in installed:
-        reasons["comms"] = ("needs at least one connector client; build_system does not "
-                            "construct connectors, so this team is unreachable from the "
-                            "boot path until it does")
+        reasons["comms"] = ("no connector credential is set; set GITHUB_TOKEN, the Gmail "
+                            "credentials and token paths, or TELEGRAM_BOT_TOKEN and "
+                            "restart, and this team installs")
     return reasons
 
 

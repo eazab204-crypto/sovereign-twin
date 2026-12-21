@@ -90,6 +90,7 @@ class BrowserTool:
         *,
         redactor: Any = None,
         manager_factory: Optional[Callable[[], Any]] = None,
+        operator_factory: Optional[Callable[[Any, Any, Any], Any]] = None,
         timeout: float = DEFAULT_TIMEOUT,
         text_limit: int = 4000,
     ) -> None:
@@ -98,6 +99,9 @@ class BrowserTool:
         self.timeout = float(timeout)
         self.text_limit = int(text_limit)
         self._manager_factory = manager_factory
+        #: A seam for tests: the operator a fake session is wrapped in. Production
+        #: leaves it None and gets the console's own construction below.
+        self._operator_factory = operator_factory
         self._manager: Any = None
         self._operator: Any = None
         self._thread: Optional[_BrowserThread] = None
@@ -160,15 +164,19 @@ class BrowserTool:
             return operator
 
     async def _open_operator(self, manager: Any) -> Any:
+        """The console's own construction, not a second and weaker one.
+
+        Building the operator here with a bare ``manager.operator()`` gave the
+        teams a default policy with no domain allowlist and no delivery engine,
+        which is a different browser from the one the console drives. The session
+        is still the manager's - that is what makes the launch lazy and shared.
+        """
+        session = await manager.session()
+        if self._operator_factory is not None:
+            return self._operator_factory(self.settings, session, self.redactor)
         from core.browser.operator import operator_from_settings
 
-        return await manager.operator(**self._operator_kwargs())
-
-    def _operator_kwargs(self) -> Dict[str, Any]:
-        kwargs: Dict[str, Any] = {}
-        if self.redactor is not None:
-            kwargs["redactor"] = self.redactor
-        return kwargs
+        return operator_from_settings(self.settings, session, redactor=self.redactor)
 
     @staticmethod
     def _reason(exc: BaseException) -> str:

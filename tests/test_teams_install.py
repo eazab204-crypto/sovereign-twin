@@ -227,7 +227,7 @@ class FakeManager:
         self.closed = 0
         self.last_operator = FakeOperator()
 
-    async def operator(self, **kwargs):
+    async def session(self):
         self.opened += 1
         return self.last_operator
 
@@ -258,7 +258,9 @@ class TestTheBrowserLaunchesOnlyWhenUsed(unittest.TestCase):
 
     def test_the_first_use_opens_one_session_and_the_next_reuses_it(self):
         manager = FakeManager()
-        tool = self.BrowserTool(self.settings, manager_factory=lambda: manager)
+        tool = self.BrowserTool(
+            self.settings, manager_factory=lambda: manager,
+            operator_factory=lambda settings, session, redactor: manager.last_operator)
         self.addCleanup(tool.close)
         tool.fetch("https://example.test/a")
         tool.fetch("https://example.test/b")
@@ -349,6 +351,11 @@ class TestResearchReadsARealPage(BootCase):
 
     def test_a_dispatch_through_the_product_path_reads_the_page(self):
         import argparse
+        import importlib.util
+
+        if importlib.util.find_spec("playwright") is None:
+            self.skipTest("Playwright is not installed here; the recorded-reason test "
+                          "covers the no-browser path")
 
         settings = Settings(data_dir=self.root / "page",
                             browser_allow_local_test_urls=True)
@@ -375,3 +382,92 @@ class TestResearchReadsARealPage(BootCase):
         self.assertFalse(output["complete"],
                          "a single page claimed a completed walk")
         self.assertEqual(output["pagination_status"], "single_page")
+
+
+class TestTheDispatchedRootIsTheInstalledRoot(BootCase):
+    """The reviewer's blocker: a team installed against a root it was not handed."""
+
+    def wire(self):
+        import argparse
+
+        from core.approval import DurableApprovalGate
+        from core.connectors import TelegramOwnerApprovalChannel
+
+        system = cli.build_system(self.settings)
+        self.addCleanup(system["memory"].close)
+        self.addCleanup(system["tools"]["browser"].close)
+        gate = DurableApprovalGate(self.root / "saga.db")
+        self.addCleanup(gate.close)
+        channel = TelegramOwnerApprovalChannel(
+            FakeTelegram(), owner_chat_id=7, owner_user_id=7, gate=gate,
+            memory=system["memory"], state_path=self.root / "approvals.json")
+        args = argparse.Namespace(workspace_root=None, stage_root=None, education_root=None,
+                                  office_root=None, marketing_root=None, business_root=None)
+        cli.wire_teams(system, args, channel=channel, state_dir=self.root)
+        return system, system["orchestrator"]._resolve_tool("dispatch_team")
+
+    def approve(self, tool, first):
+        channel = tool.channel
+        channel.api = FakeTelegram()
+        return channel.handle_update({
+            "callback_query": {"data": f"approve:{first['reference']}",
+                               "from": {"id": 7}, "chat": {"id": 7}}})
+
+    def test_the_tool_is_handed_the_roots_the_teams_were_installed_against(self):
+        system, tool = self.wire()
+        self.assertEqual(tool.roots["workspace"], self.settings.workspace_dir)
+        self.assertEqual(tool.roots["stage"], self.settings.stage_dir)
+        for team in ("education", "office", "marketing", "business"):
+            self.assertEqual(tool.roots["extra"][team],
+                             getattr(self.settings, f"{team}_dir"))
+
+    def test_engineering_runs_with_no_flags_because_its_root_is_now_handed_over(self):
+        system, tool = self.wire()
+        first = asyncio.run(tool.execute(action="run", team="engineering",
+                                         capability="code_inspect",
+                                         inputs={"action": "tree"}))
+        self.assertEqual(first["status"], "needs_approval", first.get("error"))
+        self.approve(tool, first)
+        second = asyncio.run(tool.execute(action="run", team="engineering",
+                                          capability="code_inspect",
+                                          inputs={"action": "tree"}))
+        self.assertEqual(second["status"], "completed", second.get("error"))
+        self.assertNotIn("no workspace_root", str(second.get("error") or ""))
+
+    def test_office_reads_a_file_from_its_own_default_directory(self):
+        system, tool = self.wire()
+        office = Path(self.settings.office_dir)
+        target = office / "note.txt"
+        target.write_text("a line from the office root", encoding="utf-8")
+        first = asyncio.run(tool.execute(action="run", team="office",
+                                         capability="doc_inspect",
+                                         inputs={"action": "doc_inspect",
+                                                 "source_path": "note.txt"}))
+        self.assertEqual(first["status"], "needs_approval", first.get("error"))
+        self.approve(tool, first)
+        second = asyncio.run(tool.execute(action="run", team="office",
+                                          capability="doc_inspect",
+                                          inputs={"action": "doc_inspect",
+                                                  "source_path": "note.txt"}))
+        self.assertEqual(second["status"], "completed", second.get("error"))
+        self.assertEqual(second["output"]["byte_size"],
+                         len("a line from the office root"),
+                         "the office team did not read the file in its own root")
+
+    def test_media_stages_a_file_because_a_delivery_client_now_exists(self):
+        system, tool = self.wire()
+        target = Path(self.settings.stage_dir) / "artifact.txt"
+        target.write_text("a staged artifact", encoding="utf-8")
+        self.assertIn("delivery", tool.adapters or {},
+                      "media declares a delivery adapter and none was built")
+        first = asyncio.run(tool.execute(action="run", team="media",
+                                         capability="deliver_artifact",
+                                         inputs={"path": "artifact.txt", "stage": True}))
+        self.assertEqual(first["status"], "needs_approval", first.get("error"))
+        self.approve(tool, first)
+        second = asyncio.run(tool.execute(action="run", team="media",
+                                          capability="deliver_artifact",
+                                          inputs={"path": "artifact.txt", "stage": True}))
+        self.assertEqual(second["status"], "completed", second.get("error"))
+        self.assertTrue(second["output"]["staged"],
+                        "staging was asked for and nothing was staged")
