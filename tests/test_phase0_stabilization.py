@@ -432,3 +432,51 @@ class TestARunWithoutCapsSaysSo(unittest.TestCase):
         result = asyncio.run(tool.execute(code="print('hi')", timeout=20))
         if tool.limits_enforced:
             self.assertEqual(result["warnings"], [])
+
+
+class TestAWriterMakesTheOtherOneWait(unittest.TestCase):
+    """The lock is held longer than a default connect timeout, so this is decisive.
+
+    Python's ``sqlite3.connect`` waits five seconds unless it is told otherwise,
+    and the engine used to set its ``busy_timeout`` pragma after the statements
+    that need the lock. A fresh database is still in rollback-journal mode, so
+    the first connection has to switch it to WAL, and that needs an exclusive
+    lock: on a loaded CI runner twenty of them raced and one raised "database is
+    locked". Here one connection holds that lock for seven seconds - longer than
+    the default wait, shorter than the engine's own - and a second engine must
+    wait for it and then work. Against the old ordering the second open raises at
+    five seconds.
+    """
+
+    def test_the_second_connection_waits_and_then_succeeds(self):
+        import sqlite3
+        import threading
+        import time
+
+        from core.memory_engine import MemoryEngine
+
+        path = Path(tempfile.mkdtemp()) / "fresh.db"
+        holder = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
+        holder.execute("CREATE TABLE seed (x INTEGER)")
+        holder.execute("INSERT INTO seed VALUES (1)")
+        holder.execute("BEGIN EXCLUSIVE")
+        self.assertEqual(holder.execute("PRAGMA journal_mode").fetchone()[0], "delete",
+                         "the fixture is only decisive in rollback-journal mode")
+
+        def release():
+            time.sleep(7.0)
+            holder.execute("ROLLBACK")
+            holder.close()
+
+        threading.Thread(target=release, daemon=True).start()
+        started = time.time()
+        second = MemoryEngine(path)  # must wait, not raise
+        waited = time.time() - started
+        second.set_fact("after the lock", "ok")
+        second.close()
+
+        self.assertGreater(waited, 5.0,
+                           "the second connection did not wait for the writer at all")
+        again = MemoryEngine(path)
+        self.assertEqual(again.get_fact("after the lock"), "ok")
+        again.close()
