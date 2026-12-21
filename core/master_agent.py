@@ -324,7 +324,20 @@ class Runtime:
     redactor: SecretRedactor
 
     def close(self) -> None:
-        self.store.close()
+        """Release every connection this runtime opened.
+
+        The store, the audit log and the gate each hold their own handle on the
+        same file. Closing only the store left the file open, which Linux hides
+        (it unlinks an open file happily) and Windows does not: the state folder
+        could not be removed while the process still held it.
+        """
+        for part in (self.store, getattr(self, "audit", None), getattr(self, "gate", None)):
+            closer = getattr(part, "close", None)
+            if callable(closer):
+                try:
+                    closer()
+                except Exception:  # noqa: BLE001 - closing twice is not an error
+                    pass
 
 
 def build_runtime(state_dir: Any, *, clock: Callable[[], float] = time.time,
