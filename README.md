@@ -149,7 +149,7 @@ Stated, not hidden, because a wrong "closed" is worse than an honest gap.
 python -m unittest discover -s tests -v
 ```
 
-All 1775 tests run offline - no network and no API keys. One failure is expected and documented:
+All 1776 tests run offline - no network and no API keys. One failure is expected and documented:
 the JavaScript suite runs in real Node against jsdom, and on a machine that has
 Node but not jsdom, `TestNodeReallyRuns` fails on purpose rather than skipping
 quietly, so a missing dependency cannot look like a pass. The full listing of
@@ -305,7 +305,7 @@ sovereign-twin/
 │   ├── test_phase4c_04.py durable saga orchestrator: 57 unit tests
 │   ├── test_phase4d_01.py unified runtime, audit anchor, spec registry: 56 unit tests
 │   ├── test_phase4d_02.py connector guards, error taxonomy, approval channels, pinned transport: 57 unit tests
-│   ├── test_phase4d.py    the three canonical workflows: 27 unit tests
+│   ├── test_phase4d.py    the three canonical workflows: 28 unit tests
 │   ├── test_phase4d_cli.py the workflow CLI: 28 unit tests
 │   ├── test_phase4e_01.py pinned connector transport, pinned download fetch, pinned browser launch, state lock, approval rehydration, 49 unit tests
 │   ├── test_phase5_01.py the plugin contract, the registry, the approval floor and the worker report: 76 unit tests
@@ -940,7 +940,7 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-1775 tests, no network and no API keys: 66 for the core, 80 for the studio and
+1776 tests, no network and no API keys: 66 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 61 for the
 Stage 4 vault, the redactor and the approval gate, 95 for the browser operator,
 file delivery, the DNS guard and the network log, 317 for the Phase 4C-0 fixes and Phase 4C-1
