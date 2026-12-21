@@ -89,11 +89,26 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         # rather than only through the research team's one-page fetch.
         browser=tools.get("browser"),
     )
+    # The brain that owns a conversation: one per session, holding the history,
+    # deciding, handing work to a worker, and composing what the person hears.
+    # This is the door a message comes through now; the single-goal loop is still
+    # there for the scripts that drive one goal directly.
+    from core.brain import ConversationBrain
+
+    brain_tools = {
+        "browser": tools.get("browser"),
+        "sandbox": sandbox,
+    }
+    brain = ConversationBrain(session_id=settings.session_id if hasattr(settings, "session_id") else "default",
+                              router=router, memory=memory,
+                              tools={name: tool for name, tool in brain_tools.items() if tool is not None})
+    orchestrator.brain = brain
     return {
         "settings": settings,
         "redactor": redactor,
         "memory": memory,
         "router": router,
+        "brain": brain,
         "skills": skills,
         "sandbox": sandbox,
         "orchestrator": orchestrator,
@@ -311,7 +326,7 @@ def repl(system: Dict[str, Any]) -> int:
             print("usage: /goal <text>")
             continue
         try:
-            report = orchestrator.run_goal_sync(goal)
+            report = orchestrator.brain_report(goal)
         except (OrchestratorError, BrainError) as exc:
             print(f"cannot run: {exc}")
             continue
@@ -1334,7 +1349,7 @@ def main(argv: Optional[list] = None) -> int:
     if args.goal:
         wire_teams(system, args, state_dir=args.state_dir)
         try:
-            report = system["orchestrator"].run_goal_sync(args.goal)
+            report = system["orchestrator"].brain_report(args.goal)
         except (OrchestratorError, BrainError) as exc:
             print(f"cannot run: {exc}", file=sys.stderr)
             return 2

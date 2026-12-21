@@ -35,7 +35,7 @@ MAX_HANDOFFS = 3
 
 #: The tools a worker may be handed. A tool that runs a worker is never on it:
 #: one level is a rule of the brain, not a hope about the model.
-WORKER_TOOLS = ("browser", "sandbox", "files", "research")
+WORKER_TOOLS = ("browser", "sandbox", "files")
 
 
 @dataclass(frozen=True)
@@ -67,6 +67,21 @@ class BrainReply:
     assignments: List[WorkerAssignment] = field(default_factory=list)
     open_items: List[str] = field(default_factory=list)
     steps: List[Dict[str, Any]] = field(default_factory=list)
+
+    def report(self, goal: str = "") -> Dict[str, Any]:
+        """The brain's reply in the shape the console and the daemon already print."""
+        return {
+            "ok": bool(self.finished),
+            "goal": goal,
+            "answer": self.answer,
+            "finished": self.finished,
+            "open_items": list(self.open_items),
+            "steps": list(self.steps),
+            "reports": [report.as_dict() for report in self.reports],
+            "assignments": [item.as_dict() for item in self.assignments],
+            "review": {"passed": bool(self.finished), "revisions": 0,
+                       "problems": list(self.open_items)},
+        }
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -151,9 +166,8 @@ def report_from_tool_result(assignment: WorkerAssignment, result: Any) -> Worker
             needs = [str(data.get("reference") or "his yes")]
         else:
             blocked = [error or f"the tool came back as {status or 'failed'}"]
-    return WorkerReport(did=did, found=found, blocked=blocked, needs=needs,
-                        missing=[name for name in WORKER_REPORT_FIELDS
-                                 if name in ("changed",)])
+    return WorkerReport(did=did or ["none"], found=found or ["none"], changed=["none"],
+                        blocked=blocked or ["none"], needs=needs or ["none"])
 
 
 class ConversationBrain:
@@ -170,6 +184,12 @@ class ConversationBrain:
         self.runner = runner or WorkerRunner(tools or {}, clock=clock)
         self.max_handoffs = int(max_handoffs)
         self.clock = clock or time.time
+
+    def for_session(self, session_id: str) -> "ConversationBrain":
+        """The same brain, for another conversation: same tools, its own history."""
+        return ConversationBrain(session_id=session_id, router=self.router, memory=self.memory,
+                                 runner=self.runner, max_handoffs=self.max_handoffs,
+                                 clock=self.clock)
 
     # ------------------------------------------------------------- the turn
     def handle(self, message: str, *, max_steps: int = 4) -> BrainReply:
@@ -220,10 +240,15 @@ class ConversationBrain:
     def _finish(self, reply: BrainReply) -> BrainReply:
         """The brain owns what he hears: no raw output, and no false "done"."""
         for report in reply.reports:
-            for item in report.blocked:
-                reply.open_items.append(item)
-            for item in report.needs:
-                reply.open_items.append(f"needs from the caller: {item}")
+            # He reads sentences, not a worker's internals. The detail stays in
+            # the run record and in the report the caller can inspect.
+            if report.missing:
+                reply.open_items.append(
+                    "the worker did not report: " + ", ".join(report.missing))
+            for item in WorkerReport._real(report.blocked):
+                reply.open_items.append(_plain_stop(item))
+            for item in WorkerReport._real(report.needs):
+                reply.open_items.append(_plain_need(item))
         reply.finished = not reply.open_items
         answer = reply.answer
         if not answer:
@@ -287,14 +312,46 @@ class ConversationBrain:
                 return
 
     def _record(self, assignment: WorkerAssignment, report: WorkerReport) -> None:
+        """The assignment and the report, written where a restart can read them.
+
+        The reply object lives in memory and dies with the process, so the run log
+        keeps the whole pair: what the worker was asked, and what it came back
+        with. A later turn and a restarted daemon can both see it.
+        """
+        import json
+
         writer = getattr(self.memory, "record_run", None)
         if callable(writer):
             try:
                 writer("worker", assignment.tool,
                        "completed" if report.finished else "blocked",
-                       detail=assignment.job)
+                       detail=json.dumps({"assignment": assignment.as_dict(),
+                                          "report": report.as_dict()},
+                                         sort_keys=True, ensure_ascii=False))
             except Exception:  # noqa: BLE001 - the work already happened
                 return
+
+
+def _plain_stop(reason: str) -> str:
+    """A stop, in a sentence, without the worker's error text."""
+    text = str(reason or "").lower()
+    if "approval" in text:
+        return "it stopped for your yes before it could carry on"
+    if "timeout" in text:
+        return "it ran out of time"
+    if "login" in text or "sign in" in text:
+        return "it hit a login it could not get past"
+    return "it could not finish; the details are in the run record"
+
+
+def _plain_need(need: str) -> str:
+    """What he has to give, in a sentence."""
+    text = str(need or "").lower()
+    if "approval" in text or text.startswith("ref-"):
+        return "it needs your yes before it can carry on"
+    if "code" in text or "verification" in text:
+        return "it needs the code the site sent you"
+    return "it needs something only you can give; the details are in the run record"
 
 
 def _running_loop() -> bool:

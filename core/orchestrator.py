@@ -360,6 +360,20 @@ class SovereignOrchestrator:
         return {"promoted": True, **outcome}
 
     # --------------------------------------------------------- main loop
+    def brain_report(self, message: str, session_id: Optional[str] = None) -> Dict[str, Any]:
+        """One message through the brain that owns the conversation.
+
+        This is the door the console and the daemon call. The single-goal loop is
+        still here for a script that drives one goal directly, and it is the
+        fallback when no brain was built.
+        """
+        brain = getattr(self, "brain", None)
+        if brain is None:
+            return self.run_goal_sync(message)
+        if session_id and str(session_id) != brain.session_id:
+            brain = brain.for_session(str(session_id))
+        return brain.handle(message).report(message)
+
     async def run_goal(
         self,
         goal: str,

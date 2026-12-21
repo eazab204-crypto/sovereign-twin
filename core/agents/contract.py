@@ -373,10 +373,19 @@ class WorkerReport:
             report = replace(report, blocked=[f"the worker finished as {status}"])
         return report
 
+    @staticmethod
+    def _real(items: List[str]) -> List[str]:
+        """The items that say something: "none" is a worker saying there was nothing."""
+        return [item for item in items if str(item).strip().lower() not in ("", "none")]
+
     @property
     def finished(self) -> bool:
-        """Whether the worker says the work is done, on its own report."""
-        return not self.blocked and not self.needs
+        """Whether the work is done: nothing blocked, nothing needed, nothing missing.
+
+        A report that never answered four of the five fields is not a finished
+        report, however calmly it reads. Silence is not success.
+        """
+        return not self._real(self.blocked) and not self._real(self.needs) and not self.missing
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -391,7 +400,7 @@ class WorkerReport:
                   ("blocked", "blocked"), ("needs", "needs from the caller"))
         lines = []
         for name, label in labels:
-            for item in getattr(self, name):
+            for item in self._real(getattr(self, name)):
                 lines.append(f"- {label}: {item}")
         if self.missing:
             lines.append("- the worker did not report: " + ", ".join(self.missing))
@@ -464,9 +473,46 @@ def _check_artifacts(artifacts: Sequence[Mapping[str, Any]], root: Optional[Any]
     return checked
 
 
+def worker_report_for(manifest: SubAgentManifest, capability: str,
+                      result: AgentResult) -> Dict[str, Any]:
+    """The five fields a caller needs, from facts the runtime already holds.
+
+    A team that answers in its own shape still answers in these five: what ran,
+    what it said, what it wrote, and why it stopped if it did. Nothing here is
+    invented - "none" means the team's own manifest or result says there was
+    nothing, and the raw answer is carried in ``found`` exactly as the team
+    returned it.
+    """
+    output = dict(result.output or {})
+    if isinstance(output.get("report"), Mapping):
+        return dict(output["report"])
+    did = [f"{manifest.name} ran {capability}".strip()]
+    found = []
+    for key, value in output.items():
+        if key == "report":
+            continue
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False,
+                                                               sort_keys=True, default=str)
+        found.append(f"{key}: {text}"[:400])
+    if not found:
+        found = ["none"]
+    changed = [str(item.get("path")) for item in (result.artifacts or [])
+               if isinstance(item, Mapping) and item.get("path")]
+    if not changed:
+        side = tuple(manifest.side_effects or ())
+        changed = ["none"] if "read_only" in side else [
+            "the team declares side effects: " + ", ".join(side)]
+    blocked = [] if result.status == "completed" else [
+        f"the team finished as {result.status}"]
+    needs = [result.error] if result.error else ([] if result.status == "completed" else ["none"])
+    return {"did": did, "found": found, "changed": changed,
+            "blocked": blocked or ["none"], "needs": needs or ["none"]}
+
+
 def validate_output(manifest: SubAgentManifest, result: AgentResult, *,
                     redactor: Optional[SecretRedactor] = None,
-                    artifact_root: Optional[Any] = None) -> AgentResult:
+                    artifact_root: Optional[Any] = None,
+                    capability: str = "") -> AgentResult:
     """Validate a plugin's answer against its own manifest, and redact it.
 
     The order matters: validate what was declared, then refuse credential-shaped
@@ -510,6 +556,12 @@ def validate_output(manifest: SubAgentManifest, result: AgentResult, *,
     singular = dict(result.output).get("artifact")
     if isinstance(singular, Mapping) and "path" in singular:
         _check_artifacts([singular], artifact_root)
+    # Every team answers in the five fields a caller needs. Added after the output
+    # schema has been checked, so a manifest is never asked to declare keys the
+    # runtime adds, and before the size cap and redaction, so they are measured and
+    # redacted like the rest of the answer.
+    report = worker_report_for(manifest, str(capability or ""), result)
+    result.output = dict(result.output, report=report)
     payload = result.serialized()
     if len(payload.encode("utf-8")) > int(manifest.max_output_bytes):
         raise ContractError(

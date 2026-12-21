@@ -463,7 +463,15 @@ class TelegramBot:
             pass
         typing_task = asyncio.create_task(self._keep_typing(chat_id))
         try:
-            report = await self.orchestrator.run_goal(goal, session_id=self.session_for(chat_id))
+            # The brain is the door in the product; a stand-in orchestrator that
+            # only knows the single-goal loop is still answered by it.
+            runner = getattr(self.orchestrator, "brain_report", None)
+            if callable(runner):
+                report = await asyncio.to_thread(
+                    runner, goal, session_id=self.session_for(chat_id))
+            else:
+                report = await self.orchestrator.run_goal(
+                    goal, session_id=self.session_for(chat_id))
         except TypeError:
             # An orchestrator that predates per-chat sessions.
             report = await self.orchestrator.run_goal(goal)

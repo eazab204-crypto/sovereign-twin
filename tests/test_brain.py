@@ -109,7 +109,7 @@ class TestTheBrainHandsOffAndComposes(unittest.TestCase):
         reply = brain.handle("get the certificate from that course")
         self.assertFalse(reply.finished)
         self.assertIn("Still open", reply.answer)
-        self.assertIn("approval", reply.answer)
+        self.assertIn("your yes", reply.answer)
 
     def test_a_worker_cannot_be_handed_the_tool_that_runs_workers(self):
         brain, _, _, _ = self.brain([
@@ -155,7 +155,9 @@ class TestTheBrainHandsOffAndComposes(unittest.TestCase):
         ], tool=Exploding())
         reply = brain.handle("read the page")
         self.assertFalse(reply.finished)
-        self.assertIn("RuntimeError: the browser died", " ".join(reply.open_items))
+        # the worker's own words stay in the report, not in what he reads
+        self.assertIn("RuntimeError: the browser died", " ".join(reply.reports[0].needs))
+        self.assertNotIn("RuntimeError", reply.answer)
 
 
 class TestTheWorkerRunner(unittest.TestCase):
@@ -180,12 +182,19 @@ class TestTheWorkerRunner(unittest.TestCase):
         assignment = WorkerAssignment(job="brief", tool="browser")
         report = report_from_tool_result(assignment, {
             "ok": True, "status": "completed",
-            "report": {"did": "wrote the brief", "found": "two competitors", "changed": []},
+            "report": {"did": "wrote the brief", "found": "two competitors",
+                       "changed": "none", "blocked": "none", "needs": "none"},
         })
         self.assertEqual(report.did, ["wrote the brief"])
         self.assertTrue(report.finished)
 
 
+from core.browser.driver import chromium_available  # noqa: E402
+
+_CHROMIUM_OK, _CHROMIUM_NOTE = chromium_available()
+
+
+@unittest.skipUnless(_CHROMIUM_OK, f"no real browser here: {_CHROMIUM_NOTE}")
 class TestARealRequestEndToEnd(unittest.TestCase):
     """The owner's own example, through the structure, with a real browser.
 
@@ -254,7 +263,7 @@ class TestARealRequestEndToEnd(unittest.TestCase):
             {"type": "tool_call", "tool": "browser",
              "arguments": {"job": "read what the results page says", "action": "read"}},
             {"type": "final",
-             "content": "The site's own search says Tanta is a city in the Nile Delta."},
+             "content": "I searched the site; it says the city is in the Delta."},
         ])
         brain = ConversationBrain(session_id="chat-1", router=router,
                                   memory=RecordingMemory(), tools={"browser": browser})
@@ -265,6 +274,83 @@ class TestARealRequestEndToEnd(unittest.TestCase):
         found = " ".join(reply.reports[-1].found)
         self.assertIn("Tanta is a city in the Nile Delta", found,
                       "the worker did not bring back what the page said")
-        self.assertIn("Tanta is a city", reply.answer)
+        # The answer is the brain's sentence, not the page: it is not the text the
+        # worker brought back, and it says what the page said without being it.
+        self.assertEqual(reply.answer.strip(), "I searched the site; it says the city is in the Delta.")
+        self.assertNotEqual(reply.answer.strip(), found.strip(),
+                            "the page text was forwarded as the answer")
         # and the reply is the brain's sentence, not the page dumped into the chat
         self.assertNotIn("<!doctype", reply.answer.lower())
+
+
+class TestTheReplySaysWhatIsStillOpen(unittest.TestCase):
+    """A calm report is not a finished one, and his answer carries no internals."""
+
+    def brain(self, tool):
+        return ConversationBrain(session_id="chat-1", router=ScriptedRouter([
+            {"type": "tool_call", "tool": "browser", "arguments": {"job": "look at the page"}},
+            {"type": "final", "content": "I looked at the page."},
+        ]), memory=RecordingMemory(), tools={"browser": tool})
+
+    def test_a_thin_report_is_not_finished(self):
+        class Thin:
+            def schema(self):
+                return {"name": "browser"}
+
+            async def execute(self, **kwargs):
+                return {"ok": True, "status": "completed", "report": {"did": "looked at the page"}}
+
+        reply = self.brain(Thin()).handle("look at the page")
+        self.assertFalse(reply.finished)
+        self.assertIn("did not report", reply.answer)
+
+    def test_five_empty_fields_are_not_finished(self):
+        class Empty:
+            def schema(self):
+                return {"name": "browser"}
+
+            async def execute(self, **kwargs):
+                return {"ok": True, "status": "completed",
+                        "report": {"did": "none", "found": "none", "changed": "none",
+                                   "blocked": "none", "needs": "none"}}
+
+        reply = self.brain(Empty()).handle("do nothing")
+        self.assertTrue(reply.finished, "a worker saying 'none' everywhere is a finished report")
+
+    def test_his_answer_carries_no_worker_internals(self):
+        class Broken:
+            def schema(self):
+                return {"name": "browser"}
+
+            async def execute(self, **kwargs):
+                return {"ok": False, "status": "failed",
+                        "error": "PlaywrightNotInstalled: playwright is not installed: run pip install playwright"}
+
+        reply = self.brain(Broken()).handle("read the page")
+        self.assertFalse(reply.finished)
+        self.assertIn("Still open", reply.answer)
+        self.assertNotIn("pip install", reply.answer)
+        self.assertNotIn("PlaywrightNotInstalled", reply.answer)
+
+
+class TestTheAssignmentAndTheReportSurviveTheProcess(unittest.TestCase):
+    """Row 7: the reply object dies with the run, so the run log keeps the pair."""
+
+    def test_the_run_log_carries_the_assignment_and_the_report(self):
+        import json
+
+        memory = RecordingMemory()
+        brain = ConversationBrain(session_id="chat-1", router=ScriptedRouter([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "read the page", "scope": "https://shop.test/",
+                           "action": "read"}},
+            {"type": "final", "content": "It says hello."},
+        ]), memory=memory, tools={"browser": SearchTool(text="hello")})
+        brain.handle("read the page and tell me")
+        kind, subject, status, detail = memory.runs[0]
+        self.assertEqual((kind, subject), ("worker", "browser"))
+        stored = json.loads(detail)
+        self.assertEqual(stored["assignment"]["job"], "read the page")
+        self.assertEqual(stored["assignment"]["scope"], "https://shop.test/")
+        self.assertEqual(stored["report"]["did"], ["read the page"])
+        self.assertIn("hello", stored["report"]["found"][0])
