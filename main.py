@@ -85,12 +85,6 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         skill_evolver=skills,
         sandbox=sandbox,
         session_id=session_id,
-        # Retrieval partitions on this only when it is non-empty, and it is a
-        # constructor argument: nothing in the CLI sets it, and there is no setting
-        # or environment key for it. The writers are sagas and teams, which cannot
-        # know which project the operator is in, so tagging their rows with one made
-        # them invisible to a reader named differently. Empty means one pool.
-        project=str(getattr(settings, "project", "") or ""),
     )
     return {
         "settings": settings,

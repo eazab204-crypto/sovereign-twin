@@ -71,7 +71,6 @@ class MemoryEngine:
 
                 CREATE TABLE IF NOT EXISTS episodic_errors (
                     id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                    project    TEXT NOT NULL DEFAULT '',
                     task       TEXT NOT NULL,
                     code       TEXT NOT NULL,
                     stderr     TEXT NOT NULL,
@@ -104,7 +103,6 @@ class MemoryEngine:
 
                 CREATE TABLE IF NOT EXISTS run_log (
                     id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                    project     TEXT NOT NULL DEFAULT '',
                     kind        TEXT NOT NULL,
                     subject     TEXT NOT NULL,
                     status      TEXT NOT NULL,
@@ -120,26 +118,15 @@ class MemoryEngine:
             )
             self._conn.commit()
 
-        # A database written before the project column existed is migrated in
-        # place: retrieval partitions on it, and a missing column would make every
-        # query against an old file fail rather than return the global rows.
-        for table in ("run_log", "episodic_errors"):
-            columns = {row["name"] for row in
-                       self._conn.execute(f"PRAGMA table_info({table})").fetchall()}
-            if "project" not in columns:
-                with self._lock:
-                    self._conn.execute(
-                        f"ALTER TABLE {table} ADD COLUMN project TEXT NOT NULL DEFAULT ''")
-                    self._conn.commit()
-        with self._lock:
-            self._conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_run_log_project ON run_log (project, id)")
-            self._conn.commit()
+        # A database written while the project column existed still opens: every
+        # statement here names its columns, so the extra one is simply ignored on
+        # read and filled with its own default on insert. Nothing drops it - a
+        # migration that rewrites a user's file to remove a column it no longer
+        # reads buys nothing and can only lose rows.
 
     # ------------------------------------------------------------ run log
     def record_run(self, kind: str, subject: str, status: str, *,
-                   detail: str = "", workflow_id: str = "",
-                   project: str = "") -> int:
+                   detail: str = "", workflow_id: str = "") -> int:
         """Write one line about something that actually ran.
 
         The memory this engine already held was written only by the LLM loop, so
@@ -153,9 +140,9 @@ class MemoryEngine:
             raise ValueError("record_run needs a kind")
         with self._lock:
             cursor = self._conn.execute(
-                "INSERT INTO run_log (project, kind, subject, status, detail, workflow_id,"
-                " created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (str(project or ""), name, str(subject or ""), str(status or ""),
+                "INSERT INTO run_log (kind, subject, status, detail, workflow_id,"
+                " created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (name, str(subject or ""), str(status or ""),
                  str(detail or ""), str(workflow_id or ""), _utc_now()),
             )
             self._conn.commit()
@@ -376,19 +363,17 @@ class MemoryEngine:
         code: str,
         stderr: str,
         fix: Optional[str] = None,
-        *,
-        project: str = "",
     ) -> int:
         """Log a failed script, optionally together with the fix that worked."""
         now = _utc_now()
         with self._lock:
             cursor = self._conn.execute(
                 """
-                INSERT INTO episodic_errors (project, task, code, stderr, fix,
+                INSERT INTO episodic_errors (task, code, stderr, fix,
                                              created_at, fixed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (str(project or ""), task or "", code or "", stderr or "", fix, now,
+                (task or "", code or "", stderr or "", fix, now,
                  now if fix else None),
             )
             self._conn.commit()
@@ -503,7 +488,7 @@ class MemoryEngine:
         current = now if now is not None else datetime.now(timezone.utc)
         return max(0.0, (current - then).total_seconds() / 86400.0)
 
-    def retrieve(self, query: str, *, limit: int = 6, project: str = "",
+    def retrieve(self, query: str, *, limit: int = 6,
                  now: Optional[Any] = None) -> List[Dict[str, Any]]:
         """The memory worth putting in front of this task, ranked and explained.
 
@@ -518,45 +503,33 @@ class MemoryEngine:
           kind     a fix is worth more than a run line, and a saga line more than
                    a team line
 
-        ``project`` partitions the store. Items recorded for this project and items
-        recorded with no project at all are returned; another project's rows are
-        not, because a fix for one repo is not evidence about another.
         """
         count = max(1, int(limit))
         tokens = set(_tokenize(query))
-        wanted = str(project or "")
         candidates: List[Dict[str, Any]] = []
 
         with self._lock:
             error_rows = self._conn.execute(
-                """SELECT id, project, task, stderr, fix, created_at
+                """SELECT id, task, stderr, fix, created_at
                    FROM episodic_errors ORDER BY id DESC LIMIT 400"""
             ).fetchall()
             run_rows = self._conn.execute(
-                """SELECT id, project, kind, subject, status, detail, created_at
+                """SELECT id, kind, subject, status, detail, created_at
                    FROM run_log ORDER BY id DESC LIMIT 400"""
             ).fetchall()
 
         for row in error_rows:
-            row_project = str(row["project"] or "")
-            if wanted and row_project not in ("", wanted):
-                continue
             text = " ".join(str(row[field] or "") for field in ("task", "stderr", "fix"))
             candidates.append({
                 "kind": "fix",
-                "project": row_project,
                 "subject": str(row["task"] or "")[:120],
                 "text": text,
                 "detail": str(row["fix"] or "")[:300],
                 "created_at": str(row["created_at"] or ""),
             })
         for row in run_rows:
-            row_project = str(row["project"] or "")
-            if wanted and row_project not in ("", wanted):
-                continue
             candidates.append({
                 "kind": str(row["kind"] or "run"),
-                "project": row_project,
                 "subject": str(row["subject"] or "")[:120],
                 "text": " ".join(str(row[field] or "") for field in
                                  ("kind", "subject", "status", "detail")),
@@ -587,16 +560,15 @@ class MemoryEngine:
         scored.sort(key=lambda item: (-item["score"], item["created_at"]))
         return scored[:count]
 
-    def format_retrieval(self, query: str, *, limit: int = 6, project: str = "",
+    def format_retrieval(self, query: str, *, limit: int = 6,
                          now: Optional[Any] = None) -> str:
         """The ranked memory as prompt text, bounded and honest about its own cut."""
-        items = self.retrieve(query, limit=limit, project=project, now=now)
+        items = self.retrieve(query, limit=limit, now=now)
         if not items:
             return ""
         lines = ["Memory relevant to this task, best match first:"]
         for item in items:
-            where = f" [{item['project']}]" if item["project"] else ""
-            lines.append(f"- {item['kind']}{where}: {item['subject']} "
+            lines.append(f"- {item['kind']}: {item['subject']} "
                          f"({item['detail'][:160]}) score {item['score']:.2f}")
         text = "\n".join(lines)
         if len(text) > self.RETRIEVAL_MAX_CHARS:

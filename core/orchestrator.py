@@ -53,7 +53,6 @@ class SovereignOrchestrator:
         skill_evolver: Optional[SkillEvolver] = None,
         sandbox: Optional[CodeSandboxTool] = None,
         session_id: str = "default",
-        project: str = "",
     ) -> None:
         self.settings = settings
         self.router = router if router is not None else BrainRouter(settings)
@@ -76,9 +75,6 @@ class SovereignOrchestrator:
         if skill_evolver is None:
             self.skills.load_skills()
         self.session_id = session_id
-        #: The partition retrieval reads from. Empty means every project's memory,
-        #: which is the right default for a machine that mostly runs one of them.
-        self.project = str(project or "")
         #: How many times one answer may be revised before it is delivered as it
         #: is. One by default: a second opinion, not a spinning loop.
         self.critic_rounds = 1
@@ -194,9 +190,8 @@ class SovereignOrchestrator:
             parts.append(profile)
         # One ranked retrieval over both stores - the error-to-fix log and the run
         # log - instead of a fixed "top three fixes" block and a separate run
-        # listing. Overlap, recency and kind decide what earns the tokens, and the
-        # partition keeps another project's history out of this one's prompt.
-        found = self.memory.format_retrieval(goal, limit=6, project=self.project)
+        # listing. Overlap, recency and kind decide what earns the tokens.
+        found = self.memory.format_retrieval(goal, limit=6)
         if found:
             parts.append(found)
         skills = self.skills.list_skills()

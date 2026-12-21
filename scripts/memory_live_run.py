@@ -71,14 +71,11 @@ def main() -> int:
         agent.close()
     print(f"saga memory_probe -> {status}")
 
-    # A learned fix for this project, and a row belonging to another project that
-    # must not appear in this one's prompt.
+    # A learned fix, and a run line, so retrieval has both stores to rank.
     memory.record_error("the delivery folder push failed", "git push", "fatal: rejected",
-                        "pull --rebase, then push again", project="repo-a")
-    memory.record_run("saga", "repo-a-run", "FAILED", detail="delivery folder push failed",
-                      project="repo-a")
-    memory.record_run("saga", "other-project-run", "COMPLETED",
-                      detail="delivery folder push ok", project="repo-b")
+                        "pull --rebase, then push again")
+    memory.record_run("saga", "repo-a-run", "FAILED", detail="delivery folder push failed")
+    memory.record_run("saga", "other-run", "COMPLETED", detail="delivery folder push ok")
 
     # 2. A long session, so turns actually fall out of the six-turn window.
     for index in range(6):
@@ -89,7 +86,7 @@ def main() -> int:
     settings = Settings()
     brain = RecordingBrain()
     orch = SovereignOrchestrator(settings=settings, router=brain, memory=memory,
-                                 session_id="live", project="repo-a")
+                                 session_id="live")
     report = asyncio.run(orch.run_goal("the delivery folder push failed, what now?"))
     print(f"loop ok={report.get('ok')} steps={len(report.get('steps') or [])}")
 
@@ -100,7 +97,7 @@ def main() -> int:
 
     print("\n--- what memory held before the prompt ---")
     print(runs or "(no runs)")
-    print(memory.format_retrieval("the delivery folder push failed", limit=4, project="repo-a"))
+    print(memory.format_retrieval("the delivery folder push failed", limit=4))
     print(f"session summary lines: {len(summary.splitlines())}")
 
     print("\n--- the prompt the model was handed ---")
