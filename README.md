@@ -722,6 +722,14 @@ site's own design; the second is why an anchor without a web address is graded
 critical; the third is the price of keeping a tablist readable, and a tablist is
 where a page puts its own navigation.
 
+Two more edges of the reading-word rule, stated because they are load-bearing:
+
+* an icon-only control is graded on its accessible name, since there is no
+  visible text to outrank it, so a page can put a reading word on an icon button
+  that commits;
+* a control whose visible words are reading words is trusted whatever else it
+  does, which is what the list buys and what it costs.
+
 ### Guardrails and loop detection (`core/browser/operator.py`)
 
 `navigate` refuses `file:`, `javascript:`, `data:`, loopback, the private ranges
