@@ -237,7 +237,7 @@ class TestAReferenceAskedAfterTheChannelWasBuilt(ChannelCase):
             education_dir=empty, office_dir=empty, marketing_dir=empty,
             business_dir=empty))
 
-        self.addCleanup(system["close"])        self.addCleanup(system["memory"].close)
+        self.addCleanup(system["close"])
         args = argparse.Namespace(workspace_root=None, stage_root=None, education_root=None,
                                   office_root=None, marketing_root=None, business_root=None)
         cli.wire_teams(system, args, state_dir=root)
