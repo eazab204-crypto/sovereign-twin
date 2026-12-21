@@ -75,27 +75,105 @@ class TestTheBootPathInstallsThem(BootCase):
         self.assertIn("research", listed["not_installed"])
 
 
+class FakeTelegram:
+    """The Bot API, with nothing leaving the machine."""
+
+    def __init__(self) -> None:
+        self.sent = []
+
+    def send_message(self, chat_id, text):
+        self.sent.append(text)
+        return {"ok": True}
+
+
+class TestTheConnectorsTheTeamsNeedAreBuilt(BootCase):
+    def test_the_boot_path_builds_the_connector_clients(self):
+        settings = Settings(data_dir=self.root, github_token="ghp_a_token_that_is_never_used")
+        settings.ensure_dirs()
+        system = cli.build_system(settings)
+        self.addCleanup(system["memory"].close)
+        self.assertIn("github", system["tools"],
+                      "build_system built no connector, so the teams that reach outward "
+                      "had nothing to register against")
+        self.assertEqual(system["tool_errors"], [])
+
+    def test_a_connector_that_will_not_build_is_recorded_and_boot_continues(self):
+        from tools import github_connector
+
+        def explode(*args, **kwargs):
+            raise RuntimeError("token rejected at construction")
+
+        original = github_connector.GitHubConnectorTool
+        github_connector.GitHubConnectorTool = explode
+        self.addCleanup(setattr, github_connector, "GitHubConnectorTool", original)
+        settings = Settings(data_dir=self.root / "broken", github_token="ghp_nope")
+        settings.ensure_dirs()
+        system = cli.build_system(settings)
+        self.addCleanup(system["memory"].close)
+        self.assertNotIn("github", system["tools"])
+        self.assertEqual([entry["tool"] for entry in system["tool_errors"]], ["github"])
+        self.assertIn("token rejected", system["tool_errors"][0]["error"])
+        lines = cli.describe_tools(system)
+        self.assertIn("connector failed to build", lines, "--check did not say it out loud")
+
+
 class TestCommsInstallsWhenThereIsSomethingToTalkTo(BootCase):
     def system_with_github(self):
-        self.system["tools"] = {"github": StubGithub()}
-        return self.system
+        """Boot with a token set, so build_system builds a github client itself."""
+        settings = Settings(data_dir=self.root / "with-token",
+                            github_token="ghp_a_token_that_is_never_used")
+        settings.ensure_dirs()
+        system = cli.build_system(settings)
+        self.addCleanup(system["memory"].close)
+        return system
 
-    def test_comms_installs_once_a_connector_client_exists(self):
-        self.system_with_github()
-        self.assertIn("comms", self.teams())
+    def test_comms_installs_from_the_boot_path_when_a_client_exists(self):
+        system = self.system_with_github()
+        names = sorted(m.name for m in cli.discover_agents(system).manifests())
+        self.assertIn("comms", names,
+                      "comms still could not install with a connector client present")
 
-    def test_a_comms_dispatch_completes_through_the_wired_tool(self):
+    def test_a_comms_dispatch_completes_after_the_owner_taps_approve(self):
         import argparse
 
-        self.system_with_github()
+        from core.approval import DurableApprovalGate
+        from core.connectors import TelegramOwnerApprovalChannel
+
+        system = self.system_with_github()
+        # The client's own transport is the only thing replaced: a dispatch that
+        # reached api.github.com is not a test. Everything else - the team, the
+        # bridge, the tool, the approval gate - is the product's own.
+        system["tools"]["github"] = StubGithub()
+        gate = DurableApprovalGate(self.root / "saga.db")
+        self.addCleanup(gate.close)
+        channel = TelegramOwnerApprovalChannel(
+            FakeTelegram(), owner_chat_id=7, owner_user_id=7, gate=gate,
+            memory=system["memory"], state_path=self.root / "approvals.json")
         args = argparse.Namespace(workspace_root=None, stage_root=None, education_root=None,
                                   office_root=None, marketing_root=None, business_root=None)
-        cli.wire_teams(self.system, args, state_dir=self.root)
-        tool = self.system["orchestrator"]._resolve_tool("dispatch_team")
-        result = asyncio.run(tool.execute(
+        cli.wire_teams(system, args, channel=channel, state_dir=self.root)
+        tool = system["orchestrator"]._resolve_tool("dispatch_team")
+        listed = asyncio.run(tool.execute(action="list"))
+        self.assertIn("comms", {entry["team"] for entry in listed["teams"]})
+        self.assertNotIn("comms", listed["not_installed"])
+        first = asyncio.run(tool.execute(
             action="run", team="comms", capability="comms_read",
-            inputs={"operation": "list_github", "payload": {}}))
-        self.assertIn(result["status"], ("completed", "needs_approval"), result.get("error"))
-        if result["status"] == "completed":
-            self.assertTrue(result["ok"])
+            inputs={"operation": "list_issues",
+                    "payload": {"path": "/repos/o/r/issues"}}))
+        self.assertEqual(first["status"], "needs_approval", first.get("error"))
+        self.assertTrue(first.get("reference"), "the tool never asked the owner")
+        channel = tool.channel
+        channel.api = FakeTelegram()
+        self.assertTrue(channel.handle_update({
+            "callback_query": {"data": f"approve:{first['reference']}",
+                               "from": {"id": 7}, "chat": {"id": 7}}}))
+        second = asyncio.run(tool.execute(
+            action="run", team="comms", capability="comms_read",
+            inputs={"operation": "list_issues",
+                    "payload": {"path": "/repos/o/r/issues"}}))
+        self.assertEqual(second["status"], "completed", second.get("error"))
+        self.assertTrue(second["ok"])
 
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

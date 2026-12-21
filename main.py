@@ -538,7 +538,18 @@ def discover_agents(system: dict, *, stage_root: Any = None,
     def root_for(given: Any, setting: str) -> Any:
         if given is not None:
             return given
-        return getattr(settings, setting, None) if settings is not None else None
+        path = getattr(settings, setting, None) if settings is not None else None
+        # A setting whose directory is not there is not a root: registering a team
+        # against it would install a plugin whose every run fails on a missing
+        # path. ensure_dirs() creates the defaults at boot, so the product path
+        # always has them; a caller that points a setting at nothing gets the
+        # team's own recorded reason instead of a broken install.
+        if path is None:
+            return None
+        try:
+            return path if Path(path).is_dir() else None
+        except TypeError:
+            return path
 
     stage_root = root_for(stage_root, "stage_dir")
     workspace_root = root_for(workspace_root, "workspace_dir")
