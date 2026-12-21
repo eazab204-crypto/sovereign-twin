@@ -1005,6 +1005,14 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'tests.test_phase4e_01.TestTheBrowserCopyIsDeleted.test_a_finished_copy_is_deleted',
     ),
     (
+        'the browser adapter waits for a stage root again',
+        'main.py',
+        '    browser = tools.get("browser") if isinstance(tools, dict) else None\n    if browser is not None:',
+        '    browser = None\n    if browser is not None:',
+        'tests.test_teams_install.TestResearchReadsARealPage'
+        '.test_a_dispatch_through_the_product_path_reads_the_page',
+    ),
+    (
         'the delivery adapter is never discovered',
         'main.py',
         '    if stage_root is not None:\n        delivery = tools.get("delivery")',

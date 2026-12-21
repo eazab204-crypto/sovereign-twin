@@ -749,16 +749,6 @@ _WAVE2_ROOTS = (("education", "education_root"), ("office", "office_root"),
                 ("marketing", "marketing_root"), ("business", "business_root"))
 
 
-def _extra_roots(args: Any) -> dict:
-    """The named roots this command was given, and only those.
-
-    A root that was not passed is absent, never the working directory: a team that
-    needs one reports unavailable instead of reading whatever happens to be here.
-    """
-    return {team: getattr(args, flag, None) for team, flag in _WAVE2_ROOTS
-            if getattr(args, flag, None) is not None}
-
-
 def _operation_resolver(manifest: Any) -> Any:
     """The resolver for this team's operation table, or None for a single-capability team."""
     entry = _OPERATION_FIELDS.get(getattr(manifest, "team", ""))
@@ -1059,11 +1049,11 @@ def wire_teams(system: dict, args: Any = None, *, channel: Any = None,
                                  adapters=workflow_adapters(system, stage_root=roots["stage"]))
     tool = orchestrator._resolve_tool("dispatch_team")
     if tool is not None:
-        tool.notes = _teams_not_installed(system, roots, registry)
+        tool.notes = _teams_not_installed(system, registry)
     return len(registry)
 
 
-def _teams_not_installed(system: dict, roots: dict, registry: Any) -> Dict[str, str]:
+def _teams_not_installed(system: dict, registry: Any) -> Dict[str, str]:
     """Which of the ten teams are not installed here, and the reason.
 
     discover_agents registers a team only when the root or the client it works
