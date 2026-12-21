@@ -85,6 +85,9 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         skill_evolver=skills,
         sandbox=sandbox,
         session_id=session_id,
+        # The browser client built above, so the planner can drive it directly
+        # rather than only through the research team's one-page fetch.
+        browser=tools.get("browser"),
     )
     return {
         "settings": settings,
@@ -1045,6 +1048,11 @@ def wire_teams(system: dict, args: Any = None, *, channel: Any = None,
     if gate is None:
         gate = DurableApprovalGate(directory / "saga.db",
                                    redactor=system.get("redactor"))
+    # The browser's critical actions answer to the same gate the teams do, so a
+    # form submit or an upload is one approval away rather than impossible.
+    browser = (system.get("tools") or {}).get("browser")
+    if browser is not None and hasattr(browser, "gate"):
+        browser.gate = gate
     orchestrator.configure_teams(registry=registry, roots=roots, channel=channel, gate=gate,
                                  adapters=workflow_adapters(system, stage_root=roots["stage"]))
     tool = orchestrator._resolve_tool("dispatch_team")

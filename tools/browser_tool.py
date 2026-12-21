@@ -91,6 +91,8 @@ class BrowserTool:
         redactor: Any = None,
         manager_factory: Optional[Callable[[], Any]] = None,
         operator_factory: Optional[Callable[[Any, Any, Any], Any]] = None,
+        gate: Any = None,
+        on_challenge: Optional[Callable[[Any], None]] = None,
         timeout: float = DEFAULT_TIMEOUT,
         text_limit: int = 4000,
     ) -> None:
@@ -99,6 +101,11 @@ class BrowserTool:
         self.timeout = float(timeout)
         self.text_limit = int(text_limit)
         self._manager_factory = manager_factory
+        #: The approval gate a critical action must satisfy, and the sink the
+        #: question goes to. Both are set after boot by the same wiring that gives
+        #: the teams theirs, because the gate lives on the state file.
+        self.gate = gate
+        self.on_challenge = on_challenge
         #: A seam for tests: the operator a fake session is wrapped in. Production
         #: leaves it None and gets the console's own construction below.
         self._operator_factory = operator_factory
@@ -176,7 +183,23 @@ class BrowserTool:
             return self._operator_factory(self.settings, session, self.redactor)
         from core.browser.operator import operator_from_settings
 
-        return operator_from_settings(self.settings, session, redactor=self.redactor)
+        return operator_from_settings(self.settings, session, redactor=self.redactor,
+                                      gate=self.gate, on_challenge=self.on_challenge,
+                                      delivery=self._delivery_engine())
+
+    def _delivery_engine(self) -> Any:
+        """The engine that decides which files may be uploaded or received.
+
+        Without one the operator accepts an upload only from its own download
+        directory, so a file the user actually has could not be sent. The engine
+        is the console's own, rooted at the workspace.
+        """
+        try:
+            from core.files.delivery import engine_from_settings
+
+            return engine_from_settings(self.settings, self.redactor)
+        except Exception:  # noqa: BLE001 - no engine means the narrower rule
+            return None
 
     @staticmethod
     def _reason(exc: BaseException) -> str:
@@ -231,6 +254,21 @@ class BrowserTool:
         """The page's own words, not the element map: what a reader wants."""
         page = await operator.page()
         return str(await page.evaluate("document.body ? document.body.innerText : ''") or "")
+
+    def call(self, action: str, **kwargs: Any) -> Dict[str, Any]:
+        """Run one operator action on the browser thread and return its dict.
+
+        This is the door the planner uses: one browser, one session, every action
+        the operator already implements, instead of the single `fetch` it could
+        reach before. An action that needs approval raises ApprovalRequiredError
+        from the policy, and the caller decides what to do with the question.
+        """
+        operator = self._operator_for()
+        method = getattr(operator, action, None)
+        if method is None or action.startswith("_"):
+            raise BrowserUnavailable(f"the browser has no action named {action!r}")
+        timeout = self.timeout * 2 if action in ("download", "upload_file") else self.timeout
+        return self._thread.submit(method(**kwargs), timeout=timeout)
 
     def navigate(self, url: str, *, workflow_id: str = "") -> Dict[str, Any]:
         """The adapter's own entry point, kept so a caller may use either name."""
