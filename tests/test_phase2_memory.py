@@ -72,7 +72,7 @@ class TestWhatIsWritten(unittest.TestCase):
     def test_a_key_cannot_escape_the_folder(self):
         item = self.home.remember("identity", "../../etc/passwd", "not that")
         self.assertTrue(str(item.path.resolve()).startswith(str(self.root.resolve())))
-        self.assertEqual(item.path.parent, (self.root / "identity").resolve())
+        self.assertEqual(item.path.parent.resolve(), (self.root / "identity").resolve())
 
     def test_a_bad_kind_or_an_empty_fact_is_refused(self):
         with self.assertRaises(ValueError):

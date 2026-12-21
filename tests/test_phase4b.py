@@ -909,6 +909,8 @@ class TestCredentialBridge(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(secret.encode(), observation["screenshot_png"])
 
 
+# The assertion is a file mode.
+@unittest.skipIf(sys.platform == "win32", "POSIX permission bits do not exist on Windows: access is decided by ACLs")
 class TestEncryptedSessionState(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
     def store(self, redactor: Optional[SecretRedactor] = None, key: Optional[str] = None) -> EncryptedSessionStore:
         return EncryptedSessionStore(
@@ -1430,6 +1432,8 @@ class TestDownloadBridge(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(page.download_calls, ["#help"])
 
 
+# The assertion is a file mode.
+@unittest.skipIf(sys.platform == "win32", "POSIX permission bits do not exist on Windows: access is decided by ACLs")
 class TestDownloadDeliveryPath(Phase4BMixin, unittest.IsolatedAsyncioTestCase):
     """The operator must reach delivery through ``deliver_download``.
 

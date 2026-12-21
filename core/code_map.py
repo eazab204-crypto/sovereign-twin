@@ -89,7 +89,9 @@ class CodeMap:
         return code_map
 
     def _add_file(self, path: Path) -> None:
-        relative = str(path.relative_to(self.root))
+        # as_posix: a module name is data that other things compare, so it reads
+        # the same on Windows as on Linux rather than carrying backslashes.
+        relative = path.relative_to(self.root).as_posix()
         try:
             if path.stat().st_size > MAX_FILE_BYTES:
                 self.skipped.append({"module": relative, "reason": "larger than the read cap"})

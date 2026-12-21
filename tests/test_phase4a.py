@@ -274,6 +274,8 @@ class TestApprovalGates(Phase4Mixin, unittest.TestCase):
 # ---------------------------------------------------------------------------
 # The vault
 # ---------------------------------------------------------------------------
+# The assertion is a file mode.
+@unittest.skipIf(sys.platform == "win32", "POSIX permission bits do not exist on Windows: access is decided by ACLs")
 class TestEncryptedVault(Phase4Mixin, unittest.TestCase):
     def test_a_new_vault_is_created_with_mode_0600(self):
         vault = self.vault()
@@ -699,6 +701,8 @@ class TestSQLiteConcurrency(Phase4Mixin, unittest.TestCase):
 # ---------------------------------------------------------------------------
 # The CLI
 # ---------------------------------------------------------------------------
+# The assertion is a file mode.
+@unittest.skipIf(sys.platform == "win32", "POSIX permission bits do not exist on Windows: access is decided by ACLs")
 class TestVaultCLI(Phase4Mixin, unittest.TestCase):
     def run_cli(self, *args: str, stdin: str = "", env: Dict[str, str] = None) -> subprocess.CompletedProcess:
         environment = {**os.environ, **(env or {})}

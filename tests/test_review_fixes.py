@@ -248,6 +248,8 @@ public class MeshBuilder : MonoBehaviour
 """
 
 
+# The fake compiler and the fake Blender are shell scripts.
+@unittest.skipIf(sys.platform == "win32", "the fake engine here is a POSIX shell script: it cannot be executed on Windows")
 class TestCSharpValidator(ReviewMixin, unittest.TestCase):
     def test_the_original_bug_is_now_rejected(self):
         with self.assertRaises(ToolError) as caught:
@@ -502,6 +504,8 @@ class TestReadmeCounts(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Finding 5a: sandbox resource limits
 # ---------------------------------------------------------------------------
+# The caps these tests prove are setrlimit caps.
+@unittest.skipIf(sys.platform == "win32", "setrlimit is POSIX-only; on Windows this run is a timeout and nothing more")
 class TestSandboxLimits(ReviewMixin, unittest.TestCase):
     def make_box(self, **kwargs: Any) -> CodeSandboxTool:
         return CodeSandboxTool(Path(tempfile.mkdtemp()) / "sandbox", **kwargs)
@@ -559,6 +563,8 @@ class TestSandboxLimits(ReviewMixin, unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Finding 5b: the Blender render check
 # ---------------------------------------------------------------------------
+# The fake compiler and the fake Blender are shell scripts.
+@unittest.skipIf(sys.platform == "win32", "the fake engine here is a POSIX shell script: it cannot be executed on Windows")
 class TestBlenderRenderCheck(ReviewMixin, unittest.TestCase):
     def test_template_renders_when_asked(self):
         tool = self.make_tool()

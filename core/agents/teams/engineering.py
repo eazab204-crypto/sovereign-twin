@@ -89,7 +89,9 @@ class EngineeringAgent:
                     continue
                 if len(entries) >= limit:
                     break
-                entries.append(str(relative))
+                # as_posix: the entry is data another step compares, so it reads
+                # the same on Windows as on Linux.
+                entries.append(relative.as_posix())
             return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team,
                                status="completed", output={"action": "tree", "entries": entries},
                                untrusted=False)

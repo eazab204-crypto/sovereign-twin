@@ -323,6 +323,8 @@ class TestStage3Settings(Stage3Mixin, unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Docker sandbox
 # ---------------------------------------------------------------------------
+# A fake docker is a shell script; Windows cannot execute it.
+@unittest.skipIf(sys.platform == "win32", "the fake engine here is a POSIX shell script: it cannot be executed on Windows")
 class TestDockerSandboxFlags(FakeDockerMixin, unittest.TestCase):
     def setUp(self):
         self.tool = self.make_docker_tool()
@@ -369,6 +371,8 @@ class TestDockerSandboxFlags(FakeDockerMixin, unittest.TestCase):
         self.assertEqual(argv[-3:], [self.tool.image, "python", "/work/main.py"])
 
 
+# A fake docker is a shell script; Windows cannot execute it.
+@unittest.skipIf(sys.platform == "win32", "the fake engine here is a POSIX shell script: it cannot be executed on Windows")
 class TestDockerSandboxRuns(FakeDockerMixin, unittest.TestCase):
     def test_a_container_run_reports_its_output(self):
         tool = self.make_docker_tool()

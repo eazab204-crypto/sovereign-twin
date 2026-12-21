@@ -1,0 +1,22 @@
+# The working tree is LF everywhere, on every platform.
+#
+# Without this, a Windows checkout converts every text file to CRLF, so a test
+# fixture holding a line break arrives as \r\n and the same fact or file has a
+# different length on his laptop than on the runner. A repository that hashes and
+# compares content cannot afford that.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.pdf binary
+*.docx binary
+*.xlsx binary
+*.pptx binary
+*.glb binary
+*.gltf binary
+*.fbx binary
+*.zip binary
+*.key binary
+*.crt binary
