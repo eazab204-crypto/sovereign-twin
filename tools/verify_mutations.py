@@ -67,7 +67,7 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '.test_leaving_the_site_he_named_asks',
     ),
     (
-        "any search box is free, not only one inside the site he named",
+        "a search is free on a page outside the site he named",
         'core/browser/policy.py',
         '                    and self.within_scope(context.domain)):',
         '                    and True):',
