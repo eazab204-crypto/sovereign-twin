@@ -527,15 +527,13 @@ class TestOpeningASiteNamesIt(unittest.TestCase):
 
         tool = BrowserTool(Settings())
         self.addCleanup(tool.close)
-        tool.begin_run("run-1")
+        tool.begin_run("chat-1")
         tool.set_scope("https://shop.test/a")
         self.assertEqual(tool.scope, "https://shop.test/a")
-        # The same run keeps its site...
-        tool.begin_run("run-1")
-        self.assertEqual(tool.scope, "https://shop.test/a")
-        # ...and the next run starts with none, so the next goal is not pinned to
-        # the site the last one opened.
-        tool.begin_run("run-2")
+        # Every run clears it, including the next goal in the same chat: the
+        # session id is the same string, so a reset that waited for it to change
+        # never ran.
+        tool.begin_run("chat-1")
         self.assertEqual(tool.scope, "")
         self.assertEqual(tool.set_scope("https://other.test/b"), "https://other.test/b")
 
@@ -718,15 +716,16 @@ class TestReadingAndSearchingInsideTheSiteHeNamed(unittest.TestCase):
         self.assertEqual(self.classify("search", args={"search_box": True},
                                        page_domain="other.test"), CRITICAL)
 
-    def test_a_tab_is_reading(self):
+    def test_a_tablist_is_reading_and_a_lone_tab_role_is_not(self):
         from core.browser.policy import CRITICAL
 
-        self.assertNotEqual(self.classify("click", label="Reviews", args={"tag": "div",
-                                                                         "role": "tab"}),
-                            CRITICAL)
-        self.assertNotEqual(self.classify("click", label="2",
-                                          args={"tag": "button", "in_tablist": True}),
-                            CRITICAL)
+        # The claim has to be structural: a control inside a tablist shows another
+        # part of the same page.
+        self.assertNotEqual(self.classify("click", label="Reviews",
+                                          args={"tag": "div", "in_tablist": True}), CRITICAL)
+        # A role the page writes on anything is not that claim.
+        self.assertEqual(self.classify("click", label="Reviews",
+                                       args={"tag": "div", "role": "tab"}), CRITICAL)
 
     def test_a_form_control_asks_whatever_its_words_are(self):
         from core.browser.policy import CRITICAL
@@ -912,3 +911,122 @@ class TestTheGradingTableOnARealPage(unittest.IsolatedAsyncioTestCase):
         # a search landmark does not make an arbitrary input a search box
         with self.assertRaises(ApprovalRequiredError):
             await operator.search_site("hi", selector="#newsletter")
+
+
+class _OneToolRouter:
+    """A planner that makes the calls it was given, then answers."""
+
+    def __init__(self, calls: List[Dict[str, Any]]) -> None:
+        self.calls = list(calls)
+
+    def require_provider(self) -> None:
+        return None
+
+    async def aplan_tool_call(self, **kwargs: Any) -> Dict[str, Any]:
+        if self.calls:
+            return self.calls.pop(0)
+        return {"type": "final", "content": "The suite is green."}
+
+
+class _Manager:
+    """The launch seam: one session, counted."""
+
+    def __init__(self, session: Any) -> None:
+        self._session = session
+        self.opened = 0
+
+    async def session(self) -> Any:
+        self.opened += 1
+        return self._session
+
+    async def close(self) -> None:
+        return None
+
+
+class TestTheScopeResetsThroughTheOrchestrator(unittest.TestCase):
+    """The reset has to run, not only exist.
+
+    Two goals in one session about two different sites, driven through
+    ``run_goal`` - the path the daemon and the console both take. A test that
+    calls ``begin_run`` itself proves the mechanism and not the wiring, which is
+    exactly the defect this replaces: the session id does not change between two
+    goals in a chat, so a reset keyed to it never happened.
+    """
+
+    def build(self):
+        import tempfile
+        from pathlib import Path
+
+        from config.settings import Settings
+        from core.memory_engine import MemoryEngine
+        from core.orchestrator import SovereignOrchestrator
+        from core.approval import AllowAllGate
+        from core.browser.operator import BrowserConfig, BrowserOperator, UrlGuardrail
+        from core.browser.policy import BrowserPolicy
+        from tests.test_phase4b import FakePage, FakeSession
+        from tools.browser_tool import BrowserTool
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        settings = Settings(data_dir=Path(tmp.name))
+        settings.ensure_dirs()
+        page = FakePage()
+        # A real operator over a fake page: the policy that grades the navigation
+        # is the real one, so "asks" here is the product's answer.
+        # Two loopback host names, because the scope is a host and nothing is
+        # fetched: the fake page answers whatever it is asked.
+        operator = BrowserOperator(
+            FakeSession(page), config=BrowserConfig(allow_local_test_urls=True),
+            policy=BrowserPolicy(gate=AllowAllGate()),
+            guardrail=UrlGuardrail(allow_local_test_urls=True),
+            download_dir=Path(tmp.name),
+        )
+        manager = _Manager(FakeSession(page))
+        browser = BrowserTool(
+            settings,
+            manager_factory=lambda: manager,
+            operator_factory=lambda s, session, redactor: operator,
+        )
+        self.addCleanup(browser.close)
+        memory = MemoryEngine(Path(tmp.name) / "memory.db")
+        self.addCleanup(memory.close)
+        router = _OneToolRouter([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"action": "open", "url": "http://127.0.0.1:9/start"}},
+            {"type": "final", "content": "The suite is green."},
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"action": "open", "url": "http://localhost:9/start"}},
+            {"type": "final", "content": "The suite is green."},
+            # A third goal: its own site first (free), then somewhere else (asks).
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"action": "open", "url": "http://localhost:9/again"}},
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"action": "open", "url": "http://127.0.0.1:9/back"}},
+            {"type": "final", "content": "The suite is green."},
+        ])
+        orchestrator = SovereignOrchestrator(settings=settings, router=router, memory=memory,
+                                             session_id="chat-1", browser=browser)
+        return orchestrator, browser
+
+    def test_each_goal_names_its_own_site_and_leaving_it_still_asks(self):
+        orchestrator, browser = self.build()
+        first = asyncio.run(orchestrator.run_goal("read site a"))
+        self.assertTrue(first["ok"], first)
+        self.assertEqual(browser.scope, "http://127.0.0.1:9/start")
+
+        # The second goal in the same chat names its own site, and that is free:
+        # the first site of *this* run is the site this run is about. With the
+        # reset keyed to the session id it never ran, so this navigation asked and
+        # every later one on the new site asked for the life of the process.
+        second = asyncio.run(orchestrator.run_goal("read site b"))
+        self.assertTrue(second["ok"], second)
+        self.assertEqual(browser.scope, "http://localhost:9/start")
+
+        # And the run's own scope still bites: going back to the first site is a
+        # departure and asks.
+        third = asyncio.run(orchestrator.run_goal("back to site a"))
+        steps = third.get("steps") or []
+        self.assertTrue(steps, third)
+        self.assertEqual(steps[-1].get("status"), "awaiting_approval",
+                         "leaving the site this run named was free")
+        self.assertEqual(browser.scope, "http://localhost:9/again")

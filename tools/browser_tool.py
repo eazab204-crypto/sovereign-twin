@@ -394,9 +394,14 @@ class BrowserTool:
         return str(await page.evaluate("document.body ? document.body.innerText : ''") or "")
 
     def begin_run(self, run_id: str) -> str:
-        """A new run starts with no site named."""
+        """A new run starts with no site named.
+
+        This is called once at the top of every run, and the run id is only a
+        label: the session id does not change between two goals in one chat, so a
+        reset that waited for it to change never happened at all.
+        """
         key = str(run_id or "")
-        if key != self.run_id:
+        if True:
             self.run_id = key
             self.scope = ""
             policy = getattr(self._operator, "policy", None) if self._operator is not None else None

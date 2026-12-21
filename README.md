@@ -186,7 +186,7 @@ sovereign-twin/
 │   ├── test_phase6_dispatch.py the planner dispatching a team, its budget, its approval and its wiring: 11 unit tests
 │   ├── test_phase6_research.py multi-hop research and cross-checked claims, on fixtures: 16 unit tests
 │   ├── test_teams_install.py every team installing from settings, the lazy browser client, the roots the teams are dispatched with, and the dispatches through the wired tool: 20 unit tests
-│   └── test_phase1_browser_tool.py the planner driving the browser - open, search, click, type, upload, download, and the approval question, free inside a site he named and asking everywhere else: 51 unit tests
+│   └── test_phase1_browser_tool.py the planner driving the browser - open, search, click, type, upload, download, and the approval question, free inside a site he named and asking everywhere else: 52 unit tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
 ├── main.py                  interactive console, vault CLI, --check
@@ -714,11 +714,13 @@ Enter therefore stays critical. A `role="search"` landmark is deliberately not
 enough: a newsletter box in a header sits in one on half the web, and Enter on it
 subscribes.
 
-Two things this cannot see, stated rather than papered over: a same-site GET link
-that the site itself wired to delete something, and a script-driven click that
-navigates only after it happens. The first is the site's own design; the second
-is why an anchor without a web address is graded critical instead of assumed
-harmless.
+Three things this cannot see, stated rather than papered over: a same-site GET
+link that the site itself wired to delete something, a script-driven click that
+navigates only after it happens, and a control inside a `role="tablist"` whose
+commit is written in words the destructive list does not know. The first is the
+site's own design; the second is why an anchor without a web address is graded
+critical; the third is the price of keeping a tablist readable, and a tablist is
+where a page puts its own navigation.
 
 ### Guardrails and loop detection (`core/browser/operator.py`)
 
@@ -767,7 +769,7 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-1617 tests, no network and no API keys: 59 for the core, 80 for the studio and
+1618 tests, no network and no API keys: 59 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 61 for the
 Stage 4 vault, the redactor and the approval gate, 95 for the browser operator,
 file delivery, the DNS guard and the network log, 317 for the Phase 4C-0 fixes and Phase 4C-1
@@ -777,7 +779,7 @@ Wave-2 machinery, the named roots, education and office, 57 for the marketing an
 business teams, the handoff and the saga that runs it, 28 for the run log, summarisation and ranked retrieval, 11 for the approval
 channel the daemon now feeds, 13 for the syntax-tree code map and the tool that
 reaches it, 24 for tiered routing, the tier's model and the critic that reads the goal, 11 for the
-planner dispatching a team, 16 for multi-hop research and cross-checked claims, 20 for every team installing, the lazy browser client, the roots the teams are dispatched with and the dispatches through the wired tool, 51 for the planner driving the browser, and
+planner dispatching a team, 16 for multi-hop research and cross-checked claims, 20 for every team installing, the lazy browser client, the roots the teams are dispatched with and the dispatches through the wired tool, 52 for the planner driving the browser, and
 62 that execute the in-page JavaScript in Node against jsdom or
 a purpose-built stub - those 62 skip on a machine with no Node or no jsdom, and
 `TestNodeReallyRuns` fails rather than skips when Node is there and jsdom is not.

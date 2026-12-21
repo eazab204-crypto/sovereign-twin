@@ -710,10 +710,12 @@ class BrowserPolicy:
                 # has already been checked for leaving the site, above, and a link
                 # that says it commits was caught before this.
                 return GUARDED
-            if role == "tab" or args.get("in_tablist"):
-                # A tab shows another part of the same page. A destructive label
-                # and a form control were already stopped above, so a "Subscribe"
-                # button inside a tablist still asks.
+            if args.get("in_tablist"):
+                # Inside a tablist, a control shows another part of the same page.
+                # The claim has to be structural: a lone role="tab" is a word the
+                # page writes on anything, and a destructive label and a form
+                # control were already stopped above, so a "Subscribe" button in a
+                # tablist still asks.
                 return GUARDED
             if reading_control(label):
                 return GUARDED

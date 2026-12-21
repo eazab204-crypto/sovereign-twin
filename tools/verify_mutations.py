@@ -93,10 +93,10 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         "the scope outlives the run that named it",
         'tools/browser_tool.py',
-        '            self.run_id = key\n            self.scope = ""',
-        '            self.run_id = key',
-        'tests.test_phase1_browser_tool.TestOpeningASiteNamesIt'
-        '.test_a_new_run_clears_the_scope',
+        '        if True:',
+        '        if key != self.run_id:',
+        'tests.test_phase1_browser_tool.TestTheScopeResetsThroughTheOrchestrator'
+        '.test_each_goal_names_its_own_site_and_leaving_it_still_asks',
     ),
     (
         "a control that is not a link runs free",
