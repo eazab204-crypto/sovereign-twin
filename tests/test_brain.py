@@ -395,6 +395,19 @@ class TestABusyModel(unittest.TestCase):
         self.assertEqual(reply.answer, "Here is the answer.")
         self.assertTrue(reply.finished)
 
+    def test_the_wait_is_the_one_the_provider_named(self):
+        """Groq says "try again in 38.4s"; waiting the fixed 1s just spends a call."""
+        from core.brain import _busy_wait
+
+        busy = AllProvidersFailed(
+            "every provider in the chain failed:\ngroq:openai/gpt-oss-20b -> BrainError: "
+            'HTTP 429: {"error":{"message":"Rate limit reached ... Please try again in '
+            '38.3925s. Need more tokens?"}}'
+        )
+        self.assertEqual(_busy_wait(busy, 1.0), 38.3925)
+        self.assertEqual(_busy_wait(AllProvidersFailed("HTTP 503: UNAVAILABLE"), 2.0), 2.0)
+        self.assertEqual(_busy_wait(AllProvidersFailed("try again in 900s"), 2.0), 60.0)
+
     def test_any_other_failure_is_not_swallowed(self):
         class Broken:
             async def aplan_tool_call(self, **kwargs):

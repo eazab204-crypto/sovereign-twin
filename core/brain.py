@@ -23,6 +23,7 @@ place that decides and not two.
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
@@ -325,7 +326,7 @@ class ConversationBrain:
             except Exception as exc:  # noqa: BLE001 - only a busy model is swallowed
                 if not _model_busy(exc) or attempt == attempts - 1:
                     raise
-                await asyncio.sleep(self.retry_delay * (attempt + 1))
+                await asyncio.sleep(_busy_wait(exc, self.retry_delay * (attempt + 1)))
         raise AssertionError("unreachable")
 
     # ---------------------------------------------------------- the reply
@@ -434,6 +435,21 @@ class ConversationBrain:
 #: The words a provider uses when it is saturated rather than broken.
 BUSY_MARKERS = ("503", "UNAVAILABLE", "rate limit", "rate_limit", "quota",
                 "high demand", "429")
+
+#: Groq's own words on a 429: "Please try again in 38.3925s". Waiting the time
+#: the provider names beats guessing: a free tier's minute has to pass.
+_RETRY_AFTER_RE = re.compile(r"try again in (\d+(?:\.\d+)?)\s*s", re.IGNORECASE)
+
+#: The longest the brain will sit quiet waiting for a busy model.
+BUSY_WAIT_CAP = 60.0
+
+
+def _busy_wait(exc: BaseException, default: float) -> float:
+    """How long to wait for a busy model: its own hint when it gives one."""
+    match = _RETRY_AFTER_RE.search(str(exc))
+    if match:
+        return min(BUSY_WAIT_CAP, max(0.0, float(match.group(1))))
+    return max(0.0, float(default))
 
 
 def _model_busy(exc: BaseException) -> bool:

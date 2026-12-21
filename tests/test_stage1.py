@@ -22,6 +22,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from config.settings import Settings  # noqa: E402
 from core.brain_router import (  # noqa: E402
     AllProvidersFailed,
+    BrainError,
     BrainRouter,
     NoProviderConfigured,
     extract_json,
@@ -545,6 +546,136 @@ class TestBrainRouterParsing(unittest.TestCase):
             finally:
                 BrainRouter._post_sync = original
             self.assertIn("gemini", str(caught.exception))
+
+    # --- a model's own bad output is asked again, not treated as a dead provider
+    @staticmethod
+    def _groq_misfire() -> "BrainError":
+        """The exact 400 Groq returned to a live gpt-oss run on 2026-12-21."""
+        return BrainError(
+            'HTTP 400: {"error":{"message":"Tool choice is none, but model called a '
+            'tool","type":"invalid_request_error","code":"tool_use_failed",'
+            '"failed_generation":"{\\"name\\": \\"browser\\"}"}}'
+        )
+
+    def _router_on_groq_only(self, tmp: str) -> "BrainRouter":
+        settings = Settings.load(
+            env_file=Path(tmp) / "none.env",
+            overrides={
+                "workspace_dir": Path(tmp) / "w",
+                "data_dir": Path(tmp) / "d",
+                "skills_dir": Path(tmp) / "s",
+                "primary_provider": "groq",
+                "gemini_api_key": "",
+                "groq_api_key": "q",
+                "local_llm_url": "",
+            },
+        )
+        return BrainRouter(settings)
+
+    def test_a_model_that_misfires_is_asked_again_on_the_same_provider(self):
+        """The request was fine; the model's output was not. Ask it again."""
+        with tempfile.TemporaryDirectory() as tmp:
+            router = self._router_on_groq_only(tmp)
+            calls = []
+            misfire = self._groq_misfire()
+
+            def misfire_then_answer(self, spec, messages, temperature, max_output_tokens):
+                calls.append(spec.name)
+                if len(calls) == 1:
+                    raise misfire
+                return "the answer"
+
+            original = BrainRouter._post_sync
+            BrainRouter._post_sync = misfire_then_answer
+            try:
+                text = router.complete("hello")
+            finally:
+                BrainRouter._post_sync = original
+
+            self.assertEqual(text, "the answer")
+            self.assertEqual(calls, ["groq", "groq"])
+            self.assertEqual(router.last_provider, "groq:llama-3.3-70b-versatile")
+
+    def test_a_misfire_that_never_clears_moves_on_and_says_so(self):
+        """Three asks, then the chain moves on rather than dying on the spot."""
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings.load(
+                env_file=Path(tmp) / "none.env",
+                overrides={
+                    "workspace_dir": Path(tmp) / "w",
+                    "data_dir": Path(tmp) / "d",
+                    "skills_dir": Path(tmp) / "s",
+                    "primary_provider": "gemini",
+                    "gemini_api_key": "g",
+                    "groq_api_key": "q",
+                    "local_llm_url": "",
+                },
+            )
+            router = BrainRouter(settings)
+            calls = []
+            misfire = self._groq_misfire()
+
+            def gemini_misfires(self, spec, messages, temperature, max_output_tokens):
+                calls.append(spec.name)
+                if spec.name == "gemini":
+                    raise misfire
+                return "from the fallback"
+
+            original = BrainRouter._post_sync
+            BrainRouter._post_sync = gemini_misfires
+            try:
+                text = router.complete("hello")
+            finally:
+                BrainRouter._post_sync = original
+
+            self.assertEqual(text, "from the fallback")
+            self.assertEqual(calls, ["gemini", "gemini", "gemini", "groq"])
+            self.assertIn("tool_use_failed", " ".join(router.last_errors))
+
+    def test_an_ordinary_provider_error_is_not_asked_again(self):
+        """A 429 is the provider being busy, not the model misfiring."""
+        with tempfile.TemporaryDirectory() as tmp:
+            router = self._router_on_groq_only(tmp)
+            calls = []
+
+            def rate_limited(self, spec, messages, temperature, max_output_tokens):
+                calls.append(spec.name)
+                raise BrainError("HTTP 429: rate limit reached")
+
+            original = BrainRouter._post_sync
+            BrainRouter._post_sync = rate_limited
+            try:
+                with self.assertRaises(AllProvidersFailed):
+                    router.complete("hello")
+            finally:
+                BrainRouter._post_sync = original
+
+            self.assertEqual(calls, ["groq"])
+
+    def test_a_model_that_reasoned_its_budget_away_is_asked_with_more_room(self):
+        """gpt-oss on Groq thinks out of the same budget: an empty answer is not a dead provider."""
+        with tempfile.TemporaryDirectory() as tmp:
+            router = self._router_on_groq_only(tmp)
+            budgets = []
+
+            def thinking_then_answer(self, spec, messages, temperature, max_output_tokens):
+                budgets.append(max_output_tokens)
+                if len(budgets) == 1:
+                    raise BrainError(
+                        "provider returned empty content: the model spent its budget "
+                        "reasoning (finish_reason=length)"
+                    )
+                return "the answer"
+
+            original = BrainRouter._post_sync
+            BrainRouter._post_sync = thinking_then_answer
+            try:
+                text = router.complete("hello", max_output_tokens=600)
+            finally:
+                BrainRouter._post_sync = original
+
+            self.assertEqual(text, "the answer")
+            self.assertEqual(budgets, [600, 1200])
 
 
 # ---------------------------------------------------------------------------

@@ -112,6 +112,9 @@ class Settings(BaseModel):
     primary_provider: str = "gemini"
     max_self_heal_retries: int = 3
     request_timeout: float = 60.0
+    #: How many times a model that emits a malformed tool call is asked again
+    #: before the chain moves on. Groq's gpt-oss models do this every few calls.
+    model_misfire_retries: int = 2
 
     gemini_api_key: str = ""
     groq_api_key: str = ""
@@ -321,6 +324,7 @@ class Settings(BaseModel):
             "sandbox_cpu_seconds": _env_int("SANDBOX_CPU_SECONDS", 60),
             "sandbox_max_output_bytes": _env_int("SANDBOX_MAX_OUTPUT_BYTES", 65536),
             "request_timeout": _env_float("REQUEST_TIMEOUT_SECONDS", 60.0),
+            "model_misfire_retries": _env_int("MODEL_MISFIRE_RETRIES", 2),
             "gemini_api_key": _env_str("GEMINI_API_KEY"),
             "groq_api_key": _env_str("GROQ_API_KEY"),
             "openrouter_api_key": _env_str("OPENROUTER_API_KEY"),

@@ -37,6 +37,12 @@ FALLBACK_STATUS_CODES = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 529})
 #: ``precise`` is for code, tool calls and anything that must be reproducible.
 MODE_TEMPERATURES = {"creative": 0.85, "balanced": 0.4, "precise": 0.15}
 
+#: The model's own misfire, not a bad request: Groq answers ``400 tool_use_failed``
+#: ("Tool choice is none, but model called a tool") when a model emits a native
+#: tool call although no tools were offered. Asking the same provider again is
+#: what fixes it; moving down the chain only reaches a model that is not there.
+MISFIRE_MARKERS = ("tool_use_failed", "tool choice is none", "failed_generation")
+
 
 class BrainError(RuntimeError):
     """Base class for routing failures."""
@@ -44,6 +50,17 @@ class BrainError(RuntimeError):
 
 class NoProviderConfigured(BrainError):
     """No API key and no local server: there is nothing to talk to."""
+
+
+def _model_misfired(exc: BaseException) -> bool:
+    """True when the failure is the model's own bad output, worth one more ask."""
+    text = str(exc).lower()
+    return any(marker in text for marker in MISFIRE_MARKERS)
+
+
+def _ran_out_of_thinking_room(exc: BaseException) -> bool:
+    """True when the model reasoned until the token budget ran out."""
+    return "spent its budget reasoning" in str(exc)
 
 
 class AllProvidersFailed(BrainError):
@@ -405,13 +422,23 @@ class BrainRouter:
         choices = data.get("choices") or []
         if not choices:
             raise BrainError("provider returned no choices")
-        message = (choices[0] or {}).get("message") or {}
+        choice = choices[0] or {}
+        message = choice.get("message") or {}
         text = message.get("content")
         if isinstance(text, list):  # some gateways return content parts
             text = "".join(
                 part.get("text", "") for part in text if isinstance(part, dict)
             )
         if not text or not str(text).strip():
+            # A reasoning model (gpt-oss on Groq) spends the same token budget on
+            # its thinking. When the budget runs out the content is empty and the
+            # reasoning is all that came back: the answer needs a bigger budget,
+            # not a different provider.
+            if str(message.get("reasoning") or "").strip() or choice.get("finish_reason") == "length":
+                raise BrainError(
+                    "provider returned empty content: the model spent its budget "
+                    f"reasoning (finish_reason={choice.get('finish_reason')})"
+                )
             raise BrainError("provider returned empty content")
         return str(text)
 
@@ -474,6 +501,10 @@ class BrainRouter:
         data = response.json()
         return self._parse_gemini(data) if spec.kind == "gemini" else self._parse_openai(data)
 
+    def _misfire_attempts(self) -> int:
+        """One ask, plus the retries a model's own bad output earns."""
+        return 1 + max(0, int(getattr(self.settings, "model_misfire_retries", 2)))
+
     @staticmethod
     def _describe(exc: Exception) -> str:
         if isinstance(exc, httpx.TimeoutException):
@@ -512,13 +543,21 @@ class BrainRouter:
         messages = self._build_messages(prompt, system, history)
         errors: List[str] = []
         for spec in self.order_for_tier(tier):
-            try:
-                text = self._post_sync(spec, messages, temperature, max_output_tokens)
-                self.last_provider = spec.label()
-                self.last_errors = errors
-                return text
-            except Exception as exc:  # noqa: BLE001 - any failure means "try next"
-                errors.append(f"{spec.label()} -> {self._describe(exc)}")
+            budget = int(max_output_tokens)
+            for attempt in range(self._misfire_attempts()):
+                try:
+                    text = self._post_sync(spec, messages, temperature, budget)
+                    self.last_provider = spec.label()
+                    self.last_errors = errors
+                    return text
+                except Exception as exc:  # noqa: BLE001 - any failure means "try next"
+                    if _ran_out_of_thinking_room(exc) and budget < 8192:
+                        budget = min(8192, budget * 2)
+                        continue
+                    if _model_misfired(exc) and attempt + 1 < self._misfire_attempts():
+                        continue
+                    errors.append(f"{spec.label()} -> {self._describe(exc)}")
+                    break
         self.last_errors = errors
         raise AllProvidersFailed(
             "every provider in the chain failed:\n" + "\n".join(errors), errors
@@ -540,13 +579,21 @@ class BrainRouter:
         messages = self._build_messages(prompt, system, history)
         errors: List[str] = []
         for spec in self.order_for_tier(tier):
-            try:
-                text = await self._post_async(spec, messages, temperature, max_output_tokens)
-                self.last_provider = spec.label()
-                self.last_errors = errors
-                return text
-            except Exception as exc:  # noqa: BLE001 - any failure means "try next"
-                errors.append(f"{spec.label()} -> {self._describe(exc)}")
+            budget = int(max_output_tokens)
+            for attempt in range(self._misfire_attempts()):
+                try:
+                    text = await self._post_async(spec, messages, temperature, budget)
+                    self.last_provider = spec.label()
+                    self.last_errors = errors
+                    return text
+                except Exception as exc:  # noqa: BLE001 - any failure means "try next"
+                    if _ran_out_of_thinking_room(exc) and budget < 8192:
+                        budget = min(8192, budget * 2)
+                        continue
+                    if _model_misfired(exc) and attempt + 1 < self._misfire_attempts():
+                        continue
+                    errors.append(f"{spec.label()} -> {self._describe(exc)}")
+                    break
         self.last_errors = errors
         raise AllProvidersFailed(
             "every provider in the chain failed:\n" + "\n".join(errors), errors
