@@ -402,3 +402,73 @@ class TestABusyModel(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             self.brain(Broken()).handle("hello")
+
+
+class BrowserWorkerTool:
+    """A browser-shaped tool: it records the calls and answers like the real one."""
+
+    def __init__(self, observation=None):
+        self.calls = []
+        self.observation = observation or {"observation": {"elements": [
+            {"tag": "input", "role": "searchbox", "input_type": "search",
+             "css_selector": "#q", "mark_id": 1}]}}
+
+    def schema(self):
+        return {"name": "browser", "parameters": {"type": "object", "properties": {}}}
+
+    async def execute(self, **kwargs):
+        self.calls.append(dict(kwargs))
+        if kwargs.get("action") == "observe":
+            return {"ok": True, "observation": self.observation["observation"]}
+        return {"ok": True, "text": "url: https://shop.test/search?q=Tanta"}
+
+
+class TestTheWorkerDoesWhatTheJobNeeds(unittest.TestCase):
+    """The planner says what it wants; the worker knows the order and the box."""
+
+    def test_a_page_and_an_action_on_it_opens_the_page_first(self):
+        tool = BrowserWorkerTool()
+        runner = WorkerRunner({"browser": tool})
+        report = runner(WorkerAssignment(job="search the site", tool="browser",
+                                         inputs={"action": "search", "url": "https://shop.test/",
+                                                 "text": "Tanta"}))
+        # open, then the site's own box is found, then the search
+        self.assertEqual([call["action"] for call in tool.calls], ["open", "observe", "search"])
+        self.assertEqual(tool.calls[0]["url"], "https://shop.test/", "the open lost its url")
+        self.assertIn("opened https://shop.test/", report.did[0])
+        self.assertTrue(report.finished, report.blocked)
+
+    def test_a_search_with_no_box_finds_the_sites_own_search_box(self):
+        tool = BrowserWorkerTool()
+        runner = WorkerRunner({"browser": tool})
+        report = runner(WorkerAssignment(job="search the site", tool="browser",
+                                         inputs={"action": "search", "url": "https://shop.test/",
+                                                 "text": "Tanta"}))
+        search = [call for call in tool.calls if call.get("action") == "search"][0]
+        self.assertEqual(search["selector"], "#q", "the worker did not find the search box")
+        self.assertTrue(report.finished, report.blocked)
+
+
+class TestTheAnswerWhenTheModelGoesQuiet(unittest.TestCase):
+    """The work can be finished while the model's own words are not available."""
+
+    class BusyAfterTheWorker:
+        def __init__(self):
+            self.calls = 0
+
+        async def aplan_tool_call(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return {"type": "tool_call", "tool": "browser",
+                        "arguments": {"job": "read the page", "action": "read"}}
+            raise AllProvidersFailed("HTTP 429: rate limit reached")
+
+    def test_the_report_reaches_him_when_the_model_is_busy(self):
+        brain = ConversationBrain(session_id="chat-1", router=self.BusyAfterTheWorker(),
+                                  memory=RecordingMemory(),
+                                  tools={"browser": SearchTool(text="Tanta is in the Delta.")},
+                                  model_retries=0)
+        reply = brain.handle("read the page and tell me what it says")
+        self.assertIn("Tanta is in the Delta.", reply.answer,
+                      "the work was done and the answer said nothing happened")
+        self.assertIn("model is busy", reply.answer.lower())

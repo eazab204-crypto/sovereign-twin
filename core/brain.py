@@ -24,7 +24,7 @@ place that decides and not two.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from core.agents.contract import WORKER_REPORT_FIELDS, WorkerReport
@@ -35,7 +35,11 @@ MAX_HANDOFFS = 3
 
 #: The tools a worker may be handed. A tool that runs a worker is never on it:
 #: one level is a rule of the brain, not a hope about the model.
-WORKER_TOOLS = ("browser", "sandbox", "files")
+#: The names the tools give themselves in their own schemas. `sandbox` is
+#: `code_sandbox` here: the brain offered `code_sandbox` to the planner and then
+#: refused it as "not a worker tool", which is a worker the model could see and
+#: the brain would not hand anything to.
+WORKER_TOOLS = ("browser", "code_sandbox", "files")
 
 
 @dataclass(frozen=True)
@@ -114,11 +118,55 @@ class WorkerRunner:
         if assignment.tool not in WORKER_TOOLS:
             # One level: a worker never gets the tool that runs workers.
             return WorkerReport(blocked=[f"{assignment.tool} is not a tool a worker may be given"])
+        opened = ""
+        inputs = dict(assignment.inputs)
         try:
-            result = _execute(tool, assignment.inputs)
+            # A job that names a page and an action on it needs the page open
+            # first. The planner says what it wants ("search this site for X"); the
+            # worker is what knows the order.
+            action = str(inputs.get("action") or "")
+            url = str(inputs.get("url") or "")
+            if assignment.tool == "browser" and url and action and action != "open":
+                opener = dict(inputs, action="open")
+                first = _execute(tool, opener)
+                if isinstance(first, Mapping) and first.get("ok"):
+                    opened = url
+                    inputs.pop("url", None)
+            if (assignment.tool == "browser" and action == "search"
+                    and not inputs.get("selector") and not inputs.get("mark_id")):
+                # "Search this site" does not name a box. The worker finds the
+                # site's own search box in what the page offers, rather than
+                # asking the planner to guess a selector it cannot see.
+                selector = _find_search_box(tool)
+                if selector:
+                    inputs["selector"] = selector
+            result = _execute(tool, inputs)
         except Exception as exc:  # noqa: BLE001 - a worker that fell over still reports
             return WorkerReport(did=[assignment.job], needs=[f"{type(exc).__name__}: {exc}"])
-        return report_from_tool_result(assignment, result)
+        report = report_from_tool_result(assignment, result)
+        if opened:
+            report = replace(report, did=[f"opened {opened}"] + [
+                item for item in report.did if item != "none"])
+        return report
+
+
+def _find_search_box(tool: Any) -> str:
+    """The site's own search box on the current page, as a selector, or ""."""
+    try:
+        seen = _execute(tool, {"action": "observe"})
+    except Exception:  # noqa: BLE001 - no observation is no box, not a failure
+        return ""
+    elements = ((seen or {}).get("observation") or {}).get("elements") or []
+    for element in elements:
+        get = element.get if isinstance(element, Mapping) else lambda key, e=element: getattr(e, key, None)
+        kind = str(get("input_type") or "").lower()
+        role = str(get("role") or "").lower()
+        tag = str(get("tag") or "").lower()
+        if tag != "input" and kind == "" and role == "":
+            continue
+        if kind == "search" or role == "searchbox":
+            return str(get("css_selector") or "")
+    return ""
 
 
 def _execute(tool: Any, inputs: Mapping[str, Any]) -> Any:
@@ -217,9 +265,19 @@ class ConversationBrain:
             except Exception as exc:  # noqa: BLE001 - a busy model is answered, not raised
                 if not _model_busy(exc):
                     raise
-                reply.answer = ("The model is busy right now, so I could not start on that. "
-                                "Ask me again in a minute.")
-                reply.open_items.append("nothing was started: the model was busy every time")
+                if reply.reports:
+                    # The work is done; only the model's own words are missing. He
+                    # gets what came back, plainly, rather than "nothing happened".
+                    found = [item for report in reply.reports
+                             for item in report.found if item != "none"]
+                    reply.answer = ("The model is busy, so I cannot put this in my own words "
+                                    "yet. What the work found:\n"
+                                    + "\n".join(f"- {item}" for item in found[:3]))
+                    reply.open_items.append("the model was busy, so this is the report itself")
+                else:
+                    reply.answer = ("The model is busy right now, so I could not start on that. "
+                                    "Ask me again in a minute.")
+                    reply.open_items.append("nothing was started: the model was busy every time")
                 return self._finish(reply)
             if decision.get("type") != "tool_call":
                 reply.answer = str(decision.get("content") or "").strip()
@@ -309,7 +367,14 @@ class ConversationBrain:
     def _context(self, reply: BrainReply) -> str:
         lines = ["You are the brain of one conversation. You decide what you do "
                  "yourself and what you hand to a worker; a worker gets one job and "
-                 "reports back. You compose what the person hears."]
+                 "reports back. You compose what the person hears.",
+                 "Hand work to the worker that can do it. Reading, searching or "
+                 "opening a website is the `browser` worker: it opens a page, uses "
+                 "the site's own search box, and reads what the page says. The "
+                 "`code_sandbox` worker runs code and cannot see a web page, so it "
+                 "is the wrong hand for a request about a site. Do not repeat a "
+                 "hand-off that already came back with nothing; change the worker "
+                 "or answer with what you have."]
         for report in reply.reports:
             lines.append("A worker reported:\n" + report.summary())
         return "\n\n".join(lines)

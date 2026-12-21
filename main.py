@@ -95,10 +95,17 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
     # there for the scripts that drive one goal directly.
     from core.brain import ConversationBrain
 
-    brain_tools = {
-        "browser": tools.get("browser"),
-        "sandbox": sandbox,
-    }
+    # Keyed by each tool's own schema name, so the name the planner sees is the
+    # name the brain hands work to.
+    # Resolved from the orchestrator, so the brain is handed the same tool objects
+    # the planner is offered - by the name in their own schema. Keying them off the
+    # client objects instead gave the brain no browser at all: the client has no
+    # `name`, so the model was told its only worker was a code sandbox.
+    brain_tools = {}
+    for name in ("browser", "code_sandbox"):
+        tool = orchestrator._resolve_tool(name)
+        if tool is not None:
+            brain_tools[name] = tool
     brain = ConversationBrain(session_id=settings.session_id if hasattr(settings, "session_id") else "default",
                               router=router, memory=memory,
                               tools={name: tool for name, tool in brain_tools.items() if tool is not None})
