@@ -677,7 +677,23 @@ class MemoryEngine:
 
     def close(self) -> None:
         with self._lock:
-            self._conn.close()
+            try:
+                self._conn.close()
+            except sqlite3.Error:
+                pass
+
+    def __del__(self) -> None:  # pragma: no cover - runs at collection time
+        """Release the file when the engine goes away.
+
+        Windows will not delete a database file that is still open, so a caller
+        that forgets ``close()`` leaves a temporary folder that cannot be cleaned
+        up - which is exactly how the Windows job failed. Linux hides this by
+        unlinking an open file happily.
+        """
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001 - a dying object must not raise
+            pass
 
     def __enter__(self) -> "MemoryEngine":
         return self
