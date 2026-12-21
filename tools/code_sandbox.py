@@ -28,6 +28,9 @@ except ImportError:  # pragma: no cover - Windows
 
 #: Substrings that mark an environment variable as secret; such variables are
 #: stripped before the child process starts.
+#: SIGXCPU does not exist on Windows, where reading it raised out of every run.
+_SIGXCPU = getattr(signal, "SIGXCPU", None)
+
 _SECRET_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL")
 
 #: Variables the child genuinely needs to run Python sanely.
@@ -314,7 +317,7 @@ class CodeSandboxTool(BaseTool):
 
         if timed_out:
             stderr = (stderr + f"\n[sandbox] killed after {timeout}s timeout").strip()
-        elif exit_code == -signal.SIGXCPU:
+        elif _SIGXCPU is not None and exit_code == -_SIGXCPU:
             stderr = (
                 stderr + f"\n[sandbox] killed after {self.cpu_seconds}s of CPU time"
             ).strip()

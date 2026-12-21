@@ -626,7 +626,7 @@ class TestATimeoutReallyEndsTheProcess(unittest.TestCase):
             return FakeCompleted()
 
         with mock.patch.object(CodeSandboxTool, "_on_windows", staticmethod(lambda: True)), \
-             mock.patch("os.killpg", side_effect=AttributeError("no killpg on Windows")), \
+             mock.patch("os.killpg", create=True, side_effect=AttributeError("no killpg on Windows")), \
              mock.patch("subprocess.run", side_effect=fake_run):
             result = self._run("import time\ntime.sleep(300)\n", timeout=1)
 
