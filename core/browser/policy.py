@@ -543,8 +543,10 @@ class BrowserPolicy:
             # control "Continue" is ordinary. Inside a form, or on a submit
             # control, a click is critical whatever the label reads.
             args = context.args or {}
-            if args.get("in_form") or str(args.get("element_type") or "").lower() in (
-                    "submit", "image"):
+            element_type = str(args.get("element_type") or "").lower()
+            role = str(args.get("role") or "").lower()
+            if (args.get("in_form") or element_type in ("submit", "image", "button")
+                    or role == "button"):
                 return CRITICAL
         if action == "press_key":
             # A key is not a label, so the generic destructive-label rule below is

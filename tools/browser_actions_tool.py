@@ -50,6 +50,7 @@ class BrowserActionsTool(BaseTool):
             "file_path": {"type": "string"},
             "press_enter": {"type": "boolean"},
             "approval_token": {"type": "string"},
+            "reference": {"type": "string"},
         },
         "required": ["action"],
         "additionalProperties": False,
@@ -66,16 +67,15 @@ class BrowserActionsTool(BaseTool):
         if action not in ACTIONS:
             raise ToolError(f"browser: unknown action {action!r}; choose one of {list(ACTIONS)}")
         token = kwargs.get("approval_token") or None
-        if token is None:
-            # The owner may already have said yes to this very action on an
-            # earlier attempt; the grant lives in the gate, never in the model.
-            # Only the action being retried may spend it: re-reading the page is
-            # the model's natural next step and must not consume the click's yes.
+        reference = str(kwargs.get("reference") or "").strip()
+        if token is None and reference:
+            # The caller is retrying the question it was handed. The grant lives
+            # in the gate, never in the model, and only that question's yes can be
+            # spent - observing the page in between must not collect it.
             take = getattr(self.client, "take_approved_token", None)
             if callable(take):
                 try:
-                    token = take(action, target=str(kwargs.get("url") or ""),
-                                 path=str(kwargs.get("selector") or ""))
+                    token = take(reference)
                 except Exception:  # noqa: BLE001 - no answer is no token
                     token = None
         try:
@@ -150,12 +150,13 @@ class BrowserActionsTool(BaseTool):
         name = type(exc).__name__
         challenge = getattr(exc, "challenge", None)
         if name == "ApprovalRequiredError" or challenge:
-            asked = getattr(getattr(self.client, "broker", None), "pending", None) or {}
-            reference = next(reversed(asked), "") if asked else ""
-            if asked:
+            broker = getattr(self.client, "broker", None)
+            reference = str(getattr(broker, "last_reference", "") or "") if broker else ""
+            if reference:
                 hint = ("the owner has been asked through the approval channel; run this "
-                        "same action again once they say yes - the approval is spent from "
-                        "the gate, so no token is needed here")
+                        "same action again with reference "
+                        f"{reference} once they say yes - the approval is spent from the "
+                        "gate, so no token is needed here")
             else:
                 hint = ("refused: this action needs the owner's approval and no approval "
                         "channel is wired in this process, so it cannot be approved here")
@@ -165,7 +166,7 @@ class BrowserActionsTool(BaseTool):
                 "status": "needs_approval",
                 "challenge": challenge,
                 "reference": reference,
-                "asked": bool(asked),
+                "asked": bool(reference),
                 "error": str(exc),
                 "hint": hint,
             }

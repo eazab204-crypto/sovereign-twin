@@ -36,6 +36,22 @@ ROOT = Path(__file__).resolve().parent.parent
 
 MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
+        "the owner's yes is released but never spent, so it stays live",
+        'tools/browser_tool.py',
+        '        self.gate.consume(binding)',
+        '        pass',
+        'tests.test_phase1_browser_tool.TestTheOwnerIsActuallyAsked'
+        '.test_no_token_until_the_owner_says_yes_then_one_once',
+    ),
+    (
+        "any pending question releases its yes, not the one being retried",
+        'tools/browser_tool.py',
+        '        entry = self.pending.get(str(reference))',
+        '        entry = next(iter(self.pending.values()), None)',
+        'tests.test_phase1_browser_tool.TestTheReferenceIsWhatCollectsTheYes'
+        '.test_one_questions_yes_is_not_spent_by_another_question',
+    ),
+    (
         "a critical browser action runs without the owner's approval",
         'tools/browser_actions_tool.py',
         '        if token is None:',

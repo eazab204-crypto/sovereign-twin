@@ -53,8 +53,14 @@ class BrowserApprovalBroker:
     def __init__(self, channel: Any, *, gate: Any = None) -> None:
         self.channel = channel
         self.gate = gate
-        #: key -> {"binding": ActionBinding, "token": str, "reference": str}
+        #: reference -> {"binding": ActionBinding, "token": str}. Keyed by the
+        #: reference the caller is handed back, so the retry names the question it
+        #: is answering and nothing has to map one tool's action name onto the
+        #: policy's.
         self.pending: Dict[str, Dict[str, Any]] = {}
+        #: The reference of the question asked most recently, which is the one the
+        #: caller is told about.
+        self.last_reference: str = ""
 
     # --------------------------------------------------------------- asking
     @staticmethod
@@ -81,8 +87,8 @@ class BrowserApprovalBroker:
         gate_token = ""
         if self.gate is not None:
             gate_token = str(self.gate.issue(binding).token)
-        self.pending[self.key(binding.operation, binding.target, binding.path)] = {
-            "binding": binding, "token": str(challenge.token), "reference": reference}
+        self.pending[reference] = {"binding": binding, "token": str(challenge.token)}
+        self.last_reference = reference
         self.channel.deliver_request(
             workflow_id="browser",
             step_name=str(getattr(challenge, "action", "") or "browser"),
@@ -94,41 +100,29 @@ class BrowserApprovalBroker:
         return reference
 
     # ------------------------------------------------------------- answering
-    def approved_token(self, action: str, target: str = "", path: str = "") -> Optional[str]:
-        """The token for this exact action, if the owner has said yes to it.
+    def approved_token(self, reference: str = "") -> Optional[str]:
+        """The token for the question ``reference``, if the owner has said yes.
 
-        Matched on the action and the element, and on the page when the caller
-        knows it: a click that names its selector but not its URL is still the
-        click the owner was asked about, and an ``observe`` that names neither
-        matches nothing - which is the point.
+        The caller names the question it is retrying. Without a name nothing is
+        released: an approval that could be collected by any action was the
+        defect this replaces, and a click on one page must never spend the yes
+        given for another.
         """
-        if self.gate is None:
+        if not reference or self.gate is None:
             return None
-        entry = None
-        key = None
-        for candidate, stored in self.pending.items():
-            binding = stored["binding"]
-            if binding.operation != action:
-                continue
-            if path and binding.path != path:
-                continue
-            if target and binding.target != target:
-                continue
-            if not path and not target:
-                continue
-            entry, key = stored, candidate
-            break
+        entry = self.pending.get(str(reference))
         if entry is None:
             return None
         binding = entry["binding"]
-        granted = self.gate.live_token(binding)
-        if not granted:
+        if not self.gate.live_token(binding):
             return None
-        # The yes is spent here, against the binding it was granted for. A failure
-        # to spend it is not swallowed: an approval that stays live is a second
+        # The yes is spent against the binding it was granted for. A failure to
+        # spend it is not swallowed: an approval that stays live is a second
         # action the owner never agreed to.
         self.gate.consume(binding)
-        self.pending.pop(key, None)
+        self.pending.pop(str(reference), None)
+        if self.last_reference == str(reference):
+            self.last_reference = ""
         return str(entry["token"])
 
 
@@ -379,12 +373,11 @@ class BrowserTool:
         if policy is not None:
             policy.on_challenge = self.broker.ask
 
-    def take_approved_token(self, action: str, target: str = "",
-                            path: str = "") -> Optional[str]:
-        """A token for this exact action, if the owner already answered yes."""
+    def take_approved_token(self, reference: str = "") -> Optional[str]:
+        """The token for the question the caller is retrying, if he said yes."""
         if self.broker is None:
             return None
-        return self.broker.approved_token(action, target=target, path=path)
+        return self.broker.approved_token(reference)
 
     def call(self, action: str, **kwargs: Any) -> Dict[str, Any]:
         """Run one operator action on the browser thread and return its dict.

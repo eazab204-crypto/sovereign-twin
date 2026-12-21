@@ -458,7 +458,8 @@ LABEL_JS = """
     label: label.slice(0, 160),
     in_form: Boolean(el.form),
     tag: el.tagName.toLowerCase(),
-    type: attr('type').toLowerCase()
+    type: attr('type').toLowerCase(),
+    role: attr('role').toLowerCase()
   };
 })()
 """
@@ -775,6 +776,9 @@ class ResolvedTarget:
     shadow_path: Tuple[str, ...] = ()
     in_form: bool = False
     element_type: str = ""
+    #: The element's ARIA role, when it has one. A ``<div role="button">`` commits
+    #: exactly like a ``<button>`` and carries no label the policy could trust.
+    role: str = ""
     mark_id: Optional[int] = None
 
     def as_dict(self) -> Dict[str, Any]:
@@ -787,6 +791,7 @@ class ResolvedTarget:
             "shadow_path": list(self.shadow_path),
             "in_form": self.in_form,
             "element_type": self.element_type,
+            "role": self.role,
             "mark_id": self.mark_id,
         }
 
@@ -1212,6 +1217,7 @@ class BrowserOperator:
                 shadow_path=tuple(element.shadow_path),
                 in_form=bool(info.get("in_form")),
                 element_type=str(info.get("type") or element.input_type),
+                role=str(info.get("role") or ""),
                 mark_id=int(mark_id),
             )
         if not selector:
@@ -1242,6 +1248,7 @@ class BrowserOperator:
             shadow_path=shadow_path,
             in_form=bool(info.get("in_form")),
             element_type=str(info.get("type") or ""),
+            role=str(info.get("role") or ""),
         )
 
     @staticmethod
@@ -1404,7 +1411,11 @@ class BrowserOperator:
             # another, and its own token would be refused as tampered.
             path = tuple(kwargs.get("shadow_path") or ())
             if path:
-                target = replace(target, shadow_path=path)
+                # Re-resolve with the path, so the label is read in the root the
+                # click will actually land in.
+                target = await self._resolve_target(
+                    page, kwargs.get("mark_id"), kwargs.get("selector"),
+                    kwargs.get("frame_id"), shadow_path=path)
             args = {
                 "button": str(kwargs.get("button") or "left"),
                 "click_count": int(kwargs.get("click_count") or 1),
@@ -1413,6 +1424,7 @@ class BrowserOperator:
                 # is meant to approve and every token would be refused as tampered.
                 "in_form": bool(target.in_form),
                 "element_type": str(target.element_type or ""),
+                "role": str(target.role or ""),
             }
             args.update(self._frame_args(target))
             return self._context(
@@ -1750,7 +1762,8 @@ class BrowserOperator:
                 # button "Continue". What the element *is* and whether it sits in a
                 # form are facts the policy can act on; the label is a hint.
                 "in_form": bool(target.in_form),
-                "element_type": str(target.element_type or "")}
+                "element_type": str(target.element_type or ""),
+                "role": str(target.role or "")}
         args.update(self._frame_args(target))
         context = self._context(
             "click", url=str(page.url), selector=target.selector, label=target.label, args=args
