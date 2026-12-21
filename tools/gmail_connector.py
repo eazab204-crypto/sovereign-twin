@@ -236,7 +236,10 @@ class GmailConnectorTool(BaseTool):
 
     def save_token(self, data: Dict[str, Any]) -> None:
         try:
-            self.token_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            # newline="\n": the token file is read back and compared, and text
+            # mode would write CRLF on Windows.
+            self.token_path.write_text(json.dumps(data, indent=2), encoding="utf-8",
+                                       newline="\n")
             os.chmod(self.token_path, 0o600)
         except OSError as exc:
             raise ToolError(f"gmail: cannot write the refreshed token: {exc}") from exc

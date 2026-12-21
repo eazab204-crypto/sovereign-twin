@@ -490,7 +490,9 @@ class FileDeliveryAdapter(Adapter):
 
     def stage(self, path: str) -> Dict[str, Any]:
         resolved = self.client.resolve_within(path)
-        return {"ok": True, "action": "stage", "path": str(resolved)}
+        # as_posix: the staged path is handed to another step as data, so it
+        # reads the same on Windows as on Linux.
+        return {"ok": True, "action": "stage", "path": resolved.as_posix()}
 
 
 # ------------------------------------------------------------ approval channels
