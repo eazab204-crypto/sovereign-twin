@@ -95,6 +95,16 @@ class CodeSandboxTool(BaseTool):
         """True when the OS-level limits below can actually be applied."""
         return resource is not None
 
+    def warnings(self) -> List[str]:
+        """What a caller has to know before trusting this run's boundary."""
+        if self.limits_enforced:
+            return []
+        return [
+            "this run had no OS resource caps: setrlimit is unavailable on this "
+            "platform, so a runaway script is stopped by the timeout only. Use "
+            "SANDBOX_BACKEND=docker when the code is not yours."
+        ]
+
     def limits(self) -> Dict[str, Any]:
         """The per-run limits, for logs and for the tool result."""
         return {
@@ -273,6 +283,7 @@ class CodeSandboxTool(BaseTool):
             "duration_seconds": duration,
             "timeout_seconds": timeout,
             "limits": self.limits(),
+            "warnings": self.warnings(),
         }
 
     # -------------------------------------------------------- maintenance

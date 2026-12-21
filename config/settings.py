@@ -219,7 +219,12 @@ class Settings(BaseModel):
     #: the chain in its configured order. Both must be models the key actually
     #: serves - scripts/tier_probe.py is how that was decided, not the name.
     gemini_light_model: str = "gemini-3.5-flash-lite"
-    gemini_deep_model: str = "gemini-3.5-flash"
+    # Checked against Google's own model list on 2026-12-21
+    # (https://ai.google.dev/gemini-api/docs/models): "gemini-3.5-flash" is not
+    # in it - the 3.5 line has only a Flash-Lite - so the deep tier pointed at
+    # a model that does not exist. The Pro preview is the reasoning model the
+    # page actually lists.
+    gemini_deep_model: str = "gemini-3.1-pro-preview"
     #: Groq answered 404 for llama-3.3-70b-versatile, llama-3.1-8b-instant and
     #: moonshotai/kimi-k2-instruct on 2025-12-21. openai/gpt-oss-120b answered the
     #: real request end to end, so it is the name the default carries.
@@ -353,7 +358,7 @@ class Settings(BaseModel):
             "local_llm_model": _env_str("LOCAL_LLM_MODEL", "llama3.1"),
             "gemini_model": _env_str("GEMINI_MODEL", "gemini-3.8-flash"),
             "gemini_light_model": _env_str("GEMINI_LIGHT_MODEL", "gemini-3.5-flash-lite"),
-            "gemini_deep_model": _env_str("GEMINI_DEEP_MODEL", "gemini-3.5-flash"),
+            "gemini_deep_model": _env_str("GEMINI_DEEP_MODEL", "gemini-3.1-pro-preview"),
             "groq_model": _env_str("GROQ_MODEL", "openai/gpt-oss-120b"),
             "openrouter_model": _env_str(
                 "OPENROUTER_MODEL", "nvidia/nemotron-3.5-super-vl:free"

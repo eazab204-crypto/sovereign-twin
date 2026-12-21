@@ -404,3 +404,31 @@ class TestTheDatabaseWaitsInsteadOfFailing(unittest.TestCase):
         for thread in threads:
             thread.join()
         self.assertEqual(errors, [], "opening one database from many threads failed")
+
+
+class TestARunWithoutCapsSaysSo(unittest.TestCase):
+    """P1.1, at runtime: the result carries the warning, not just the docs."""
+
+    def test_the_result_warns_when_nothing_was_enforced(self):
+        import asyncio
+        import tools.code_sandbox as sandbox_module
+        from tools.code_sandbox import CodeSandboxTool
+
+        tool = CodeSandboxTool(Path(tempfile.mkdtemp()) / "sandbox")
+        original = sandbox_module.resource
+        sandbox_module.resource = None
+        try:
+            result = asyncio.run(tool.execute(code="print('hi')", timeout=20))
+        finally:
+            sandbox_module.resource = original
+        self.assertTrue(result["warnings"], "a run with no caps reported none")
+        self.assertIn("docker", " ".join(result["warnings"]).lower())
+
+    def test_a_normal_run_carries_no_such_warning(self):
+        import asyncio
+        from tools.code_sandbox import CodeSandboxTool
+
+        tool = CodeSandboxTool(Path(tempfile.mkdtemp()) / "sandbox")
+        result = asyncio.run(tool.execute(code="print('hi')", timeout=20))
+        if tool.limits_enforced:
+            self.assertEqual(result["warnings"], [])
