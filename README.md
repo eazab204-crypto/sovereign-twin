@@ -247,6 +247,25 @@ Any single provider is enough. The router walks the chain: a `429`, a timeout or
 a malformed answer on the primary moves the task to the next provider instead of
 failing it.
 
+### What the environment turns on
+
+Nothing in this repository ships a credential, and no connector is created
+until the variables it needs are set in the environment the program starts in.
+That is deliberate: a secret in a file is a secret in a backup, a diff and a
+screenshot, so the deployer sets these and the program only ever reads them.
+
+| Set these | And this is built at boot | Which unblocks |
+| --- | --- | --- |
+| `GITHUB_TOKEN` (+ `GITHUB_ALLOWED_OWNERS`) | the GitHub connector | the comms team's GitHub operations |
+| `GMAIL_CREDENTIALS_PATH` and `GMAIL_TOKEN_PATH` | the Gmail connector | the comms team's mail operations |
+| `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_USER_IDS` | the Telegram client | the comms team, and the approval channel |
+| nothing | no connector, and the file delivery engine and the browser | nine of the ten teams |
+
+A team whose client is missing does not install, and `--check` says which client
+was built and which failed. Nothing is written back: no `.env` is created, no
+token is stored, and the run that proved this deleted its token file afterwards.
+`workspace/teams/` is created on first boot and ignored by git.
+
 ### Console
 
 ```
