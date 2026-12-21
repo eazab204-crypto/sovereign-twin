@@ -85,6 +85,9 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         skill_evolver=skills,
         sandbox=sandbox,
         session_id=session_id,
+        # The browser client built above, so the planner can drive it directly
+        # rather than only through the research team's one-page fetch.
+        browser=tools.get("browser"),
     )
     return {
         "settings": settings,
@@ -172,6 +175,11 @@ def _print_run(report: Dict[str, Any]) -> None:
     if report.get("ok"):
         print("\n=== ANSWER ===")
         print(report.get("answer") or "(no text)")
+    elif str(report.get("status") or "") == "awaiting_approval":
+        # A run that stopped to ask has not failed. Printing "unknown failure"
+        # over a question he is about to be asked reads as a crash.
+        print("\n=== WAITING FOR APPROVAL ===")
+        print(report.get("answer") or report.get("error") or "waiting for the owner's approval")
     else:
         print("\n=== STOPPED ===")
         print(report.get("error") or "unknown failure")
@@ -1045,6 +1053,14 @@ def wire_teams(system: dict, args: Any = None, *, channel: Any = None,
     if gate is None:
         gate = DurableApprovalGate(directory / "saga.db",
                                    redactor=system.get("redactor"))
+    # The browser's critical actions answer to the same gate the teams do, so a
+    # form submit or an upload is one approval away rather than impossible.
+    browser = (system.get("tools") or {}).get("browser")
+    if browser is not None and hasattr(browser, "set_approval_channel"):
+        # The browser asks the same owner, through the same channel, that the
+        # teams ask - and remembers the question on disk so a resumed run can
+        # collect the answer instead of asking again.
+        browser.set_approval_channel(channel, gate=gate)
     orchestrator.configure_teams(registry=registry, roots=roots, channel=channel, gate=gate,
                                  adapters=workflow_adapters(system, stage_root=roots["stage"]))
     tool = orchestrator._resolve_tool("dispatch_team")

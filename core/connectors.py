@@ -654,10 +654,26 @@ class TelegramOwnerApprovalChannel:
                 reference = self._only_pending_reference()
         if action not in ("approve", "deny") or not reference:
             return None
+        try:
+            token = self._token_for(reference)
+        except ConnectorPermanentError as exc:
+            # A tap on a question this process no longer holds - expired, spent,
+            # or asked by a run that has since ended. Telling him so is the point:
+            # silence after a tap reads as a message that never arrived, and the
+            # fix is to ask again.
+            try:
+                self.api.send_message(
+                    self.owner_chat_id,
+                    "that question expired, ask me again")
+            except Exception:  # noqa: BLE001 - a failed reply must not raise
+                pass
+            # The caller still sees the refusal: the tap answered nothing, and a
+            # caller that thinks it did would spend the wrong approval.
+            raise
         if action == "approve":
-            decided = self.gate.grant(self._token_for(reference))
+            decided = self.gate.grant(token)
         else:
-            decided = self.gate.deny(self._token_for(reference), "denied by the owner")
+            decided = self.gate.deny(token, "denied by the owner")
         self._remember("approval", str(reference),
                        ("granted" if action == "approve" else "denied") if decided
                        else "refused",

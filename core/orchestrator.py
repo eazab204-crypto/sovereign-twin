@@ -31,6 +31,7 @@ from tools.gmail_connector import GmailConnectorTool
 from tools.github_connector import GitHubConnectorTool
 from tools.game_3d_studio import Game3DStudioTool
 from tools.media_bridge import MediaBridgeTool
+from tools.browser_actions_tool import BrowserActionsTool
 from tools.code_map_tool import CodeMapTool
 from tools.dispatch_team_tool import DispatchTeamTool
 from tools.research_tutor import ResearchTutorTool
@@ -53,6 +54,7 @@ class SovereignOrchestrator:
         skill_evolver: Optional[SkillEvolver] = None,
         sandbox: Optional[CodeSandboxTool] = None,
         session_id: str = "default",
+        browser: Any = None,
     ) -> None:
         self.settings = settings
         self.router = router if router is not None else BrainRouter(settings)
@@ -75,6 +77,10 @@ class SovereignOrchestrator:
         if skill_evolver is None:
             self.skills.load_skills()
         self.session_id = session_id
+        #: The one browser this process owns, shared with the research team and
+        #: with the planner's own tool below, so a goal that reads a page and then
+        #: fills a form does not start a second browser.
+        self.browser = browser
         #: How many times one answer may be revised before it is delivered as it
         #: is. One by default: a second opinion, not a spinning loop.
         self.critic_rounds = 1
@@ -147,6 +153,13 @@ class SovereignOrchestrator:
                     lambda: DockerSandboxTool(self.settings, process_sandbox=self.sandbox),
                 ),
             )
+        if self.browser is not None:
+            # The browser the planner can drive: open, click, type, search inside
+            # a site, download, upload - every action the operator already had and
+            # the planner could not reach. Registered only when a client exists, so
+            # an orchestrator built without one never offers a tool that can only
+            # refuse.
+            builders = builders + (("browser", lambda: BrowserActionsTool(self.browser)),)
         if str(getattr(self.settings, "github_token", "") or "").strip():
             builders = builders + (
                 ("github", lambda: GitHubConnectorTool(self.settings)),
@@ -205,6 +218,21 @@ class SovereignOrchestrator:
         # The condensed past plus the recent turns, so a long session stops
         # losing its beginning the moment it passes six turns.
         return self.memory.history_with_summary(sid, keep_recent=6)
+
+    @staticmethod
+    def _awaiting_answer(result: Dict[str, Any]) -> str:
+        """What the transcript says about a run that stopped to ask.
+
+        The reference goes into the answer on purpose. A run ends when it asks,
+        and tool results are not carried into the next one, so without this the
+        owner's yes answers a question the next run cannot name - and it asks him
+        the same thing again.
+        """
+        note = str(result.get("note") or "waiting for the owner's approval")
+        reference = str(result.get("reference") or "")
+        if reference:
+            return f"{note} (reference {reference})"
+        return note
 
     @staticmethod
     def _observation(result: Dict[str, Any]) -> str:
@@ -464,7 +492,7 @@ class SovereignOrchestrator:
                     "ok": False,
                     "goal": goal,
                     "status": "awaiting_approval",
-                    "answer": str(result.get("note") or "waiting for the owner's approval"),
+                    "answer": self._awaiting_answer(result),
                     "reference": result.get("reference", ""),
                     "steps": steps,
                     "tier": tier.as_dict(),

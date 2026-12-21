@@ -1663,6 +1663,9 @@ class TestStage3Wiring(Stage3Mixin, unittest.TestCase):
         belongs in an unconfigured boot the same way the sandbox does. Everything
         in this list must be a tool that needs no credential and no network - a
         tool that does belongs behind the checks in the tests below, not here.
+        `browser` joins it for the same reason: the client launches nothing at
+        boot, and without it the planner could only reach the web through the
+        research team's one-page fetch.
         """
         settings = self.make_settings()
         system = build_system(settings)
@@ -1670,7 +1673,7 @@ class TestStage3Wiring(Stage3Mixin, unittest.TestCase):
         self.assertEqual(
             names,
             ["code_sandbox", "doc_architect", "game_3d_studio", "media_bridge",
-             "code_map", "dispatch_team", "research_tutor"],
+             "code_map", "dispatch_team", "research_tutor", "browser"],
         )
         self.assertEqual(system["orchestrator"].tool_errors, [])
 

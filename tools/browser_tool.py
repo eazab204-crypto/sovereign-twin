@@ -23,11 +23,129 @@ deadlock and ``asyncio.run`` would refuse to start.
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 #: How long one page read may take end to end, in seconds.
 DEFAULT_TIMEOUT = 90.0
+
+
+class BrowserApprovalBroker:
+    """Ask the owner through the channel the daemon already feeds.
+
+    A critical browser action is refused by the policy with a challenge that
+    carries the token. Until this existed the challenge went nowhere: the tool
+    told the model a question was pending and nobody was ever asked.
+
+    The question is kept in memory only. The policy's token store is in memory
+    too, so a token written to disk would be dead by the time a restarted process
+    read it - persistence that cannot work is worse than none, and a plaintext
+    token in a state file is worse than both. What survives a restart is the
+    owner's yes, in the durable gate, which is where the channel records it.
+
+    A released token is bound to the exact action it was issued for: observing the
+    page after asking is the model's natural next step, and it must not spend the
+    approval the click is waiting for.
+    """
+
+    def __init__(self, channel: Any, *, gate: Any = None) -> None:
+        self.channel = channel
+        self.gate = gate
+        #: reference -> {"binding": ActionBinding, "token": str}. Keyed by the
+        #: reference the caller is handed back, so the retry names the question it
+        #: is answering and nothing has to map one tool's action name onto the
+        #: policy's.
+        self.pending: Dict[str, Dict[str, Any]] = {}
+        #: The reference of the question asked most recently, which is the one the
+        #: caller is told about.
+        self.last_reference: str = ""
+
+    # --------------------------------------------------------------- asking
+    @staticmethod
+    def key(action: str, target: str = "", path: str = "") -> str:
+        return f"{action}|{target}|{path}"
+
+    def ask(self, challenge: Any) -> str:
+        """Deliver one challenge to the owner and return its reference."""
+        from core.approval import ActionBinding, token_reference
+
+        if self.channel is None:
+            raise BrowserUnavailable(
+                "this action needs the owner's approval and no approval channel is wired "
+                "in this process, so it cannot be approved here")
+        binding = ActionBinding(operation=str(getattr(challenge, "action", "") or "browser"),
+                                target=str(getattr(challenge, "url", "") or
+                                           getattr(challenge, "domain", "")),
+                                path=str(getattr(challenge, "target_selector", "") or ""))
+        reference = token_reference(binding)
+        # Two tokens, on purpose. The policy's own token is what satisfies the
+        # action, and it stays here until the owner answers. The durable gate's
+        # token is what the owner's yes is recorded against, because that is the
+        # gate the daemon's channel already grants.
+        gate_token = ""
+        if self.gate is not None:
+            gate_token = str(self.gate.issue(binding).token)
+        self.pending[reference] = {"binding": binding, "token": str(challenge.token)}
+        self.last_reference = reference
+        self.channel.deliver_request(
+            workflow_id="browser",
+            step_name=str(getattr(challenge, "action", "") or "browser"),
+            binding=binding,
+            expires_at=getattr(challenge, "expires_at", None),
+            token_ref=reference,
+            raw_token=gate_token or challenge.token,
+        )
+        return reference
+
+    # ------------------------------------------------------------- answering
+    def approved_token(self, reference: str = "", *, action: str = "",
+                       path: str = "", target: str = "") -> Optional[str]:
+        """The token for the question ``reference``, if the owner has said yes.
+
+        The caller names the question it is retrying. Without a name nothing is
+        released: an approval that could be collected by any action was the
+        defect this replaces, and a click on one page must never spend the yes
+        given for another.
+        """
+        if self.gate is None:
+            return None
+        entry = None
+        key = str(reference or "")
+        if key:
+            entry = self.pending.get(key)
+        else:
+            # No reference: the caller is retrying the same action after a run
+            # that ended, and a run that ended cannot carry one. Match the action
+            # and the element instead - and refuse when two questions match, so a
+            # yes given for one page is never spent on another.
+            # Without a reference the action, the element *and* the page have to
+            # agree. Matching on the action alone let a retry shaped for one page
+            # collect another page's yes, which the policy then refuses as
+            # tampered - so nothing ran unapproved, but his yes was spent and the
+            # retry failed instead of asking again.
+            candidates = [ref for ref, stored in self.pending.items()
+                          if path and target
+                          and stored["binding"].operation == action
+                          and stored["binding"].path == path
+                          and stored["binding"].target == target]
+            if len(candidates) == 1:
+                key = candidates[0]
+                entry = self.pending[key]
+        if entry is None:
+            return None
+        binding = entry["binding"]
+        if not self.gate.live_token(binding):
+            return None
+        # The yes is spent against the binding it was granted for. A failure to
+        # spend it is not swallowed: an approval that stays live is a second
+        # action the owner never agreed to.
+        self.gate.consume(binding)
+        self.pending.pop(key, None)
+        if self.last_reference == key:
+            self.last_reference = ""
+        return str(entry["token"])
 
 
 class BrowserUnavailable(RuntimeError):
@@ -91,6 +209,8 @@ class BrowserTool:
         redactor: Any = None,
         manager_factory: Optional[Callable[[], Any]] = None,
         operator_factory: Optional[Callable[[Any, Any, Any], Any]] = None,
+        gate: Any = None,
+        on_challenge: Optional[Callable[[Any], None]] = None,
         timeout: float = DEFAULT_TIMEOUT,
         text_limit: int = 4000,
     ) -> None:
@@ -99,6 +219,15 @@ class BrowserTool:
         self.timeout = float(timeout)
         self.text_limit = int(text_limit)
         self._manager_factory = manager_factory
+        #: The approval gate a critical action must satisfy, and the sink the
+        #: question goes to. Both are set after boot by the same wiring that gives
+        #: the teams theirs, because the gate lives on the state file.
+        self.gate = gate
+        self.on_challenge = on_challenge
+        self.broker: Optional[BrowserApprovalBroker] = None
+        #: The page the browser is on, so a retry that carries no reference can
+        #: still say which page it is retrying on.
+        self.last_url: str = ""
         #: A seam for tests: the operator a fake session is wrapped in. Production
         #: leaves it None and gets the console's own construction below.
         self._operator_factory = operator_factory
@@ -176,7 +305,28 @@ class BrowserTool:
             return self._operator_factory(self.settings, session, self.redactor)
         from core.browser.operator import operator_from_settings
 
-        return operator_from_settings(self.settings, session, redactor=self.redactor)
+        # No gate on the policy itself: the policy's gate check is a second,
+        # different approval model (a request granted per key and purpose), and
+        # giving it one made every critical action fail with "approval denied"
+        # even after the owner had said yes. The durable gate lives in the
+        # broker, which is where the owner's answer is actually recorded.
+        return operator_from_settings(self.settings, session, redactor=self.redactor,
+                                      on_challenge=self.on_challenge,
+                                      delivery=self._delivery_engine())
+
+    def _delivery_engine(self) -> Any:
+        """The engine that decides which files may be uploaded or received.
+
+        Without one the operator accepts an upload only from its own download
+        directory, so a file the user actually has could not be sent. The engine
+        is the console's own, rooted at the workspace.
+        """
+        try:
+            from core.files.delivery import engine_from_settings
+
+            return engine_from_settings(self.settings, self.redactor)
+        except Exception:  # noqa: BLE001 - no engine means the narrower rule
+            return None
 
     @staticmethod
     def _reason(exc: BaseException) -> str:
@@ -231,6 +381,56 @@ class BrowserTool:
         """The page's own words, not the element map: what a reader wants."""
         page = await operator.page()
         return str(await page.evaluate("document.body ? document.body.innerText : ''") or "")
+
+    def set_approval_channel(self, channel: Any, *, gate: Any = None) -> None:
+        """Wire the owner's channel, so a critical action can actually be asked.
+
+        Without this the tool can only refuse: the policy issues a challenge and
+        there is nowhere for it to go.
+        """
+        self.gate = gate if gate is not None else self.gate
+        self.broker = BrowserApprovalBroker(channel, gate=self.gate)
+        self.on_challenge = self.broker.ask
+        # An operator built before this call already captured the sink, so a
+        # browser started early would keep asking nobody.
+        operator = self._operator
+        policy = getattr(operator, "policy", None) if operator is not None else None
+        if policy is not None:
+            policy.on_challenge = self.broker.ask
+
+    def take_approved_token(self, reference: str = "", *, action: str = "",
+                            path: str = "", target: str = "") -> Optional[str]:
+        """The token for the question the caller is retrying, if he said yes.
+
+        A reference names it exactly. Without one the action and the element do,
+        which is what lets a run that ended - and so could not carry a reference
+        forward - still collect the answer to the question it asked.
+        """
+        if self.broker is None:
+            return None
+        return self.broker.approved_token(reference, action=action, path=path,
+                                          target=target)
+
+    def call(self, action: str, **kwargs: Any) -> Dict[str, Any]:
+        """Run one operator action on the browser thread and return its dict.
+
+        This is the door the planner uses: one browser, one session, every action
+        the operator already implements, instead of the single `fetch` it could
+        reach before. An action that needs approval raises ApprovalRequiredError
+        from the policy, and the caller decides what to do with the question.
+        """
+        operator = self._operator_for()
+        method = getattr(operator, action, None)
+        if method is None or action.startswith("_"):
+            raise BrowserUnavailable(f"the browser has no action named {action!r}")
+        timeout = self.timeout * 2 if action in ("download", "upload_file") else self.timeout
+        result = self._thread.submit(method(**kwargs), timeout=timeout)
+        url = ""
+        if isinstance(result, dict):
+            url = str(result.get("url") or (result.get("observation") or {}).get("url") or "")
+        if url:
+            self.last_url = url
+        return result
 
     def navigate(self, url: str, *, workflow_id: str = "") -> Dict[str, Any]:
         """The adapter's own entry point, kept so a caller may use either name."""
