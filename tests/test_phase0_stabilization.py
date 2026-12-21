@@ -514,3 +514,115 @@ class TestUnityIsNotCalledSandboxedEither(unittest.TestCase):
             "execute_method": "Editor.Build", "timeout": 20}))
         if result.get("executed"):
             self.assertEqual(result.get("isolation", "")[:4], "none")
+
+
+def _alive(pid: int) -> bool:
+    """Is this process still running? A zombie is dead: its state says so."""
+    import os
+
+    stat = Path(f"/proc/{pid}/stat")
+    if stat.exists():
+        try:
+            state = stat.read_text().split(") ", 1)[1].split(" ", 1)[0]
+            return state != "Z"
+        except (IndexError, OSError):
+            pass
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+class TestATimeoutReallyEndsTheProcess(unittest.TestCase):
+    """The Windows review found this path raising AttributeError instead of killing.
+
+    ``os.killpg`` and ``os.getpgid`` are Unix-only. On Windows the timeout handler
+    raised out of the except block, so the caller got an exception and the child
+    kept running. These tests assert the process is *gone* after the call, not
+    merely that the call returned.
+    """
+
+    def setUp(self) -> None:
+        from tools.code_sandbox import CodeSandboxTool
+
+        self.tool = CodeSandboxTool(Path(tempfile.mkdtemp()) / "sandbox")
+
+    def _run(self, code, timeout=2):
+        import asyncio
+
+        return asyncio.run(self.tool.execute(code=code, timeout=timeout))
+
+    def test_the_child_is_gone_after_a_timeout(self):
+        pid_file = Path(tempfile.mkdtemp()) / "child.pid"
+        result = self._run(
+            "import os, pathlib, time\n"
+            f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+            "time.sleep(300)\n", timeout=2)
+        self.assertTrue(result["timed_out"], result)
+        self.assertIn("killed after 2s timeout", result["stderr"])
+        pid = int(pid_file.read_text())
+        self.assertFalse(_alive(pid), "the timed-out child was still running after the call")
+
+    def test_a_grandchild_dies_with_it(self):
+        pid_file = Path(tempfile.mkdtemp()) / "grandchild.pid"
+        result = self._run(
+            "import subprocess, sys, pathlib, time\n"
+            "child = subprocess.Popen([sys.executable, '-c', "
+            "'import time; time.sleep(300)'])\n"
+            f"pathlib.Path({str(pid_file)!r}).write_text(str(child.pid))\n"
+            "time.sleep(300)\n", timeout=2)
+        self.assertTrue(result["timed_out"], result)
+        grandchild = int(pid_file.read_text())
+        self.assertFalse(_alive(grandchild),
+                         "a grandchild outlived the run: the group kill did not reach it")
+
+    def test_the_posix_group_kill_is_the_one_used(self):
+        import os
+        import unittest.mock as mock
+
+        calls = []
+        real = os.killpg
+
+        def watching(pgid, sig):
+            calls.append((pgid, sig))
+            return real(pgid, sig)
+
+        with mock.patch("os.killpg", side_effect=watching):
+            result = self._run("import time\ntime.sleep(300)\n", timeout=1)
+        self.assertEqual(result["kill_method"], "killpg")
+        self.assertTrue(calls, "the process group was never killed")
+
+    def test_windows_never_calls_the_unix_only_functions(self):
+        """The Windows path, exercised here by making the platform seam say nt."""
+        import unittest.mock as mock
+
+        from tools.code_sandbox import CodeSandboxTool
+
+        seen = []
+
+        class FakeCompleted:
+            returncode = 0
+
+        def fake_run(command, **kwargs):
+            seen.append(command)
+            return FakeCompleted()
+
+        with mock.patch.object(CodeSandboxTool, "_on_windows", staticmethod(lambda: True)), \
+             mock.patch("os.killpg", side_effect=AttributeError("no killpg on Windows")), \
+             mock.patch("subprocess.run", side_effect=fake_run):
+            result = self._run("import time\ntime.sleep(300)\n", timeout=1)
+
+        self.assertTrue(result["timed_out"], result)
+        self.assertIn("taskkill", result["kill_method"])
+        self.assertTrue(seen and seen[0][0] == "taskkill",
+                        "the Windows path did not call taskkill")
+        self.assertIn("/T", seen[0], "taskkill was asked for the child but not its tree")
+
+    def test_a_run_that_finishes_is_not_killed(self):
+        result = self._run("print('done')", timeout=20)
+        self.assertFalse(result["timed_out"])
+        self.assertEqual(result["kill_method"], "none")
+        self.assertIn("done", result["stdout"])

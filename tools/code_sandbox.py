@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
+import subprocess
 import sys
 import time
 import uuid
@@ -164,6 +165,52 @@ class CodeSandboxTool(BaseTool):
 
         return _apply
 
+    @staticmethod
+    def _on_windows() -> bool:
+        """One seam for the platform question, so a test can answer it both ways."""
+        return os.name == "nt"
+
+    async def _terminate_tree(self, process: Any) -> str:
+        """End the child and what it started, on the platform we are actually on.
+
+        POSIX: the child runs in its own process group (``os.setsid`` in the
+        pre-exec hook), so one ``killpg`` takes the group down. Windows: there is
+        no ``killpg`` and no ``getpgid`` - calling them raised ``AttributeError``
+        out of the timeout handler and left the child running - so the tree is
+        ended with ``taskkill /T``, which walks the parent/child links at the
+        moment it runs. That walk is not a job object: a grandchild that
+        re-parents before the walk, or one that detaches into its own session,
+        can survive it. The direct child is always killed as well, and its exit is
+        awaited, so nothing here returns while the process we started is alive.
+        """
+        import asyncio as _asyncio
+
+        method = "none"
+        if self._on_windows():
+            try:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                               capture_output=True, timeout=15, check=False)
+                method = "taskkill /T"
+            except (OSError, subprocess.SubprocessError):
+                method = "taskkill failed"
+        else:
+            try:
+                os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                method = "killpg"
+            except (AttributeError, ProcessLookupError, PermissionError, OSError):
+                method = "killpg unavailable"
+        try:
+            process.kill()
+            if method == "none":
+                method = "process.kill"
+        except (AttributeError, ProcessLookupError, OSError):
+            pass
+        try:
+            await _asyncio.wait_for(process.wait(), timeout=10)
+        except (AttributeError, _asyncio.TimeoutError):
+            pass
+        return method
+
     def _truncate(self, text: str, stream: str) -> str:
         """Cap captured output so a noisy script cannot exhaust the caller."""
         if len(text) <= self.max_output_bytes:
@@ -229,6 +276,12 @@ class CodeSandboxTool(BaseTool):
         started = time.monotonic()
         timed_out = False
 
+        # A new process group on Windows too, so a tree kill has a tree to kill.
+        extra = {}
+        if self._on_windows():
+            # The constant only exists on Windows; asking for it elsewhere is
+            # how this line crashed the first time it was tested.
+            extra["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             str(script_path),
@@ -236,22 +289,19 @@ class CodeSandboxTool(BaseTool):
             env=self._child_env(),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            preexec_fn=self._limit_child(),
+            # preexec_fn is a POSIX parameter; passing it at all on Windows is a
+            # ValueError, so it is only passed where it means something.
+            **({"preexec_fn": self._limit_child()} if not self._on_windows() else {}),
+            **extra,
         )
+        kill_method = "none"
         try:
             raw_out, raw_err = await asyncio.wait_for(
                 process.communicate(), timeout=float(timeout)
             )
         except asyncio.TimeoutError:
             timed_out = True
-            # Kill the whole group so a script's own children die with it.
-            try:
-                os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-            except (ProcessLookupError, PermissionError, OSError):
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
+            kill_method = await self._terminate_tree(process)
             raw_out, raw_err = await process.communicate()
 
         duration = round(time.monotonic() - started, 3)
@@ -275,6 +325,8 @@ class CodeSandboxTool(BaseTool):
             "ok": ok,
             "exit_code": exit_code,
             "timed_out": timed_out,
+            # How the tree was ended, so a report can say what actually happened.
+            "kill_method": kill_method,
             "stdout": stdout,
             "stderr": stderr,
             "files_created": created,
