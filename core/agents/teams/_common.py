@@ -113,7 +113,9 @@ def write_contained_file(context: Any, relative_path: Any, data: bytes, *,
         if os.path.exists(temporary):
             os.unlink(temporary)
         raise
-    return {"path": str(Path(relative_path)), "sha256": stream_sha256(target),
+    # as_posix: the path is reported to another step that compares it, so it
+    # reads the same on Windows as on Linux.
+    return {"path": Path(relative_path).as_posix(), "sha256": stream_sha256(target),
             "byte_size": len(data), "untrusted": True}
 
 

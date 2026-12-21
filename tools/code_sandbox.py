@@ -246,7 +246,9 @@ class CodeSandboxTool(BaseTool):
         found: Set[str] = set()
         for path in root.rglob("*"):
             if path.is_file():
-                found.add(str(path.relative_to(root)))
+                # as_posix: the caller compares these names, so they read the
+                # same on Windows as on Linux.
+                found.add(path.relative_to(root).as_posix())
         return found
 
     # ------------------------------------------------------------- execute
