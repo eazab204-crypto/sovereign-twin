@@ -103,6 +103,15 @@ class CodeSandboxTool(BaseTool):
             "max_output_bytes": self.max_output_bytes,
             "max_file_mb": self.max_file_mb,
             "enforced": self.limits_enforced,
+            # Said out loud on every run: without setrlimit this is a timeout,
+            # not a boundary, and a report must not be able to imply otherwise.
+            "isolation": (
+                "process: setrlimit caps on memory, CPU time and file size, "
+                "same kernel and filesystem"
+                if self.limits_enforced else
+                "timeout only: this platform has no setrlimit, so a runaway script "
+                "is stopped by the clock and nothing else"
+            ),
         }
 
     def _limit_child(self):

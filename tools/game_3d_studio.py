@@ -11,6 +11,13 @@ Scripts are validated with ``ast.parse`` (Python) or structural checks (C#) and
 always saved, so a machine without Blender or Unity still gets the finished
 artifact plus the exact command to run it. Nothing here throws when the engine
 is missing: it reports and moves on.
+
+**``ast.parse`` is syntax analysis, not a security boundary.** A ``bpy`` script
+runs inside Blender with the host user's own privileges: it can read and write
+any file that user can, and reach the network. ``run_blender_script`` therefore
+reports ``isolation: "none"`` on every run, and refuses to execute at all when
+``BLENDER_ALLOW_UNSANDBOXED_SCRIPTS`` is false. Run it in a container or a
+throwaway user account if the script is not yours.
 """
 
 from __future__ import annotations
@@ -978,12 +985,24 @@ class Game3DStudioTool(BaseTool):
                 "the command above on a machine that has it."
             )
             return result
+        if not getattr(self.settings, "blender_allow_unsandboxed_scripts", True):
+            result["executed"] = False
+            result["isolation"] = "none"
+            result["note"] = (
+                "BLENDER_ALLOW_UNSANDBOXED_SCRIPTS is false, so the script was saved and "
+                "syntax-checked but not run: a bpy script runs with the host user's full "
+                "privileges. Run the command above inside a container or a throwaway "
+                "account if you want it executed."
+            )
+            return result
         run = await self._run_engine(
             command,
             cwd=script_path.parent,
             timeout=int(timeout or 180),
             artifacts_suffixes=(".glb", ".gltf", ".fbx", ".obj", ".bin", ".png"),
         )
+        # Stated on every run, so no report can imply this was sandboxed.
+        result["isolation"] = "none: the script ran as the host user, syntax-checked only"
         result.update(run)
         if run.get("ok"):
             result["exported"] = [path for path in run.get("artifacts", [])]

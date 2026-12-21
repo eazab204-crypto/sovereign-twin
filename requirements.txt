@@ -1,9 +1,13 @@
 # sovereign-twin :: dependencies (deliberately minimal, no agent frameworks)
 
 # --- Stage 1: core -------------------------------------------------------
-httpx>=0.27,<0.29
+httpx>=0.27,<0.30
 pydantic>=2.5,<3
 python-dotenv>=1.0,<2
+# core/vault.py imports this at module level: without it the process does
+# not start, so it is a hard dependency, not an extra. AES-256-GCM and
+# PBKDF2-HMAC-SHA256 come from here.
+cryptography>=42,<52
 
 # --- Stage 2: document factory, media, research --------------------------
 python-docx>=1.1,<2
@@ -13,6 +17,9 @@ reportlab>=3.6,<5
 pypdf>=3.9,<8
 beautifulsoup4>=4.12,<5
 Pillow>=10.0,<13
+# tools/render_report_pdf.py shapes Arabic before it draws it.
+arabic_reshaper>=3,<4
+python-bidi>=0.5,<1
 
 # --- Phase 4B: the browser operator (optional) ---------------------------
 # The operator imports Playwright lazily, so the suite runs without it and the

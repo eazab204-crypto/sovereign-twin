@@ -37,6 +37,45 @@ confirmation rule has the grammatical limits listed further down.
 
 ---
 
+## Install it
+
+Python **3.10** is what the deployment runs (the `google-re2` pin ships a cp310
+wheel), and 3.11 is checked in CI. 3.12 and later are not yet supported.
+
+```
+git clone https://github.com/eazab204-crypto/sovereign-twin.git
+cd sovereign-twin
+python -m venv .venv && . .venv/bin/activate     # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env                             # then fill one provider key
+python main.py --check                           # what is set, never what it is
+```
+
+The browser operator is an extra: `pip install playwright && playwright install
+chromium`. The GPU worker under `colab_worker/` has its own dependencies
+(`fastapi`, `uvicorn`, `torch`, `diffusers`) and runs on Colab, not here.
+
+### Windows
+
+The core runs on Windows 10/11 with one honest difference. `CodeSandboxTool`
+caps memory, CPU time and file size with `setrlimit`, which is POSIX-only; on
+Windows there is no equivalent, so a run there is **stopped by the clock and
+nothing else**. The tool says so in every result (`limits.isolation` reads
+"timeout only"), and `limits.enforced` is false. It is not isolation for
+untrusted code on any platform; on Windows it is not even a resource cap. Use
+`SANDBOX_BACKEND=docker` (Docker Desktop with WSL2) when the code is not yours.
+
+Two more Windows notes: `BLENDER_PATH` and `UNITY_PATH` need the `.exe` names,
+and `VAULT_MASTER_KEY` belongs in the environment, not in a file you might
+commit.
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on every push and on pull requests to `main`:
+it installs `requirements.txt` on Python 3.10 and 3.11, checks that the entry
+point and the core modules import, runs the whole suite, and fails on a real
+test failure. A second job builds the Docker image.
+
 ## How it runs
 
 **Entry points.** `python main.py` is the console. `python main.py --check`
@@ -95,6 +134,8 @@ Stated, not hidden, because a wrong "closed" is worse than an honest gap.
 - **A single grammatical word swapped in place.** The memory rule compares order, numbers, negation, "be" forms, modals and inflections. A page that takes his exact sentence and swaps one word of the same kind (will for can, was for is, one tense for another) can still be confirmed. Closing that needs a parser.
 - **A noun for a verb, and inflections.** "he banks with the loan" from "the bank approved the loan", or "he is bored of the trip" from "I bore the cost of the trip". Telling a noun from a verb needs a dictionary.
 - **A by-phrase that turns the doer into the object.** "the contractor was fired by me" can be read as "the contractor fired me".
+- **The process sandbox is a timeout, not a boundary.** On POSIX it also caps memory, CPU time and file size; on Windows it caps nothing. For untrusted code use `SANDBOX_BACKEND=docker`, and note that when the daemon is unreachable the run falls back to the process sandbox and says so in `fallback_reason`.
+- **A Blender script runs with your own privileges.** `ast.parse` checks its syntax; it is not a sandbox. Every run reports `isolation: "none"`, and `BLENDER_ALLOW_UNSANDBOXED_SCRIPTS=false` refuses to execute one at all.
 - **Honest facts the rule refuses.** A paraphrase that changes his words, or a restatement that spells out an abbreviation, is stored unconfirmed and not read back. That is the safe direction: he will say it again.
 
 ---
@@ -105,7 +146,7 @@ Stated, not hidden, because a wrong "closed" is worse than an honest gap.
 python -m unittest discover -s tests -v
 ```
 
-All 1742 tests run offline - no network and no API keys. One failure is expected and documented:
+All 1762 tests run offline - no network and no API keys. One failure is expected and documented:
 the JavaScript suite runs in real Node against jsdom, and on a machine that has
 Node but not jsdom, `TestNodeReallyRuns` fails on purpose rather than skipping
 quietly, so a missing dependency cannot look like a pass. The full listing of
@@ -279,6 +320,7 @@ sovereign-twin/
 │   └── test_phase1_browser_tool.py the planner driving the browser - open, search, click, type, upload, download, and the approval question, free inside a site he named and asking everywhere else: 53 unit tests
 │   ├── test_phase2_memory.py his memory as a folder he owns - replaced not duplicated, read back with the file it came from, and there after the process ends: 30 unit tests
 │   ├── test_phase2_skills.py the written procedures - when they apply, the steps in order, the traps, and how anyone knows it is done: 8 unit tests
+│   ├── test_phase0_stabilization.py the foundation: declared dependencies match the imports, .env.example matches the code, every module imports, the vault refuses what it must, and the sandbox says when it has no limits: 20 unit tests
 │   ├── test_phase2_wiring.py memory and skills reaching the planner through build_system, a fact surviving into a new process, memory filling itself from a finished job, and a stuck planner being stopped: 21 unit tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
@@ -895,7 +937,7 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-1742 tests, no network and no API keys: 66 for the core, 80 for the studio and
+1762 tests, no network and no API keys: 66 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 61 for the
 Stage 4 vault, the redactor and the approval gate, 95 for the browser operator,
 file delivery, the DNS guard and the network log, 317 for the Phase 4C-0 fixes and Phase 4C-1
@@ -905,7 +947,7 @@ Wave-2 machinery, the named roots, education and office, 57 for the marketing an
 business teams, the handoff and the saga that runs it, 28 for the run log, summarisation and ranked retrieval, 11 for the approval
 channel the daemon now feeds, 13 for the syntax-tree code map and the tool that
 reaches it, 24 for tiered routing, the tier's model and the critic that reads the goal, 11 for the
-planner dispatching a team, 16 for multi-hop research and cross-checked claims, 20 for every team installing, the lazy browser client, the roots the teams are dispatched with and the dispatches through the wired tool, 53 for the planner driving the browser, 30 for his memory folder, 8 for the written procedures and 21 for the join that carries them into a turn, and
+planner dispatching a team, 16 for multi-hop research and cross-checked claims, 20 for every team installing, the lazy browser client, the roots the teams are dispatched with and the dispatches through the wired tool, 53 for the planner driving the browser, 30 for his memory folder, 8 for the written procedures, 21 for the join that carries them into a turn, and 20 for the Phase 0 foundation (dependencies, configuration, imports, the vault and the sandbox's honesty), and
 62 that execute the in-page JavaScript in Node against jsdom or
 a purpose-built stub - those 62 skip on a machine with no Node or no jsdom, and
 `TestNodeReallyRuns` fails rather than skips when Node is there and jsdom is not.

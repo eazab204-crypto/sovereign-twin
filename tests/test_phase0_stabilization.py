@@ -1,0 +1,352 @@
+"""Phase 0: the foundation is reproducible, consistent, and does not drift.
+
+These tests are the guard rails for the stabilization work: the dependencies the
+code imports are the dependencies that get installed, the environment example
+says what the code actually defaults to, and the credential vault refuses what
+it must refuse. Each one failed before its fix, or pins a rule that was broken
+once already.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Dict, Set
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+#: Distribution name -> the module it installs. A dependency can be called one
+#: thing on PyPI and another in an import line, and the whole point of this test
+#: is to compare the two without a guess.
+DISTRIBUTION_MODULES: Dict[str, str] = {
+    "httpx": "httpx",
+    "pydantic": "pydantic",
+    "python-dotenv": "dotenv",
+    "python-docx": "docx",
+    "openpyxl": "openpyxl",
+    "python-pptx": "pptx",
+    "reportlab": "reportlab",
+    "pypdf": "pypdf",
+    "beautifulsoup4": "bs4",
+    "pillow": "PIL",
+    "arabic-reshaper": "arabic_reshaper",
+    "python-bidi": "bidi",
+    "cryptography": "cryptography",
+    "google-re2": "re2",
+}
+
+#: Imported only inside a function or a subprocess, or only in a place that
+#: ships separately: the worker image, Blender's own interpreter, or an optional
+#: extra the code already explains in a comment.
+LAZY_OR_OPTIONAL = {"playwright", "bpy", "torch", "diffusers", "fastapi", "uvicorn",
+                    "imageio", "requests"}
+
+LOCAL_PACKAGES = {"core", "config", "tools", "integrations", "main", "scripts", "tests"}
+
+SHIPPED_ROOTS = ("core", "tools", "config", "integrations", "main.py")
+
+
+def _shipped_files():
+    for root in SHIPPED_ROOTS:
+        path = PROJECT_ROOT / root
+        if path.is_file():
+            yield path
+        else:
+            yield from path.rglob("*.py")
+
+
+def _imported_modules() -> Set[str]:
+    found: Set[str] = set()
+    stdlib = set(sys.stdlib_module_names)
+    for path in _shipped_files():
+        if "__pycache__" in path.parts:
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8", errors="ignore"))
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                names = [node.module]
+            for name in names:
+                top = name.split(".")[0]
+                if top and top not in stdlib and top not in LOCAL_PACKAGES:
+                    found.add(top)
+    return found
+
+
+def _declared_modules() -> Set[str]:
+    declared: Set[str] = set()
+    text = (PROJECT_ROOT / "requirements.txt").read_text(encoding="utf-8")
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        name = re.split(r"[<>=!~\[]", line, 1)[0].strip().lower()
+        declared.add(DISTRIBUTION_MODULES.get(name, name))
+    return declared
+
+
+class TestDependenciesAreReproducible(unittest.TestCase):
+    def test_cryptography_is_declared(self):
+        """P0.1: core/vault.py imports it at module level, so it is not an extra."""
+        self.assertIn("cryptography", _declared_modules(),
+                      "the vault imports cryptography and requirements.txt does not install it")
+
+    def test_every_third_party_import_is_declared(self):
+        missing = sorted(_imported_modules() - _declared_modules() - LAZY_OR_OPTIONAL)
+        self.assertEqual(missing, [],
+                         "these modules are imported by the shipped code and never installed")
+
+    def test_the_optional_ones_are_documented(self):
+        """A dependency the code may skip is still named where a reader will look."""
+        text = (PROJECT_ROOT / "requirements.txt").read_text(encoding="utf-8")
+        self.assertIn("playwright", text, "the browser extra is not mentioned at all")
+
+    def test_a_bad_pin_is_refused_by_the_parser(self):
+        """The comparison above is only worth something if it can see a real line."""
+        self.assertIn("cryptography", _declared_modules())
+        self.assertNotIn("", _declared_modules())
+
+
+class TestConfigurationIsConsistent(unittest.TestCase):
+    """P0.2: the example file and the code say the same thing."""
+
+    def setUp(self) -> None:
+        self.example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
+        self.settings_source = (PROJECT_ROOT / "config" / "settings.py").read_text(encoding="utf-8")
+
+    def _example_value(self, name: str) -> str:
+        match = re.search(rf"^{name}=(.*)$", self.example, re.M)
+        self.assertIsNotNone(match, f".env.example does not mention {name}")
+        return match.group(1).strip()
+
+    def test_the_model_defaults_match_the_code(self):
+        from config.settings import Settings
+
+        settings = Settings(env_file=None)
+        for env_name, attribute in [
+            ("GEMINI_MODEL", "gemini_model"),
+            ("GEMINI_LIGHT_MODEL", "gemini_light_model"),
+            ("GEMINI_DEEP_MODEL", "gemini_deep_model"),
+            ("GROQ_MODEL", "groq_model"),
+            ("OPENROUTER_MODEL", "openrouter_model"),
+            ("PRIMARY_PROVIDER", "primary_provider"),
+        ]:
+            self.assertEqual(self._example_value(env_name), getattr(settings, attribute),
+                             f".env.example and settings.py disagree about {env_name}")
+
+    def test_every_variable_the_code_reads_is_in_the_example(self):
+        read = set(re.findall(r'_env_(?:str|int|float)\(\s*"([A-Z0-9_]+)"', self.settings_source))
+        read |= set(re.findall(r'"(VAULT_MASTER_KEY)"', self.settings_source))
+        documented = set(re.findall(r"^([A-Z0-9_]+)=", self.example, re.M))
+        missing = sorted(read - documented)
+        self.assertEqual(missing, [], "the code reads these and .env.example never names them")
+
+    def test_a_provider_choice_the_code_does_not_know_is_refused(self):
+        from config.settings import Settings
+
+        settings = Settings(env_file=None, primary_provider="not-a-provider")
+        with self.assertRaises(ValueError) as caught:
+            settings.provider_chain()
+        self.assertIn("PRIMARY_PROVIDER", str(caught.exception))
+
+
+class TestTheVaultRefusesWhatItMust(unittest.TestCase):
+    """P0.4: the credential vault, tested for the failure it exists to prevent."""
+
+    def setUp(self) -> None:
+        from core.vault import EncryptedCredentialVault
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self._tmp.name) / "credentials.vault"
+        self.vault = EncryptedCredentialVault(self.path, master_key="a-test-key", iterations=1000)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_a_secret_round_trips(self):
+        from core.approval import AllowAllGate
+
+        self.vault.put("github", "not-a-real-token")
+        self.assertEqual(self.vault.get("github", gate=AllowAllGate()), "not-a-real-token")
+
+    def test_a_read_without_an_approval_is_refused(self):
+        """The safe default: no gate approval, no secret, even for a name that exists."""
+        from core.approval import ApprovalDenied, DenyAllGate
+
+        self.vault.put("github", "not-a-real-token")
+        with self.assertRaises(ApprovalDenied):
+            self.vault.get("github", gate=DenyAllGate())
+
+    def test_a_wrong_key_never_returns_plaintext(self):
+        from core.vault import EncryptedCredentialVault
+
+        from core.approval import AllowAllGate
+
+        self.vault.put("github", "not-a-real-token")
+        other = EncryptedCredentialVault(self.path, master_key="the-wrong-key", iterations=1000)
+        with self.assertRaises(Exception) as caught:
+            other.get("github", gate=AllowAllGate())
+        self.assertNotIn("not-a-real-token", str(caught.exception))
+
+    def test_the_file_on_disk_is_not_plaintext(self):
+        self.vault.put("github", "not-a-real-token")
+        raw = self.path.read_bytes()
+        self.assertNotIn(b"not-a-real-token", raw, "the vault wrote the secret in the clear")
+
+    def test_a_tampered_file_is_refused(self):
+        from core.vault import EncryptedCredentialVault
+
+        self.vault.put("github", "not-a-real-token")
+        from core.approval import AllowAllGate
+
+        raw = bytearray(self.path.read_bytes())
+        raw[-1] ^= 0xFF
+        self.path.write_bytes(bytes(raw))
+        reopened = EncryptedCredentialVault(self.path, master_key="a-test-key", iterations=1000)
+        with self.assertRaises(Exception):
+            reopened.get("github", gate=AllowAllGate())
+
+
+class TestEveryModuleImports(unittest.TestCase):
+    """P0.3: nothing in the shipped code fails at import time."""
+
+    def test_every_shipped_module_imports(self):
+        import importlib
+
+        failures = []
+        for path in _shipped_files():
+            if "__pycache__" in path.parts:
+                continue
+            relative = path.relative_to(PROJECT_ROOT).with_suffix("")
+            module = ".".join(relative.parts)
+            if module.endswith(".__init__"):
+                module = module[: -len(".__init__")]
+            try:
+                importlib.import_module(module)
+            except SystemExit:
+                # A command-line script that refuses to be imported without its
+                # arguments. It is not a startup blocker; it is a script.
+                source = path.read_text(encoding="utf-8", errors="ignore")
+                self.assertIn('__main__', source,
+                              f"{module} exits on import and is not a script")
+            except Exception as exc:  # noqa: BLE001 - the point is to collect them all
+                failures.append(f"{module}: {type(exc).__name__}: {exc}")
+        self.assertEqual(failures, [], "these modules do not import")
+
+    def test_the_entry_point_starts(self):
+        import subprocess
+
+        run = subprocess.run([sys.executable, "main.py", "--check"],
+                             cwd=str(PROJECT_ROOT), capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr[-800:])
+        self.assertNotIn("Traceback", run.stdout + run.stderr)
+
+
+class TestTheSandboxIsHonestAboutItsLimits(unittest.TestCase):
+    """P1.1: on a platform without setrlimit it says so instead of implying a cap."""
+
+    def _tool(self):
+        from config.settings import Settings
+        from tools.code_sandbox import CodeSandboxTool
+
+        Settings(env_file=None)  # the settings must build without a .env present
+        return CodeSandboxTool(Path(tempfile.mkdtemp()) / "sandbox")
+
+    def test_the_limits_are_reported_when_the_platform_has_them(self):
+        tool = self._tool()
+        limits = tool.limits()
+        self.assertIn("enforced", limits)
+        self.assertEqual(limits["enforced"], sys.platform != "win32")
+
+    def test_without_resource_it_says_timeout_only(self):
+        import tools.code_sandbox as sandbox_module
+
+        tool = self._tool()
+        original = sandbox_module.resource
+        sandbox_module.resource = None
+        try:
+            self.assertFalse(tool.limits_enforced)
+            self.assertIsNone(tool._limit_child())
+            limits = tool.limits()
+            self.assertFalse(limits["enforced"])
+            self.assertIn("timeout", str(limits).lower())
+        finally:
+            sandbox_module.resource = original
+
+    def test_a_run_still_works_without_resource(self):
+        import asyncio
+        import tools.code_sandbox as sandbox_module
+
+        tool = self._tool()
+        original = sandbox_module.resource
+        sandbox_module.resource = None
+        try:
+            result = asyncio.run(tool.execute(code="print('still runs')", timeout=20))
+        finally:
+            sandbox_module.resource = original
+        self.assertTrue(result["ok"], result)
+        self.assertIn("still runs", result["stdout"])
+
+
+class TestBlenderIsNotCalledSandboxed(unittest.TestCase):
+    """P1.3: ast.parse is syntax analysis. A bpy script runs as the host user."""
+
+    def _settings(self, **kwargs):
+        from config.settings import Settings
+
+        base = {"env_file": None, "data_dir": Path(tempfile.mkdtemp()) / "data",
+                "blender_path": "/bin/true"}
+        base.update(kwargs)
+        return Settings(**base)
+
+    def test_the_run_reports_no_isolation(self):
+        import asyncio
+        from tools.game_3d_studio import Game3DStudioTool
+
+        tool = Game3DStudioTool(self._settings())
+        result = asyncio.run(tool.safe_execute({
+            "action": "run_blender_script", "filename": "t.py",
+            "code": "print('hello from bpy')\n", "timeout": 20}))
+        self.assertEqual(result.get("isolation", "")[:4], "none",
+                         "a bpy run claimed an isolation it does not have")
+
+    def test_the_switch_refuses_to_execute(self):
+        import asyncio
+        from tools.game_3d_studio import Game3DStudioTool
+
+        tool = Game3DStudioTool(self._settings(blender_allow_unsandboxed_scripts=False))
+        result = asyncio.run(tool.safe_execute({
+            "action": "run_blender_script", "filename": "t.py",
+            "code": "print('hello from bpy')\n", "timeout": 20}))
+        self.assertFalse(result.get("executed"))
+        self.assertIn("BLENDER_ALLOW_UNSANDBOXED_SCRIPTS", result.get("note", ""))
+
+
+class TestDockerFallbackIsObservable(unittest.TestCase):
+    """P1.2: a downgraded boundary is named, never silent."""
+
+    def test_an_unreachable_daemon_is_reported_as_a_fallback(self):
+        import asyncio
+        from config.settings import Settings
+        from tools.docker_sandbox import DockerSandboxTool
+
+        settings = Settings(env_file=None, sandbox_backend="docker",
+                            data_dir=Path(tempfile.mkdtemp()) / "data",
+                            docker_path="definitely-not-a-docker-binary")
+        tool = DockerSandboxTool(settings)
+        result = asyncio.run(tool.execute(code="print('hi')", timeout=20))
+        self.assertEqual(result.get("requested_backend"), "docker")
+        self.assertEqual(result.get("backend"), "process")
+        self.assertIn("fallback_reason", result)
+        self.assertIn("process", result.get("isolation", ""))

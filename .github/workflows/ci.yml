@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.10 is what the google-re2 pin ships wheels for; 3.11 is the next
+        # interpreter the project is expected to run on, checked early.
+        python-version: ["3.10", "3.11"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Validate imports
+        run: |
+          python -c "import main, core.vault, core.brain, config.settings; print('imports ok')"
+
+      - name: Run the suite
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -t . 2>&1 | tee /tmp/suite.log | tail -n 60
+          if grep -qE "^(FAILED|ERROR)" /tmp/suite.log; then
+            echo "::error::the suite reported failures"
+            exit 1
+          fi
+          grep -E "^Ran [0-9]+ tests" /tmp/suite.log
+
+  docker:
+    name: Docker image builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the agent image
+        run: docker build -t sovereign-twin:ci .

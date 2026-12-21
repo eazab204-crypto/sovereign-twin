@@ -132,6 +132,10 @@ class Settings(BaseModel):
     # --- Stage 2 -----------------------------------------------------
     colab_worker_url: str = ""
     blender_path: str = "blender"
+    #: A bpy script runs with the host user's privileges; ast.parse checks its
+    #: syntax and nothing else. True keeps the old behaviour (run it, say so);
+    #: false saves and checks the script but refuses to execute it.
+    blender_allow_unsandboxed_scripts: bool = True
     unity_path: str = "Unity"
     media_timeout: float = 300.0
 
@@ -344,6 +348,7 @@ class Settings(BaseModel):
             "local_llm_url": _env_str("LOCAL_LLM_URL", ""),
             "colab_worker_url": _env_str("COLAB_WORKER_URL", ""),
             "blender_path": _env_str("BLENDER_PATH", "blender") or "blender",
+            "blender_allow_unsandboxed_scripts": _env_bool("BLENDER_ALLOW_UNSANDBOXED_SCRIPTS", True),
             "unity_path": _env_str("UNITY_PATH", "Unity") or "Unity",
             "local_llm_model": _env_str("LOCAL_LLM_MODEL", "llama3.1"),
             "gemini_model": _env_str("GEMINI_MODEL", "gemini-3.8-flash"),
