@@ -129,6 +129,12 @@ def _build_connector_clients(settings: Settings, redactor: Any) -> tuple:
     except Exception as exc:  # noqa: BLE001
         errors.append({"tool": "delivery", "error": str(exc)})
     try:
+        import importlib.util
+
+        if importlib.util.find_spec("playwright") is None:
+            # No Playwright, no browser: say so at boot rather than register a
+            # client whose every action fails at the first use.
+            raise RuntimeError("playwright is not installed, so no browser is available")
         from tools.browser_tool import BrowserTool
 
         tools["browser"] = BrowserTool(settings, redactor=redactor)
@@ -1051,8 +1057,12 @@ def wire_teams(system: dict, args: Any = None, *, channel: Any = None,
     # The browser's critical actions answer to the same gate the teams do, so a
     # form submit or an upload is one approval away rather than impossible.
     browser = (system.get("tools") or {}).get("browser")
-    if browser is not None and hasattr(browser, "gate"):
-        browser.gate = gate
+    if browser is not None and hasattr(browser, "set_approval_channel"):
+        # The browser asks the same owner, through the same channel, that the
+        # teams ask - and remembers the question on disk so a resumed run can
+        # collect the answer instead of asking again.
+        browser.set_approval_channel(
+            channel, gate=gate, state_path=directory / "browser-approvals.json")
     orchestrator.configure_teams(registry=registry, roots=roots, channel=channel, gate=gate,
                                  adapters=workflow_adapters(system, stage_root=roots["stage"]))
     tool = orchestrator._resolve_tool("dispatch_team")

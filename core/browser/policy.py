@@ -531,6 +531,16 @@ class BrowserPolicy:
                 return CRITICAL
             if args.get("press_enter") and args.get("text_destructive"):
                 return CRITICAL
+        if action == "click":
+            # A click is graded on what the element is, not only on what it says.
+            # "Continue", "Next", "Add to cart", "Save changes" and an icon-only
+            # button all commit something, and a page that calls its submit
+            # control "Continue" is ordinary. Inside a form, or on a submit
+            # control, a click is critical whatever the label reads.
+            args = context.args or {}
+            if args.get("in_form") or str(args.get("element_type") or "").lower() in (
+                    "submit", "image", "button"):
+                return CRITICAL
         if action == "press_key":
             # A key is not a label, so the generic destructive-label rule below is
             # the wrong question here: "Delete" on an ordinary field is an editing
@@ -546,6 +556,10 @@ class BrowserPolicy:
                 # on almost every site, in a form or out of one.
                 return CRITICAL
             if base in SEND_BASES and args.get("in_form"):
+                return CRITICAL
+            if base in SEND_BASES and args.get("bare"):
+                # No element named: the key goes to whatever has focus, and a site
+                # whose commit control sits outside a form is not a rare shape.
                 return CRITICAL
             if args.get("focus_cross_origin"):
                 # The focused element is inside a frame nobody can read, so its

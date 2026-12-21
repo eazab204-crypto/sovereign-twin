@@ -1402,6 +1402,11 @@ class BrowserOperator:
             args = {
                 "button": str(kwargs.get("button") or "left"),
                 "click_count": int(kwargs.get("click_count") or 1),
+                # The same two facts the action itself reports, or a challenge
+                # issued here would describe a different action than the click it
+                # is meant to approve and every token would be refused as tampered.
+                "in_form": bool(target.in_form),
+                "element_type": str(target.element_type or ""),
             }
             args.update(self._frame_args(target))
             return self._context(
@@ -1734,7 +1739,12 @@ class BrowserOperator:
         target = await self._resolve_target(page, mark_id, selector, frame_id, shadow_path=path)
         if path:
             target = replace(target, shadow_path=path)
-        args = {"button": button, "click_count": int(click_count)}
+        args = {"button": button, "click_count": int(click_count),
+                # A label is the page's own words, and a page can call its commit
+                # button "Continue". What the element *is* and whether it sits in a
+                # form are facts the policy can act on; the label is a hint.
+                "in_form": bool(target.in_form),
+                "element_type": str(target.element_type or "")}
         args.update(self._frame_args(target))
         context = self._context(
             "click", url=str(page.url), selector=target.selector, label=target.label, args=args
@@ -2612,6 +2622,11 @@ class BrowserOperator:
             "key": key,
             "repeat": int(repeat),
             "in_form": in_form,
+            # A key with no element named lands wherever the page happens to have
+            # focus, and on a site whose commit control is not inside a <form>
+            # that is exactly where a submit happens. The policy treats a bare
+            # Enter as committing, because nothing here can prove it is not.
+            "bare": target is None,
             "focus_cross_origin": bool(focused_cross),
         }
         if target is not None:

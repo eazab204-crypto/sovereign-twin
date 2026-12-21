@@ -36,6 +36,13 @@ ROOT = Path(__file__).resolve().parent.parent
 
 MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
+        "a critical browser action runs without the owner's approval",
+        'tools/browser_actions_tool.py',
+        '        if token is None:',
+        '        if False:',
+        'tests.test_phase1_browser_tool.TestAnApprovedActionRunsOnTheRetry.test_the_tool_collects_the_owners_yes_and_spends_it',
+    ),
+    (
         'the browser client opens a session the moment it is built',
         'tools/browser_tool.py',
         '        self._closed = False\n        self._lock = threading.Lock()',

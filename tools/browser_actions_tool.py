@@ -66,6 +66,15 @@ class BrowserActionsTool(BaseTool):
         if action not in ACTIONS:
             raise ToolError(f"browser: unknown action {action!r}; choose one of {list(ACTIONS)}")
         token = kwargs.get("approval_token") or None
+        if token is None:
+            # The owner may already have said yes to this very action on an
+            # earlier attempt; the grant lives in the gate, never in the model.
+            take = getattr(self.client, "take_approved_token", None)
+            if callable(take):
+                try:
+                    token = take()
+                except Exception:  # noqa: BLE001 - no answer is no token
+                    token = None
         try:
             result = await asyncio.to_thread(self._run, action, token, kwargs)
         except Exception as exc:  # noqa: BLE001 - every refusal is a result
@@ -138,14 +147,24 @@ class BrowserActionsTool(BaseTool):
         name = type(exc).__name__
         challenge = getattr(exc, "challenge", None)
         if name == "ApprovalRequiredError" or challenge:
+            asked = getattr(getattr(self.client, "broker", None), "pending", None) or {}
+            reference = next(reversed(asked), "") if asked else ""
+            if asked:
+                hint = ("the owner has been asked through the approval channel; run this "
+                        "same action again once they say yes - the approval is spent from "
+                        "the gate, so no token is needed here")
+            else:
+                hint = ("refused: this action needs the owner's approval and no approval "
+                        "channel is wired in this process, so it cannot be approved here")
             return {
                 "ok": False,
                 "action": action,
                 "status": "needs_approval",
                 "challenge": challenge,
+                "reference": reference,
+                "asked": bool(asked),
                 "error": str(exc),
-                "hint": ("the owner was asked; run the same action again with the "
-                         "approval_token once they say yes"),
+                "hint": hint,
             }
         return {"ok": False, "action": action, "status": "failed",
                 "error": f"{name}: {exc}"}
