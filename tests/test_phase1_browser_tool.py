@@ -521,6 +521,24 @@ class TestOpeningASiteNamesIt(unittest.TestCase):
         tool.set_scope("https://other.test/b")
         self.assertEqual(tool.scope, "https://shop.test/a")
 
+    def test_a_new_run_clears_the_scope(self):
+        from config.settings import Settings
+        from tools.browser_tool import BrowserTool
+
+        tool = BrowserTool(Settings())
+        self.addCleanup(tool.close)
+        tool.begin_run("run-1")
+        tool.set_scope("https://shop.test/a")
+        self.assertEqual(tool.scope, "https://shop.test/a")
+        # The same run keeps its site...
+        tool.begin_run("run-1")
+        self.assertEqual(tool.scope, "https://shop.test/a")
+        # ...and the next run starts with none, so the next goal is not pinned to
+        # the site the last one opened.
+        tool.begin_run("run-2")
+        self.assertEqual(tool.scope, "")
+        self.assertEqual(tool.set_scope("https://other.test/b"), "https://other.test/b")
+
     def test_a_client_that_cannot_hold_a_scope_still_opens_the_page(self):
         # The planner's older doubles have no set_scope. A page that opens is
         # better than a crash, and the real client does implement it.
@@ -558,7 +576,7 @@ class TestReadingAndSearchingInsideTheSiteHeNamed(unittest.TestCase):
         return policy
 
     def classify(self, action: str, *, scope: str = "shop.test", label: str = "",
-                 args: Any = None) -> str:
+                 args: Any = None, page_domain: str = "shop.test") -> str:
         from urllib.parse import urlsplit
 
         from core.browser.policy import ActionContext
@@ -566,7 +584,7 @@ class TestReadingAndSearchingInsideTheSiteHeNamed(unittest.TestCase):
         args = dict(args or {})
         # The operator builds the domain from the URL it is navigating to, so a
         # navigation test has to say where it goes in both places.
-        domain = "shop.test"
+        domain = page_domain
         if action == "navigate":
             domain = urlsplit(str(args.get("url") or "")).hostname or ""
         return self.policy(scope).classify(
@@ -666,6 +684,39 @@ class TestReadingAndSearchingInsideTheSiteHeNamed(unittest.TestCase):
                       "موافق", "التالي"):
             self.assertNotEqual(self.classify("click", label=label, args={"tag": "button"}),
                                 CRITICAL, f"the reading word {label!r} started asking")
+
+    def test_a_commitment_is_not_laundered_through_a_reading_word(self):
+        from core.browser.policy import CRITICAL
+
+        # A reading word does not beat a destructive one, wherever it sits.
+        for label in ("Close account", "Accept transfer", "Next: place order",
+                      "Pay and close", "Got it, place order"):
+            self.assertEqual(self.classify("click", label=label, args={"tag": "button"}),
+                             CRITICAL, f"{label!r} ran free")
+        # A link that says it commits is not a link to read, and neither is a tab.
+        self.assertEqual(self.classify("click", label="Close account", args={
+            "tag": "a", "has_href": True, "href": "https://shop.test/x"}), CRITICAL)
+        # The reading gestures that only look like those are still free.
+        for label in ("Close this banner", "Next", "Accept all cookies"):
+            self.assertNotEqual(self.classify("click", label=label, args={"tag": "button"}),
+                                CRITICAL, f"{label!r} started asking")
+
+    def test_a_tab_does_not_make_a_commit_free(self):
+        from core.browser.policy import CRITICAL
+
+        self.assertEqual(self.classify("click", label="Delete account",
+                                       args={"tag": "div", "role": "tab"}), CRITICAL)
+        self.assertEqual(self.classify("click", label="Subscribe",
+                                       args={"tag": "button", "in_tablist": True}), CRITICAL)
+        self.assertEqual(self.classify("click", label="Next",
+                                       args={"tag": "button", "in_tablist": True,
+                                             "in_form": True}), CRITICAL)
+
+    def test_a_search_on_a_page_outside_the_scope_asks(self):
+        from core.browser.policy import CRITICAL
+
+        self.assertEqual(self.classify("search", args={"search_box": True},
+                                       page_domain="other.test"), CRITICAL)
 
     def test_a_tab_is_reading(self):
         from core.browser.policy import CRITICAL
@@ -776,6 +827,7 @@ class TestTheGradingTableOnARealPage(unittest.IsolatedAsyncioTestCase):
                 <button id="plain">Continue</button>
                 <button id="more">Load more</button>
                 <button id="cart">Add to cart</button>
+                <button id="disguised" aria-label="Close">Place order</button>
                 <div role="tablist"><button id="tab">Reviews</button></div>
                 <div role="search"><input id="newsletter" type="text"></div>
                 </body></html>"""),
@@ -850,6 +902,10 @@ class TestTheGradingTableOnARealPage(unittest.IsolatedAsyncioTestCase):
             await operator.click(selector="#plain")          # "Continue"
         with self.assertRaises(ApprovalRequiredError):
             await operator.click(selector="#cart")           # "Add to cart"
+        # the visible word is the one graded: aria-label="Close" on a button that
+        # reads "Place order" does not make it a dismiss
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.click(selector="#disguised")
         self.assertEqual((await operator.click(selector="#more"))["risk"], GUARDED)  # "Load more"
         # a tab shows another part of the same page
         self.assertEqual((await operator.click(selector="#tab"))["risk"], GUARDED)

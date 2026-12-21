@@ -374,6 +374,13 @@ class SovereignOrchestrator:
         dispatch = self._resolve_tool("dispatch_team")
         if dispatch is not None and hasattr(dispatch, "begin_run"):
             dispatch.begin_run(session_id)
+        # The site a browser goal is about belongs to that goal: the daemon keeps
+        # one browser for the life of the process, so the scope has to be cleared
+        # when a new run starts or every later goal would be pinned to the first
+        # site anyone ever opened.
+        browser = self._resolve_tool("browser")
+        if browser is not None and hasattr(browser, "begin_run"):
+            browser.begin_run(session_id)
         self.memory.add_message(session_id, "user", goal)
 
         context = self._build_context(goal)

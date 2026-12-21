@@ -447,8 +447,10 @@ LABEL_JS = """
   if (!el) return {found: false, label: '', in_form: false, tag: ''};
   const attr = (name) => (el.getAttribute ? (el.getAttribute(name) || '') : '');
   const text = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
-  let label = attr('aria-label') || attr('title') || '';
-  if (!label) label = text;
+  // What he can see first: a page can put "Place order" on the button and
+  // aria-label="Close" on it, and grading the invisible word would let a
+  // commitment through on a label nobody - the owner or the model - can read.
+  let label = text || attr('aria-label') || attr('title') || '';
   if (!label && (attr('type') === 'submit' || attr('type') === 'button')) label = String(el.value || '');
   if (!label && el.labels && el.labels.length) {
     label = Array.from(el.labels).map((n) => (n.innerText || '').trim()).join(' ');

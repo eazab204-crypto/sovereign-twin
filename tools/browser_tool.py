@@ -229,8 +229,13 @@ class BrowserTool:
         #: still say which page it is retrying on.
         self.last_url: str = ""
         #: The site the owner named. Reading and searching inside it is the work
-        #: he asked for; the policy grades everything else as before.
+        #: he asked for; the policy grades everything else as before. It belongs
+        #: to one run: ``begin_run`` clears it, because the daemon builds one
+        #: BrowserTool at boot and a scope that outlived its run would pin every
+        #: later goal to the first site ever opened.
         self.scope: str = ""
+        #: Which run the scope belongs to.
+        self.run_id: str = ""
         #: A seam for tests: the operator a fake session is wrapped in. Production
         #: leaves it None and gets the console's own construction below.
         self._operator_factory = operator_factory
@@ -387,6 +392,17 @@ class BrowserTool:
         """The page's own words, not the element map: what a reader wants."""
         page = await operator.page()
         return str(await page.evaluate("document.body ? document.body.innerText : ''") or "")
+
+    def begin_run(self, run_id: str) -> str:
+        """A new run starts with no site named."""
+        key = str(run_id or "")
+        if key != self.run_id:
+            self.run_id = key
+            self.scope = ""
+            policy = getattr(self._operator, "policy", None) if self._operator is not None else None
+            if policy is not None and hasattr(policy, "set_scope"):
+                policy.set_scope("")
+        return self.scope
 
     def set_scope(self, url: str) -> str:
         """Name the site this work is about, for the policy that grades it.

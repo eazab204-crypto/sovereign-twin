@@ -69,10 +69,10 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         "any search box is free, not only one inside the site he named",
         'core/browser/policy.py',
-        '            if args.get("search_box") and self.scope_host:',
-        '            if args.get("search_box"):',
+        '                    and self.within_scope(context.domain)):',
+        '                    and True):',
         'tests.test_phase1_browser_tool.TestReadingAndSearchingInsideTheSiteHeNamed'
-        '.test_a_search_with_no_site_named_asks',
+        '.test_a_search_on_a_page_outside_the_scope_asks',
     ),
     (
         "a search whose form posts to another site is treated as a search",
@@ -81,6 +81,22 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '                destination = ""',
         'tests.test_phase1_browser_tool.TestReadingAndSearchingInsideTheSiteHeNamed'
         '.test_a_search_whose_form_posts_to_another_site_asks',
+    ),
+    (
+        "a commitment is graded before the reading words",
+        'core/browser/policy.py',
+        '            if looks_destructive(label):\n                # A commitment is a commitment whatever else the label says and',
+        '            if False:\n                # A commitment is a commitment whatever else the label says and',
+        'tests.test_phase1_browser_tool.TestReadingAndSearchingInsideTheSiteHeNamed'
+        '.test_a_commitment_is_not_laundered_through_a_reading_word',
+    ),
+    (
+        "the scope outlives the run that named it",
+        'tools/browser_tool.py',
+        '            self.run_id = key\n            self.scope = ""',
+        '            self.run_id = key',
+        'tests.test_phase1_browser_tool.TestOpeningASiteNamesIt'
+        '.test_a_new_run_clears_the_scope',
     ),
     (
         "a control that is not a link runs free",

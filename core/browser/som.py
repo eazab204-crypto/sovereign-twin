@@ -262,8 +262,10 @@ SOM_JS_DEFS = r"""
   const labelOf = (selector, shadowPath) => {
     const el = queryDeep(selector, shadowPath);
     if (!el) return { found: false, label: '', in_form: false, tag: '', type: '' };
-    let label = attr(el, 'aria-label') || attr(el, 'title') || '';
-    if (!label) label = textOf(el);
+    // The visible text first, for the same reason: aria-label can say "Close"
+    // on a button that reads "Place order", and the grade would be the invisible
+    // word rather than the one he and the model can both see.
+    let label = textOf(el) || attr(el, 'aria-label') || attr(el, 'title') || '';
     if (!label && (attr(el, 'type') === 'submit' || attr(el, 'type') === 'button')) label = String(el.value || '');
     if (!label && el.labels && el.labels.length) {
       label = Array.from(el.labels).map((n) => (n.innerText || '').trim()).join(' ');

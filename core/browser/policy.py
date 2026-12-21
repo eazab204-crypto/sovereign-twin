@@ -322,18 +322,24 @@ AR_READING_WORDS = frozenset({
 def reading_control(label: str) -> bool:
     """Whether a control's own words are one of the reading ones.
 
-    Exact, or as the first or last words of a longer label: "Load more comments"
-    and "Close this banner" are the same gesture as "Load more" and "Close", and
-    "Add to cart" is none of them. Anything that is not a match is not free.
+    The whole label, or a reading word leading a benign tail: "Load more
+    comments" and "Close this banner" are the same gesture as "Load more" and
+    "Close". A tail that says it commits is not benign - "Next: place order" and
+    "Close account" ask - and a reading word at the *end* of a label is not
+    enough, because "Pay and close" ends with a reading word and is a payment.
     """
     text = str(label or "").lower()
     text = re.sub(r"[^\w\s\u0600-\u06ff]+", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
-    if not text:
+    if not text or looks_destructive(text):
         return False
     for word in READING_WORDS | AR_READING_WORDS:
-        if text == word or text.startswith(word + " ") or text.endswith(" " + word):
+        if text == word:
             return True
+        if text.startswith(word + " "):
+            tail = text[len(word) + 1:]
+            if not looks_destructive(tail):
+                return True
     return False
 
 
@@ -644,7 +650,10 @@ class BrowserPolicy:
             # inside the site he named. A comment box, a form that happens to
             # submit on Enter, or a box used before any site was named is not.
             args = context.args or {}
-            if args.get("search_box") and self.scope_host:
+            if (args.get("search_box") and self.scope_host
+                    and self.within_scope(context.domain)):
+                # And the page it is on has to be the site he named: a box on a
+                # page outside the scope is a search somewhere he did not ask for.
                 return SAFE
             return CRITICAL
         labels = (context.target_label, str((context.args or {}).get("text", "")))
@@ -685,6 +694,11 @@ class BrowserPolicy:
             tag = str(args.get("tag") or "").lower()
             href = str(args.get("href") or "")
             label = str(context.target_label or "")
+            if looks_destructive(label):
+                # A commitment is a commitment whatever else the label says and
+                # whatever the element is: "Close account", "Next: place order",
+                # "Pay and close" and a tab that deletes all ask.
+                return CRITICAL
             if args.get("in_form"):
                 # Anything inside a form can submit it.
                 return CRITICAL
@@ -692,12 +706,14 @@ class BrowserPolicy:
                 # A submit control is what the form is for, wherever it sits.
                 return CRITICAL
             if tag == "a" and args.get("has_href") and web_href(href):
-                # A real web link on the site he named: reading. A link that says
-                # it deletes or pays is still a commitment, and where it points
-                # has already been checked for leaving the site, above.
-                return CRITICAL if looks_destructive(label) else GUARDED
+                # A real web link on the site he named: reading. Where it points
+                # has already been checked for leaving the site, above, and a link
+                # that says it commits was caught before this.
+                return GUARDED
             if role == "tab" or args.get("in_tablist"):
-                # A tab shows another part of the same page.
+                # A tab shows another part of the same page. A destructive label
+                # and a form control were already stopped above, so a "Subscribe"
+                # button inside a tablist still asks.
                 return GUARDED
             if reading_control(label):
                 return GUARDED

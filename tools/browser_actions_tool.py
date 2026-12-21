@@ -74,6 +74,12 @@ class BrowserActionsTool(BaseTool):
         self.client = client
         self.text_limit = int(text_limit)
 
+    def begin_run(self, run_id: str) -> None:
+        """Tell the browser a new run started, so the site it is about resets."""
+        begin = getattr(self.client, "begin_run", None)
+        if callable(begin):
+            begin(run_id)
+
     # ------------------------------------------------------------- execute
     async def execute(self, **kwargs: Any) -> Dict[str, Any]:
         action = str(kwargs.get("action") or "").strip()

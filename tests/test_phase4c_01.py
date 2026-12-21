@@ -2240,6 +2240,9 @@ class TestRealChromium4C1(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         <button id="pay" style="margin:8px">Pay now</button>
         <div id="host"></div>
         <iframe id="child" src="{child}" width="400" height="200" style="position:absolute;left:40px;top:240px"></iframe>
+        <!-- "Next" rather than "Ask": a control that is not a link asks unless its
+             words are reading words, and this fixture is about the dialog, not the
+             grade. See test_a_shadow_click_that_commits_still_asks for the gated case. -->
         <button id="ask" onclick="alert('Saved'); return false;">Next</button>
         <button id="confirm" onclick="return confirm('Delete this account?');">Confirm</button>
         <a id="leave" href="/slider">Leave</a>
@@ -2470,6 +2473,9 @@ class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
                 </script></body></html>"""),
             "/leave": (200, {}, """<!doctype html><html><body>
                 <p>unsaved work</p>
+                <!-- "Next" rather than "type something": a control that is not a link
+                     asks unless its words are reading words, and this fixture is about
+                     the beforeunload dialog, not the grade. -->
                 <button id="type">Next</button>
                 <script>
                   window.addEventListener('beforeunload', (event) => {
@@ -3185,7 +3191,30 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         self.assertIn(("close", None, None), session.tab_calls)
 
     # 8. shadow_path reaches the locator, and the two parse_domains cases -----
+    async def test_a_shadow_click_that_commits_still_asks(self):
+        # What the relabelled test above no longer covers: the same shadow root,
+        # a control whose words are a commitment.
+        from core.browser.policy import ApprovalRequiredError
+
+        page = self.page()
+        page.elements.append(
+            ShadowElement(9, "#shadow-buy", "Add to cart", shadow_path=("my-login",))
+        )
+        operator = self.operator_with(page)
+        observation = await operator.observe(include_screenshot=False)
+        marks = {
+            element["css_selector"]: element["mark_id"]
+            for element in observation["observation"]["elements"]
+        }
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.click(mark_id=marks["#shadow-buy"])
+
     async def test_a_shadow_path_is_passed_to_the_page_action(self):
+        # The label is "Next" because a click that is not a link and whose words
+        # are not reading words now asks (see the grading table in the README).
+        # This test is about the shadow path reaching the locator, not the grade,
+        # so it takes a label that reads. The gated case inside a shadow root is
+        # test_a_shadow_click_that_commits_still_asks, below.
         page = self.page()
         page.elements.append(ShadowElement(7, "#shadow-submit", "Next", shadow_path=("my-login",)))
         page.elements.append(
