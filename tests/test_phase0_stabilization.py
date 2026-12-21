@@ -303,7 +303,7 @@ class TestBlenderIsNotCalledSandboxed(unittest.TestCase):
         from config.settings import Settings
 
         base = {"env_file": None, "data_dir": Path(tempfile.mkdtemp()) / "data",
-                "blender_path": "/bin/true"}
+                "blender_path": sys.executable}
         base.update(kwargs)
         return Settings(**base)
 
@@ -486,7 +486,7 @@ class TestUnityIsNotCalledSandboxedEither(unittest.TestCase):
         from config.settings import Settings
 
         base = {"env_file": None, "data_dir": Path(tempfile.mkdtemp()) / "data",
-                "unity_path": "/bin/true"}
+                "unity_path": sys.executable}
         base.update(kwargs)
         return Settings(**base)
 
@@ -519,6 +519,20 @@ class TestUnityIsNotCalledSandboxedEither(unittest.TestCase):
 def _alive(pid: int) -> bool:
     """Is this process still running? A zombie is dead: its state says so."""
     import os
+    import sys
+
+    if sys.platform == "win32":  # os.kill(pid, 0) would TERMINATE the process there
+        import ctypes
+
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
 
     stat = Path(f"/proc/{pid}/stat")
     if stat.exists():
@@ -579,6 +593,7 @@ class TestATimeoutReallyEndsTheProcess(unittest.TestCase):
         self.assertFalse(_alive(grandchild),
                          "a grandchild outlived the run: the group kill did not reach it")
 
+    @unittest.skipIf(sys.platform == "win32", "killpg does not exist on Windows")
     def test_the_posix_group_kill_is_the_one_used(self):
         import os
         import unittest.mock as mock

@@ -21,6 +21,10 @@ def main() -> int:
     print(f"skipped: {len(result.skipped)}")
     for test, reason in result.skipped:
         print(f"SKIP {test.id()} :: {reason}")
+    for test, trace in result.failures:
+        print(f"FAIL {test.id()} :: {trace.strip().splitlines()[-1][:200]}")
+    for test, trace in result.errors:
+        print(f"ERROR {test.id()} :: {trace.strip().splitlines()[-1][:200]}")
     print(f"failures: {len(result.failures)} errors: {len(result.errors)}")
     return 1 if result.failures or result.errors else 0
 
