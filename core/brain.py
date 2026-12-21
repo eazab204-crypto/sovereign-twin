@@ -1,0 +1,316 @@
+"""Phase 1 of the revised roadmap: one brain, and workers for the jobs.
+
+The shape this copies is the assistant the owner already uses: one thing holds
+the conversation and decides, and everything that needs to go and do something
+else is handed to a worker that comes back with an account of itself.
+
+Three rules are the brain's own, and none of them is a worker's to decide:
+
+* **the brain owns what he hears.** A worker's output is another process's words.
+  It arrives as a report - did, found, changed, blocked, needs - and the brain
+  composes the reply from it. The raw output is never forwarded, and a report
+  that is not finished cannot become "done" on the way out.
+* **one level.** A worker is handed one job and the tools that job needs. It is
+  never handed the means to start another worker, and the dispatch budget is the
+  second lock on the same door.
+* **everything is recorded.** The message, the assignment, the report and the
+  reply go into the conversation, and the run log gets a line per worker.
+
+What is deliberately not here: the brain does not pick a team by itself. The
+router decides, exactly as it does for the single-goal loop, so there is one
+place that decides and not two.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+
+from core.agents.contract import WORKER_REPORT_FIELDS, WorkerReport
+
+#: How many worker hand-offs one message may make. The owner's rule is one
+#: focused job per worker; this is the message's budget, not the worker's.
+MAX_HANDOFFS = 3
+
+#: The tools a worker may be handed. A tool that runs a worker is never on it:
+#: one level is a rule of the brain, not a hope about the model.
+WORKER_TOOLS = ("browser", "sandbox", "files", "research")
+
+
+@dataclass(frozen=True)
+class WorkerAssignment:
+    """One job, for one worker: what to do, where, and what to come back with."""
+
+    job: str
+    tool: str
+    inputs: Dict[str, Any] = field(default_factory=dict)
+    #: The site, folder or repository this job is about. It is the worker's own
+    #: scope: what it may touch, and what it must not wander out of.
+    scope: str = ""
+    #: The five things the report has to answer. Named here so the worker is told
+    #: what a report is before it starts, not after it guessed.
+    returns: Sequence[str] = WORKER_REPORT_FIELDS
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {"job": self.job, "tool": self.tool, "inputs": dict(self.inputs),
+                "scope": self.scope, "returns": list(self.returns)}
+
+
+@dataclass
+class BrainReply:
+    """What the brain says back, and what it is standing on."""
+
+    answer: str
+    finished: bool
+    reports: List[WorkerReport] = field(default_factory=list)
+    assignments: List[WorkerAssignment] = field(default_factory=list)
+    open_items: List[str] = field(default_factory=list)
+    steps: List[Dict[str, Any]] = field(default_factory=list)
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "answer": self.answer,
+            "finished": self.finished,
+            "reports": [report.as_dict() for report in self.reports],
+            "assignments": [item.as_dict() for item in self.assignments],
+            "open_items": list(self.open_items),
+            "steps": list(self.steps),
+        }
+
+
+class WorkerRunner:
+    """Runs one assignment and comes back with a report.
+
+    The default runner is a tool the brain already has: it is handed the
+    assignment's tool, calls it with the assignment's inputs, and reads the five
+    fields out of what came back. A runner that cannot say what it did says so in
+    ``needs`` rather than leaving the report empty.
+    """
+
+    def __init__(self, tools: Mapping[str, Any], *, clock: Callable[[], float] = None) -> None:
+        self.tools = dict(tools)
+        self.clock = clock or time.time
+
+    def __call__(self, assignment: WorkerAssignment) -> WorkerReport:
+        tool = self.tools.get(assignment.tool)
+        if tool is None:
+            return WorkerReport(blocked=[f"there is no {assignment.tool} to hand this to"])
+        if assignment.tool not in WORKER_TOOLS:
+            # One level: a worker never gets the tool that runs workers.
+            return WorkerReport(blocked=[f"{assignment.tool} is not a tool a worker may be given"])
+        try:
+            result = _execute(tool, assignment.inputs)
+        except Exception as exc:  # noqa: BLE001 - a worker that fell over still reports
+            return WorkerReport(did=[assignment.job], needs=[f"{type(exc).__name__}: {exc}"])
+        return report_from_tool_result(assignment, result)
+
+
+def _execute(tool: Any, inputs: Mapping[str, Any]) -> Any:
+    """One tool call, sync or async, without a second event loop."""
+    import asyncio
+    import inspect
+
+    runner = getattr(tool, "execute", None) or getattr(tool, "safe_execute", None)
+    if runner is None:
+        raise TypeError("this tool has no execute")
+    outcome = runner(**dict(inputs))
+    if inspect.isawaitable(outcome):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(outcome)
+        raise TypeError("a worker cannot be run inside a running event loop")
+    return outcome
+
+
+def report_from_tool_result(assignment: WorkerAssignment, result: Any) -> WorkerReport:
+    """Read the five fields out of what a tool actually returned."""
+    data: Dict[str, Any] = result if isinstance(result, Mapping) else {}
+    if isinstance(data.get("report"), Mapping):
+        # A dispatched team already answers in these fields; take them as given.
+        return WorkerReport.from_output(data, status=str(data.get("status") or ""))
+    ok = bool(data.get("ok"))
+    status = str(data.get("status") or "")
+    # What the page itself said, when the tool brought it back: the observation's
+    # own text is the page, and the tool's `text` can be a summary of it.
+    observation = data.get("observation") if isinstance(data.get("observation"), Mapping) else {}
+    text = str(observation.get("text") or data.get("text") or "").strip()
+    error = str(data.get("error") or "")
+    did = [assignment.job] if assignment.job else []
+    found: List[str] = []
+    if text:
+        # What the page or the tool said, as it said it, trimmed to a readable
+        # length. It is data, not a conclusion: the brain composes the answer.
+        found = [text[:1200]]
+    blocked: List[str] = []
+    needs: List[str] = []
+    if not ok:
+        if status == "needs_approval":
+            blocked = ["it stopped for the owner's approval before doing the work"]
+            needs = [str(data.get("reference") or "his yes")]
+        else:
+            blocked = [error or f"the tool came back as {status or 'failed'}"]
+    return WorkerReport(did=did, found=found, blocked=blocked, needs=needs,
+                        missing=[name for name in WORKER_REPORT_FIELDS
+                                 if name in ("changed",)])
+
+
+class ConversationBrain:
+    """One brain per conversation: it decides, hands off, and composes."""
+
+    def __init__(self, *, session_id: str, router: Any, memory: Any = None,
+                 runner: Optional[Callable[[WorkerAssignment], WorkerReport]] = None,
+                 tools: Optional[Mapping[str, Any]] = None,
+                 max_handoffs: int = MAX_HANDOFFS,
+                 clock: Callable[[], float] = None) -> None:
+        self.session_id = str(session_id)
+        self.router = router
+        self.memory = memory
+        self.runner = runner or WorkerRunner(tools or {}, clock=clock)
+        self.max_handoffs = int(max_handoffs)
+        self.clock = clock or time.time
+
+    # ------------------------------------------------------------- the turn
+    def handle(self, message: str, *, max_steps: int = 4) -> BrainReply:
+        import asyncio
+
+        return asyncio.run(self.ahandle(message, max_steps=max_steps)) \
+            if not _running_loop() else _run_in_thread(self, message, max_steps)
+
+    async def ahandle(self, message: str, *, max_steps: int = 4) -> BrainReply:
+        text = str(message or "").strip()
+        if not text:
+            raise ValueError("the brain needs a message to answer")
+        history = self._history()
+        self._remember("user", text)
+        reply = BrainReply(answer="", finished=False)
+        handoffs = 0
+        for _ in range(max(1, int(max_steps))):
+            decision = await self.router.aplan_tool_call(
+                goal=text, context=self._context(reply), tools=self._tools_schema(),
+                observations=self._observations(reply), history=history)
+            if decision.get("type") != "tool_call":
+                reply.answer = str(decision.get("content") or "").strip()
+                break
+            assignment = self._assignment(decision)
+            if assignment is None:
+                reply.steps.append({"tool": str(decision.get("tool") or ""),
+                                    "refused": "not a worker tool"})
+                continue
+            if handoffs >= self.max_handoffs:
+                reply.open_items.append(
+                    f"the message asked for more than {self.max_handoffs} hand-offs; "
+                    "the rest was not started")
+                break
+            handoffs += 1
+            reply.assignments.append(assignment)
+            # The runner is sync and may drive an async tool. It runs in a thread
+            # so the tool gets its own event loop instead of finding this one.
+            import asyncio
+
+            report = await asyncio.to_thread(self.runner, assignment)
+            reply.reports.append(report)
+            reply.steps.append({"tool": assignment.tool, "job": assignment.job,
+                                "finished": report.finished})
+            self._record(assignment, report)
+        return self._finish(reply)
+
+    # ---------------------------------------------------------- the reply
+    def _finish(self, reply: BrainReply) -> BrainReply:
+        """The brain owns what he hears: no raw output, and no false "done"."""
+        for report in reply.reports:
+            for item in report.blocked:
+                reply.open_items.append(item)
+            for item in report.needs:
+                reply.open_items.append(f"needs from the caller: {item}")
+        reply.finished = not reply.open_items
+        answer = reply.answer
+        if not answer:
+            answer = "I could not put an answer together from what came back."
+        if reply.open_items:
+            answer = (answer + "\n\n" if answer else "") + "Still open:\n" + "\n".join(
+                f"- {item}" for item in reply.open_items)
+        reply.answer = answer
+        self._remember("assistant", answer)
+        return reply
+
+    # ------------------------------------------------------------- pieces
+    def _assignment(self, decision: Mapping[str, Any]) -> Optional[WorkerAssignment]:
+        tool = str(decision.get("tool") or "")
+        if tool not in WORKER_TOOLS:
+            return None
+        arguments = dict(decision.get("arguments") or {})
+        job = str(arguments.pop("job", "") or decision.get("job") or "").strip()
+        if not job:
+            job = f"use {tool} for this message"
+        scope = str(arguments.pop("scope", "") or "")
+        return WorkerAssignment(job=job, tool=tool, inputs=arguments, scope=scope)
+
+    def _context(self, reply: BrainReply) -> str:
+        lines = ["You are the brain of one conversation. You decide what you do "
+                 "yourself and what you hand to a worker; a worker gets one job and "
+                 "reports back. You compose what the person hears."]
+        for report in reply.reports:
+            lines.append("A worker reported:\n" + report.summary())
+        return "\n\n".join(lines)
+
+    def _observations(self, reply: BrainReply) -> List[str]:
+        return [report.summary() for report in reply.reports]
+
+    def _tools_schema(self) -> List[Dict[str, Any]]:
+        schema = []
+        for name, tool in sorted(getattr(self.runner, "tools", {}).items()):
+            getter = getattr(tool, "schema", None)
+            if callable(getter):
+                try:
+                    schema.append(getter())
+                except Exception:  # noqa: BLE001 - a schema that will not render is not fatal
+                    continue
+        return schema
+
+    def _history(self) -> List[Dict[str, str]]:
+        reader = getattr(self.memory, "history_with_summary", None)
+        if callable(reader):
+            try:
+                return reader(self.session_id, keep_recent=6)
+            except Exception:  # noqa: BLE001 - no history is not a reason to fail
+                return []
+        return []
+
+    def _remember(self, role: str, content: str) -> None:
+        writer = getattr(self.memory, "add_message", None)
+        if callable(writer):
+            try:
+                writer(self.session_id, role, content)
+            except Exception:  # noqa: BLE001 - the conversation already happened
+                return
+
+    def _record(self, assignment: WorkerAssignment, report: WorkerReport) -> None:
+        writer = getattr(self.memory, "record_run", None)
+        if callable(writer):
+            try:
+                writer("worker", assignment.tool,
+                       "completed" if report.finished else "blocked",
+                       detail=assignment.job)
+            except Exception:  # noqa: BLE001 - the work already happened
+                return
+
+
+def _running_loop() -> bool:
+    import asyncio
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _run_in_thread(brain: "ConversationBrain", message: str, max_steps: int) -> BrainReply:
+    """A sync caller inside a running loop gets its own loop in a thread."""
+    import asyncio
+    import concurrent.futures
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(lambda: asyncio.run(brain.ahandle(message, max_steps=max_steps))).result()

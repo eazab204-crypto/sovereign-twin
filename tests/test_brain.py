@@ -1,0 +1,270 @@
+"""Phase 1: one brain and workers.
+
+The brain owns the conversation: it takes the message with the history, decides
+what it does itself and what it hands to a worker, and composes what the person
+hears from the worker's report. These tests are about that shape, not about the
+browser, except the last one, which carries a real request end to end.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import unittest
+from typing import Any, Dict, List
+
+from core.agents.contract import WorkerReport
+from core.brain import ConversationBrain, WorkerAssignment, WorkerRunner, report_from_tool_result
+
+
+class ScriptedRouter:
+    """A brain's planner, with the decisions written down."""
+
+    def __init__(self, decisions: List[Dict[str, Any]]) -> None:
+        self.decisions = list(decisions)
+        self.prompts: List[str] = []
+
+    async def aplan_tool_call(self, *, goal, context, tools, observations, history=None, **kw):
+        self.prompts.append(context)
+        if self.decisions:
+            return self.decisions.pop(0)
+        return {"type": "final", "content": "Nothing else to do."}
+
+
+class RecordingMemory:
+    def __init__(self) -> None:
+        self.messages: List[tuple] = []
+        self.runs: List[tuple] = []
+
+    def add_message(self, session_id, role, content):
+        self.messages.append((session_id, role, content))
+        return len(self.messages)
+
+    def history_with_summary(self, session_id, keep_recent=6):
+        return [{"role": role, "content": content} for _, role, content in self.messages]
+
+    def record_run(self, kind, subject, status, *, detail=""):
+        self.runs.append((kind, subject, status, detail))
+
+
+class SearchTool:
+    """A tool that answers like a page read."""
+
+    def __init__(self, text: str = "Tanta is a city in the Nile Delta.", ok: bool = True) -> None:
+        self.text = text
+        self.ok = ok
+        self.calls: List[Dict[str, Any]] = []
+
+    def schema(self) -> Dict[str, Any]:
+        return {"name": "browser", "parameters": {"type": "object", "properties": {}}}
+
+    async def execute(self, **kwargs: Any) -> Dict[str, Any]:
+        self.calls.append(kwargs)
+        if not self.ok:
+            return {"ok": False, "status": "needs_approval", "reference": "ref-1"}
+        return {"ok": True, "text": self.text}
+
+
+class TestTheBrainHandsOffAndComposes(unittest.TestCase):
+    def brain(self, decisions, tool=None, memory=None):
+        memory = memory or RecordingMemory()
+        tool = tool or SearchTool()
+        router = ScriptedRouter(decisions)
+        brain = ConversationBrain(session_id="chat-1", router=router, memory=memory,
+                                  tools={"browser": tool})
+        return brain, router, memory, tool
+
+    def test_a_message_is_handed_to_a_worker_and_the_answer_is_the_brains_own(self):
+        brain, router, memory, tool = self.brain([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "search the site for Tanta", "scope": "https://shop.test/",
+                           "action": "search", "selector": "#q", "text": "Tanta"}},
+            {"type": "final", "content": "The page says Tanta is a city in the Nile Delta."},
+        ])
+        reply = brain.handle("search inside the site for Tanta and tell me what it says")
+        self.assertTrue(reply.finished)
+        self.assertEqual(tool.calls[0]["text"], "Tanta", "the worker got the job, not the message")
+        self.assertEqual(reply.assignments[0].scope, "https://shop.test/")
+        self.assertEqual(len(reply.reports), 1)
+        self.assertIn("Tanta is a city", reply.reports[0].found[0])
+        self.assertEqual(reply.answer, "The page says Tanta is a city in the Nile Delta.")
+        # the raw page text is not forwarded as the answer
+        self.assertNotIn("Nile Delta.", reply.answer.replace("The page says Tanta is a city in the Nile Delta.", ""))
+
+    def test_the_report_reaches_the_prompt_the_answer_is_composed_in(self):
+        brain, router, _, _ = self.brain([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "read the page", "action": "observe"}},
+            {"type": "final", "content": "Here is what the page says."},
+        ])
+        brain.handle("read the page and tell me")
+        self.assertIn("A worker reported", router.prompts[-1])
+        self.assertIn("did: read the page", router.prompts[-1])
+
+    def test_a_blocked_worker_cannot_become_done(self):
+        brain, _, _, _ = self.brain([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "open the certificate page", "action": "open"}},
+            {"type": "final", "content": "Done - the certificate is downloaded."},
+        ], tool=SearchTool(ok=False))
+        reply = brain.handle("get the certificate from that course")
+        self.assertFalse(reply.finished)
+        self.assertIn("Still open", reply.answer)
+        self.assertIn("approval", reply.answer)
+
+    def test_a_worker_cannot_be_handed_the_tool_that_runs_workers(self):
+        brain, _, _, _ = self.brain([
+            {"type": "tool_call", "tool": "dispatch_team",
+             "arguments": {"action": "run", "team": "marketing"}},
+            {"type": "final", "content": "I could not do that."},
+        ])
+        reply = brain.handle("run the marketing team")
+        self.assertEqual(reply.assignments, [])
+        self.assertEqual(reply.steps[0]["refused"], "not a worker tool")
+
+    def test_one_message_has_a_handoff_budget(self):
+        decisions = [{"type": "tool_call", "tool": "browser",
+                      "arguments": {"job": f"job {n}", "action": "observe"}} for n in range(5)]
+        brain, _, _, _ = self.brain(decisions)
+        reply = brain.handle("do five things")
+        self.assertEqual(len(reply.assignments), 3)
+        self.assertIn("more than 3 hand-offs", " ".join(reply.open_items))
+
+    def test_the_conversation_and_every_worker_are_recorded(self):
+        brain, _, memory, _ = self.brain([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "read the page", "action": "observe"}},
+            {"type": "final", "content": "Here is what the page says."},
+        ])
+        brain.handle("read the page and tell me")
+        self.assertEqual(memory.messages[0], ("chat-1", "user", "read the page and tell me"))
+        self.assertEqual(memory.messages[-1][1], "assistant")
+        self.assertEqual(memory.runs[0][0], "worker")
+        self.assertEqual(memory.runs[0][2], "completed")
+
+    def test_a_worker_that_falls_over_still_reports(self):
+        class Exploding:
+            def schema(self):
+                return {"name": "browser"}
+
+            async def execute(self, **kwargs):
+                raise RuntimeError("the browser died")
+
+        brain, _, _, _ = self.brain([
+            {"type": "tool_call", "tool": "browser", "arguments": {"job": "read", "action": "observe"}},
+            {"type": "final", "content": "It did not work."},
+        ], tool=Exploding())
+        reply = brain.handle("read the page")
+        self.assertFalse(reply.finished)
+        self.assertIn("RuntimeError: the browser died", " ".join(reply.open_items))
+
+
+class TestTheWorkerRunner(unittest.TestCase):
+    def test_a_tool_that_is_not_a_workers_tool_is_refused(self):
+        runner = WorkerRunner({"dispatch_team": SearchTool()})
+        report = runner(WorkerAssignment(job="run a team", tool="dispatch_team"))
+        self.assertFalse(report.finished)
+        self.assertIn("not a tool a worker may be given", report.blocked[0])
+
+    def test_a_missing_tool_is_a_blocked_report(self):
+        report = WorkerRunner({})(WorkerAssignment(job="read", tool="browser"))
+        self.assertIn("there is no browser", report.blocked[0])
+
+    def test_a_needs_approval_result_names_the_reference(self):
+        assignment = WorkerAssignment(job="open the page", tool="browser")
+        report = report_from_tool_result(
+            assignment, {"ok": False, "status": "needs_approval", "reference": "ref-7"})
+        self.assertIn("approval", report.blocked[0])
+        self.assertEqual(report.needs, ["ref-7"])
+
+    def test_a_team_report_is_taken_as_given(self):
+        assignment = WorkerAssignment(job="brief", tool="browser")
+        report = report_from_tool_result(assignment, {
+            "ok": True, "status": "completed",
+            "report": {"did": "wrote the brief", "found": "two competitors", "changed": []},
+        })
+        self.assertEqual(report.did, ["wrote the brief"])
+        self.assertTrue(report.finished)
+
+
+class TestARealRequestEndToEnd(unittest.TestCase):
+    """The owner's own example, through the structure, with a real browser.
+
+    "Search inside a site and tell me what it says" - the brain decides, the
+    worker is the browser, the report comes back, and the brain composes.
+    """
+
+    def test_search_inside_a_site_and_tell_me_what_it_says(self):
+        import http.server
+        import tempfile
+        import threading
+        from pathlib import Path
+
+        from config.settings import Settings
+        import main as cli
+
+        routes = {}
+
+        def serve():
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):  # noqa: N802 - http.server's spelling
+                    status, body = routes.get(self.path.split("?")[0], (404, "not found"))
+                    payload = body.encode()
+                    self.send_response(status)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+
+                def log_message(self, *args):
+                    return None
+
+            return Handler
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), serve())
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        site = f"http://127.0.0.1:{server.server_address[1]}"
+        routes.update({
+            "/": (200, """<!doctype html><html><body>
+                <form role="search" action="/search">
+                  <input id="q" name="q" type="search"></form></body></html>"""),
+            "/search": (200, "<!doctype html><html><body><p id=results>"
+                             "Tanta is a city in the Nile Delta.</p></body></html>"),
+        })
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        settings = Settings(data_dir=Path(tmp.name))
+        settings.ensure_dirs()
+        settings.browser_allow_local_test_urls = True
+        system = cli.build_system(settings)
+        self.addCleanup(system["tools"]["browser"].close)
+        browser = system["orchestrator"]._resolve_tool("browser")
+
+        # The brain is handed the product's browser tool, and the planner's two
+        # decisions are written down so this test is about the structure.
+        router = ScriptedRouter([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "open the site and search it for Tanta",
+                           "scope": site, "action": "open", "url": site + "/"}},
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "search the site for Tanta",
+                           "action": "search", "selector": "#q", "text": "Tanta"}},
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "read what the results page says", "action": "read"}},
+            {"type": "final",
+             "content": "The site's own search says Tanta is a city in the Nile Delta."},
+        ])
+        brain = ConversationBrain(session_id="chat-1", router=router,
+                                  memory=RecordingMemory(), tools={"browser": browser})
+        reply = brain.handle("search inside that site for Tanta and tell me what it says")
+
+        self.assertTrue(reply.finished, reply.open_items)
+        self.assertEqual(len(reply.assignments), 3, "the brain handed off the work")
+        found = " ".join(reply.reports[-1].found)
+        self.assertIn("Tanta is a city in the Nile Delta", found,
+                      "the worker did not bring back what the page said")
+        self.assertIn("Tanta is a city", reply.answer)
+        # and the reply is the brain's sentence, not the page dumped into the chat
+        self.assertNotIn("<!doctype", reply.answer.lower())
