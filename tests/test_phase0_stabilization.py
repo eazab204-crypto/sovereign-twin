@@ -357,6 +357,41 @@ class TestTheDatabaseWaitsInsteadOfFailing(unittest.TestCase):
     before the journal switch that needs a lock.
     """
 
+    def test_a_locked_open_is_retried_a_bounded_number_of_times(self):
+        """The retry is narrow and counted, so CI can say what it did."""
+        import sqlite3
+        import unittest.mock as mock
+
+        from core.memory_engine import MemoryEngine
+
+        real_open = MemoryEngine._open
+        calls = {"n": 0}
+
+        def flaky(self):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise sqlite3.OperationalError("database is locked")
+            return real_open(self)
+
+        with mock.patch.object(MemoryEngine, "_open", flaky):
+            engine = MemoryEngine(Path(tempfile.mkdtemp()) / "retry.db")
+        self.assertEqual(engine.open_attempts, 3)
+        self.assertIn("locked", engine.open_last_error)
+        engine.close()
+
+    def test_the_retry_gives_up_rather_than_looping(self):
+        import sqlite3
+        import unittest.mock as mock
+
+        from core.memory_engine import MemoryEngine
+
+        def always_locked(self):
+            raise sqlite3.OperationalError("database is locked")
+
+        with mock.patch.object(MemoryEngine, "_open", always_locked):
+            with self.assertRaises(sqlite3.OperationalError):
+                MemoryEngine(Path(tempfile.mkdtemp()) / "never.db")
+
     def test_the_connection_carries_a_timeout(self):
         import sqlite3
         from unittest import mock
@@ -400,7 +435,7 @@ class TestTheDatabaseWaitsInsteadOfFailing(unittest.TestCase):
             thread.start()
         for thread in threads:
             thread.join()
-        self.assertEqual(errors, [], "opening one database from many threads failed")
+        self.assertEqual(errors, [], f"opening one database from many threads failed: {errors[:5]}")
 
 
 class TestARunWithoutCapsSaysSo(unittest.TestCase):

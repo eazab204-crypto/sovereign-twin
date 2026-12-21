@@ -16,6 +16,7 @@ import json
 import re
 import sqlite3
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -54,6 +55,32 @@ class MemoryEngine:
         # needs a lock of its own. Twenty threads opening at once on a busy CI
         # runner got "database is locked" from the connect path before the
         # pragma ever ran.
+        # Opening a *fresh* file is the one moment that cannot be shared: the
+        # first connection has to create the schema and switch the journal to
+        # WAL, and both want a lock of their own. Twenty threads arriving at an
+        # empty file therefore race on that lock, and a wait alone does not
+        # settle it - the loser can give up after the timeout. The retry is
+        # narrow on purpose: it covers opening and schema creation only, never
+        # an ordinary write, and it records what it did.
+        self.open_attempts = 0
+        self.open_last_error = ""
+        while True:
+            self.open_attempts += 1
+            try:
+                self._open()
+                break
+            except sqlite3.OperationalError as exc:
+                locked = "locked" in str(exc).lower()
+                if not locked or self.open_attempts >= 5:
+                    raise
+                self.open_last_error = str(exc)
+                try:
+                    self._conn.close()
+                except Exception:  # noqa: BLE001 - a connection that failed to open
+                    pass
+                time.sleep(0.05 * self.open_attempts)
+
+    def _open(self) -> None:
         self._conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA busy_timeout=30000")
