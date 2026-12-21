@@ -46,8 +46,8 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
         "any pending question releases its yes, not the one being retried",
         'tools/browser_tool.py',
-        '        entry = self.pending.get(str(reference))',
-        '        entry = next(iter(self.pending.values()), None)',
+        '            entry = self.pending.get(key)',
+        '            entry = next(iter(self.pending.values()), None)',
         'tests.test_phase1_browser_tool.TestTheReferenceIsWhatCollectsTheYes'
         '.test_one_questions_yes_is_not_spent_by_another_question',
     ),
