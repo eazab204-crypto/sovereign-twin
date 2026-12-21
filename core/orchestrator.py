@@ -231,8 +231,7 @@ class SovereignOrchestrator:
         note = str(result.get("note") or "waiting for the owner's approval")
         reference = str(result.get("reference") or "")
         if reference:
-            return (f"{note} (reference {reference}; when he says yes, run the same "
-                    f"action again with reference {reference})")
+            return f"{note} (reference {reference})"
         return note
 
     @staticmethod

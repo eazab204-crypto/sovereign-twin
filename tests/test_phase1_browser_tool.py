@@ -286,10 +286,10 @@ class TestAnApprovedActionRunsOnTheRetry(unittest.TestCase):
                 super().__init__(refuse="click")
                 self.taken = 0
 
-            def take_approved_token(self, reference="", *, action="", path=""):
+            def take_approved_token(self, reference="", *, action="", path="", target=""):
                 self.taken += 1
-                # No reference: a run that ended cannot carry one, so the action
-                # and the element are what collect the yes.
+                # No reference: a run that ended cannot carry one, so the action,
+                # the element and the page are what collect the yes.
                 return "the-owners-token" if self.taken > 1 else None
 
         client = Client()
@@ -474,9 +474,12 @@ class TestTheQuestionSurvivesTheRunThatAskedIt(unittest.TestCase):
         self.addCleanup(memory.close)
         orchestrator = SovereignOrchestrator(settings=Settings(), memory=memory,
                                              session_id="ask")
-        answer = orchestrator._awaiting_answer({"note": "waiting for the owner's approval",
-                                                "reference": "ref-123"})
+        answer = orchestrator._awaiting_answer({
+            "note": "waiting for the owner's approval: run this same action again once "
+                    "he says yes",
+            "reference": "ref-123"})
         self.assertIn("ref-123", answer)
-        self.assertIn("run the same action again", answer)
+        self.assertEqual(answer.count("run this same action again"), 1,
+                         "the retry instruction is stated twice")
         # and a question that was never asked carries no reference
         self.assertNotIn("reference", orchestrator._awaiting_answer({"note": "refused"}))

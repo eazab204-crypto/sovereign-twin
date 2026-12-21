@@ -83,7 +83,8 @@ class BrowserActionsTool(BaseTool):
             if callable(take):
                 try:
                     token = take(reference, action=POLICY_ACTION.get(action, action),
-                                 path=str(kwargs.get("selector") or ""))
+                                 path=str(kwargs.get("selector") or ""),
+                                 target=str(getattr(self.client, "last_url", "") or ""))
                 except Exception:  # noqa: BLE001 - no answer is no token
                     token = None
         try:

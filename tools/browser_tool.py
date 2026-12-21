@@ -101,7 +101,7 @@ class BrowserApprovalBroker:
 
     # ------------------------------------------------------------- answering
     def approved_token(self, reference: str = "", *, action: str = "",
-                       path: str = "") -> Optional[str]:
+                       path: str = "", target: str = "") -> Optional[str]:
         """The token for the question ``reference``, if the owner has said yes.
 
         The caller names the question it is retrying. Without a name nothing is
@@ -120,9 +120,16 @@ class BrowserApprovalBroker:
             # that ended, and a run that ended cannot carry one. Match the action
             # and the element instead - and refuse when two questions match, so a
             # yes given for one page is never spent on another.
+            # Without a reference the action, the element *and* the page have to
+            # agree. Matching on the action alone let a retry shaped for one page
+            # collect another page's yes, which the policy then refuses as
+            # tampered - so nothing ran unapproved, but his yes was spent and the
+            # retry failed instead of asking again.
             candidates = [ref for ref, stored in self.pending.items()
-                          if stored["binding"].operation == action
-                          and (not path or stored["binding"].path == path)]
+                          if path and target
+                          and stored["binding"].operation == action
+                          and stored["binding"].path == path
+                          and stored["binding"].target == target]
             if len(candidates) == 1:
                 key = candidates[0]
                 entry = self.pending[key]
@@ -218,6 +225,9 @@ class BrowserTool:
         self.gate = gate
         self.on_challenge = on_challenge
         self.broker: Optional[BrowserApprovalBroker] = None
+        #: The page the browser is on, so a retry that carries no reference can
+        #: still say which page it is retrying on.
+        self.last_url: str = ""
         #: A seam for tests: the operator a fake session is wrapped in. Production
         #: leaves it None and gets the console's own construction below.
         self._operator_factory = operator_factory
@@ -389,7 +399,7 @@ class BrowserTool:
             policy.on_challenge = self.broker.ask
 
     def take_approved_token(self, reference: str = "", *, action: str = "",
-                            path: str = "") -> Optional[str]:
+                            path: str = "", target: str = "") -> Optional[str]:
         """The token for the question the caller is retrying, if he said yes.
 
         A reference names it exactly. Without one the action and the element do,
@@ -398,7 +408,8 @@ class BrowserTool:
         """
         if self.broker is None:
             return None
-        return self.broker.approved_token(reference, action=action, path=path)
+        return self.broker.approved_token(reference, action=action, path=path,
+                                          target=target)
 
     def call(self, action: str, **kwargs: Any) -> Dict[str, Any]:
         """Run one operator action on the browser thread and return its dict.
@@ -413,7 +424,13 @@ class BrowserTool:
         if method is None or action.startswith("_"):
             raise BrowserUnavailable(f"the browser has no action named {action!r}")
         timeout = self.timeout * 2 if action in ("download", "upload_file") else self.timeout
-        return self._thread.submit(method(**kwargs), timeout=timeout)
+        result = self._thread.submit(method(**kwargs), timeout=timeout)
+        url = ""
+        if isinstance(result, dict):
+            url = str(result.get("url") or (result.get("observation") or {}).get("url") or "")
+        if url:
+            self.last_url = url
+        return result
 
     def navigate(self, url: str, *, workflow_id: str = "") -> Dict[str, Any]:
         """The adapter's own entry point, kept so a caller may use either name."""

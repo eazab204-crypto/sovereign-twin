@@ -175,6 +175,11 @@ def _print_run(report: Dict[str, Any]) -> None:
     if report.get("ok"):
         print("\n=== ANSWER ===")
         print(report.get("answer") or "(no text)")
+    elif str(report.get("status") or "") == "awaiting_approval":
+        # A run that stopped to ask has not failed. Printing "unknown failure"
+        # over a question he is about to be asked reads as a crash.
+        print("\n=== WAITING FOR APPROVAL ===")
+        print(report.get("answer") or report.get("error") or "waiting for the owner's approval")
     else:
         print("\n=== STOPPED ===")
         print(report.get("error") or "unknown failure")
