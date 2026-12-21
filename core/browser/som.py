@@ -262,18 +262,37 @@ SOM_JS_DEFS = r"""
   const labelOf = (selector, shadowPath) => {
     const el = queryDeep(selector, shadowPath);
     if (!el) return { found: false, label: '', in_form: false, tag: '', type: '' };
-    let label = attr(el, 'aria-label') || attr(el, 'title') || '';
-    if (!label) label = textOf(el);
+    // The visible text first, for the same reason: aria-label can say "Close"
+    // on a button that reads "Place order", and the grade would be the invisible
+    // word rather than the one he and the model can both see.
+    let label = textOf(el) || attr(el, 'aria-label') || attr(el, 'title') || '';
     if (!label && (attr(el, 'type') === 'submit' || attr(el, 'type') === 'button')) label = String(el.value || '');
     if (!label && el.labels && el.labels.length) {
       label = Array.from(el.labels).map((n) => (n.innerText || '').trim()).join(' ');
     }
+    // What the element *is*, not only what it says. A click that is graded on a
+    // label can be talked past; these facts cannot. The form action is here
+    // because a search box whose form posts to another site leaves the site.
+    const form = el.form || null;
     return {
       found: true,
       label: label.slice(0, 160),
-      in_form: Boolean(el.form),
+      in_form: Boolean(form),
       tag: el.tagName.toLowerCase(),
-      type: attr(el, 'type').toLowerCase()
+      type: attr(el, 'type').toLowerCase(),
+      role: attr(el, 'role').toLowerCase(),
+      href: (el.href ? String(el.href) : ''),
+      has_href: Boolean(el.hasAttribute && el.hasAttribute('href')),
+      form_action: (form && form.action) ? String(form.action) : '',
+      // A search landmark is not enough: a newsletter box in a header sits in one
+      // on half the web, and Enter on it subscribes. The structural signals are
+      // the input's own declared type or role, or a form that names a search.
+      search_box: Boolean(
+        attr(el, 'type') === 'search' || attr(el, 'role') === 'searchbox'
+        || (form && (String(attr(form, 'role')) === 'search'
+                     || /search/i.test(String(attr(form, 'action')))))
+      ),
+      in_tablist: Boolean(el.closest && el.closest('[role="tablist"]') !== null)
     };
   };
 

@@ -228,6 +228,14 @@ class BrowserTool:
         #: The page the browser is on, so a retry that carries no reference can
         #: still say which page it is retrying on.
         self.last_url: str = ""
+        #: The site the owner named. Reading and searching inside it is the work
+        #: he asked for; the policy grades everything else as before. It belongs
+        #: to one run: ``begin_run`` clears it, because the daemon builds one
+        #: BrowserTool at boot and a scope that outlived its run would pin every
+        #: later goal to the first site ever opened.
+        self.scope: str = ""
+        #: Which run the scope belongs to.
+        self.run_id: str = ""
         #: A seam for tests: the operator a fake session is wrapped in. Production
         #: leaves it None and gets the console's own construction below.
         self._operator_factory = operator_factory
@@ -310,9 +318,12 @@ class BrowserTool:
         # giving it one made every critical action fail with "approval denied"
         # even after the owner had said yes. The durable gate lives in the
         # broker, which is where the owner's answer is actually recorded.
-        return operator_from_settings(self.settings, session, redactor=self.redactor,
-                                      on_challenge=self.on_challenge,
-                                      delivery=self._delivery_engine())
+        operator = operator_from_settings(self.settings, session, redactor=self.redactor,
+                                          on_challenge=self.on_challenge,
+                                          delivery=self._delivery_engine())
+        if self.scope:
+            operator.policy.set_scope(self.scope)
+        return operator
 
     def _delivery_engine(self) -> Any:
         """The engine that decides which files may be uploaded or received.
@@ -381,6 +392,40 @@ class BrowserTool:
         """The page's own words, not the element map: what a reader wants."""
         page = await operator.page()
         return str(await page.evaluate("document.body ? document.body.innerText : ''") or "")
+
+    def begin_run(self, run_id: str) -> str:
+        """A new run starts with no site named.
+
+        This is called once at the top of every run, and the run id is only a
+        label: the session id does not change between two goals in one chat, so a
+        reset that waited for it to change never happened at all.
+        """
+        key = str(run_id or "")
+        if True:
+            self.run_id = key
+            self.scope = ""
+            policy = getattr(self._operator, "policy", None) if self._operator is not None else None
+            if policy is not None and hasattr(policy, "set_scope"):
+                policy.set_scope("")
+        return self.scope
+
+    def set_scope(self, url: str) -> str:
+        """Name the site this work is about, for the policy that grades it.
+
+        The first site of the run wins, and a later open does not rename it. The
+        model is what calls ``open``, so a scope that followed every navigation
+        would hand an approved departure the same free rein on the new site: one
+        yes, collected once, would quietly widen. Leaving the first site keeps
+        asking, which is what the owner asked for.
+        """
+        if self.scope:
+            return self.scope
+        self.scope = str(url or "")
+        operator = self._operator
+        policy = getattr(operator, "policy", None) if operator is not None else None
+        if policy is not None and hasattr(policy, "set_scope"):
+            return str(policy.set_scope(self.scope))
+        return self.scope
 
     def set_approval_channel(self, channel: Any, *, gate: Any = None) -> None:
         """Wire the owner's channel, so a critical action can actually be asked.

@@ -33,6 +33,7 @@ import hashlib
 import json
 import re
 import secrets
+import urllib.parse
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Pattern, Sequence, Tuple
@@ -271,6 +272,89 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
 
 
+def destination_host(value: str) -> str:
+    """The host an action is declared to go to, or "" when it is not a hop.
+
+    A relative href, a bare fragment and an in-page query resolve against the
+    page's own origin, so they stay where they are and this returns nothing. A
+    script URL (``javascript:``, ``data:``) has no host at all: it cannot be
+    resolved here, so it is left to the caller to grade on the scheme rather
+    than being mistaken for the site the owner named.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(raw)
+        if parts.scheme in ("http", "https"):
+            return (parts.hostname or "").lower()
+    except ValueError:  # a URL too malformed to parse is not a host we trust
+        return ""
+    if parts.scheme:
+        return ""
+    if raw.startswith(("/", "#", "?")):
+        return ""
+    return (raw.split("/")[0].split("?")[0]).lower().strip(".")
+
+
+#: The words that mean "show me more of this page". A control that is not a link
+#: is free only when its own text is one of these: a banner's dismiss, a pager's
+#: next, a table's sort, a panel's expand. Short on purpose - every word added is
+#: a commit that can be talked past, and the cost of a missing one is a single
+#: question, which is the right side to err on for the owner's rule.
+READING_WORDS = frozenset({
+    "accept", "reject", "allow all", "reject all", "allow", "got it", "close",
+    "dismiss", "no thanks", "ok", "okay", "read more", "show more", "load more",
+    "see more", "next", "previous", "back", "expand", "collapse", "filter",
+    "sort", "view", "search", "skip",
+})
+
+#: The same words in Arabic, because a page in Arabic dismisses its banner in
+#: Arabic and the risk is the same. The consent chooser already reads both.
+AR_READING_WORDS = frozenset({
+    "موافق", "قبول", "أوافق", "رفض", "أرفض", "غير موافق", "السماح", "السماح للكل",
+    "رفض الكل", "فهمت", "إغلاق", "اغلاق", "حسنا", "حسناً", "حسنًا", "اقرأ المزيد",
+    "عرض المزيد", "المزيد", "التالي", "السابق", "رجوع", "توسيع", "طي", "تصفية",
+    "ترتيب", "عرض", "بحث", "تخطي", "تخطى", "لا شكرا", "لا شكراً",
+})
+
+
+def reading_control(label: str) -> bool:
+    """Whether a control's own words are one of the reading ones.
+
+    The whole label, or a reading word leading a benign tail: "Load more
+    comments" and "Close this banner" are the same gesture as "Load more" and
+    "Close". A tail that says it commits is not benign - "Next: place order" and
+    "Close account" ask - and a reading word at the *end* of a label is not
+    enough, because "Pay and close" ends with a reading word and is a payment.
+    """
+    text = str(label or "").lower()
+    text = re.sub(r"[^\w\s\u0600-\u06ff]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text or looks_destructive(text):
+        return False
+    for word in READING_WORDS | AR_READING_WORDS:
+        if text == word:
+            return True
+        if text.startswith(word + " "):
+            tail = text[len(word) + 1:]
+            if not looks_destructive(tail):
+                return True
+    return False
+
+
+def web_href(value: str) -> bool:
+    """Whether a link's own href is a plain web address.
+
+    Anything else - ``javascript:``, ``data:``, an empty string - is a control
+    the page runs rather than a page it goes to, and a control can commit.
+    """
+    try:
+        return urllib.parse.urlsplit(str(value or "").strip()).scheme.lower() in ("http", "https")
+    except ValueError:
+        return False
+
+
 def canonical_json(payload: Dict[str, Any]) -> str:
     """Deterministic JSON: sorted keys, no incidental whitespace.
 
@@ -489,6 +573,9 @@ class BrowserPolicy:
     ) -> None:
         self.allowed_domains = {str(domain).lower().strip(".") for domain in (allowed_domains or [])}
         self.auto_login_domains = {str(domain).lower().strip(".") for domain in (auto_login_domains or [])}
+        #: The host the owner named when he asked for this work. Reading and
+        #: searching inside it is what he asked for; leaving it is not.
+        self.scope_host = ""
         self.gate = gate
         self.tokens = tokens or ApprovalTokenStore(clock=clock)
         self.clock = clock or time.time
@@ -512,9 +599,63 @@ class BrowserPolicy:
         return any(host == allowed or host.endswith("." + allowed) for allowed in self.auto_login_domains)
 
     # -------------------------------------------------------------- risk
+    def set_scope(self, url_or_host: str) -> str:
+        """Name the site this work is about: the host the owner pointed at."""
+        host = str(url_or_host or "").strip().lower()
+        if "//" in host:
+            host = urllib.parse.urlsplit(host).hostname or ""
+        self.scope_host = host.strip(".")
+        return self.scope_host
+
+    def within_scope(self, host: str) -> bool:
+        """Whether this host is the site he named, or under it.
+
+        A subdomain of the named site is the same site, and a parent of it is
+        too - a link from ``www.example.com`` to ``example.com`` never leaves.
+        The parent only counts when it has a dot of its own: ``org`` is a suffix,
+        not a site, and a link to it is a departure.
+        """
+        wanted = self.scope_host
+        host = str(host or "").lower().strip(".")
+        if not wanted or not host:
+            return False
+        if host == wanted or host.endswith("." + wanted):
+            return True
+        return "." in host and wanted.endswith("." + host)
+
     def classify(self, context: ActionContext) -> str:
         """The risk grade of one action. Never returns a lower grade by accident."""
         action = str(context.action or "").lower()
+        # Leaving the site the owner named is not reading, so it is never free.
+        # It is checked first, because every rule below is about work inside one
+        # site and none of them should be able to downgrade a departure. What
+        # counts as the destination differs by action: a navigation names it, a
+        # click carries the link's own href, and a search carries the form it
+        # would submit - a site's search box that posts somewhere else is a
+        # search that leaves the site, whatever the box is called.
+        if self.scope_host and action in ("navigate", "click", "search"):
+            args = context.args or {}
+            if action == "navigate":
+                destination = str(context.domain or "")
+            elif action == "click":
+                destination = str(args.get("href") or "")
+            else:
+                destination = str(args.get("form_action") or "")
+            host = destination_host(destination)
+            if host and not self.within_scope(host):
+                return CRITICAL
+        if action == "search":
+            # The owner's request to search a site he named is the permission to
+            # search it - but only the site's own search box is a search, and only
+            # inside the site he named. A comment box, a form that happens to
+            # submit on Enter, or a box used before any site was named is not.
+            args = context.args or {}
+            if (args.get("search_box") and self.scope_host
+                    and self.within_scope(context.domain)):
+                # And the page it is on has to be the site he named: a box on a
+                # page outside the scope is a search somewhere he did not ask for.
+                return SAFE
+            return CRITICAL
         labels = (context.target_label, str((context.args or {}).get("text", "")))
         if action in CRITICAL_ACTIONS:
             if action == "fill_secret" and self.auto_login_allowed(context.domain):
@@ -537,17 +678,48 @@ class BrowserPolicy:
                 # and the policy cannot tell that page from a search box.
                 return CRITICAL
         if action == "click":
-            # A click is graded on what the element is, not only on what it says.
-            # "Continue", "Next", "Add to cart", "Save changes" and an icon-only
-            # button all commit something, and a page that calls its submit
-            # control "Continue" is ordinary. Inside a form, or on a submit
-            # control, a click is critical whatever the label reads.
+            # A click is graded on what the element is, not on what it says. The
+            # default for anything that is not a link is to ask: "Add to cart",
+            # "Log in", "Comment", "Follow", "Save" and "Register" are ordinary
+            # commits, and a list of commit words can never be complete. A short
+            # list of *reading* words is the only thing that makes a control free,
+            # because a missing reading word costs one question and a missing
+            # commit word costs a commitment.
             args = context.args or {}
-            element_type = str(args.get("element_type") or "").lower()
+            # ``role`` is not read here on purpose: every <button> reports
+            # role="button" from the scanner, so a rule on it would gate the
+            # banner's dismiss and the pager's next. What separates a commit from a
+            # reading gesture is the link shape and the words, below.
             role = str(args.get("role") or "").lower()
-            if (args.get("in_form") or element_type in ("submit", "image", "button")
-                    or role == "button"):
+            tag = str(args.get("tag") or "").lower()
+            href = str(args.get("href") or "")
+            label = str(context.target_label or "")
+            if looks_destructive(label):
+                # A commitment is a commitment whatever else the label says and
+                # whatever the element is: "Close account", "Next: place order",
+                # "Pay and close" and a tab that deletes all ask.
                 return CRITICAL
+            if args.get("in_form"):
+                # Anything inside a form can submit it.
+                return CRITICAL
+            if str(args.get("element_type") or "").lower() in ("submit", "image"):
+                # A submit control is what the form is for, wherever it sits.
+                return CRITICAL
+            if tag == "a" and args.get("has_href") and web_href(href):
+                # A real web link on the site he named: reading. Where it points
+                # has already been checked for leaving the site, above, and a link
+                # that says it commits was caught before this.
+                return GUARDED
+            if args.get("in_tablist"):
+                # Inside a tablist, a control shows another part of the same page.
+                # The claim has to be structural: a lone role="tab" is a word the
+                # page writes on anything, and a destructive label and a form
+                # control were already stopped above, so a "Subscribe" button in a
+                # tablist still asks.
+                return GUARDED
+            if reading_control(label):
+                return GUARDED
+            return CRITICAL
         if action == "press_key":
             # A key is not a label, so the generic destructive-label rule below is
             # the wrong question here: "Delete" on an ordinary field is an editing

@@ -119,6 +119,7 @@ class FakeElement:
         sensitive: bool = False,
         in_form: bool = False,
         input_type: str = "",
+        href: str = "",
     ) -> None:
         self.mark_id = mark_id
         self.selector = selector
@@ -128,6 +129,8 @@ class FakeElement:
         self.sensitive = sensitive
         self.in_form = in_form
         self.input_type = input_type
+        #: A link has one; a button does not. The policy grades a click on it.
+        self.href = href
 
     def payload(self) -> Dict[str, Any]:
         return {
@@ -208,7 +211,8 @@ class FakePage:
             FakeElement(2, "#password", "Password", role="textbox", tag="input", input_type="password", sensitive=True, in_form=True),
             FakeElement(3, "#login", "Sign in", in_form=True),
             FakeElement(4, "#pay", "Pay now"),
-            FakeElement(5, "#help", "Need help?", role="link", tag="a"),
+            FakeElement(5, "#help", "Need help?", role="link", tag="a",
+                        href="https://example.com/help"),
             FakeElement(6, "#delete", "Delete account"),
         ]
         self.text = "Sign in to Example. Need help?"
@@ -326,6 +330,12 @@ class FakePage:
                         "in_form": element.in_form,
                         "tag": element.tag,
                         "type": element.input_type,
+                        "role": element.role,
+                        "href": element.href,
+                        "has_href": bool(element.href),
+                        "form_action": "",
+                        "search_box": element.input_type == "search",
+                        "in_tablist": False,
                     }
             return {"found": False, "label": "", "in_form": False, "tag": "", "type": ""}
         if "const selector = " in expression:
@@ -338,6 +348,12 @@ class FakePage:
                         "in_form": element.in_form,
                         "tag": element.tag,
                         "type": element.input_type,
+                        "role": element.role,
+                        "href": element.href,
+                        "has_href": bool(element.href),
+                        "form_action": "",
+                        "search_box": element.input_type == "search",
+                        "in_tablist": False,
                     }
             return {"found": False, "label": "", "in_form": False, "tag": "", "type": ""}
         if "role=alert" in expression:

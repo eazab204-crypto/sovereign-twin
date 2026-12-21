@@ -59,6 +59,70 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'tests.test_phase1_browser_tool.TestAnApprovedActionRunsOnTheRetry.test_the_tool_collects_the_owners_yes_and_spends_it',
     ),
     (
+        "leaving the site the owner named is free",
+        'core/browser/policy.py',
+        '            host = destination_host(destination)',
+        '            host = ""',
+        'tests.test_phase1_browser_tool.TestReadingAndSearchingInsideTheSiteHeNamed'
+        '.test_leaving_the_site_he_named_asks',
+    ),
+    (
+        "a search is free on a page outside the site he named",
+        'core/browser/policy.py',
+        '                    and self.within_scope(context.domain)):',
+        '                    and True):',
+        'tests.test_phase1_browser_tool.TestReadingAndSearchingInsideTheSiteHeNamed'
+        '.test_a_search_on_a_page_outside_the_scope_asks',
+    ),
+    (
+        "a search whose form posts to another site is treated as a search",
+        'core/browser/policy.py',
+        '                destination = str(args.get("form_action") or "")',
+        '                destination = ""',
+        'tests.test_phase1_browser_tool.TestReadingAndSearchingInsideTheSiteHeNamed'
+        '.test_a_search_whose_form_posts_to_another_site_asks',
+    ),
+    (
+        "a commitment is graded before the reading words",
+        'core/browser/policy.py',
+        '            if looks_destructive(label):\n                # A commitment is a commitment whatever else the label says and',
+        '            if False:\n                # A commitment is a commitment whatever else the label says and',
+        'tests.test_phase1_browser_tool.TestReadingAndSearchingInsideTheSiteHeNamed'
+        '.test_a_commitment_is_not_laundered_through_a_reading_word',
+    ),
+    (
+        "the scope outlives the run that named it",
+        'tools/browser_tool.py',
+        '        if True:',
+        '        if key != self.run_id:',
+        'tests.test_phase1_browser_tool.TestTheScopeResetsThroughTheOrchestrator'
+        '.test_each_goal_names_its_own_site_and_leaving_it_still_asks',
+    ),
+    (
+        "a control that is not a link runs free",
+        'core/browser/policy.py',
+        '            if reading_control(label):\n                return GUARDED\n            return CRITICAL',
+        '            return GUARDED',
+        'tests.test_phase1_browser_tool.TestReadingAndSearchingInsideTheSiteHeNamed'
+        '.test_a_control_that_is_not_a_link_asks_unless_its_words_are_reading_words',
+    ),
+    (
+        "the second site he opens renames the scope",
+        'tools/browser_tool.py',
+        '        if self.scope:\n            return self.scope',
+        '        if False:\n            return self.scope',
+        'tests.test_phase1_browser_tool.TestOpeningASiteNamesIt'
+        '.test_a_second_open_does_not_rename_the_scope',
+    ),
+    (
+        "a link with no web address is treated as a link",
+        'core/browser/policy.py',
+        '            if tag == "a" and args.get("has_href") and web_href(href):',
+        '            if tag == "a" and args.get("has_href"):',
+        'tests.test_phase1_browser_tool.TestReadingAndSearchingInsideTheSiteHeNamed'
+        '.test_a_link_that_is_not_really_a_link_asks',
+    ),
+    (
         'the browser client opens a session the moment it is built',
         'tools/browser_tool.py',
         '        self._closed = False\n        self._lock = threading.Lock()',

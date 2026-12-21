@@ -25,10 +25,12 @@ from tools.base_tool import BaseTool, ToolError
 
 #: The tool's action names, and the operator action each one runs. The broker
 #: matches a pending question by the operator's name, because that is what the
-#: policy recorded when it asked.
+#: policy recorded when it asked. `search` has its own operator action and its
+#: own policy action: it is the one that can be free inside a site the owner
+#: named, and `type_text` + Enter must stay the gated one.
 POLICY_ACTION = {"open": "navigate", "observe": "observe", "click": "click",
                  "type": "type_text", "press": "press_key", "select": "select_option",
-                 "download": "download", "upload": "upload_file", "search": "type_text"}
+                 "download": "download", "upload": "upload_file", "search": "search"}
 
 #: What a caller may ask the browser to do, and what each one needs.
 ACTIONS = ("open", "observe", "click", "type", "press", "select", "download",
@@ -40,8 +42,12 @@ class BrowserActionsTool(BaseTool):
     description = (
         "Drive a real browser on a real site: open a page and read it, click, "
         "type into a field, press a key, choose from a dropdown, search inside "
-        "the site, download a file, or upload one. Submitting, uploading and "
-        "anything destructive need the owner's approval first."
+        "the site, download a file, or upload one. Opening a site, reading it, "
+        "following its links and searching with its own search box need no "
+        "approval: the request to work in that site is the permission. Anything "
+        "that changes something on the site (submitting a form, uploading a "
+        "file, pressing a button, logging in, buying, deleting) or that leaves "
+        "the site needs the owner's approval first."
     )
     parameters_schema = {
         "type": "object",
@@ -67,6 +73,12 @@ class BrowserActionsTool(BaseTool):
         super().__init__()
         self.client = client
         self.text_limit = int(text_limit)
+
+    def begin_run(self, run_id: str) -> None:
+        """Tell the browser a new run started, so the site it is about resets."""
+        begin = getattr(self.client, "begin_run", None)
+        if callable(begin):
+            begin(run_id)
 
     # ------------------------------------------------------------- execute
     async def execute(self, **kwargs: Any) -> Dict[str, Any]:
@@ -100,6 +112,12 @@ class BrowserActionsTool(BaseTool):
             if not url:
                 raise ToolError("browser: open needs a url")
             self.client.call("navigate", url=url, approval_token=token)
+            # Opening a page is how the owner names the site: everything after
+            # this is work inside it, until something tries to leave. A client
+            # that cannot hold a scope still opens the page; the real one does.
+            set_scope = getattr(self.client, "set_scope", None)
+            if callable(set_scope):
+                set_scope(url)
             return self.client.call("observe", include_screenshot=False)
         if action == "observe":
             return self.client.call("observe", include_screenshot=False)
@@ -108,9 +126,11 @@ class BrowserActionsTool(BaseTool):
             text = str(kwargs.get("text") or "").strip()
             if not text:
                 raise ToolError("browser: search needs the text to search for")
-            self.client.call("type_text", text=text, selector=kwargs.get("selector"),
-                             mark_id=kwargs.get("mark_id"), press_enter=True,
-                             approval_token=token)
+            # The site's own box, as its own action: the request to search a site
+            # is the permission to search it, and the policy still refuses when
+            # the element is not a search box.
+            self.client.call("search_site", text=text, selector=kwargs.get("selector"),
+                             mark_id=kwargs.get("mark_id"), approval_token=token)
             return self.client.call("observe", include_screenshot=False)
         if action == "type":
             text = str(kwargs.get("text") or "")

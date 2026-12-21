@@ -447,8 +447,10 @@ LABEL_JS = """
   if (!el) return {found: false, label: '', in_form: false, tag: ''};
   const attr = (name) => (el.getAttribute ? (el.getAttribute(name) || '') : '');
   const text = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
-  let label = attr('aria-label') || attr('title') || '';
-  if (!label) label = text;
+  // What he can see first: a page can put "Place order" on the button and
+  // aria-label="Close" on it, and grading the invisible word would let a
+  // commitment through on a label nobody - the owner or the model - can read.
+  let label = text || attr('aria-label') || attr('title') || '';
   if (!label && (attr('type') === 'submit' || attr('type') === 'button')) label = String(el.value || '');
   if (!label && el.labels && el.labels.length) {
     label = Array.from(el.labels).map((n) => (n.innerText || '').trim()).join(' ');
@@ -459,7 +461,19 @@ LABEL_JS = """
     in_form: Boolean(el.form),
     tag: el.tagName.toLowerCase(),
     type: attr('type').toLowerCase(),
-    role: attr('role').toLowerCase()
+    role: attr('role').toLowerCase(),
+    href: (el.href ? String(el.href) : ''),
+    has_href: Boolean(el.hasAttribute && el.hasAttribute('href')),
+    form_action: (el.form && el.form.action) ? String(el.form.action) : '',
+    // A search landmark is not enough: a newsletter box in a header sits in one
+    // on half the web, and Enter on it subscribes. The structural signals are the
+    // input's own declared type or role, or a form that names a search.
+    search_box: Boolean(
+      attr('type') === 'search' || attr('role') === 'searchbox'
+      || (el.form && (String(el.form.getAttribute('role') || '') === 'search'
+                      || /search/i.test(String(el.form.getAttribute('action') || ''))))
+    ),
+    in_tablist: Boolean(el.closest && el.closest('[role="tablist"]') !== null)
   };
 })()
 """
@@ -758,6 +772,23 @@ def _visual_number(value: Any, name: str, *, integral: bool = False) -> float:
     return number
 
 
+def _is_search_box(info: Dict[str, Any]) -> bool:
+    """Whether the element is the site's own search box.
+
+    The probe answers this itself when it can. The two things every search box
+    carries are checked here as well, because the mark-based path reads a smaller
+    description: ``type="search"`` and ``role="searchbox"``. A plain text input
+    inside a search form is only recognised by the probe, so where the smaller
+    description is used the answer is "not a search box" - which asks the owner
+    rather than typing into something else.
+    """
+    if info.get("search_box"):
+        return True
+    element_type = str(info.get("type") or "").lower()
+    role = str(info.get("role") or "").lower()
+    return element_type == "search" or role == "searchbox"
+
+
 @dataclass(frozen=True)
 class ResolvedTarget:
     """One target, fully described: where it is, and what it is called.
@@ -779,6 +810,25 @@ class ResolvedTarget:
     #: The element's ARIA role, when it has one. A ``<div role="button">`` commits
     #: exactly like a ``<button>`` and carries no label the policy could trust.
     role: str = ""
+    #: Where a link points, when the element is one. The scope needs it: a click
+    #: that leaves the site the owner named is not reading, it is going elsewhere.
+    href: str = ""
+    #: Whether the element really carries an href, and whether the probe said so at
+    #: all. An anchor with no href is a control the page runs, and a page that does
+    #: not report the fact is graded the way it was before, not worse.
+    has_href: bool = False
+    href_known: bool = False
+    #: The element's tag, lower case, so the policy can tell a link from a control.
+    tag: str = ""
+    #: The URL a form on this element would submit to. A search box whose form
+    #: posts to another site is a search that leaves the site.
+    form_action: str = ""
+    #: Whether this element is the site's own search box. The `search` action is
+    #: free only here, so the model cannot call a comment box a search.
+    search_box: bool = False
+    #: Whether the element sits inside a ``role="tablist"``: a tab shows another
+    #: part of the same page, which is reading.
+    in_tablist: bool = False
     mark_id: Optional[int] = None
 
     def as_dict(self) -> Dict[str, Any]:
@@ -792,8 +842,40 @@ class ResolvedTarget:
             "in_form": self.in_form,
             "element_type": self.element_type,
             "role": self.role,
+            "href": self.href,
+            "has_href": self.has_href,
+            "href_known": self.href_known,
+            "tag": self.tag,
+            "form_action": self.form_action,
+            "search_box": self.search_box,
+            "in_tablist": self.in_tablist,
             "mark_id": self.mark_id,
         }
+
+    def element_args(self) -> Dict[str, Any]:
+        """What a click or a search tells the policy about this element.
+
+        The facts the page reported travel with the action: what the element is,
+        where a link goes, and whether a form on it would submit elsewhere. A
+        click and the challenge that approves it both come from here, so the
+        digest a person approves is the digest the click is checked against.
+        ``has_href`` is passed only when the page answered, so a driver that
+        cannot tell is graded the way it was before instead of being assumed to
+        be a control.
+        """
+        args: Dict[str, Any] = {
+            "in_form": bool(self.in_form),
+            "element_type": str(self.element_type or ""),
+            "role": str(self.role or ""),
+            "href": str(self.href or ""),
+            "tag": str(self.tag or ""),
+            "form_action": str(self.form_action or ""),
+            "search_box": bool(self.search_box),
+            "in_tablist": bool(self.in_tablist),
+        }
+        if self.href_known:
+            args["has_href"] = bool(self.has_href)
+        return args
 
 
 def _effective_port(parts: Any) -> Optional[int]:
@@ -1218,6 +1300,13 @@ class BrowserOperator:
                 in_form=bool(info.get("in_form")),
                 element_type=str(info.get("type") or element.input_type),
                 role=str(info.get("role") or ""),
+                href=str(info.get("href") or ""),
+                has_href=bool(info.get("has_href")),
+                href_known="has_href" in info,
+                tag=str(info.get("tag") or element.tag or "").lower(),
+                form_action=str(info.get("form_action") or ""),
+                search_box=_is_search_box(info),
+                in_tablist=bool(info.get("in_tablist")),
                 mark_id=int(mark_id),
             )
         if not selector:
@@ -1249,6 +1338,13 @@ class BrowserOperator:
             in_form=bool(info.get("in_form")),
             element_type=str(info.get("type") or ""),
             role=str(info.get("role") or ""),
+            href=str(info.get("href") or ""),
+            has_href=bool(info.get("has_href")),
+            href_known="has_href" in info,
+            tag=str(info.get("tag") or "").lower(),
+            form_action=str(info.get("form_action") or ""),
+            search_box=_is_search_box(info),
+            in_tablist=bool(info.get("in_tablist")),
         )
 
     @staticmethod
@@ -1425,7 +1521,9 @@ class BrowserOperator:
                 "in_form": bool(target.in_form),
                 "element_type": str(target.element_type or ""),
                 "role": str(target.role or ""),
+                "href": str(target.href or ""),
             }
+            args.update(target.element_args())
             args.update(self._frame_args(target))
             return self._context(
                 "click", url=str(page.url), selector=target.selector, label=target.label, args=args
@@ -1448,6 +1546,20 @@ class BrowserOperator:
             args.update(self._frame_args(target))
             return self._context(
                 "type_text", url=str(page.url), selector=target.selector, label=target.label, args=args
+            )
+        if action == "search":
+            # The same arguments the action itself builds, or a challenge issued
+            # here would describe a different action than the search it approves
+            # and its own token would be refused as tampered.
+            target = await self._resolve_target(
+                page, kwargs.get("mark_id"), kwargs.get("selector"), kwargs.get("frame_id")
+            )
+            text = str(kwargs.get("text") or "")
+            args = {"text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+            args.update(target.element_args())
+            args.update(self._frame_args(target))
+            return self._context(
+                "search", url=str(page.url), selector=target.selector, label=target.label, args=args
             )
         if action == "fill_secret":
             target = await self._resolve_target(
@@ -1763,7 +1875,9 @@ class BrowserOperator:
                 # form are facts the policy can act on; the label is a hint.
                 "in_form": bool(target.in_form),
                 "element_type": str(target.element_type or ""),
-                "role": str(target.role or "")}
+                "role": str(target.role or ""),
+                "href": str(target.href or "")}
+        args.update(target.element_args())
         args.update(self._frame_args(target))
         context = self._context(
             "click", url=str(page.url), selector=target.selector, label=target.label, args=args
@@ -1864,6 +1978,39 @@ class BrowserOperator:
             challenge,
             {"target": target.selector, "frame_id": target.frame_id, "receipt": receipt},
         )
+
+    async def search_site(
+        self,
+        text: str,
+        *,
+        selector: Optional[str] = None,
+        mark_id: Optional[int] = None,
+        frame_id: Optional[str] = None,
+        approval_token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Search inside the site, using the site's own box.
+
+        Its own action, not "type and press Enter": the owner's request to search
+        a site he named is the permission to search it, and that permission must
+        not also cover typing into a comment box and pressing Enter. The policy
+        grades this free only when the element really is a search box, which is
+        why the element is resolved first and its own facts travel with the call.
+        """
+        page = await self.page()
+        target = await self._resolve_target(page, mark_id, selector, frame_id)
+        args = {"text_sha256": hashlib.sha256(str(text).encode("utf-8")).hexdigest()}
+        args.update(target.element_args())
+        args.update(self._frame_args(target))
+        context = self._context(
+            "search", url=str(page.url), selector=target.selector,
+            label=target.label, args=args,
+        )
+        risk, challenge = self.policy.authorize(context, approval_token)
+        await page.type_text(target.selector, text, clear_first=True, press_enter=True,
+                             frame_id=target.frame_id, shadow_path=target.shadow_path)
+        await self._record(page, "search", target.selector)
+        return self._result("search", risk, challenge,
+                            {"target": target.selector, "search_box": bool(target.search_box)})
 
     async def select_option(
         self,
