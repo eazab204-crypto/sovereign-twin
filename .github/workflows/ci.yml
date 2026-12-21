@@ -33,6 +33,16 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
+      # The JavaScript suite runs in real Node against jsdom. Without jsdom its
+      # own guard fails on purpose rather than skipping quietly, so CI installs
+      # it and the 62 in-page tests execute for real.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install jsdom for the JavaScript suite
+        run: npm install --no-save jsdom
+
       - name: Validate imports
         run: |
           python -c "import main, core.vault, core.brain, config.settings; print('imports ok')"
