@@ -389,13 +389,22 @@ class BrowserTool:
         return str(await page.evaluate("document.body ? document.body.innerText : ''") or "")
 
     def set_scope(self, url: str) -> str:
-        """Name the site this work is about, for the policy that grades it."""
+        """Name the site this work is about, for the policy that grades it.
+
+        The first site of the run wins, and a later open does not rename it. The
+        model is what calls ``open``, so a scope that followed every navigation
+        would hand an approved departure the same free rein on the new site: one
+        yes, collected once, would quietly widen. Leaving the first site keeps
+        asking, which is what the owner asked for.
+        """
+        if self.scope:
+            return self.scope
         self.scope = str(url or "")
         operator = self._operator
         policy = getattr(operator, "policy", None) if operator is not None else None
         if policy is not None and hasattr(policy, "set_scope"):
             return str(policy.set_scope(self.scope))
-        return ""
+        return self.scope
 
     def set_approval_channel(self, channel: Any, *, gate: Any = None) -> None:
         """Wire the owner's channel, so a critical action can actually be asked.

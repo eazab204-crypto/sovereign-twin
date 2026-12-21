@@ -463,12 +463,15 @@ LABEL_JS = """
     href: (el.href ? String(el.href) : ''),
     has_href: Boolean(el.hasAttribute && el.hasAttribute('href')),
     form_action: (el.form && el.form.action) ? String(el.form.action) : '',
+    // A search landmark is not enough: a newsletter box in a header sits in one
+    // on half the web, and Enter on it subscribes. The structural signals are the
+    // input's own declared type or role, or a form that names a search.
     search_box: Boolean(
       attr('type') === 'search' || attr('role') === 'searchbox'
       || (el.form && (String(el.form.getAttribute('role') || '') === 'search'
                       || /search/i.test(String(el.form.getAttribute('action') || ''))))
-      || (el.closest && el.closest('[role="search"]') !== null)
-    )
+    ),
+    in_tablist: Boolean(el.closest && el.closest('[role="tablist"]') !== null)
   };
 })()
 """
@@ -821,6 +824,9 @@ class ResolvedTarget:
     #: Whether this element is the site's own search box. The `search` action is
     #: free only here, so the model cannot call a comment box a search.
     search_box: bool = False
+    #: Whether the element sits inside a ``role="tablist"``: a tab shows another
+    #: part of the same page, which is reading.
+    in_tablist: bool = False
     mark_id: Optional[int] = None
 
     def as_dict(self) -> Dict[str, Any]:
@@ -840,6 +846,7 @@ class ResolvedTarget:
             "tag": self.tag,
             "form_action": self.form_action,
             "search_box": self.search_box,
+            "in_tablist": self.in_tablist,
             "mark_id": self.mark_id,
         }
 
@@ -862,6 +869,7 @@ class ResolvedTarget:
             "tag": str(self.tag or ""),
             "form_action": str(self.form_action or ""),
             "search_box": bool(self.search_box),
+            "in_tablist": bool(self.in_tablist),
         }
         if self.href_known:
             args["has_href"] = bool(self.has_href)
@@ -1296,6 +1304,7 @@ class BrowserOperator:
                 tag=str(info.get("tag") or element.tag or "").lower(),
                 form_action=str(info.get("form_action") or ""),
                 search_box=_is_search_box(info),
+                in_tablist=bool(info.get("in_tablist")),
                 mark_id=int(mark_id),
             )
         if not selector:
@@ -1333,6 +1342,7 @@ class BrowserOperator:
             tag=str(info.get("tag") or "").lower(),
             form_action=str(info.get("form_action") or ""),
             search_box=_is_search_box(info),
+            in_tablist=bool(info.get("in_tablist")),
         )
 
     @staticmethod

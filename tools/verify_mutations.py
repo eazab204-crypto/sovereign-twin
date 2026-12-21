@@ -83,10 +83,26 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         '.test_a_search_whose_form_posts_to_another_site_asks',
     ),
     (
+        "a control that is not a link runs free",
+        'core/browser/policy.py',
+        '            if reading_control(label):\n                return GUARDED\n            return CRITICAL',
+        '            return GUARDED',
+        'tests.test_phase1_browser_tool.TestReadingAndSearchingInsideTheSiteHeNamed'
+        '.test_a_control_that_is_not_a_link_asks_unless_its_words_are_reading_words',
+    ),
+    (
+        "the second site he opens renames the scope",
+        'tools/browser_tool.py',
+        '        if self.scope:\n            return self.scope',
+        '        if False:\n            return self.scope',
+        'tests.test_phase1_browser_tool.TestOpeningASiteNamesIt'
+        '.test_a_second_open_does_not_rename_the_scope',
+    ),
+    (
         "a link with no web address is treated as a link",
         'core/browser/policy.py',
-        '                if not web_href(str(args.get("href") or "")):',
-        '                if False:',
+        '            if tag == "a" and args.get("has_href") and web_href(href):',
+        '            if tag == "a" and args.get("has_href"):',
         'tests.test_phase1_browser_tool.TestReadingAndSearchingInsideTheSiteHeNamed'
         '.test_a_link_that_is_not_really_a_link_asks',
     ),

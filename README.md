@@ -186,7 +186,7 @@ sovereign-twin/
 │   ├── test_phase6_dispatch.py the planner dispatching a team, its budget, its approval and its wiring: 11 unit tests
 │   ├── test_phase6_research.py multi-hop research and cross-checked claims, on fixtures: 16 unit tests
 │   ├── test_teams_install.py every team installing from settings, the lazy browser client, the roots the teams are dispatched with, and the dispatches through the wired tool: 20 unit tests
-│   └── test_phase1_browser_tool.py the planner driving the browser - open, search, click, type, upload, download, and the approval question, free inside a site he named and asking everywhere else: 44 unit tests
+│   └── test_phase1_browser_tool.py the planner driving the browser - open, search, click, type, upload, download, and the approval question, free inside a site he named and asking everywhere else: 47 unit tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
 ├── main.py                  interactive console, vault CLI, --check
@@ -686,24 +686,39 @@ the right column stops for one:
 | open a page, read it, extract, scroll | leaving the site he named |
 | follow a link that is a plain web address on that site | a link whose href points at another site |
 | search with that site's own search box | a search whose form posts to another site |
-| type into a field without submitting it | a "search" into a box that is not a search box |
-| | an anchor with no href, or a `javascript:` one |
-| | a click inside a form, on a submit control, or on a `role=button` |
-| | typing and then Enter, anywhere |
+| a tab, or a control inside a `role="tablist"` | a "search" into a box that is not a search box |
+| type into a field without submitting it | typing and then Enter, anywhere |
+| a control whose own words are reading words | a control inside a form, or a submit control |
 | | upload, a stored password, anything destructive, accepting a dialog |
+| | any other control: "Add to cart", "Log in", "Comment", "Follow", "Save", "Register" |
+
+The default for anything that is not a link is to ask. A list of commit words can
+never be complete, so the only thing that makes a control free is a short list of
+*reading* words - accept, reject all, allow all, got it, close, dismiss, no
+thanks, ok, read more, show more, load more, see more, next, previous, back,
+expand, collapse, filter, sort, view, search, skip, and the Arabic equivalents,
+matched as the whole label or its first or last words. A reading word nobody
+listed costs one question; a commit word nobody listed would cost a commitment,
+and that is the wrong way round to be wrong.
 
 The scope is a host and its subdomains, so `www.example.com` is inside
-`example.com` and `example.com.evil.test` is not. The site's own search box is
-recognised structurally - `type="search"`, `role="searchbox"`, inside a
-`role="search"` region, or in a form whose action names a search - because a
-comment box is the same shape to a policy that reads labels, and the generic
-`type_text` plus Enter therefore stays critical.
+`example.com` and `example.com.evil.test` is not. The first site of a run is the
+scope and a later `open` does not rename it: the model is what calls `open`, so a
+scope that followed every navigation would hand an approved departure the same
+free rein on the new site.
 
-Two things this cannot see, stated rather than papered over: a same-site GET
-link that the site itself wired to delete something, and a script-driven click
-that navigates only after it happens. The first is the site's own design; the
-second is why an anchor without a web address is graded critical instead of
-assumed harmless.
+The site's own search box is recognised structurally - `type="search"`,
+`role="searchbox"`, or a form whose action names a search - because a comment box
+is the same shape to a policy that reads labels, and the generic `type_text` plus
+Enter therefore stays critical. A `role="search"` landmark is deliberately not
+enough: a newsletter box in a header sits in one on half the web, and Enter on it
+subscribes.
+
+Two things this cannot see, stated rather than papered over: a same-site GET link
+that the site itself wired to delete something, and a script-driven click that
+navigates only after it happens. The first is the site's own design; the second
+is why an anchor without a web address is graded critical instead of assumed
+harmless.
 
 ### Guardrails and loop detection (`core/browser/operator.py`)
 
@@ -752,7 +767,7 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-1609 tests, no network and no API keys: 59 for the core, 80 for the studio and
+1612 tests, no network and no API keys: 59 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 61 for the
 Stage 4 vault, the redactor and the approval gate, 95 for the browser operator,
 file delivery, the DNS guard and the network log, 316 for the Phase 4C-0 fixes and Phase 4C-1
@@ -762,7 +777,7 @@ Wave-2 machinery, the named roots, education and office, 57 for the marketing an
 business teams, the handoff and the saga that runs it, 28 for the run log, summarisation and ranked retrieval, 11 for the approval
 channel the daemon now feeds, 13 for the syntax-tree code map and the tool that
 reaches it, 24 for tiered routing, the tier's model and the critic that reads the goal, 11 for the
-planner dispatching a team, 16 for multi-hop research and cross-checked claims, 20 for every team installing, the lazy browser client, the roots the teams are dispatched with and the dispatches through the wired tool, 44 for the planner driving the browser, and
+planner dispatching a team, 16 for multi-hop research and cross-checked claims, 20 for every team installing, the lazy browser client, the roots the teams are dispatched with and the dispatches through the wired tool, 47 for the planner driving the browser, and
 62 that execute the in-page JavaScript in Node against jsdom or
 a purpose-built stub - those 62 skip on a machine with no Node or no jsdom, and
 `TestNodeReallyRuns` fails rather than skips when Node is there and jsdom is not.

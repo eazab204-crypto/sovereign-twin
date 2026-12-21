@@ -282,12 +282,15 @@ SOM_JS_DEFS = r"""
       href: (el.href ? String(el.href) : ''),
       has_href: Boolean(el.hasAttribute && el.hasAttribute('href')),
       form_action: (form && form.action) ? String(form.action) : '',
+      // A search landmark is not enough: a newsletter box in a header sits in one
+      // on half the web, and Enter on it subscribes. The structural signals are
+      // the input's own declared type or role, or a form that names a search.
       search_box: Boolean(
         attr(el, 'type') === 'search' || attr(el, 'role') === 'searchbox'
         || (form && (String(attr(form, 'role')) === 'search'
                      || /search/i.test(String(attr(form, 'action')))))
-        || (el.closest && el.closest('[role="search"]') !== null)
-      )
+      ),
+      in_tablist: Boolean(el.closest && el.closest('[role="tablist"]') !== null)
     };
   };
 

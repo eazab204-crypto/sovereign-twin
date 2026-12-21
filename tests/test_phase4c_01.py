@@ -1488,7 +1488,7 @@ class TestMultiFrameAndShadowDOM(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase
                 "f3",
                 "https://example.com/widget",
                 bbox=(0, 600, 200, 100),
-                elements=[ShadowElement(1, "#shadow-submit", "Sign in", shadow_path=("my-login",))],
+                elements=[ShadowElement(1, "#shadow-submit", "Next", shadow_path=("my-login",))],
             )
         )
         return page
@@ -2240,7 +2240,7 @@ class TestRealChromium4C1(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         <button id="pay" style="margin:8px">Pay now</button>
         <div id="host"></div>
         <iframe id="child" src="{child}" width="400" height="200" style="position:absolute;left:40px;top:240px"></iframe>
-        <button id="ask" onclick="alert('Saved'); return false;">Ask</button>
+        <button id="ask" onclick="alert('Saved'); return false;">Next</button>
         <button id="confirm" onclick="return confirm('Delete this account?');">Confirm</button>
         <a id="leave" href="/slider">Leave</a>
         <script>
@@ -2470,7 +2470,7 @@ class TestRealChromium4C3Smoke(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
                 </script></body></html>"""),
             "/leave": (200, {}, """<!doctype html><html><body>
                 <p>unsaved work</p>
-                <button id="type">type something</button>
+                <button id="type">Next</button>
                 <script>
                   window.addEventListener('beforeunload', (event) => {
                     event.preventDefault(); event.returnValue = 'x';
@@ -3187,7 +3187,7 @@ class TestPre4C2ReviewFixes(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
     # 8. shadow_path reaches the locator, and the two parse_domains cases -----
     async def test_a_shadow_path_is_passed_to_the_page_action(self):
         page = self.page()
-        page.elements.append(ShadowElement(7, "#shadow-submit", "Sign in", shadow_path=("my-login",)))
+        page.elements.append(ShadowElement(7, "#shadow-submit", "Next", shadow_path=("my-login",)))
         page.elements.append(
             ShadowElement(8, "#shadow-field", "Email", role="textbox", tag="input",
                           shadow_path=("my-login",), in_form=True)

@@ -200,7 +200,9 @@ class TestTheRealPolicyGradesAClickOnWhatItIs(unittest.TestCase):
     def test_a_click_on_an_ordinary_link_is_not_critical(self):
         from core.browser.policy import CRITICAL
 
-        self.assertNotEqual(self.classify("click", label="Read more", args={}), CRITICAL)
+        # A link is a link because the page said so: an anchor with a web href.
+        self.assertNotEqual(self.classify("click", label="Read more", args={
+            "tag": "a", "has_href": True, "href": "https://shop.test/x"}), CRITICAL)
 
     def test_a_bare_enter_is_critical_because_nothing_proves_it_does_not_commit(self):
         from core.browser.policy import CRITICAL
@@ -402,7 +404,8 @@ class TestAButtonLikeControlIsCritical(unittest.TestCase):
     def test_a_link_is_still_not_critical(self):
         from core.browser.policy import CRITICAL
 
-        self.assertNotEqual(self.classify(label="Read more"), CRITICAL)
+        self.assertNotEqual(self.classify(label="Read more", tag="a", has_href=True,
+                                          href="https://shop.test/x"), CRITICAL)
 
 
 class TestTheReferenceIsWhatCollectsTheYes(unittest.TestCase):
@@ -504,6 +507,19 @@ class TestOpeningASiteNamesIt(unittest.TestCase):
         client = FakeClient()
         run(BrowserActionsTool(client), action="open", url="https://shop.test/a")
         self.assertEqual(client.scope, "https://shop.test/a")
+
+    def test_a_second_open_does_not_rename_the_scope(self):
+        # The model is what calls open, so a scope that followed every navigation
+        # would hand an approved departure the same free rein on the new site.
+        # The real client is what pins it, so the real client is what is asked.
+        from config.settings import Settings
+        from tools.browser_tool import BrowserTool
+
+        tool = BrowserTool(Settings())
+        self.addCleanup(tool.close)
+        self.assertEqual(tool.set_scope("https://shop.test/a"), "https://shop.test/a")
+        tool.set_scope("https://other.test/b")
+        self.assertEqual(tool.scope, "https://shop.test/a")
 
     def test_a_client_that_cannot_hold_a_scope_still_opens_the_page(self):
         # The planner's older doubles have no set_scope. A page that opens is
@@ -623,25 +639,50 @@ class TestReadingAndSearchingInsideTheSiteHeNamed(unittest.TestCase):
         from core.browser.policy import CRITICAL
 
         # An <a> with no href is not a link: it is a control the page runs, and
-        # what it runs is not on the page for the policy to read. Labels here are
-        # calm on purpose, so the grade comes from the shape and not the words.
-        self.assertEqual(self.classify("click", label="Next", args={
+        # what it runs is not on the page for the policy to read. The labels here
+        # are not reading words, so the grade comes from the shape.
+        self.assertEqual(self.classify("click", label="My account", args={
             "tag": "a", "has_href": False, "href": ""}), CRITICAL)
         # And an href that is not a web address is not a page it goes to.
-        self.assertEqual(self.classify("click", label="Read more", args={
+        self.assertEqual(self.classify("click", label="My account", args={
             "tag": "a", "has_href": True, "href": "javascript:del(5)"}), CRITICAL)
 
-    def test_a_bare_button_keeps_the_grade_it_had(self):
+    def test_a_control_that_is_not_a_link_asks_unless_its_words_are_reading_words(self):
         from core.browser.policy import CRITICAL
 
-        # A <button> with no type attribute and no form around it. Gating it was
-        # tried and measured: it made every cookie banner's "Reject all" and every
-        # "Load more" an approval, and the operator dismisses banners and turns
-        # pages as part of reading, so reading would become a queue of questions.
-        # A button that is a submit control, sits in a form, or says role=button
-        # is critical, and that is what actually commits.
-        self.assertNotEqual(self.classify("click", label="Load more",
-                                          args={"tag": "button"}), CRITICAL)
+        # The inverted default: a bare <button> outside a form asks for the
+        # ordinary commits nobody can enumerate.
+        for label in ("Add to cart", "Log in", "Comment", "Follow", "Like",
+                      "Save", "Join", "Register", "Apply", "Buy now", ""):
+            self.assertEqual(self.classify("click", label=label, args={"tag": "button"}),
+                             CRITICAL, f"a bare button labelled {label!r} ran free")
+        # And the words that only mean "show me more of this page" stay free, so
+        # a banner, a pager and a table are still readable.
+        for label in ("Accept", "Reject all", "Allow all", "Got it", "Close",
+                      "Dismiss", "No thanks", "OK", "Read more", "Show more",
+                      "Load more", "See more", "Next", "Previous", "Back",
+                      "Expand", "Collapse", "Filter", "Sort", "View", "Search",
+                      "Skip", "Load more comments", "Close this banner", "رفض",
+                      "موافق", "التالي"):
+            self.assertNotEqual(self.classify("click", label=label, args={"tag": "button"}),
+                                CRITICAL, f"the reading word {label!r} started asking")
+
+    def test_a_tab_is_reading(self):
+        from core.browser.policy import CRITICAL
+
+        self.assertNotEqual(self.classify("click", label="Reviews", args={"tag": "div",
+                                                                         "role": "tab"}),
+                            CRITICAL)
+        self.assertNotEqual(self.classify("click", label="2",
+                                          args={"tag": "button", "in_tablist": True}),
+                            CRITICAL)
+
+    def test_a_form_control_asks_whatever_its_words_are(self):
+        from core.browser.policy import CRITICAL
+
+        # "Next" inside a form is a checkout wizard, not a pager.
+        self.assertEqual(self.classify("click", label="Next",
+                                       args={"tag": "button", "in_form": True}), CRITICAL)
 
     def test_typing_and_enter_is_still_the_gated_gesture(self):
         from core.browser.policy import CRITICAL
@@ -652,15 +693,15 @@ class TestReadingAndSearchingInsideTheSiteHeNamed(unittest.TestCase):
                                                           "in_form": True}), CRITICAL)
         self.assertEqual(self.classify("type_text", args={"press_enter": True}), CRITICAL)
 
-    def test_a_page_that_does_not_report_its_href_is_graded_as_before(self):
+    def test_an_element_the_page_cannot_describe_asks(self):
         from core.browser.policy import CRITICAL
 
-        # A tag with no has_href is a driver that cannot answer, not a link that
-        # is secretly a control: it keeps the old grade rather than asking. This
-        # is the shape the 4B fake pages report, and gating it made every link on
-        # every fake page ask.
-        self.assertNotEqual(self.classify("click", label="Read more",
-                                          args={"tag": "a", "href": ""}), CRITICAL)
+        # No tag, no href, nothing: an element the probe could not describe is not
+        # a link it proved, so it asks. That is the inverted default, and it is
+        # why the fakes had to be made faithful rather than the rule loosened.
+        self.assertEqual(self.classify("click", label="My account", args={}), CRITICAL)
+        self.assertEqual(self.classify("click", label="My account",
+                                       args={"tag": "a", "href": ""}), CRITICAL)
 
 
 class TestTheSearchBoxTestReadsBothProbes(unittest.TestCase):
@@ -733,6 +774,10 @@ class TestTheGradingTableOnARealPage(unittest.IsolatedAsyncioTestCase):
                 <a id="offsite" href="{cls.other}/">somewhere else</a>
                 <a id="js" href="javascript:void(0)">script</a>
                 <button id="plain">Continue</button>
+                <button id="more">Load more</button>
+                <button id="cart">Add to cart</button>
+                <div role="tablist"><button id="tab">Reviews</button></div>
+                <div role="search"><input id="newsletter" type="text"></div>
                 </body></html>"""),
             "/page2": (200, "<!doctype html><html><body><p id=done>done</p></body></html>"),
             "/search": (200, "<!doctype html><html><body><p id=results>results</p></body></html>"),
@@ -800,6 +845,14 @@ class TestTheGradingTableOnARealPage(unittest.IsolatedAsyncioTestCase):
         # a link that is not a link still asks
         with self.assertRaises(ApprovalRequiredError):
             await operator.click(selector="#js")
-        # and a bare <button> outside a form keeps the grade it had, because the
-        # operator presses one to dismiss a cookie banner or turn a page
-        self.assertEqual((await operator.click(selector="#plain"))["risk"], GUARDED)
+        # a control that is not a link asks unless its own words are reading words
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.click(selector="#plain")          # "Continue"
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.click(selector="#cart")           # "Add to cart"
+        self.assertEqual((await operator.click(selector="#more"))["risk"], GUARDED)  # "Load more"
+        # a tab shows another part of the same page
+        self.assertEqual((await operator.click(selector="#tab"))["risk"], GUARDED)
+        # a search landmark does not make an arbitrary input a search box
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.search_site("hi", selector="#newsletter")

@@ -297,6 +297,46 @@ def destination_host(value: str) -> str:
     return (raw.split("/")[0].split("?")[0]).lower().strip(".")
 
 
+#: The words that mean "show me more of this page". A control that is not a link
+#: is free only when its own text is one of these: a banner's dismiss, a pager's
+#: next, a table's sort, a panel's expand. Short on purpose - every word added is
+#: a commit that can be talked past, and the cost of a missing one is a single
+#: question, which is the right side to err on for the owner's rule.
+READING_WORDS = frozenset({
+    "accept", "reject", "allow all", "reject all", "allow", "got it", "close",
+    "dismiss", "no thanks", "ok", "okay", "read more", "show more", "load more",
+    "see more", "next", "previous", "back", "expand", "collapse", "filter",
+    "sort", "view", "search", "skip",
+})
+
+#: The same words in Arabic, because a page in Arabic dismisses its banner in
+#: Arabic and the risk is the same. The consent chooser already reads both.
+AR_READING_WORDS = frozenset({
+    "موافق", "قبول", "أوافق", "رفض", "أرفض", "غير موافق", "السماح", "السماح للكل",
+    "رفض الكل", "فهمت", "إغلاق", "اغلاق", "حسنا", "حسناً", "حسنًا", "اقرأ المزيد",
+    "عرض المزيد", "المزيد", "التالي", "السابق", "رجوع", "توسيع", "طي", "تصفية",
+    "ترتيب", "عرض", "بحث", "تخطي", "تخطى", "لا شكرا", "لا شكراً",
+})
+
+
+def reading_control(label: str) -> bool:
+    """Whether a control's own words are one of the reading ones.
+
+    Exact, or as the first or last words of a longer label: "Load more comments"
+    and "Close this banner" are the same gesture as "Load more" and "Close", and
+    "Add to cart" is none of them. Anything that is not a match is not free.
+    """
+    text = str(label or "").lower()
+    text = re.sub(r"[^\w\s\u0600-\u06ff]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return False
+    for word in READING_WORDS | AR_READING_WORDS:
+        if text == word or text.startswith(word + " ") or text.endswith(" " + word):
+            return True
+    return False
+
+
 def web_href(value: str) -> bool:
     """Whether a link's own href is a plain web address.
 
@@ -629,33 +669,39 @@ class BrowserPolicy:
                 # and the policy cannot tell that page from a search box.
                 return CRITICAL
         if action == "click":
-            # A click is graded on what the element is, not only on what it says.
-            # "Continue", "Next", "Add to cart", "Save changes" and an icon-only
-            # button all commit something, and a page that calls its submit
-            # control "Continue" is ordinary. Inside a form, on a submit control,
-            # or on anything a page calls a button, a click is critical whatever
-            # the label reads. A bare <button> with no type attribute and no form
-            # around it keeps its old grade on purpose: the operator dismisses
-            # cookie banners and presses "Load more" as part of reading a page,
-            # and gating those would turn reading into a queue of questions.
+            # A click is graded on what the element is, not on what it says. The
+            # default for anything that is not a link is to ask: "Add to cart",
+            # "Log in", "Comment", "Follow", "Save" and "Register" are ordinary
+            # commits, and a list of commit words can never be complete. A short
+            # list of *reading* words is the only thing that makes a control free,
+            # because a missing reading word costs one question and a missing
+            # commit word costs a commitment.
             args = context.args or {}
-            element_type = str(args.get("element_type") or "").lower()
+            # ``role`` is not read here on purpose: every <button> reports
+            # role="button" from the scanner, so a rule on it would gate the
+            # banner's dismiss and the pager's next. What separates a commit from a
+            # reading gesture is the link shape and the words, below.
             role = str(args.get("role") or "").lower()
             tag = str(args.get("tag") or "").lower()
-            if (args.get("in_form") or element_type in ("submit", "image", "button")
-                    or role == "button"):
+            href = str(args.get("href") or "")
+            label = str(context.target_label or "")
+            if args.get("in_form"):
+                # Anything inside a form can submit it.
                 return CRITICAL
-            if tag == "a" and "has_href" in args:
-                # A link is reading only when it really is one. An anchor with no
-                # href reports an empty one, and an anchor with a script URL has
-                # one that is not a page: both are controls the page runs, and the
-                # old `<a href="javascript:del(5)">Delete</a>` is exactly that
-                # shape. Where the href points has already been checked, above.
-                # `has_href` in args is the probe saying it read the element at
-                # all: a driver that reports the tag and nothing else keeps the
-                # grade it had, rather than every link it cannot describe asking.
-                if not web_href(str(args.get("href") or "")):
-                    return CRITICAL
+            if str(args.get("element_type") or "").lower() in ("submit", "image"):
+                # A submit control is what the form is for, wherever it sits.
+                return CRITICAL
+            if tag == "a" and args.get("has_href") and web_href(href):
+                # A real web link on the site he named: reading. A link that says
+                # it deletes or pays is still a commitment, and where it points
+                # has already been checked for leaving the site, above.
+                return CRITICAL if looks_destructive(label) else GUARDED
+            if role == "tab" or args.get("in_tablist"):
+                # A tab shows another part of the same page.
+                return GUARDED
+            if reading_control(label):
+                return GUARDED
+            return CRITICAL
         if action == "press_key":
             # A key is not a label, so the generic destructive-label rule below is
             # the wrong question here: "Delete" on an ordinary field is an editing
