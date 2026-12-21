@@ -670,6 +670,10 @@ class TestBrainRouterParsing(unittest.TestCase):
         # a fresh clone took the env one and got the dead name.
         self.assertEqual(loaded.gemini_model, Settings().gemini_model)
         self.assertEqual(Settings().primary_provider, "groq", "Groq answered; it goes first")
+        # The third provider's default has to answer too: the :free variants of
+        # llama-3.3 and deepseek 404'd on a live key, and the paid llama-3.3 bills.
+        self.assertEqual(Settings().openrouter_model, "nvidia/nemotron-3.5-super-vl:free")
+        self.assertEqual(loaded.openrouter_model, Settings().openrouter_model)
         self.assertEqual(loaded.primary_provider, "groq")
 
     def test_a_dead_model_name_is_named_rather_than_swallowed(self):

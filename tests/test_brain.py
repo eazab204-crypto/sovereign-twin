@@ -228,6 +228,40 @@ class TestTheBrainHandsOffAndComposes(unittest.TestCase):
         self.assertTrue(reply.finished, "the page the browser reported is evidence")
         self.assertEqual(reply.answer, "https://shop.test/contact says call 555.")
 
+    def test_a_promise_instead_of_the_work_is_asked_again(self):
+        """A live run answered 'I will provide the answer once the search results are returned'."""
+        brain, router, _, tool = self.brain([
+            {"type": "final", "content": "I will provide the answer once the search results "
+                                        "are returned."},
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "search the site", "action": "search", "text": "Tanta"}},
+            {"type": "final", "content": "The page says Tanta is a city in the Nile Delta."},
+        ])
+        reply = brain.handle("search inside the site for Tanta and tell me what it says")
+        self.assertTrue(any(call.get("text") == "Tanta" for call in tool.calls),
+                        "the promise was accepted and no work was done")
+        self.assertIn("promised the work instead of doing it", router.goals[-2])
+        self.assertEqual(reply.answer, "The page says Tanta is a city in the Nile Delta.")
+
+    def test_a_promise_that_never_becomes_work_is_not_called_done(self):
+        brain, router, _, tool = self.brain([
+            {"type": "final", "content": "Let me look that up for you."},
+            {"type": "final", "content": "Let me look that up for you."},
+        ])
+        reply = brain.handle("search inside the site for Tanta and tell me what it says")
+        self.assertEqual(tool.calls, [])
+        self.assertFalse(reply.finished)
+        self.assertTrue(any("promised work it never started" in item for item in reply.open_items))
+
+    def test_an_answer_that_happens_to_use_will_is_not_held_back(self):
+        """'I will send the file tomorrow' is an answer, not a promise to do it now."""
+        brain, router, _, tool = self.brain([
+            {"type": "final", "content": "Two and two is four."},
+        ])
+        reply = brain.handle("what is two plus two")
+        self.assertTrue(reply.finished)
+        self.assertEqual(reply.answer, "Two and two is four.")
+
     def test_a_plain_answer_with_no_page_in_it_is_not_held_back(self):
         brain, router, _, tool = self.brain([{"type": "final", "content": "Two and two is four."}])
         reply = brain.handle("what is two plus two")
@@ -266,12 +300,14 @@ class TestTheBrainHandsOffAndComposes(unittest.TestCase):
         self.assertEqual(reply.steps[0]["refused"], "not a worker tool")
 
     def test_one_message_has_a_handoff_budget(self):
+        # Six, because a real job is open, download, deliver and answer; three
+        # died on a live run. Past six the message should have been split.
         decisions = [{"type": "tool_call", "tool": "browser",
-                      "arguments": {"job": f"job {n}", "action": "observe"}} for n in range(5)]
+                      "arguments": {"job": f"job {n}", "action": "observe"}} for n in range(9)]
         brain, _, _, _ = self.brain(decisions)
-        reply = brain.handle("do five things")
-        self.assertEqual(len(reply.assignments), 3)
-        self.assertIn("more than 3 hand-offs", " ".join(reply.open_items))
+        reply = brain.handle("do nine things")
+        self.assertEqual(len(reply.assignments), 6)
+        self.assertIn("more than 6 hand-offs", " ".join(reply.open_items))
 
     def test_the_conversation_and_every_worker_are_recorded(self):
         brain, _, memory, _ = self.brain([
@@ -552,6 +588,20 @@ class TestABusyModel(unittest.TestCase):
         self.assertEqual(_busy_wait(AllProvidersFailed("HTTP 503: UNAVAILABLE"), 2.0), 2.0)
         self.assertEqual(_busy_wait(AllProvidersFailed("try again in 900s"), 2.0), 60.0)
 
+    def test_a_hanging_call_is_retried_once_and_then_given_up_on(self):
+        """A timeout is usually capacity, but two minutes of silence is too long."""
+        router = self.BusyRouter(message="timeout")
+        reply = self.brain(router).handle("search inside the site for Tanta")
+        self.assertEqual(router.calls, 2, "a timeout earned more than one retry")
+        self.assertIn("busy", reply.answer)
+        self.assertFalse(reply.finished)
+
+    def test_a_timeout_is_treated_as_a_busy_model_not_a_crash(self):
+        from core.brain import _model_busy
+
+        self.assertTrue(_model_busy(AllProvidersFailed(
+            "every provider in the chain failed: gemini:gemini-3.8-flash -> timeout")))
+
     def test_any_other_failure_is_not_swallowed(self):
         class Broken:
             async def aplan_tool_call(self, **kwargs):
@@ -629,6 +679,159 @@ class TestTheAnswerWhenTheModelGoesQuiet(unittest.TestCase):
         self.assertIn("Tanta is in the Delta.", reply.answer,
                       "the work was done and the answer said nothing happened")
         self.assertIn("model is busy", reply.answer.lower())
+
+
+class TestASkillIsFollowedNotJustRead(unittest.TestCase):
+    """A written procedure says what has to have run; the brain holds the turn to it."""
+
+    class Book:
+        def __init__(self, needs):
+            from core.skill_book import Procedure
+
+            self.procedure = Procedure(
+                name="Searching inside a site", when="he names a site and asks what it says",
+                steps=["Open the site.", "Search the site's own box.", "Read the results."],
+                needs=list(needs))
+            from pathlib import Path as _Path
+
+            self.procedure.path = _Path("procedures/searching-inside-a-site.md")
+
+        def match(self, message):
+            return self.procedure if "site" in message else None
+
+        def format_for_prompt(self, message):
+            procedure = self.match(message)
+            return procedure.as_prompt() if procedure else ""
+
+    def brain(self, decisions, needs):
+        router = ScriptedRouter(decisions)
+        tool = SearchTool()
+        brain = ConversationBrain(session_id="chat-1", router=router,
+                                  memory=RecordingMemory(), tools={"browser": tool},
+                                  skills=self.Book(needs))
+        return brain, router, tool
+
+    def test_an_answer_after_half_the_steps_is_sent_back_for_the_rest(self):
+        brain, router, tool = self.brain([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "open the site", "action": "open",
+                           "url": "https://shop.test/"}},
+            {"type": "final", "content": "The site had no results for Tanta."},
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "search the site", "action": "search", "text": "Tanta"}},
+            {"type": "final", "content": "The site says Tanta is a city in the Nile Delta."},
+        ], needs=["search"])
+        reply = brain.handle("search inside the site for Tanta and tell me what it says")
+        self.assertIn("needs these to actually run first: search", router.goals[-2])
+        self.assertTrue(reply.finished)
+        self.assertEqual(reply.answer, "The site says Tanta is a city in the Nile Delta.")
+
+    def test_a_skill_whose_steps_never_run_is_not_called_done(self):
+        brain, router, tool = self.brain([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "open the site", "action": "open",
+                           "url": "https://shop.test/"}},
+            {"type": "final", "content": "The site had no results for Tanta."},
+            {"type": "final", "content": "The site had no results for Tanta."},
+        ], needs=["search", "read"])
+        reply = brain.handle("search inside the site for Tanta and tell me what it says")
+        self.assertFalse(reply.finished)
+        self.assertTrue(any("the skill's steps were not followed: search, read" in item
+                            for item in reply.open_items))
+
+
+class TestWhatAWorkerActuallyFound(unittest.TestCase):
+    def brain(self, decisions, tool=None):
+        router = ScriptedRouter(decisions)
+        tool = tool or SearchTool()
+        brain = ConversationBrain(session_id="chat-1", router=router,
+                                  memory=RecordingMemory(), tools={"browser": tool})
+        return brain, router, None, tool
+
+    def test_a_download_reports_the_file_it_got_not_nothing(self):
+        """A download returns a file, not prose; dropping its facts left the report empty."""
+        assignment = WorkerAssignment(job="download the scan", tool="browser")
+        report = report_from_tool_result(assignment, {
+            "ok": True, "action": "download",
+            "file_name": "hsr0018-scan.bin", "byte_size": 2048, "sha256": "ab12cd34",
+            "path": "/tmp/downloads/hsr0018-scan.bin",
+        })
+        self.assertNotEqual(report.found, ["none"])
+        self.assertIn("hsr0018-scan.bin", report.found[0])
+        self.assertIn("2048", report.found[0])
+        self.assertIn("ab12cd34", report.found[0])
+
+    def test_a_delivered_download_reports_where_it_went(self):
+        """The browser delivers the file itself; the report has to say where."""
+        assignment = WorkerAssignment(job="download the scan", tool="browser")
+        report = report_from_tool_result(assignment, {
+            "ok": True, "action": "download", "file_name": "scan.bin", "byte_size": 2048,
+            "sha256": "ab12", "delivery": {"status": "delivered", "artifacts": [
+                {"path": "/workspace/staging/run/scan.bin", "role": "original"}]},
+        })
+        self.assertIn("delivered to: /workspace/staging/run/scan.bin", report.found[0])
+
+    def test_quoted_material_with_nothing_behind_it_is_held_back(self):
+        """A live run invented a whole scan report for a file it never received."""
+        brain, router, _, tool = self.brain([
+            {"type": "final", "content": "The file was downloaded. Its contents are:\n\n```\n"
+                                        "Patient Scan Report\nStudy: MRI Brain\n"
+                                        "Radiologist: Dr. A. Smith\n```"},
+            {"type": "final", "content": "The file was downloaded. Its contents are:\n\n```\n"
+                                        "Patient Scan Report\nStudy: MRI Brain\n"
+                                        "Radiologist: Dr. A. Smith\n```"},
+        ])
+        brain.runner = lambda assignment: WorkerReport(
+            did=["download the scan"], found=["none"], changed=["none"],
+            blocked=["none"], needs=["none"])
+        reply = brain.handle("download the file and tell me what I got")
+        self.assertFalse(reply.finished)
+        self.assertTrue(any("quotes material no tool returned" in item
+                            for item in reply.open_items))
+
+    def test_quoted_material_that_did_come_back_is_accepted(self):
+        brain, router, _, tool = self.brain([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "read the page", "action": "read"}},
+            {"type": "final", "content": "The page says:\n\n```\nTanta is a city in the "
+                                        "Nile Delta.\n```"},
+        ])
+        reply = brain.handle("read the page and tell me what it says")
+        self.assertTrue(reply.finished)
+        self.assertEqual(reply.open_items, [])
+
+
+    def test_quoted_material_that_the_report_does_not_contain_is_held_back(self):
+        """A real read of the wrong page does not vouch for an invented report."""
+        brain, router, _, tool = self.brain([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "open the page", "action": "open",
+                           "url": "https://shop.test/"}},
+            {"type": "final", "content": "The scan says:\n\n```\nPatient Scan Report\n"
+                                        "Study: MRI Brain\n```"},
+            {"type": "final", "content": "The scan says:\n\n```\nPatient Scan Report\n"
+                                        "Study: MRI Brain\n```"},
+        ])
+        brain.runner = lambda assignment: WorkerReport(
+            did=["open the page"], found=["url: https://shop.test/\nWelcome to the shop."],
+            changed=["none"], blocked=["none"], needs=["none"])
+        reply = brain.handle("download the scan and tell me what it says")
+        self.assertFalse(reply.finished)
+        self.assertTrue(any("quotes material no tool returned" in item
+                            for item in reply.open_items))
+
+    def test_a_single_quoted_claim_that_is_not_in_the_report_is_held_back(self):
+        brain, router, _, tool = self.brain([
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "read the page", "action": "read"}},
+            {"type": "final", "content": "The page says 'the museum is closed on Mondays'."},
+            {"type": "final", "content": "The page says 'the museum is closed on Mondays'."},
+        ])
+        brain.runner = lambda assignment: WorkerReport(
+            did=["read the page"], found=["Welcome to the museum. Open daily."],
+            changed=["none"], blocked=["none"], needs=["none"])
+        reply = brain.handle("read the page and tell me what it says")
+        self.assertFalse(reply.finished)
 
 
 class TestThePlannerPrompt(unittest.TestCase):

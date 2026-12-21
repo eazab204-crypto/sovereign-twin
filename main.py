@@ -27,9 +27,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config.settings import Settings  # noqa: E402
 from core.brain_router import BrainError, BrainRouter  # noqa: E402
 from core.memory_engine import MemoryEngine  # noqa: E402
+from core.memory_home import MemoryHome  # noqa: E402
 from core.secrets import SecretRedactor  # noqa: E402
 from core.orchestrator import OrchestratorError, SovereignOrchestrator  # noqa: E402
+from core.skill_book import SkillBook  # noqa: E402
 from core.skill_evolver import SkillEvolver  # noqa: E402
+from core.files.delivery import engine_from_settings  # noqa: E402
+from tools.files_tool import FilesTool  # noqa: E402
+from tools.memory_tool import MemoryTool  # noqa: E402
 from tools.code_sandbox import CodeSandboxTool  # noqa: E402
 
 BANNER = r"""
@@ -106,9 +111,18 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         tool = orchestrator._resolve_tool(name)
         if tool is not None:
             brain_tools[name] = tool
+    # The worker that hands him a file: a download that lands in a scratch folder
+    # is not an outcome until it has been verified and put where he can take it.
+    brain_tools["files"] = FilesTool(engine_from_settings(settings, redactor))
+    root = Path(__file__).resolve().parent
+    memory_home = MemoryHome(getattr(settings, "memory_dir", None)
+                            or (Path.home() / ".sovereign-twin" / "memory"))
+    skills = SkillBook(getattr(settings, "procedures_dir", None) or (root / "procedures"))
+    brain_tools["memory"] = MemoryTool(memory_home)
     brain = ConversationBrain(session_id=settings.session_id if hasattr(settings, "session_id") else "default",
                               router=router, memory=memory,
-                              tools={name: tool for name, tool in brain_tools.items() if tool is not None})
+                              tools={name: tool for name, tool in brain_tools.items() if tool is not None},
+                              memory_home=memory_home, skills=skills)
     orchestrator.brain = brain
     return {
         "settings": settings,

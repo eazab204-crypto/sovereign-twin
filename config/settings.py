@@ -103,6 +103,13 @@ class Settings(BaseModel):
     skills_dir: Path = PROJECT_ROOT / "skills"
     data_dir: Path = PROJECT_ROOT / "data"
     memory_db_path: Path = PROJECT_ROOT / "data" / "sovereign_memory.db"
+    #: His memory: a folder of markdown files he owns, not a blob in a database.
+    # His memory is his, not the repository's: a fact he tells the twin must
+    # never ride into git history on the next `git add -A`. It lives beside
+    # the checkout, in a folder of its own, and `memory/` is ignored.
+    memory_dir: Path = Path.home() / ".sovereign-twin" / "memory"
+    #: Written procedures - when they apply, the steps, the traps, how it ends.
+    procedures_dir: Path = PROJECT_ROOT / "procedures"
 
     docs_dir: Path = PROJECT_ROOT / "workspace" / "outputs" / "docs"
     three_d_dir: Path = PROJECT_ROOT / "workspace" / "outputs" / "3d"
@@ -213,7 +220,10 @@ class Settings(BaseModel):
     #: moonshotai/kimi-k2-instruct on 2025-12-21. openai/gpt-oss-120b answered the
     #: real request end to end, so it is the name the default carries.
     groq_model: str = "openai/gpt-oss-120b"
-    openrouter_model: str = "meta-llama/llama-3.3-70b-instruct"
+    #: OpenRouter answered 404 for the :free variants of llama-3.3 and deepseek on
+    #: 2025-12-21 and for llama-3.3 itself without a :free suffix it bills credits.
+    #: nvidia/nemotron-3.5-super-vl:free answered a real planning call for nothing.
+    openrouter_model: str = "nvidia/nemotron-3.5-super-vl:free"
 
     # ---------------------------------------------------------------- paths
     def ensure_dirs(self) -> "Settings":
@@ -341,7 +351,7 @@ class Settings(BaseModel):
             "gemini_deep_model": _env_str("GEMINI_DEEP_MODEL", "gemini-3.5-flash"),
             "groq_model": _env_str("GROQ_MODEL", "openai/gpt-oss-120b"),
             "openrouter_model": _env_str(
-                "OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct"
+                "OPENROUTER_MODEL", "nvidia/nemotron-3.5-super-vl:free"
             ),
             # Stage 3
             "sandbox_backend": _env_str("SANDBOX_BACKEND", "process").lower() or "process",

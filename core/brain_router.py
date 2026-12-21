@@ -517,7 +517,8 @@ class BrainRouter:
         if dead and len(dead) == len(errors):
             raise ModelNotFound(
                 "no configured model name exists any more - fix the model name in "
-                "settings (.env: GROQ_MODEL / GEMINI_MODEL):\n" + "\n".join(errors)
+                "settings (.env: GROQ_MODEL / GEMINI_MODEL / OPENROUTER_MODEL):\n"
+                + "\n".join(errors)
             )
 
     def _misfire_attempts(self) -> int:

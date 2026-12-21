@@ -47,7 +47,10 @@ class BrowserActionsTool(BaseTool):
         "approval: the request to work in that site is the permission. Anything "
         "that changes something on the site (submitting a form, uploading a "
         "file, pressing a button, logging in, buying, deleting) or that leaves "
-        "the site needs the owner's approval first."
+        "the site needs the owner's approval first. Downloading needs the file "
+        "link itself: open the page first, then pass the link's selector or its "
+        "mark id from the observation. A download with neither has nothing to "
+        "fetch and fails."
     )
     parameters_schema = {
         "type": "object",

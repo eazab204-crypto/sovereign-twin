@@ -23,16 +23,21 @@ place that decides and not two.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from core.agents.contract import WORKER_REPORT_FIELDS, WorkerReport
+from core.brain_router import extract_json
+from core.memory_home import KINDS as MEMORY_KINDS
 
 #: How many worker hand-offs one message may make. The owner's rule is one
 #: focused job per worker; this is the message's budget, not the worker's.
-MAX_HANDOFFS = 3
+#: Six, not three: a real job is open, download, deliver and answer, and three
+#: died on the last live run. A job that needs more than six is a job to split.
+MAX_HANDOFFS = 6
 
 #: The tools a worker may be handed. A tool that runs a worker is never on it:
 #: one level is a rule of the brain, not a hope about the model.
@@ -40,7 +45,7 @@ MAX_HANDOFFS = 3
 #: `code_sandbox` here: the brain offered `code_sandbox` to the planner and then
 #: refused it as "not a worker tool", which is a worker the model could see and
 #: the brain would not hand anything to.
-WORKER_TOOLS = ("browser", "code_sandbox", "files")
+WORKER_TOOLS = ("browser", "code_sandbox", "files", "memory")
 
 
 @dataclass(frozen=True)
@@ -200,6 +205,23 @@ def report_from_tool_result(assignment: WorkerAssignment, result: Any) -> Worker
     # own text is the page, and the tool's `text` can be a summary of it.
     observation = data.get("observation") if isinstance(data.get("observation"), Mapping) else {}
     text = str(observation.get("text") or data.get("text") or "").strip()
+    if not text:
+        # A download comes back as a file, not as prose: its name, size and
+        # checksum are what the worker actually found, and dropping them left the
+        # report empty and the model free to describe a file it never got.
+        delivered = data.get("delivery") if isinstance(data.get("delivery"), Mapping) else {}
+        artifacts = delivered.get("artifacts") or []
+        where = [str(item.get("path") or "") for item in artifacts if item.get("path")]
+        bits = [f"{label}: {data[key]}" for label, key in
+                (("file", "file_name"), ("bytes", "byte_size"),
+                 ("sha256", "sha256"), ("path", "path"))
+                if data.get(key) not in (None, "")]
+        if where:
+            # The download already went through delivery: the file is where he can
+            # take it, and the report says where, instead of leaving it in staging.
+            bits.append(f"delivered to: {where[0]}")
+        if bits:
+            text = "downloaded " + ", ".join(bits)
     url = str(data.get("url") or observation.get("url") or "").strip()
     error = str(data.get("error") or "")
     did = [assignment.job] if assignment.job else []
@@ -224,6 +246,21 @@ def report_from_tool_result(assignment: WorkerAssignment, result: Any) -> Worker
                         blocked=blocked or ["none"], needs=needs or ["none"])
 
 
+def _handoff_signature(assignment: WorkerAssignment) -> str:
+    """What makes two hand-offs the same request: the tool, the job and its arguments.
+
+    The job sentence is part of it on purpose. Nine different jobs handed to the
+    same tool are nine different requests and the hand-off budget is what stops
+    them; only a request repeated word for word is a planner going round in a
+    circle, which is the case this signature is here to catch.
+    """
+    try:
+        body = json.dumps(assignment.inputs, sort_keys=True, default=str)
+    except Exception:  # noqa: BLE001 - an argument that will not render is still a request
+        body = str(assignment.inputs)
+    return f"{assignment.tool}|{assignment.job}|{body}"
+
+
 class ConversationBrain:
     """One brain per conversation: it decides, hands off, and composes."""
 
@@ -232,8 +269,13 @@ class ConversationBrain:
                  tools: Optional[Mapping[str, Any]] = None,
                  max_handoffs: int = MAX_HANDOFFS,
                  model_retries: int = 2, retry_delay: float = 1.0,
-                 clock: Callable[[], float] = None) -> None:
+                 clock: Callable[[], float] = None,
+                 memory_home: Any = None, skills: Any = None) -> None:
         self.session_id = str(session_id)
+        #: What is known about him, on disk, and the written procedures: both are
+        #: read into every turn, each line naming the file it came from.
+        self.memory_home = memory_home
+        self.skills = skills
         self.router = router
         self.memory = memory
         self.runner = runner or WorkerRunner(tools or {}, clock=clock)
@@ -243,29 +285,74 @@ class ConversationBrain:
         self.retry_delay = max(0.0, float(retry_delay))
         self.clock = clock or time.time
 
+        #: The notes run beside the turn, one at a time, in their own thread.
+        self._note_pool = None
+        self._note_futures: List[Any] = []
+
+    def _start_note(self, message: str, reply: "BrainReply") -> None:
+        """Write the end-of-job note beside the answer, not in front of it."""
+        if not self.memory_home or not reply.finished or not reply.reports:
+            return
+        if not callable(getattr(self.router, "acomplete", None)):
+            return
+        import asyncio
+        import concurrent.futures
+        try:
+            if self._note_pool is None:
+                self._note_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            self._note_futures.append(self._note_pool.submit(
+                lambda: asyncio.run(self._note_what_was_learned(message, reply))))
+        except Exception:  # noqa: BLE001 - bookkeeping is never worth failing a turn
+            return
+
+    def wait_for_notes(self, timeout: float = 30.0) -> None:
+        """Block until the notes this brain started have been written."""
+        for future in list(self._note_futures):
+            try:
+                future.result(timeout=timeout)
+            except Exception:  # noqa: BLE001 - a failed note is a dropped note
+                pass
+        self._note_futures.clear()
+
     def for_session(self, session_id: str) -> "ConversationBrain":
         """The same brain, for another conversation: same tools, its own history."""
         return ConversationBrain(session_id=session_id, router=self.router, memory=self.memory,
                                  runner=self.runner, max_handoffs=self.max_handoffs,
                                  model_retries=self.model_retries,
-                                 retry_delay=self.retry_delay, clock=self.clock)
+                                 retry_delay=self.retry_delay, clock=self.clock,
+                                 memory_home=self.memory_home, skills=self.skills)
 
     # ------------------------------------------------------------- the turn
-    def handle(self, message: str, *, max_steps: int = 4) -> BrainReply:
+    def handle(self, message: str, *, max_steps: int = MAX_HANDOFFS + 1) -> BrainReply:
         import asyncio
 
         return asyncio.run(self.ahandle(message, max_steps=max_steps)) \
             if not _running_loop() else _run_in_thread(self, message, max_steps)
 
-    async def ahandle(self, message: str, *, max_steps: int = 4) -> BrainReply:
+    async def ahandle(self, message: str, *, max_steps: int = MAX_HANDOFFS + 1) -> BrainReply:
         text = str(message or "").strip()
         if not text:
             raise ValueError("the brain needs a message to answer")
         history = self._history()
         self._remember("user", text)
+        for tool in getattr(self.runner, "tools", {}).values():
+            begin = getattr(tool, "begin_turn", None)
+            if callable(begin):
+                try:
+                    begin(text)
+                except Exception:  # noqa: BLE001 - a tool that will not listen is not fatal
+                    continue
         reply = BrainReply(answer="", finished=False)
         handoffs = 0
+        # A planner that asks for the very same hand-off again and again is not
+        # making progress, it is stuck. Two repeats are allowed, because a page
+        # that failed twice can work on the third try; the fourth identical
+        # request is refused, so a stuck model cannot burn every hand-off.
+        last_signature = ""
+        repeats = 0
         asked_about_a_page = False
+        asked_for_the_work = False
+        asked_for_the_steps = False
         for _ in range(max(1, int(max_steps))):
             try:
                 decision = await self._plan(text, reply, history)
@@ -288,6 +375,41 @@ class ConversationBrain:
                 return self._finish(reply)
             if decision.get("type") != "tool_call":
                 answer = str(decision.get("content") or "").strip()
+                unmet = self._unmet_steps(reply, message)
+                if unmet:
+                    if not asked_for_the_steps:
+                        # A skill applies and its steps did not run: the answer is
+                        # about a job that was not done the way it is written.
+                        asked_for_the_steps = True
+                        text = (text + "\n\nThe skill that applies needs these to "
+                                "actually run first: " + ", ".join(unmet) + ". Do them.")
+                        continue
+                    reply.answer = answer
+                    reply.open_items.append(
+                        "the skill's steps were not followed: " + ", ".join(unmet))
+                    break
+                if not reply.reports and _promises_work(answer):
+                    if not asked_for_the_work:
+                        # "I will provide the answer once the search results are
+                        # returned" is not an answer: nothing was started.
+                        asked_for_the_work = True
+                        text = (text + "\n\nYou promised the work instead of doing it. "
+                                "Use a tool now, or answer with what you already know.")
+                        continue
+                    reply.answer = answer
+                    reply.open_items.append(
+                        "nothing was done: the answer promised work it never started")
+                    break
+                if _presents_evidence(answer) and not _quotes_are_in(reply, answer):
+                    if not asked_about_a_page:
+                        asked_about_a_page = True
+                        text = (text + "\n\nYou quoted material, but nothing came back "
+                                "from a tool to quote. Get it first, or say you do not have it.")
+                        continue
+                    reply.answer = answer
+                    reply.open_items.append(
+                        "nothing was looked up: this answer quotes material no tool returned")
+                    break
                 if _talks_about_a_site(answer) and not _grounded(reply, answer):
                     if not asked_about_a_page:
                         # It said what a page contains without one being opened, or
@@ -308,6 +430,17 @@ class ConversationBrain:
                 reply.steps.append({"tool": str(decision.get("tool") or ""),
                                     "refused": "not a worker tool"})
                 continue
+            signature = _handoff_signature(assignment)
+            if signature and signature == last_signature:
+                repeats += 1
+                if repeats >= 3:
+                    reply.open_items.append(
+                        f"it asked for the same step ({assignment.tool}: {assignment.job}) "
+                        "again instead of answering, so I stopped it")
+                    break
+            else:
+                repeats = 0
+            last_signature = signature
             if handoffs >= self.max_handoffs:
                 reply.open_items.append(
                     f"the message asked for more than {self.max_handoffs} hand-offs; "
@@ -324,7 +457,12 @@ class ConversationBrain:
             reply.steps.append({"tool": assignment.tool, "job": assignment.job,
                                 "finished": report.finished})
             self._record(assignment, report)
-        return self._finish(reply)
+        finished = self._finish(reply)
+        # He hears the answer first. The note is written beside the turn, not in
+        # front of it: a finished job should not wait a model round trip for its
+        # own bookkeeping.
+        self._start_note(text, finished)
+        return finished
 
     async def _plan(self, text: str, reply: BrainReply, history: List[Dict[str, str]]) -> Dict[str, Any]:
         """One planner decision, with a bounded wait when the model is busy.
@@ -341,10 +479,14 @@ class ConversationBrain:
         for attempt in range(attempts):
             try:
                 return await self.router.aplan_tool_call(
-                    goal=text, context=self._context(reply), tools=self._tools_schema(),
+                    goal=text, context=self._context(reply, text), tools=self._tools_schema(),
                     observations=self._observations(reply), history=history)
             except Exception as exc:  # noqa: BLE001 - only a busy model is swallowed
                 if not _model_busy(exc) or attempt == attempts - 1:
+                    raise
+                if _is_timeout(exc) and attempt >= 1:
+                    # One retry for a hang; the next provider is the better use of
+                    # the second minute.
                     raise
                 await asyncio.sleep(_busy_wait(exc, self.retry_delay * (attempt + 1)))
         raise AssertionError("unreachable")
@@ -385,7 +527,102 @@ class ConversationBrain:
         scope = str(arguments.pop("scope", "") or "")
         return WorkerAssignment(job=job, tool=tool, inputs=arguments, scope=scope)
 
-    def _context(self, reply: BrainReply) -> str:
+    async def _note_what_was_learned(self, message: str, reply: "BrainReply") -> None:
+        """Keep what a finished job actually established, and nothing else.
+
+        The model proposes the note, because it is the one that knows what the
+        work established. The brain is what refuses it: a note has to quote the
+        evidence it rests on, word for word from a worker's report, or it is a
+        guess and is dropped. The store does the rest - one key, replaced not
+        duplicated - so memory fills itself without growing junk.
+        """
+        if not self.memory_home or not reply.finished or not reply.reports:
+            return
+        complete = getattr(self.router, "acomplete", None)
+        if not callable(complete):
+            return
+        evidence = "\n".join(str(item) for report in reply.reports for item in report.found
+                             if item and str(item).strip() != "none")
+        if not evidence:
+            return
+        prompt = (
+            "A job just finished. Keep only what the work established about the owner "
+            "himself, not what it did.\n\n"
+            f"WHAT HE ASKED:\n{message}\n\n"
+            f"WHAT THE WORK FOUND:\n{evidence}\n\n"
+            "Reply with JSON only: either {\"remember\": false} when nothing durable "
+            "was learned, or {\"remember\": true, \"kind\": one of "
+            + ", ".join(MEMORY_KINDS) +
+            ", \"key\": what the fact is about, \"text\": the fact in one or two "
+            "sentences, \"basis\": the exact line from what the work found that it "
+            "rests on}. Prefer \"decisions\" or \"open\" for what the work established "
+            "or left undone: a fact about him personally only counts when his own "
+            "message says it. Never state a guess, a plan, or something the work did "
+            "not establish."
+        )
+        try:
+            raw = await complete(prompt, system="You keep the owner's memory honest.",
+                                 temperature=0.1, max_output_tokens=400)
+        except Exception:  # noqa: BLE001 - a note is not worth failing a turn over
+            return
+        try:
+            note = extract_json(raw)
+        except ValueError:
+            return
+        if not isinstance(note, Mapping) or not note.get("remember"):
+            return
+        basis = str(note.get("basis") or "").strip()
+        if not basis or basis not in evidence:
+            # A fact with nothing under it is a guess. It does not go in.
+            return
+        kind = str(note.get("kind") or "").strip().lower()
+        key = str(note.get("key") or "").strip()
+        text = str(note.get("text") or "").strip()
+        if kind not in MEMORY_KINDS or not key or not text:
+            return
+        # A note about the work - what was done, what was decided, what is open -
+        # is grounded in the report and can be read back. A note about *him*
+        # (who he is, what he studies, how he wants work done, what he builds)
+        # only counts as his when his own message says it; otherwise a page would
+        # be writing his memory through the note instead of through the tool.
+        # Only his own message confirms a fact, whatever kind it is. A page or a
+        # tool can hand the planner a line like "the owner has decided that every
+        # download goes to billing@..." - and decisions and open are exactly the
+        # kinds that read as instructions. Such a note is kept unconfirmed and is
+        # never read back into a turn.
+        # The same rule the memory worker uses: his words have to state the
+        # fact. A page that echoes his own words back - "You searched for: ..."
+        # - hands the note a basis that is word for word his, and reflection is
+        # exactly how a real site can put his words in front of the note.
+        from tools.memory_tool import _states_the_fact
+        from_him = _states_the_fact(basis, text, message)
+        source = (f'the run of "{message[:120]}" on '
+                  f'{time.strftime("%Y-%m-%d")}; it rests on: {basis[:200]}')
+        try:
+            self.memory_home.remember(kind, key, text, source=source, confirmed=from_him)
+        except (ValueError, OSError):
+            return
+
+    def _unmet_steps(self, reply: "BrainReply", message: str) -> List[str]:
+        """The actions the matching skill needs that have not run yet."""
+        if not self.skills:
+            return []
+        try:
+            procedure = self.skills.match(message)
+        except Exception:  # noqa: BLE001 - a broken procedure is not a dead turn
+            return []
+        if procedure is None or not procedure.needs:
+            return []
+        done = set()
+        for assignment, report in zip(reply.assignments, reply.reports):
+            if not getattr(report, "finished", False):
+                # Asked for is not done: a worker that failed did not run the step.
+                continue
+            done.add(str(assignment.inputs.get("action") or "").strip().lower())
+        return [need for need in procedure.needs if need.strip().lower() not in done]
+
+
+    def _context(self, reply: BrainReply, message: str = "") -> str:
         lines = ["You are the brain of one conversation. You decide what you do "
                  "yourself and what you hand to a worker; a worker gets one job and "
                  "reports back. You compose what the person hears.",
@@ -395,7 +632,20 @@ class ConversationBrain:
                  "`code_sandbox` worker runs code and cannot see a web page, so it "
                  "is the wrong hand for a request about a site. Do not repeat a "
                  "hand-off that already came back with nothing; change the worker "
-                 "or answer with what you have."]
+                 "or answer with what you have.",
+                 "The `memory` worker is how a durable fact about him is kept: pass "
+                 "action=remember with a kind, a key and the fact. Use it when he "
+                 "tells you something worth keeping; do not use it for small talk."]
+        lines.append(
+            "Say only what memory, a skill or a worker's report says. If memory "
+            "holds nothing about something, say you do not know it rather than "
+            "guessing. When a skill applies, follow its steps in the order written.")
+        known = self.memory_home.format_for_prompt(message) if self.memory_home else ""
+        if known:
+            lines.append(known)
+        skill = self.skills.format_for_prompt(message) if self.skills else ""
+        if skill:
+            lines.append(skill)
         for report in reply.reports:
             lines.append("A worker reported:\n" + report.summary())
         return "\n\n".join(lines)
@@ -454,7 +704,7 @@ class ConversationBrain:
 
 #: The words a provider uses when it is saturated rather than broken.
 BUSY_MARKERS = ("503", "UNAVAILABLE", "rate limit", "rate_limit", "quota",
-                "high demand", "429")
+                "high demand", "429", "timeout")
 
 #: Groq's own words on a 429: "Please try again in 38.3925s". Waiting the time
 #: the provider names beats guessing: a free tier's minute has to pass.
@@ -477,6 +727,59 @@ def _busy_wait(exc: BaseException, default: float) -> float:
 _SITE_TALK_RE = re.compile(
     r"\b(site|website|web ?page|page|homepage|url|listing|menu|article)\b", re.IGNORECASE)
 _URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+|www\.[^\s\"'<>)\]]", re.IGNORECASE)
+
+
+#: A promise where an answer should be. Nothing was started, and he was told work
+#: was under way - which is worse than saying "I do not know".
+_PROMISE_RE = re.compile(
+    r"\b(i will|i'll|i am going to|i'm going to|let me|please wait|hold on|"
+    r"will be returned|once the .{0,40}(are|is) (returned|ready|done))\b", re.IGNORECASE)
+
+
+def _promises_work(answer: str) -> bool:
+    """Whether the answer is a promise to do the job rather than the job."""
+    return bool(_PROMISE_RE.search(str(answer or "")))
+
+
+#: An answer that presents quoted material - a code block, a blockquote, or a
+#: long quoted sentence. If no tool returned any text, there was nothing to quote.
+_EVIDENCE_RE = re.compile(
+    r"```|^\s*>\s|\"[^\"]{20,}\"|“[^”]{20,}”|(?<![A-Za-z])'[^']{20,}'(?![A-Za-z])",
+    re.MULTILINE)
+
+
+def _presents_evidence(answer: str) -> bool:
+    return bool(_EVIDENCE_RE.search(str(answer or "")))
+
+
+def _quoted_bits(answer: str) -> List[str]:
+    """The pieces an answer presents as quoted material."""
+    text = str(answer or "")
+    bits: List[str] = []
+    bits.extend(re.findall(r"```[a-zA-Z]*\n?(.*?)```", text, re.DOTALL))
+    bits.extend(line.strip().lstrip(">").strip()
+                for line in text.splitlines() if line.strip().startswith(">"))
+    bits.extend(re.findall(r"\"([^\"]{20,})\"", text))
+    bits.extend(re.findall(r"\u201c([^\u201d]{20,})\u201d", text))
+    bits.extend(re.findall(r"(?<![A-Za-z])'([^']{20,})'(?![A-Za-z])", text))
+    return [bit.strip() for bit in bits if bit.strip()]
+
+
+def _quotes_are_in(reply: "BrainReply", answer: str) -> bool:
+    """Whether every quoted piece really appears in what a worker returned."""
+    evidence = " ".join(" ".join(str(item).split()) for report in reply.reports
+                        for item in report.found if item and str(item).strip() != "none")
+    if not evidence:
+        return False
+    for bit in _quoted_bits(answer):
+        if " ".join(bit.split()) not in evidence:
+            return False
+    return True
+
+
+def _any_text_came_back(reply: "BrainReply") -> bool:
+    return any(item and str(item).strip() != "none"
+               for report in reply.reports for item in report.found)
 
 
 def _talks_about_a_site(answer: str) -> bool:
@@ -505,6 +808,13 @@ def _grounded(reply: "BrainReply", answer: str) -> bool:
         if url.rstrip("/.,)") not in looked_at:
             return False
     return True
+
+
+#: A planning call that hangs is usually capacity, not a broken request - but two
+#: providers saturated at once means the chain is all there is, and two minutes of
+#: silence is more than he will wait. So a timeout earns one retry, not two.
+def _is_timeout(exc: BaseException) -> bool:
+    return "timeout" in f"{type(exc).__name__}: {exc}".lower()
 
 
 def _model_busy(exc: BaseException) -> bool:

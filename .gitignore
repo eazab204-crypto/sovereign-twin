@@ -29,3 +29,5 @@ downloads/
 
 # runtime state: databases, locks, approval files
 state/
+# His memory: private, outside the tree, never committed.
+memory/
