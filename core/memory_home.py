@@ -142,7 +142,10 @@ class MemoryHome:
         # half-written file, and a crash never leaves a zero-byte fact behind.
         handle, temporary = tempfile.mkstemp(dir=str(folder), prefix=".writing-", suffix=".tmp")
         try:
-            with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            # newline="\n": a memory file is read back and compared, and on
+            # Windows text mode would write CRLF, so the same fact would have a
+            # different length and hash there than here.
+            with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
                 stream.write(body)
                 stream.flush()
                 os.fsync(stream.fileno())
