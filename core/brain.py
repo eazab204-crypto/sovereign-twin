@@ -177,19 +177,24 @@ class ConversationBrain:
                  runner: Optional[Callable[[WorkerAssignment], WorkerReport]] = None,
                  tools: Optional[Mapping[str, Any]] = None,
                  max_handoffs: int = MAX_HANDOFFS,
+                 model_retries: int = 2, retry_delay: float = 1.0,
                  clock: Callable[[], float] = None) -> None:
         self.session_id = str(session_id)
         self.router = router
         self.memory = memory
         self.runner = runner or WorkerRunner(tools or {}, clock=clock)
         self.max_handoffs = int(max_handoffs)
+        #: How many times a busy model is retried before the brain says so plainly.
+        self.model_retries = max(0, int(model_retries))
+        self.retry_delay = max(0.0, float(retry_delay))
         self.clock = clock or time.time
 
     def for_session(self, session_id: str) -> "ConversationBrain":
         """The same brain, for another conversation: same tools, its own history."""
         return ConversationBrain(session_id=session_id, router=self.router, memory=self.memory,
                                  runner=self.runner, max_handoffs=self.max_handoffs,
-                                 clock=self.clock)
+                                 model_retries=self.model_retries,
+                                 retry_delay=self.retry_delay, clock=self.clock)
 
     # ------------------------------------------------------------- the turn
     def handle(self, message: str, *, max_steps: int = 4) -> BrainReply:
@@ -207,9 +212,15 @@ class ConversationBrain:
         reply = BrainReply(answer="", finished=False)
         handoffs = 0
         for _ in range(max(1, int(max_steps))):
-            decision = await self.router.aplan_tool_call(
-                goal=text, context=self._context(reply), tools=self._tools_schema(),
-                observations=self._observations(reply), history=history)
+            try:
+                decision = await self._plan(text, reply, history)
+            except Exception as exc:  # noqa: BLE001 - a busy model is answered, not raised
+                if not _model_busy(exc):
+                    raise
+                reply.answer = ("The model is busy right now, so I could not start on that. "
+                                "Ask me again in a minute.")
+                reply.open_items.append("nothing was started: the model was busy every time")
+                return self._finish(reply)
             if decision.get("type") != "tool_call":
                 reply.answer = str(decision.get("content") or "").strip()
                 break
@@ -235,6 +246,29 @@ class ConversationBrain:
                                 "finished": report.finished})
             self._record(assignment, report)
         return self._finish(reply)
+
+    async def _plan(self, text: str, reply: BrainReply, history: List[Dict[str, str]]) -> Dict[str, Any]:
+        """One planner decision, with a bounded wait when the model is busy.
+
+        A free-tier model answers 503 UNAVAILABLE when it is saturated, and the
+        provider's own words say the spike is temporary. Retrying twice is worth
+        it; retrying forever is not. When it still fails, the brain says plainly
+        that the model is busy instead of raising a stack of provider errors into
+        the conversation - and it never invents an answer.
+        """
+        import asyncio
+
+        attempts = max(1, int(self.model_retries) + 1)
+        for attempt in range(attempts):
+            try:
+                return await self.router.aplan_tool_call(
+                    goal=text, context=self._context(reply), tools=self._tools_schema(),
+                    observations=self._observations(reply), history=history)
+            except Exception as exc:  # noqa: BLE001 - only a busy model is swallowed
+                if not _model_busy(exc) or attempt == attempts - 1:
+                    raise
+                await asyncio.sleep(self.retry_delay * (attempt + 1))
+        raise AssertionError("unreachable")
 
     # ---------------------------------------------------------- the reply
     def _finish(self, reply: BrainReply) -> BrainReply:
@@ -330,6 +364,20 @@ class ConversationBrain:
                                          sort_keys=True, ensure_ascii=False))
             except Exception:  # noqa: BLE001 - the work already happened
                 return
+
+
+#: The words a provider uses when it is saturated rather than broken.
+BUSY_MARKERS = ("503", "UNAVAILABLE", "rate limit", "rate_limit", "quota",
+                "high demand", "429")
+
+
+def _model_busy(exc: BaseException) -> bool:
+    """Whether this failure is a busy model, which is worth waiting for."""
+    name = type(exc).__name__
+    text = f"{name}: {exc}".lower()
+    if name not in ("AllProvidersFailed", "BrainError", "ProviderError", "RateLimitError"):
+        return False
+    return any(marker.lower() in text for marker in BUSY_MARKERS)
 
 
 def _plain_stop(reason: str) -> str:

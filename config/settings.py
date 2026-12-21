@@ -197,7 +197,10 @@ class Settings(BaseModel):
     delivery_max_direct_bytes: int = 25 * 1024 * 1024
     delivery_max_total_bytes: int = 100 * 1024 * 1024
 
-    gemini_model: str = "gemini-2.0-flash"
+    #: The API answered 404 for gemini-2.0-flash on 2025-12-21 and named
+    #: models/gemini-3.8-flash in its own error. A dead default fails before the
+    #: free tier is even reached, so the default is the name the API gives.
+    gemini_model: str = "gemini-3.8-flash"
     #: Which model answers which tier. Empty means no tiering: every task goes to
     #: the chain in its configured order. Both must be models the key actually
     #: serves - scripts/tier_probe.py is how that was decided, not the name.

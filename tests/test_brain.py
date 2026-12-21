@@ -354,3 +354,51 @@ class TestTheAssignmentAndTheReportSurviveTheProcess(unittest.TestCase):
         self.assertEqual(stored["assignment"]["scope"], "https://shop.test/")
         self.assertEqual(stored["report"]["did"], ["read the page"])
         self.assertIn("hello", stored["report"]["found"][0])
+
+
+class AllProvidersFailed(RuntimeError):
+    """The router's own shape when every provider in the chain refused."""
+
+
+class TestABusyModel(unittest.TestCase):
+    """A free tier answers 503 when it is saturated. The twin waits, then says so."""
+
+    class BusyRouter:
+        def __init__(self, failures: int = 99, message: str = "HTTP 503: UNAVAILABLE high demand"):
+            self.failures = failures
+            self.message = message
+            self.calls = 0
+
+        async def aplan_tool_call(self, **kwargs):
+            self.calls += 1
+            if self.calls <= self.failures:
+                raise AllProvidersFailed(f"every provider in the chain failed: {self.message}")
+            return {"type": "final", "content": "Here is the answer."}
+
+    def brain(self, router):
+        return ConversationBrain(session_id="chat-1", router=router,
+                                 memory=RecordingMemory(), tools={},
+                                 model_retries=2, retry_delay=0)
+
+    def test_a_busy_model_is_retried_and_then_answered_plainly(self):
+        router = self.BusyRouter()
+        reply = self.brain(router).handle("search inside the site for Tanta")
+        self.assertEqual(router.calls, 3, "two retries after the first attempt")
+        self.assertFalse(reply.finished)
+        self.assertIn("busy", reply.answer)
+        self.assertNotIn("503", reply.answer, "the provider's error text reached him")
+        self.assertNotIn("UNAVAILABLE", reply.answer)
+
+    def test_a_spike_that_passes_is_answered_normally(self):
+        router = self.BusyRouter(failures=1)
+        reply = self.brain(router).handle("hello")
+        self.assertEqual(reply.answer, "Here is the answer.")
+        self.assertTrue(reply.finished)
+
+    def test_any_other_failure_is_not_swallowed(self):
+        class Broken:
+            async def aplan_tool_call(self, **kwargs):
+                raise ValueError("a bug in my own code")
+
+        with self.assertRaises(ValueError):
+            self.brain(Broken()).handle("hello")
