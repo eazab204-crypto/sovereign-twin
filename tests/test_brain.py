@@ -22,9 +22,11 @@ class ScriptedRouter:
     def __init__(self, decisions: List[Dict[str, Any]]) -> None:
         self.decisions = list(decisions)
         self.prompts: List[str] = []
+        self.goals: List[str] = []
 
     async def aplan_tool_call(self, *, goal, context, tools, observations, history=None, **kw):
         self.prompts.append(context)
+        self.goals.append(goal)
         if self.decisions:
             return self.decisions.pop(0)
         return {"type": "final", "content": "Nothing else to do."}
@@ -89,6 +91,39 @@ class TestTheBrainHandsOffAndComposes(unittest.TestCase):
         self.assertEqual(reply.answer, "The page says Tanta is a city in the Nile Delta.")
         # the raw page text is not forwarded as the answer
         self.assertNotIn("Nile Delta.", reply.answer.replace("The page says Tanta is a city in the Nile Delta.", ""))
+
+    def test_an_answer_about_a_page_that_was_never_opened_is_asked_again(self):
+        """A live Groq run answered about a site it never opened: it invented the contents."""
+        brain, router, _, tool = self.brain([
+            {"type": "final", "content": "The site https://shop.test/ says Paris is the "
+                                        "capital of France, home of the Eiffel Tower."},
+            {"type": "tool_call", "tool": "browser",
+             "arguments": {"job": "search the site", "action": "search", "text": "Paris"}},
+            {"type": "final", "content": "The site says nothing about Paris."},
+        ])
+        reply = brain.handle("search inside the site for Paris and tell me what it says")
+        self.assertTrue(any(call.get("text") == "Paris" for call in tool.calls),
+                        "the worker was finally asked")
+        self.assertIn("Nothing has been looked up yet", router.goals[-1])
+        self.assertEqual(reply.answer, "The site says nothing about Paris.")
+        self.assertTrue(reply.finished)
+
+    def test_an_answer_about_a_page_that_is_never_opened_is_not_called_done(self):
+        """Second time, it still claims the page said it: he is told where it came from."""
+        brain, router, _, tool = self.brain([
+            {"type": "final", "content": "The site https://shop.test/ says Paris is the capital."},
+            {"type": "final", "content": "The site https://shop.test/ says Paris is the capital."},
+        ])
+        reply = brain.handle("search inside the site for Paris and tell me what it says")
+        self.assertEqual(tool.calls, [], "no worker ran, so nothing was looked up")
+        self.assertFalse(reply.finished)
+        self.assertTrue(any("nothing was looked up" in item for item in reply.open_items))
+
+    def test_a_plain_answer_with_no_page_in_it_is_not_held_back(self):
+        brain, router, _, tool = self.brain([{"type": "final", "content": "Two and two is four."}])
+        reply = brain.handle("what is two plus two")
+        self.assertTrue(reply.finished)
+        self.assertEqual(reply.answer, "Two and two is four.")
 
     def test_the_report_reaches_the_prompt_the_answer_is_composed_in(self):
         brain, router, _, _ = self.brain([

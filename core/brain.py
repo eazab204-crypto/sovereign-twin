@@ -260,6 +260,7 @@ class ConversationBrain:
         self._remember("user", text)
         reply = BrainReply(answer="", finished=False)
         handoffs = 0
+        asked_about_a_page = False
         for _ in range(max(1, int(max_steps))):
             try:
                 decision = await self._plan(text, reply, history)
@@ -281,7 +282,21 @@ class ConversationBrain:
                     reply.open_items.append("nothing was started: the model was busy every time")
                 return self._finish(reply)
             if decision.get("type") != "tool_call":
-                reply.answer = str(decision.get("content") or "").strip()
+                answer = str(decision.get("content") or "").strip()
+                if not reply.reports and _names_a_page(answer):
+                    if not asked_about_a_page:
+                        # It said what a page contains without ever opening one.
+                        # Ask once more, and say what was missing.
+                        asked_about_a_page = True
+                        text = (text + "\n\nNothing has been looked up yet: use a tool to "
+                                "open the site before saying what it contains.")
+                        continue
+                    reply.answer = answer
+                    reply.open_items.append(
+                        "nothing was looked up: this answer came from the model, "
+                        "not from the site")
+                    break
+                reply.answer = answer
                 break
             assignment = self._assignment(decision)
             if assignment is None:
@@ -450,6 +465,15 @@ def _busy_wait(exc: BaseException, default: float) -> float:
     if match:
         return min(BUSY_WAIT_CAP, max(0.0, float(match.group(1))))
     return max(0.0, float(default))
+
+
+#: An answer that names a page is a claim about what that page says.
+_PAGE_IN_ANSWER_RE = re.compile(r"https?://|www\.", re.IGNORECASE)
+
+
+def _names_a_page(answer: str) -> bool:
+    """Whether the answer talks about a page, which has to have been opened."""
+    return bool(_PAGE_IN_ANSWER_RE.search(str(answer or "")))
 
 
 def _model_busy(exc: BaseException) -> bool:
