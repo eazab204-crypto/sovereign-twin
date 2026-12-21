@@ -1,0 +1,29 @@
+"""Print every skipped test with its exact reason, one line each.
+
+The suite skips what this machine cannot do - a real browser, Blender, Unity - and
+a summary count hides which is which. CI runs this so the list is on the record.
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def main() -> int:
+    sys.path.insert(0, str(ROOT))
+    loader = unittest.TestLoader()
+    suite = loader.discover(str(ROOT / "tests"), top_level_dir=str(ROOT))
+    result = unittest.TextTestRunner(stream=open("/dev/null", "w"), verbosity=0).run(suite)
+    print(f"skipped: {len(result.skipped)}")
+    for test, reason in result.skipped:
+        print(f"SKIP {test.id()} :: {reason}")
+    print(f"failures: {len(result.failures)} errors: {len(result.errors)}")
+    return 1 if result.failures or result.errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

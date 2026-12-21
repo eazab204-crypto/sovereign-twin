@@ -48,6 +48,9 @@ jobs:
         run: |
           python -c "import main, core.vault, core.brain, config.settings; print('imports ok')"
 
+      - name: List every skipped test and its reason
+        run: python scripts/report_skips.py
+
       - name: Run the suite
         run: |
           set -o pipefail
