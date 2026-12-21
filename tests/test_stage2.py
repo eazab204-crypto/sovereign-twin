@@ -508,6 +508,9 @@ class TestGame3DStudio(Stage2Mixin, unittest.TestCase):
         self.assertIn("--background", result["command"])
         self.assertIn("not found", result["note"])
 
+    # The fake Blender here is a POSIX shell script.
+    @unittest.skipIf(sys.platform == "win32",
+                     "the fake Blender is a POSIX shell script: Windows cannot execute it")
     def test_fake_blender_binary_is_executed(self):
         binary = Path(self._tmp.name) / "fake-blender"
         binary.write_text(

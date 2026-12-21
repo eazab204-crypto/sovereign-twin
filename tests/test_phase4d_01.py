@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import tempfile
+import sys
 import unittest
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -660,6 +661,10 @@ class TestTheAnchorRejectsCorruptPins(AnchorCase):
         self.assertEqual(reconciliation["from"]["seq"], 0)
         self.assertEqual(reconciliation["to"]["seq"], report["head"]["seq"])
 
+    # flock is POSIX-only; on Windows the pin falls back to the in-process
+    # lock, which this test is specifically not measuring.
+    @unittest.skipIf(sys.platform == "win32",
+                     "flock does not exist on Windows: the pin degrades to the in-process lock there")
     def test_advance_takes_a_file_lock_beside_the_pin(self):
         store = self.store()
         store.advance((1, "hash1"))

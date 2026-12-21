@@ -61,9 +61,13 @@ def run_node(harness: str, snippet: str, spec: Dict[str, Any]) -> Dict[str, Any]
         env["NODE_PATH"] = os.pathsep.join(
             filter(None, [str(Path(JSDOM_HOME) / "node_modules") if JSDOM_HOME else "", env.get("NODE_PATH", "")])
         )
+        # encoding="utf-8": text=True alone decodes with the system default, which
+        # on Windows is cp1252, so the first Arabic page in a fixture raised
+        # UnicodeDecodeError before the test could look at the result.
         proc = subprocess.run(
             [NODE, str(root / "harness.js"), str(root / "snippet.js"), str(root / "spec.json")],
-            capture_output=True, text=True, timeout=120, cwd=tmp, env=env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=120, cwd=tmp, env=env,
         )
     if proc.returncode != 0:
         raise AssertionError(f"node failed: {(proc.stderr or proc.stdout)[-1500:]}")
