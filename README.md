@@ -1,27 +1,116 @@
 # sovereign-twin
 
-A self-owned autonomous agent, written in pure Python. No LangChain, no CrewAI,
-no AutoGPT, no LlamaIndex: every part of the loop is code in this repository.
+An agent that one person owns: it runs on his machine, keeps its own memory on
+his disk, and does work he can check. Written in pure Python - no LangChain, no
+CrewAI, no AutoGPT, no LlamaIndex. Every part of the loop is code in this
+repository, and every claim below is backed by a test in `tests/`.
 
-**Stage 1 is the core.** A multi-provider brain router, three-layer SQLite
-memory, an isolated code sandbox, a self-evolving skill engine, and a
-plan / execute / self-correct orchestrator that learns from its own failures.
-
-**Stage 2 is the studio.** Four tools hang off that core: a document factory
-(Word, Excel, PowerPoint, PDF), a Blender + Unity engineering bench, an image
-and video bridge to a free Colab GPU worker, and a research + teaching tool.
-A creative director gives all four the same taste: directed prompts, coherent
-palettes, layout rules, and three-point lit 3D scenes.
-
-**Stage 3 is the outside world.** A container sandbox that runs untrusted code
-behind a real boundary, GitHub and Gmail connectors with allowlists and a
-drafts-first default, and a 24/7 Telegram daemon that answers only the people
-on its list.
+It is built to work the way a good assistant works: **one brain owns the
+conversation**, **workers do the jobs**, **memory survives a restart**,
+**written procedures are read before a job starts**, and **approval comes from
+the owner's own words**, not from anything a page says.
 
 ```
 $ python main.py
-you > write a script that counts the words in this paragraph and run it
+you > download that invoice from the portal and tell me what it says
 ```
+
+---
+
+## Where it stands
+
+| Part | State | What it delivers |
+| --- | --- | --- |
+| Stage 1, the core | merged | provider router, SQLite memory, code sandbox, skill engine, plan / execute / self-correct loop |
+| Stage 2, the studio | merged | document factory, Blender + Unity bench, free-GPU image and video bridge, research and teaching tool, one creative director over all four |
+| Stage 3, the outside world | merged | container sandbox, GitHub and Gmail connectors with allowlists and drafts-first, 24/7 Telegram daemon |
+| Stage 4, safety | merged | encrypted vault, secret redaction, approval gate, browser operator with Set-of-Mark grounding, file delivery |
+| Phase 1, one brain and its workers | merged | a conversation brain that plans, hands work to workers, and composes the answer; a worker cannot start a worker |
+| Phase 2, memory and procedures | merged | memory as a folder he owns, outside the repository; written procedures read before a job; a note at the end of a job that keeps only what the work established |
+
+**Not built yet, named rather than left out:** there is no hosted or multi-user
+version - one install serves one owner; there is no streaming of a partial
+answer; the six procedures were written by hand from real work, so the twin does
+not yet learn a procedure by watching a job; the free provider tiers mean a busy
+model gets a plain "the model is busy" instead of an answer; and the memory
+confirmation rule has the grammatical limits listed further down.
+
+---
+
+## How it runs
+
+**Entry points.** `python main.py` is the console. `python main.py --check`
+reports which settings are present without printing a single value.
+`python main.py --tools`, `--skills`, `--facts` and `--goal "..."` inspect the
+registry, the procedures, the stored facts, and run one goal end to end.
+`python main.py --telegram` starts the daemon.
+
+**Providers and the fallback chain.** The router speaks to Gemini, Groq,
+OpenRouter and a local model, in that order (`PROVIDER_ORDER`). The primary is
+configurable (`primary_provider`, Groq by default) and each provider has its own
+model setting, including a free OpenRouter model. A call that fails with a
+provider saying it is busy is retried once, then the next provider is tried;
+a call that hangs gets one retry inside the 60 second cap. When every provider
+is busy the answer says so plainly instead of inventing one.
+
+**Keys.** They live in an encrypted vault (`data/credentials.vault`, AES-GCM
+with a scrypt-derived key, 600k iterations), never in the repository and never
+in a prompt: the redactor replaces known secrets before anything is written or
+logged. `--check` tells you what is missing, not what it is.
+
+**Memory lives outside the repository.** Facts are plain markdown under
+`~/.sovereign-twin/memory`, one file per fact, with `kind`, `key`, `updated`,
+`source` and `confirmed` at the top. `memory/` is in `.gitignore`, and the tests
+assert it stays out of the tree: what the owner tells the twin is never
+committed, never pushed and never published.
+
+**Procedures live in `procedures/`.** A procedure is markdown with four things:
+when it applies, the steps in order, the traps, and how anyone knows it is done.
+Six exist today - getting a free API key from a provider console, searching
+inside a site, downloading a file that wants an account, getting a certificate
+from a course, registering on a site, making a video on Flow - and four of them
+were written from work actually done, not from imagination. When one matches a
+job, its steps are put in front of the planner before it decides, and a step the
+procedure requires that did not run keeps the turn from being called finished.
+
+---
+
+## The guarantees that are actually built
+
+Each of these is a test, not an intention.
+
+- **A thin report is never finished.** A worker that comes back with nothing says so, and the turn stays open.
+- **An answer with nothing behind it is refused.** A quoted line has to come from something a worker actually returned.
+- **A page cannot write the owner's memory.** A fact is confirmed only when his own sentence states it - his pronouns normalised, its numbers carried, its words in his order, its negation and its "be" and modal forms unchanged - and the note at the end of a job is judged by the same rule.
+- **One approval buys one action.** The gate is a single database update, and a second attempt on the same token is refused.
+- **A worker cannot start a worker.** The dispatch tool is not in the worker set, and a hand-off to it is refused and recorded.
+- **A stuck planner is stopped.** The same hand-off, word for word, a fourth time ends the turn instead of burning the budget.
+
+---
+
+## The known limits
+
+Stated, not hidden, because a wrong "closed" is worse than an honest gap.
+
+- **A single grammatical word swapped in place.** The memory rule compares order, numbers, negation, "be" forms, modals and inflections. A page that takes his exact sentence and swaps one word of the same kind (will for can, was for is, one tense for another) can still be confirmed. Closing that needs a parser.
+- **A noun for a verb, and inflections.** "he banks with the loan" from "the bank approved the loan", or "he is bored of the trip" from "I bore the cost of the trip". Telling a noun from a verb needs a dictionary.
+- **A by-phrase that turns the doer into the object.** "the contractor was fired by me" can be read as "the contractor fired me".
+- **Honest facts the rule refuses.** A paraphrase that changes his words, or a restatement that spells out an abbreviation, is stored unconfirmed and not read back. That is the safe direction: he will say it again.
+
+---
+
+## Test it
+
+```
+python -m unittest discover -s tests -v
+```
+
+1742 tests, no network and no API keys. One failure is expected and documented:
+the JavaScript suite runs in real Node against jsdom, and on a machine that has
+Node but not jsdom, `TestNodeReallyRuns` fails on purpose rather than skipping
+quietly, so a missing dependency cannot look like a pass. The full listing of
+what each file covers, and what the suite stubs out, is in **Test it** further
+down.
 
 ---
 
