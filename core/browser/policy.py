@@ -531,6 +531,11 @@ class BrowserPolicy:
                 return CRITICAL
             if args.get("press_enter") and args.get("text_destructive"):
                 return CRITICAL
+            if args.get("press_enter"):
+                # Enter outside a <form> is the same gesture as a bare Enter: a
+                # comment box built as contenteditable posts its comment with it,
+                # and the policy cannot tell that page from a search box.
+                return CRITICAL
         if action == "click":
             # A click is graded on what the element is, not only on what it says.
             # "Continue", "Next", "Add to cart", "Save changes" and an icon-only
@@ -539,7 +544,7 @@ class BrowserPolicy:
             # control, a click is critical whatever the label reads.
             args = context.args or {}
             if args.get("in_form") or str(args.get("element_type") or "").lower() in (
-                    "submit", "image", "button"):
+                    "submit", "image"):
                 return CRITICAL
         if action == "press_key":
             # A key is not a label, so the generic destructive-label rule below is

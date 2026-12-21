@@ -69,10 +69,13 @@ class BrowserActionsTool(BaseTool):
         if token is None:
             # The owner may already have said yes to this very action on an
             # earlier attempt; the grant lives in the gate, never in the model.
+            # Only the action being retried may spend it: re-reading the page is
+            # the model's natural next step and must not consume the click's yes.
             take = getattr(self.client, "take_approved_token", None)
             if callable(take):
                 try:
-                    token = take()
+                    token = take(action, target=str(kwargs.get("url") or ""),
+                                 path=str(kwargs.get("selector") or ""))
                 except Exception:  # noqa: BLE001 - no answer is no token
                     token = None
         try:

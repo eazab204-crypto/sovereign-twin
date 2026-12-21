@@ -231,41 +231,52 @@ class TestTheOwnerIsActuallyAsked(unittest.TestCase):
     def test_the_question_reaches_the_channel_and_is_remembered(self):
         from tools.browser_tool import BrowserApprovalBroker
 
-        broker = BrowserApprovalBroker(self.channel, gate=self.gate,
-                                       state_path=self.root / "pending.json")
+        broker = BrowserApprovalBroker(self.channel, gate=self.gate)
         reference = broker.ask(self.challenge())
         self.assertTrue(self.channel.delivered, "the owner was never actually asked")
         self.assertEqual(self.channel.delivered[0]["workflow_id"], "browser")
         self.assertEqual(self.channel.delivered[0]["token_ref"], reference)
-        self.assertIn(reference, broker.pending)
-        self.assertTrue((self.root / "pending.json").exists(),
-                        "the question was not remembered for a resumed run")
+        self.assertTrue(broker.pending, "the question was not remembered at all")
+        self.assertFalse((self.root / "browser-approvals.json").exists(),
+                         "the policy's token was written to disk, where it can only go stale")
 
     def test_no_token_until_the_owner_says_yes_then_one_once(self):
         from core.approval import ActionBinding
         from tools.browser_tool import BrowserApprovalBroker
 
-        broker = BrowserApprovalBroker(self.channel, gate=self.gate,
-                                       state_path=self.root / "pending.json")
-        reference = broker.ask(self.challenge())
-        self.assertIsNone(broker.approved_token(), "a token appeared before the owner answered")
+        broker = BrowserApprovalBroker(self.channel, gate=self.gate)
+        broker.ask(self.challenge())
+        args = {"target": "https://shop.test/x", "path": "#buy"}
+        self.assertIsNone(broker.approved_token("click", **args),
+                          "a token appeared before the owner answered")
         durable = self.channel.delivered[0]["raw_token"]
         self.assertTrue(self.gate.grant(durable), "the owner's yes was not recorded")
-        token = broker.approved_token()
+        token = broker.approved_token("click", **args)
         self.assertEqual(token, self.challenge().token)
-        self.assertNotIn(reference, broker.pending)
-        self.assertIsNone(broker.approved_token(), "the same yes was handed out twice")
+        self.assertIsNone(broker.approved_token("click", **args),
+                          "the same yes was handed out twice")
+        # and it is spent, not left live for the next action
+        from core.approval import ActionBinding
+        binding = ActionBinding(operation="click", target="https://shop.test/x", path="#buy")
+        self.assertIsNone(self.gate.live_token(binding),
+                          "the approval was released but never spent, so it could be used again")
 
-    def test_a_resumed_process_finds_the_pending_question(self):
+    def test_another_action_cannot_spend_the_pending_yes(self):
         from tools.browser_tool import BrowserApprovalBroker
 
-        first = BrowserApprovalBroker(self.channel, gate=self.gate,
-                                      state_path=self.root / "pending.json")
-        reference = first.ask(self.challenge())
-        resumed = BrowserApprovalBroker(self.channel, gate=self.gate,
-                                        state_path=self.root / "pending.json")
-        self.assertIn(reference, resumed.pending,
-                      "a restarted process forgot which action it had asked about")
+        broker = BrowserApprovalBroker(self.channel, gate=self.gate)
+        broker.ask(self.challenge())
+        self.assertTrue(self.gate.grant(self.channel.delivered[0]["raw_token"]))
+        self.assertIsNone(broker.approved_token("observe"),
+                          "observing the page spent the click's approval")
+        self.assertTrue(broker.pending, "the question was dropped by an unrelated action")
+
+    def test_no_channel_is_a_clean_refusal(self):
+        from tools.browser_tool import BrowserApprovalBroker, BrowserUnavailable
+
+        broker = BrowserApprovalBroker(None, gate=self.gate)
+        with self.assertRaises(BrowserUnavailable):
+            broker.ask(self.challenge())
 
 
 class TestAnApprovedActionRunsOnTheRetry(unittest.TestCase):
@@ -275,7 +286,7 @@ class TestAnApprovedActionRunsOnTheRetry(unittest.TestCase):
                 super().__init__(refuse="click")
                 self.taken = 0
 
-            def take_approved_token(self):
+            def take_approved_token(self, action, target="", path=""):
                 self.taken += 1
                 return "the-owners-token" if self.taken > 1 else None
 
@@ -287,3 +298,64 @@ class TestAnApprovedActionRunsOnTheRetry(unittest.TestCase):
         self.assertTrue(second["ok"],
                         "the owner's yes was recorded and the tool never spent it")
         self.assertEqual(client.tokens[-1], "the-owners-token")
+
+
+class TestOneYesIsOneAction(unittest.TestCase):
+    """The reviewer's F1a and F1e, run against the real gate."""
+
+    class Channel:
+        def __init__(self):
+            self.delivered = []
+
+        def deliver_request(self, **kwargs):
+            self.delivered.append(kwargs)
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from core.approval import DurableApprovalGate
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.gate = DurableApprovalGate(Path(tmp.name) / "saga.db")
+        self.addCleanup(self.gate.close)
+        self.channel = self.Channel()
+
+    def challenge(self, action="click", selector="#buy"):
+        from core.browser.policy import ApprovalChallenge
+
+        return ApprovalChallenge(action=action, domain="shop.test", url="https://shop.test/x",
+                                 target_selector=selector, target_label="Continue",
+                                 digest="a" * 64, nonce="b" * 32, expires_at=10 ** 9)
+
+    def test_a_second_attempt_with_no_new_yes_gets_no_token(self):
+        from tools.browser_tool import BrowserApprovalBroker
+
+        broker = BrowserApprovalBroker(self.channel, gate=self.gate)
+        broker.ask(self.challenge())
+        self.assertTrue(self.gate.grant(self.channel.delivered[0]["raw_token"]))
+        self.assertIsNotNone(broker.approved_token("click", path="#buy"))
+        self.assertIsNone(broker.approved_token("click", path="#buy"),
+                          "one yes released a second token")
+
+    def test_wiring_the_channel_after_the_browser_started_still_reaches_the_policy(self):
+        import tempfile
+        from pathlib import Path
+        from config.settings import Settings
+        from tools.browser_tool import BrowserTool
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tool = BrowserTool(Settings(data_dir=Path(tmp.name)))
+        self.addCleanup(tool.close)
+
+        class Policy:
+            on_challenge = None
+
+        class Operator:
+            policy = Policy()
+
+        tool._operator = Operator()
+        tool.set_approval_channel(self.channel, gate=self.gate)
+        self.assertIsNotNone(tool._operator.policy.on_challenge,
+                             "a browser built before the wiring kept asking nobody")

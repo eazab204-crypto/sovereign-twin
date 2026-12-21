@@ -1399,6 +1399,12 @@ class BrowserOperator:
             target = await self._resolve_target(
                 page, kwargs.get("mark_id"), kwargs.get("selector"), kwargs.get("frame_id")
             )
+            # The same shadow path the action itself applies, or a click inside a
+            # shadow root would be challenged under one identity and run under
+            # another, and its own token would be refused as tampered.
+            path = tuple(kwargs.get("shadow_path") or ())
+            if path:
+                target = replace(target, shadow_path=path)
             args = {
                 "button": str(kwargs.get("button") or "left"),
                 "click_count": int(kwargs.get("click_count") or 1),

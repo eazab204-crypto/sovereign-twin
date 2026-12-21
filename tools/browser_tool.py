@@ -37,65 +37,52 @@ class BrowserApprovalBroker:
 
     A critical browser action is refused by the policy with a challenge that
     carries the token. Until this existed the challenge went nowhere: the tool
-    told the model a question was pending and nobody was ever asked. The broker
-    hands the question to the approval channel, remembers which binding it was
-    for, and on the next attempt asks the gate whether the owner said yes. The
-    model never holds a token - the grant does.
+    told the model a question was pending and nobody was ever asked.
+
+    The question is kept in memory only. The policy's token store is in memory
+    too, so a token written to disk would be dead by the time a restarted process
+    read it - persistence that cannot work is worse than none, and a plaintext
+    token in a state file is worse than both. What survives a restart is the
+    owner's yes, in the durable gate, which is where the channel records it.
+
+    A released token is bound to the exact action it was issued for: observing the
+    page after asking is the model's natural next step, and it must not spend the
+    approval the click is waiting for.
     """
 
-    def __init__(self, channel: Any, *, gate: Any = None, state_path: Any = None) -> None:
+    def __init__(self, channel: Any, *, gate: Any = None) -> None:
         self.channel = channel
         self.gate = gate
-        self.state_path = Path(state_path) if state_path is not None else None
-        #: reference -> the binding the question was about, so a resumed process
-        #: can ask the gate about it without holding the token.
-        self.pending: Dict[str, Dict[str, str]] = self._load()
-
-    # ------------------------------------------------------------ persistence
-    def _load(self) -> Dict[str, Dict[str, str]]:
-        if self.state_path is None or not self.state_path.exists():
-            return {}
-        try:
-            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001 - a corrupt file is no pending question
-            return {}
-        return {str(ref): dict(entry) for ref, entry in (raw or {}).items()
-                if isinstance(entry, dict)}
-
-    def _save(self) -> None:
-        if self.state_path is None:
-            return
-        try:
-            self.state_path.parent.mkdir(parents=True, exist_ok=True)
-            self.state_path.write_text(json.dumps(self.pending, indent=2, sort_keys=True),
-                                       encoding="utf-8")
-        except Exception:  # noqa: BLE001 - losing the note is not losing the grant
-            pass
+        #: key -> {"binding": ActionBinding, "token": str, "reference": str}
+        self.pending: Dict[str, Dict[str, Any]] = {}
 
     # --------------------------------------------------------------- asking
+    @staticmethod
+    def key(action: str, target: str = "", path: str = "") -> str:
+        return f"{action}|{target}|{path}"
+
     def ask(self, challenge: Any) -> str:
         """Deliver one challenge to the owner and return its reference."""
         from core.approval import ActionBinding, token_reference
 
+        if self.channel is None:
+            raise BrowserUnavailable(
+                "this action needs the owner's approval and no approval channel is wired "
+                "in this process, so it cannot be approved here")
         binding = ActionBinding(operation=str(getattr(challenge, "action", "") or "browser"),
                                 target=str(getattr(challenge, "url", "") or
                                            getattr(challenge, "domain", "")),
                                 path=str(getattr(challenge, "target_selector", "") or ""))
         reference = token_reference(binding)
         # Two tokens, on purpose. The policy's own token is what satisfies the
-        # action, and it is kept here until the owner answers. The durable gate's
+        # action, and it stays here until the owner answers. The durable gate's
         # token is what the owner's yes is recorded against, because that is the
-        # gate the daemon's channel already grants - a token the gate never issued
-        # can never be granted, which is why the first version asked and then
-        # could not collect the answer.
+        # gate the daemon's channel already grants.
         gate_token = ""
         if self.gate is not None:
-            try:
-                gate_token = str(self.gate.issue(binding).token)
-            except Exception:  # noqa: BLE001 - no durable row means no grant
-                gate_token = ""
-        self.pending[reference] = dict(binding.as_dict(), token=str(challenge.token))
-        self._save()
+            gate_token = str(self.gate.issue(binding).token)
+        self.pending[self.key(binding.operation, binding.target, binding.path)] = {
+            "binding": binding, "token": str(challenge.token), "reference": reference}
         self.channel.deliver_request(
             workflow_id="browser",
             step_name=str(getattr(challenge, "action", "") or "browser"),
@@ -107,38 +94,42 @@ class BrowserApprovalBroker:
         return reference
 
     # ------------------------------------------------------------- answering
-    def approved_token(self) -> Optional[str]:
-        """The token for a question the owner has answered yes to, if any."""
+    def approved_token(self, action: str, target: str = "", path: str = "") -> Optional[str]:
+        """The token for this exact action, if the owner has said yes to it.
+
+        Matched on the action and the element, and on the page when the caller
+        knows it: a click that names its selector but not its URL is still the
+        click the owner was asked about, and an ``observe`` that names neither
+        matches nothing - which is the point.
+        """
         if self.gate is None:
             return None
-        from core.approval import ActionBinding
-
-        for reference, entry in list(self.pending.items()):
-            binding = ActionBinding(operation=str(entry.get("operation") or ""),
-                                    target=str(entry.get("target") or ""),
-                                    path=str(entry.get("path") or ""))
-            try:
-                # Not narrowed by reference: the durable row's reference and the
-                # one this broker keeps are two different digests, so narrowing
-                # finds nothing even when the owner has said yes. The binding is
-                # the action, and a live grant for this action is the answer.
-                granted = self.gate.live_token(binding)
-            except Exception:  # noqa: BLE001 - a gate that cannot answer is a no
-                granted = None
-            if not granted:
+        entry = None
+        key = None
+        for candidate, stored in self.pending.items():
+            binding = stored["binding"]
+            if binding.operation != action:
                 continue
-            # The owner said yes to this action; release the token the policy
-            # issued for exactly this action, and spend the durable row so the
-            # yes cannot be used twice.
-            token = str(entry.get("token") or "")
-            self.pending.pop(reference, None)
-            self._save()
-            try:
-                self.gate.consume(str(granted))
-            except Exception:  # noqa: BLE001 - the policy's own token is single-use
-                pass
-            return token or None
-        return None
+            if path and binding.path != path:
+                continue
+            if target and binding.target != target:
+                continue
+            if not path and not target:
+                continue
+            entry, key = stored, candidate
+            break
+        if entry is None:
+            return None
+        binding = entry["binding"]
+        granted = self.gate.live_token(binding)
+        if not granted:
+            return None
+        # The yes is spent here, against the binding it was granted for. A failure
+        # to spend it is not swallowed: an approval that stays live is a second
+        # action the owner never agreed to.
+        self.gate.consume(binding)
+        self.pending.pop(key, None)
+        return str(entry["token"])
 
 
 class BrowserUnavailable(RuntimeError):
@@ -372,20 +363,28 @@ class BrowserTool:
         page = await operator.page()
         return str(await page.evaluate("document.body ? document.body.innerText : ''") or "")
 
-    def set_approval_channel(self, channel: Any, *, gate: Any = None,
-                             state_path: Any = None) -> None:
+    def set_approval_channel(self, channel: Any, *, gate: Any = None) -> None:
         """Wire the owner's channel, so a critical action can actually be asked.
 
         Without this the tool can only refuse: the policy issues a challenge and
         there is nowhere for it to go.
         """
         self.gate = gate if gate is not None else self.gate
-        self.broker = BrowserApprovalBroker(channel, gate=self.gate, state_path=state_path)
+        self.broker = BrowserApprovalBroker(channel, gate=self.gate)
         self.on_challenge = self.broker.ask
+        # An operator built before this call already captured the sink, so a
+        # browser started early would keep asking nobody.
+        operator = self._operator
+        policy = getattr(operator, "policy", None) if operator is not None else None
+        if policy is not None:
+            policy.on_challenge = self.broker.ask
 
-    def take_approved_token(self) -> Optional[str]:
-        """A token for a question the owner already answered, or None."""
-        return self.broker.approved_token() if self.broker is not None else None
+    def take_approved_token(self, action: str, target: str = "",
+                            path: str = "") -> Optional[str]:
+        """A token for this exact action, if the owner already answered yes."""
+        if self.broker is None:
+            return None
+        return self.broker.approved_token(action, target=target, path=path)
 
     def call(self, action: str, **kwargs: Any) -> Dict[str, Any]:
         """Run one operator action on the browser thread and return its dict.
