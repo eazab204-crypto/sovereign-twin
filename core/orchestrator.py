@@ -196,15 +196,9 @@ class SovereignOrchestrator:
         # log - instead of a fixed "top three fixes" block and a separate run
         # listing. Overlap, recency and kind decide what earns the tokens, and the
         # partition keeps another project's history out of this one's prompt.
-        retrieve = getattr(self.memory, "format_retrieval", None)
-        if callable(retrieve):
-            found = retrieve(goal, limit=6, project=self.project)
-            if found:
-                parts.append(found)
-        else:
-            fixes = self.memory.format_past_fixes(goal, limit=3)
-            if fixes:
-                parts.append(fixes)
+        found = self.memory.format_retrieval(goal, limit=6, project=self.project)
+        if found:
+            parts.append(found)
         skills = self.skills.list_skills()
         if skills:
             names = ", ".join(item["name"] for item in skills)
@@ -213,17 +207,9 @@ class SovereignOrchestrator:
 
     def _history(self, session_id: Optional[str] = None) -> List[Dict[str, str]]:
         sid = session_id or self.session_id
-        compose = getattr(self.memory, "history_with_summary", None)
-        if callable(compose):
-            # The condensed past plus the recent turns, so a long session stops
-            # losing its beginning the moment it passes six turns.
-            return compose(sid, keep_recent=6)
-        turns = self.memory.get_recent_messages(sid, limit=6)
-        return [
-            {"role": turn["role"], "content": turn["content"]}
-            for turn in turns
-            if turn.get("role") in ("user", "assistant") and turn.get("content")
-        ]
+        # The condensed past plus the recent turns, so a long session stops
+        # losing its beginning the moment it passes six turns.
+        return self.memory.history_with_summary(sid, keep_recent=6)
 
     @staticmethod
     def _observation(result: Dict[str, Any]) -> str:
