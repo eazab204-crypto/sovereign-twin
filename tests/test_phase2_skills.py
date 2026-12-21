@@ -92,7 +92,7 @@ class TestItIsReadBeforeTheJob(unittest.TestCase):
         self.assertEqual(found.name, "Getting a course certificate")
 
     def test_an_unrelated_job_gets_no_procedure(self):
-        self.assertIsNone(self.book.match("what is the weather in Tanta tomorrow"))
+        self.assertIsNone(self.book.match("what is the weather in Bristol tomorrow"))
         self.assertEqual(self.book.format_for_prompt("book a table for two"), "")
 
     def test_the_prompt_carries_the_steps_the_traps_and_the_end(self):

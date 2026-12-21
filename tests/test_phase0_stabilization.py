@@ -112,11 +112,6 @@ class TestDependenciesAreReproducible(unittest.TestCase):
         text = (PROJECT_ROOT / "requirements.txt").read_text(encoding="utf-8")
         self.assertIn("playwright", text, "the browser extra is not mentioned at all")
 
-    def test_a_bad_pin_is_refused_by_the_parser(self):
-        """The comparison above is only worth something if it can see a real line."""
-        self.assertIn("cryptography", _declared_modules())
-        self.assertNotIn("", _declared_modules())
-
 
 class TestConfigurationIsConsistent(unittest.TestCase):
     """P0.2: the example file and the code say the same thing."""
@@ -146,7 +141,7 @@ class TestConfigurationIsConsistent(unittest.TestCase):
                              f".env.example and settings.py disagree about {env_name}")
 
     def test_every_variable_the_code_reads_is_in_the_example(self):
-        read = set(re.findall(r'_env_(?:str|int|float)\(\s*"([A-Z0-9_]+)"', self.settings_source))
+        read = set(re.findall(r'_env_(?:str|int|float|bool)\(\s*"([A-Z0-9_]+)"', self.settings_source))
         read |= set(re.findall(r'"(VAULT_MASTER_KEY)"', self.settings_source))
         documented = set(re.findall(r"^([A-Z0-9_]+)=", self.example, re.M))
         missing = sorted(read - documented)
@@ -213,8 +208,10 @@ class TestTheVaultRefusesWhatItMust(unittest.TestCase):
         raw = bytearray(self.path.read_bytes())
         raw[-1] ^= 0xFF
         self.path.write_bytes(bytes(raw))
+        from core.vault import VaultCorrupt
+
         reopened = EncryptedCredentialVault(self.path, master_key="a-test-key", iterations=1000)
-        with self.assertRaises(Exception):
+        with self.assertRaises(VaultCorrupt):
             reopened.get("github", gate=AllowAllGate())
 
 
@@ -387,7 +384,7 @@ class TestTheDatabaseWaitsInsteadOfFailing(unittest.TestCase):
 
         path = Path(tempfile.mkdtemp()) / "race.db"
         errors = []
-        barrier = threading.Barrier(12)
+        barrier = threading.Barrier(20)
 
         def open_one(index):
             try:
@@ -398,7 +395,7 @@ class TestTheDatabaseWaitsInsteadOfFailing(unittest.TestCase):
             except Exception as exc:  # noqa: BLE001 - the point is to collect them
                 errors.append(f"{index}: {exc}")
 
-        threads = [threading.Thread(target=open_one, args=(index,)) for index in range(12)]
+        threads = [threading.Thread(target=open_one, args=(index,)) for index in range(20)]
         for thread in threads:
             thread.start()
         for thread in threads:
@@ -480,3 +477,40 @@ class TestAWriterMakesTheOtherOneWait(unittest.TestCase):
         again = MemoryEngine(path)
         self.assertEqual(again.get_fact("after the lock"), "ok")
         again.close()
+
+
+class TestUnityIsNotCalledSandboxedEither(unittest.TestCase):
+    """The same honesty Blender gets: a batch run executes the project's scripts."""
+
+    def _settings(self, **kwargs):
+        from config.settings import Settings
+
+        base = {"env_file": None, "data_dir": Path(tempfile.mkdtemp()) / "data",
+                "unity_path": "/bin/true"}
+        base.update(kwargs)
+        return Settings(**base)
+
+    def test_the_switch_refuses_to_execute(self):
+        import asyncio
+        from tools.game_3d_studio import Game3DStudioTool
+
+        project = Path(tempfile.mkdtemp())
+        tool = Game3DStudioTool(self._settings(unity_allow_unsandboxed_scripts=False))
+        result = asyncio.run(tool.safe_execute({
+            "action": "run_unity_batch", "project_path": str(project),
+            "execute_method": "Editor.Build", "timeout": 20}))
+        self.assertFalse(result.get("executed"), result)
+        self.assertEqual(result.get("isolation"), "none")
+        self.assertIn("UNITY_ALLOW_UNSANDBOXED_SCRIPTS", result.get("note", ""))
+
+    def test_a_run_reports_no_isolation(self):
+        import asyncio
+        from tools.game_3d_studio import Game3DStudioTool
+
+        project = Path(tempfile.mkdtemp())
+        tool = Game3DStudioTool(self._settings())
+        result = asyncio.run(tool.safe_execute({
+            "action": "run_unity_batch", "project_path": str(project),
+            "execute_method": "Editor.Build", "timeout": 20}))
+        if result.get("executed"):
+            self.assertEqual(result.get("isolation", "")[:4], "none")

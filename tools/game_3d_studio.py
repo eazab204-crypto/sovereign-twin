@@ -1171,13 +1171,15 @@ class Game3DStudioTool(BaseTool):
         binary = Path(unity) if Path(unity).is_file() else shutil.which(unity)
 
         command = [
-            binary or unity,
+            str(binary or unity),
             "-batchmode",
             "-nographics",
             "-quit",
         ]
         if project:
-            command += ["-projectPath", project]
+            # A Path here crashed the run: " ".join() refused the PosixPath before
+            # Unity was ever called. The argv is strings, always.
+            command += ["-projectPath", str(project)]
         if method:
             command += ["-executeMethod", method]
         command += ["-logFile", "-"]
@@ -1207,6 +1209,16 @@ class Game3DStudioTool(BaseTool):
                 "on a machine with the editor installed (set UNITY_PATH)."
             )
             return result
+        if not getattr(self.settings, "unity_allow_unsandboxed_scripts", True):
+            result["executed"] = False
+            result["isolation"] = "none"
+            result["note"] = (
+                "UNITY_ALLOW_UNSANDBOXED_SCRIPTS is false, so the batch run was not "
+                "started: Unity executes the project's editor scripts with your own "
+                "privileges. Run the command above in a container or a throwaway "
+                "account if you want it executed."
+            )
+            return result
         run = await self._run_engine(
             command,
             cwd=Path(project),
@@ -1214,4 +1226,7 @@ class Game3DStudioTool(BaseTool):
             artifacts_suffixes=(".log", ".txt", ".asset", ".unity", ".cs", ".dll"),
         )
         result.update(run)
+        # Unity runs the project's editor scripts as the host user, exactly as
+        # Blender does: said on every run so no report can imply otherwise.
+        result["isolation"] = "none: Unity ran as the host user, project scripts included"
         return result

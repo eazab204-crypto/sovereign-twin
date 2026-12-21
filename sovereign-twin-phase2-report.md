@@ -51,8 +51,8 @@ Phase 1 gave the twin a brain that answers and hands work to workers. Phase 2 gi
 
 ## The live proofs
 
-1. **Memory fills itself.** A real run through `build_system` on OpenRouter, one message: "We settled it: the free model behind OpenRouter is nvidia/nemotron-3.5-super-vl:free, because it answered a real planning call when Groq was out of daily tokens. Keep that." The planner chose the memory worker, the file appeared at `memory/decisions/openrouter-free-model.md` with `source: his own message: ...` and `confirmed: yes`, and the answer came back from it.
-2. **It is used after a restart.** A separate process, started fresh, was asked which model OpenRouter runs on and why. The prompt carried `- [memory/decisions/openrouter-free-model.md] openrouter-free-model: ...`, and the answer came from that line, finished, with nothing open.
+1. **Memory fills itself.** A real run through `build_system` on OpenRouter, one message: "We settled it: the free model behind OpenRouter is nvidia/nemotron-3.5-super-vl:free, because it answered a real planning call when Groq was out of daily tokens. Keep that." The planner chose the memory worker, the file appeared at `~/.sovereign-twin/memory/decisions/openrouter-free-model.md` with `source: his own message: ...` and `confirmed: yes`, and the answer came back from it.
+2. **It is used after a restart.** A separate process, started fresh, was asked which model OpenRouter runs on and why. The prompt carried `- [~/.sovereign-twin/memory/decisions/openrouter-free-model.md] openrouter-free-model: ...`, and the answer came from that line, finished, with nothing open.
 3. **The files worker.** A real 2048-byte download, delivered through the worker: `delivered 1797879614-...-hsr0018-scan.bin, 2048 bytes, sha256 10fc3c51...`.
 4. **OpenRouter answers.** A real planning call returned a tool call asking the browser to open a page, which is the model choosing work rather than acknowledging a ping.
 5. **The stuck planner.** The same live run that found the loop is the one the guard now stops: against the old code the new test hands off six times, against the new code three.

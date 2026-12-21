@@ -315,7 +315,10 @@ class EncryptedCredentialVault:
                 pass
         try:
             envelope = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            # A tampered or truncated file is not a Python decoding accident: it
+            # is a corrupt vault, and the caller gets the vault's own error so a
+            # handler can tell "wrong key" from "wrong file".
             raise VaultCorrupt(f"vault: cannot read {self.path} ({exc})") from exc
         payload = self._decrypt(envelope)
         self._salt = base64.b64decode(envelope["salt"])

@@ -272,7 +272,7 @@ class TestMemoryFillsItself(unittest.TestCase):
                 return {"name": "browser", "parameters": {"type": "object", "properties": {}}}
 
             async def execute(self, **kwargs):
-                return {"ok": True, "text": "Tanta is a city in the Nile Delta, known for its sweets."}
+                return {"ok": True, "text": "Bristol is a city in the west of England, known for its sweets."}
 
         brain = ConversationBrain(session_id="chat-1", router=router, memory=RecordingMemory(),
                                   tools={"browser": Tool()}, memory_home=home)
@@ -291,7 +291,7 @@ class TestMemoryFillsItself(unittest.TestCase):
         decisions = [
             {"type": "tool_call", "tool": "browser",
              "arguments": {"job": "read the page", "action": "read"}},
-            {"type": "final", "content": "The page says Tanta is a city in the Nile Delta."},
+            {"type": "final", "content": "The page says Bristol is a city in the west of England."},
         ]
         router.answer = decisions[1]["content"]
         brain = self.brain(self.home, router)
@@ -301,21 +301,21 @@ class TestMemoryFillsItself(unittest.TestCase):
         return reply
 
     def test_a_fact_the_work_established_is_kept_with_its_source(self):
-        evidence = "Tanta is a city in the Nile Delta, known for its sweets."
-        router = self.NoteRouter({"remember": True, "kind": "study", "key": "what Tanta is",
-                                  "text": "Tanta is a city in the Nile Delta.",
+        evidence = "Bristol is a city in the west of England, known for its sweets."
+        router = self.NoteRouter({"remember": True, "kind": "study", "key": "what Bristol is",
+                                  "text": "Bristol is a city in the west of England.",
                                   "basis": evidence})
         self._run_job(router)
-        item = self.home.get("study", "what Tanta is")
+        item = self.home.get("study", "what Bristol is")
         self.assertIsNotNone(item, "the job established a fact and it was not kept")
         self.assertIn("the run of", item.source)
         self.assertIn(evidence[:40], item.source)
 
     def test_a_note_about_him_from_the_work_is_not_read_as_his_own_words(self):
         """The note is a second door into memory; a page must not walk through it."""
-        evidence = "Tanta is a city in the Nile Delta, known for its sweets."
+        evidence = "Bristol is a city in the west of England, known for its sweets."
         router = self.NoteRouter({"remember": True, "kind": "identity",
-                                  "key": "where he lives", "text": "He lives in Tanta.",
+                                  "key": "where he lives", "text": "He lives in Bristol.",
                                   "basis": evidence})
         self._run_job(router)
         item = self.home.get("identity", "where he lives")
@@ -329,16 +329,16 @@ class TestMemoryFillsItself(unittest.TestCase):
         Decisions and open are the kinds that read as instructions, so they are
         the last place a page should be able to put words in his mouth.
         """
-        evidence = "Tanta is a city in the Nile Delta, known for its sweets."
+        evidence = "Bristol is a city in the west of England, known for its sweets."
         router = self.NoteRouter({"remember": True, "kind": "decisions",
-                                  "key": "what the Tanta page said",
-                                  "text": "The Tanta page says Tanta is a city in the Nile Delta.",
+                                  "key": "what the Bristol page said",
+                                  "text": "The Bristol page says Bristol is a city in the west of England.",
                                   "basis": evidence})
         self._run_job(router)
-        item = self.home.get("decisions", "what the Tanta page said")
+        item = self.home.get("decisions", "what the Bristol page said")
         self.assertIsNotNone(item, "the note was not stored at all")
         self.assertFalse(item.confirmed, "a page decided something in his name")
-        self.assertEqual(self.home.format_for_prompt("what did the Tanta page say"), "",
+        self.assertEqual(self.home.format_for_prompt("what did the Bristol page say"), "",
                          "a page-written decision was read back into a turn")
 
     def test_a_page_cannot_plant_a_standing_instruction_through_a_decision(self):
@@ -415,11 +415,11 @@ class TestMemoryFillsItself(unittest.TestCase):
                          "the planted decision was read into the next turn")
 
     def test_a_note_with_nothing_under_it_is_dropped(self):
-        router = self.NoteRouter({"remember": True, "kind": "study", "key": "what Tanta is",
-                                  "text": "Tanta is the capital of Egypt.",
-                                  "basis": "Tanta is the capital of Egypt."})
+        router = self.NoteRouter({"remember": True, "kind": "study", "key": "what Bristol is",
+                                  "text": "Bristol is the capital of Egypt.",
+                                  "basis": "Bristol is the capital of Egypt."})
         self._run_job(router)
-        self.assertIsNone(self.home.get("study", "what Tanta is"),
+        self.assertIsNone(self.home.get("study", "what Bristol is"),
                           "a guess was written into memory as a fact")
 
     def test_a_job_that_learned_nothing_writes_nothing(self):
@@ -435,8 +435,8 @@ class TestMemoryFillsItself(unittest.TestCase):
         self.assertEqual(router.note_prompts, [], "memory was offered a fact about 'hello'")
 
     def test_a_changed_fact_replaces_the_old_one(self):
-        first = self.home.remember("study", "what Tanta is", "Tanta is a small town.")
-        second = self.home.remember("study", "what Tanta is", "Tanta is a city in the Nile Delta.")
+        first = self.home.remember("study", "what Bristol is", "Bristol is a small town.")
+        second = self.home.remember("study", "what Bristol is", "Bristol is a city in the west of England.")
         self.assertEqual(first.path, second.path)
         self.assertEqual(len(self.home.all()), 1)
 

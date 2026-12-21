@@ -14,6 +14,7 @@ jobs:
   test:
     name: Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -41,7 +42,7 @@ jobs:
           node-version: "20"
 
       - name: Install jsdom for the JavaScript suite
-        run: npm install --no-save jsdom
+        run: npm install --no-save jsdom@25
 
       - name: Validate imports
         run: |
@@ -60,6 +61,7 @@ jobs:
   docker:
     name: Docker image builds
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Build the agent image

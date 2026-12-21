@@ -87,13 +87,13 @@ class TestThePlannerCanDriveTheBrowser(unittest.TestCase):
     def test_search_uses_the_sites_own_box_and_submits_it(self):
         client = FakeClient()
         result = run(BrowserActionsTool(client), action="search",
-                     selector="#q", text="Tanta")
+                     selector="#q", text="Bristol")
         self.assertTrue(result["ok"])
         searching = client.calls[0]
         # Its own action, not "type and press Enter": `type_text` + Enter is the
         # comment-box hole and stays gated, so a free search cannot be that call.
         self.assertEqual(searching["action"], "search_site")
-        self.assertEqual(searching["text"], "Tanta")
+        self.assertEqual(searching["text"], "Bristol")
         self.assertEqual(searching["selector"], "#q")
         self.assertNotIn("press_enter", searching,
                          "the operator submits the search itself; the caller cannot ask it not to")
@@ -882,8 +882,8 @@ class TestTheGradingTableOnARealPage(unittest.IsolatedAsyncioTestCase):
         await operator.navigate(self.site + "/")
 
         # searching: the site's own box is free, and it lands inside the site
-        self.assertEqual((await operator.search_site("Tanta", selector="#q"))["risk"], SAFE)
-        self.assertIn("/search?q=Tanta", str(page.url))
+        self.assertEqual((await operator.search_site("Bristol", selector="#q"))["risk"], SAFE)
+        self.assertIn("/search?q=Bristol", str(page.url))
         await operator.navigate(self.site + "/")
 
         # leaving the site asks, by link and by address
@@ -894,7 +894,7 @@ class TestTheGradingTableOnARealPage(unittest.IsolatedAsyncioTestCase):
 
         # a search whose form posts to another site is a search that leaves
         with self.assertRaises(ApprovalRequiredError):
-            await operator.search_site("Tanta", selector="#q2")
+            await operator.search_site("Bristol", selector="#q2")
 
         # a box that is not a search box is not a search
         with self.assertRaises(ApprovalRequiredError):

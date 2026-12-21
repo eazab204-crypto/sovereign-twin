@@ -51,7 +51,7 @@ class RecordingMemory:
 class SearchTool:
     """A tool that answers like a page read."""
 
-    def __init__(self, text: str = "Tanta is a city in the Nile Delta.", ok: bool = True) -> None:
+    def __init__(self, text: str = "Bristol is a city in the west of England.", ok: bool = True) -> None:
         self.text = text
         self.ok = ok
         self.calls: List[Dict[str, Any]] = []
@@ -78,19 +78,19 @@ class TestTheBrainHandsOffAndComposes(unittest.TestCase):
     def test_a_message_is_handed_to_a_worker_and_the_answer_is_the_brains_own(self):
         brain, router, memory, tool = self.brain([
             {"type": "tool_call", "tool": "browser",
-             "arguments": {"job": "search the site for Tanta", "scope": "https://shop.test/",
-                           "action": "search", "selector": "#q", "text": "Tanta"}},
-            {"type": "final", "content": "The page says Tanta is a city in the Nile Delta."},
+             "arguments": {"job": "search the site for Bristol", "scope": "https://shop.test/",
+                           "action": "search", "selector": "#q", "text": "Bristol"}},
+            {"type": "final", "content": "The page says Bristol is a city in the west of England."},
         ])
-        reply = brain.handle("search inside the site for Tanta and tell me what it says")
+        reply = brain.handle("search inside the site for Bristol and tell me what it says")
         self.assertTrue(reply.finished)
-        self.assertEqual(tool.calls[0]["text"], "Tanta", "the worker got the job, not the message")
+        self.assertEqual(tool.calls[0]["text"], "Bristol", "the worker got the job, not the message")
         self.assertEqual(reply.assignments[0].scope, "https://shop.test/")
         self.assertEqual(len(reply.reports), 1)
-        self.assertIn("Tanta is a city", reply.reports[0].found[0])
-        self.assertEqual(reply.answer, "The page says Tanta is a city in the Nile Delta.")
+        self.assertIn("Bristol is a city", reply.reports[0].found[0])
+        self.assertEqual(reply.answer, "The page says Bristol is a city in the west of England.")
         # the raw page text is not forwarded as the answer
-        self.assertNotIn("Nile Delta.", reply.answer.replace("The page says Tanta is a city in the Nile Delta.", ""))
+        self.assertNotIn("west of England.", reply.answer.replace("The page says Bristol is a city in the west of England.", ""))
 
     def test_an_answer_about_a_page_that_was_never_opened_is_asked_again(self):
         """A live Groq run answered about a site it never opened: it invented the contents."""
@@ -234,21 +234,21 @@ class TestTheBrainHandsOffAndComposes(unittest.TestCase):
             {"type": "final", "content": "I will provide the answer once the search results "
                                         "are returned."},
             {"type": "tool_call", "tool": "browser",
-             "arguments": {"job": "search the site", "action": "search", "text": "Tanta"}},
-            {"type": "final", "content": "The page says Tanta is a city in the Nile Delta."},
+             "arguments": {"job": "search the site", "action": "search", "text": "Bristol"}},
+            {"type": "final", "content": "The page says Bristol is a city in the west of England."},
         ])
-        reply = brain.handle("search inside the site for Tanta and tell me what it says")
-        self.assertTrue(any(call.get("text") == "Tanta" for call in tool.calls),
+        reply = brain.handle("search inside the site for Bristol and tell me what it says")
+        self.assertTrue(any(call.get("text") == "Bristol" for call in tool.calls),
                         "the promise was accepted and no work was done")
         self.assertIn("promised the work instead of doing it", router.goals[-2])
-        self.assertEqual(reply.answer, "The page says Tanta is a city in the Nile Delta.")
+        self.assertEqual(reply.answer, "The page says Bristol is a city in the west of England.")
 
     def test_a_promise_that_never_becomes_work_is_not_called_done(self):
         brain, router, _, tool = self.brain([
             {"type": "final", "content": "Let me look that up for you."},
             {"type": "final", "content": "Let me look that up for you."},
         ])
-        reply = brain.handle("search inside the site for Tanta and tell me what it says")
+        reply = brain.handle("search inside the site for Bristol and tell me what it says")
         self.assertEqual(tool.calls, [])
         self.assertFalse(reply.finished)
         self.assertTrue(any("promised work it never started" in item for item in reply.open_items))
@@ -419,7 +419,7 @@ class TestARealRequestEndToEnd(unittest.TestCase):
                 <form role="search" action="/search">
                   <input id="q" name="q" type="search"></form></body></html>"""),
             "/search": (200, "<!doctype html><html><body><p id=results>"
-                             "Tanta is a city in the Nile Delta.</p></body></html>"),
+                             "Bristol is a city in the west of England.</p></body></html>"),
         })
 
         tmp = tempfile.TemporaryDirectory()
@@ -435,11 +435,11 @@ class TestARealRequestEndToEnd(unittest.TestCase):
         # decisions are written down so this test is about the structure.
         router = ScriptedRouter([
             {"type": "tool_call", "tool": "browser",
-             "arguments": {"job": "open the site and search it for Tanta",
+             "arguments": {"job": "open the site and search it for Bristol",
                            "scope": site, "action": "open", "url": site + "/"}},
             {"type": "tool_call", "tool": "browser",
-             "arguments": {"job": "search the site for Tanta",
-                           "action": "search", "selector": "#q", "text": "Tanta"}},
+             "arguments": {"job": "search the site for Bristol",
+                           "action": "search", "selector": "#q", "text": "Bristol"}},
             {"type": "tool_call", "tool": "browser",
              "arguments": {"job": "read what the results page says", "action": "read"}},
             {"type": "final",
@@ -447,12 +447,12 @@ class TestARealRequestEndToEnd(unittest.TestCase):
         ])
         brain = ConversationBrain(session_id="chat-1", router=router,
                                   memory=RecordingMemory(), tools={"browser": browser})
-        reply = brain.handle("search inside that site for Tanta and tell me what it says")
+        reply = brain.handle("search inside that site for Bristol and tell me what it says")
 
         self.assertTrue(reply.finished, reply.open_items)
         self.assertEqual(len(reply.assignments), 3, "the brain handed off the work")
         found = " ".join(reply.reports[-1].found)
-        self.assertIn("Tanta is a city in the Nile Delta", found,
+        self.assertIn("Bristol is a city in the west of England", found,
                       "the worker did not bring back what the page said")
         # The answer is the brain's sentence, not the page: it is not the text the
         # worker brought back, and it says what the page said without being it.
@@ -562,7 +562,7 @@ class TestABusyModel(unittest.TestCase):
 
     def test_a_busy_model_is_retried_and_then_answered_plainly(self):
         router = self.BusyRouter()
-        reply = self.brain(router).handle("search inside the site for Tanta")
+        reply = self.brain(router).handle("search inside the site for Bristol")
         self.assertEqual(router.calls, 3, "two retries after the first attempt")
         self.assertFalse(reply.finished)
         self.assertIn("busy", reply.answer)
@@ -591,7 +591,7 @@ class TestABusyModel(unittest.TestCase):
     def test_a_hanging_call_is_retried_once_and_then_given_up_on(self):
         """A timeout is usually capacity, but two minutes of silence is too long."""
         router = self.BusyRouter(message="timeout")
-        reply = self.brain(router).handle("search inside the site for Tanta")
+        reply = self.brain(router).handle("search inside the site for Bristol")
         self.assertEqual(router.calls, 2, "a timeout earned more than one retry")
         self.assertIn("busy", reply.answer)
         self.assertFalse(reply.finished)
@@ -627,7 +627,7 @@ class BrowserWorkerTool:
         self.calls.append(dict(kwargs))
         if kwargs.get("action") == "observe":
             return {"ok": True, "observation": self.observation["observation"]}
-        return {"ok": True, "text": "url: https://shop.test/search?q=Tanta"}
+        return {"ok": True, "text": "url: https://shop.test/search?q=Bristol"}
 
 
 class TestTheWorkerDoesWhatTheJobNeeds(unittest.TestCase):
@@ -638,7 +638,7 @@ class TestTheWorkerDoesWhatTheJobNeeds(unittest.TestCase):
         runner = WorkerRunner({"browser": tool})
         report = runner(WorkerAssignment(job="search the site", tool="browser",
                                          inputs={"action": "search", "url": "https://shop.test/",
-                                                 "text": "Tanta"}))
+                                                 "text": "Bristol"}))
         # open, then the site's own box is found, then the search
         self.assertEqual([call["action"] for call in tool.calls], ["open", "observe", "search"])
         self.assertEqual(tool.calls[0]["url"], "https://shop.test/", "the open lost its url")
@@ -650,7 +650,7 @@ class TestTheWorkerDoesWhatTheJobNeeds(unittest.TestCase):
         runner = WorkerRunner({"browser": tool})
         report = runner(WorkerAssignment(job="search the site", tool="browser",
                                          inputs={"action": "search", "url": "https://shop.test/",
-                                                 "text": "Tanta"}))
+                                                 "text": "Bristol"}))
         search = [call for call in tool.calls if call.get("action") == "search"][0]
         self.assertEqual(search["selector"], "#q", "the worker did not find the search box")
         self.assertTrue(report.finished, report.blocked)
@@ -673,10 +673,10 @@ class TestTheAnswerWhenTheModelGoesQuiet(unittest.TestCase):
     def test_the_report_reaches_him_when_the_model_is_busy(self):
         brain = ConversationBrain(session_id="chat-1", router=self.BusyAfterTheWorker(),
                                   memory=RecordingMemory(),
-                                  tools={"browser": SearchTool(text="Tanta is in the Delta.")},
+                                  tools={"browser": SearchTool(text="Bristol is in the west of England.")},
                                   model_retries=0)
         reply = brain.handle("read the page and tell me what it says")
-        self.assertIn("Tanta is in the Delta.", reply.answer,
+        self.assertIn("Bristol is in the west of England.", reply.answer,
                       "the work was done and the answer said nothing happened")
         self.assertIn("model is busy", reply.answer.lower())
 
@@ -716,25 +716,25 @@ class TestASkillIsFollowedNotJustRead(unittest.TestCase):
             {"type": "tool_call", "tool": "browser",
              "arguments": {"job": "open the site", "action": "open",
                            "url": "https://shop.test/"}},
-            {"type": "final", "content": "The site had no results for Tanta."},
+            {"type": "final", "content": "The site had no results for Bristol."},
             {"type": "tool_call", "tool": "browser",
-             "arguments": {"job": "search the site", "action": "search", "text": "Tanta"}},
-            {"type": "final", "content": "The site says Tanta is a city in the Nile Delta."},
+             "arguments": {"job": "search the site", "action": "search", "text": "Bristol"}},
+            {"type": "final", "content": "The site says Bristol is a city in the west of England."},
         ], needs=["search"])
-        reply = brain.handle("search inside the site for Tanta and tell me what it says")
+        reply = brain.handle("search inside the site for Bristol and tell me what it says")
         self.assertIn("needs these to actually run first: search", router.goals[-2])
         self.assertTrue(reply.finished)
-        self.assertEqual(reply.answer, "The site says Tanta is a city in the Nile Delta.")
+        self.assertEqual(reply.answer, "The site says Bristol is a city in the west of England.")
 
     def test_a_skill_whose_steps_never_run_is_not_called_done(self):
         brain, router, tool = self.brain([
             {"type": "tool_call", "tool": "browser",
              "arguments": {"job": "open the site", "action": "open",
                            "url": "https://shop.test/"}},
-            {"type": "final", "content": "The site had no results for Tanta."},
-            {"type": "final", "content": "The site had no results for Tanta."},
+            {"type": "final", "content": "The site had no results for Bristol."},
+            {"type": "final", "content": "The site had no results for Bristol."},
         ], needs=["search", "read"])
-        reply = brain.handle("search inside the site for Tanta and tell me what it says")
+        reply = brain.handle("search inside the site for Bristol and tell me what it says")
         self.assertFalse(reply.finished)
         self.assertTrue(any("the skill's steps were not followed: search, read" in item
                             for item in reply.open_items))
@@ -793,8 +793,8 @@ class TestWhatAWorkerActuallyFound(unittest.TestCase):
         brain, router, _, tool = self.brain([
             {"type": "tool_call", "tool": "browser",
              "arguments": {"job": "read the page", "action": "read"}},
-            {"type": "final", "content": "The page says:\n\n```\nTanta is a city in the "
-                                        "Nile Delta.\n```"},
+            {"type": "final", "content": "The page says:\n\n```\nBristol is a city in the "
+                                        "west of England.\n```"},
         ])
         reply = brain.handle("read the page and tell me what it says")
         self.assertTrue(reply.finished)
@@ -861,11 +861,11 @@ class TestTheConsole(unittest.TestCase):
         printed = self.printed({
             "ok": False,
             "answer": "The model is busy, so I cannot put this in my own words yet. "
-                      "What the work found:\n- Tanta is a city in the Nile Delta.",
+                      "What the work found:\n- Bristol is a city in the west of England.",
             "open_items": ["the model was busy, so this is the report itself"],
             "steps": [], "reports": [], "assignments": [],
         })
-        self.assertIn("Tanta is a city in the Nile Delta", printed)
+        self.assertIn("Bristol is a city in the west of England", printed)
         self.assertIn("the model was busy", printed)
         self.assertNotIn("unknown failure", printed)
 
