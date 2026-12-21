@@ -245,11 +245,16 @@ class AuditAnchorStore:
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, self.path)
-            directory = os.open(str(self.path.parent), os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
+            # Durability for the rename itself, which needs the directory's own
+            # fsync - and only POSIX can open a directory at all. On Windows the
+            # open raised PermissionError, which took down every MasterAgent.open()
+            # there: the anchor could not be written even once.
+            if os.name != "nt":
+                directory = os.open(str(self.path.parent), os.O_RDONLY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
         except BaseException:
             try:
                 os.unlink(temporary)
