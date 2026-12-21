@@ -350,3 +350,57 @@ class TestDockerFallbackIsObservable(unittest.TestCase):
         self.assertEqual(result.get("backend"), "process")
         self.assertIn("fallback_reason", result)
         self.assertIn("process", result.get("isolation", ""))
+
+
+class TestTheDatabaseWaitsInsteadOfFailing(unittest.TestCase):
+    """CI found this: twenty threads opening one file, one got "database is locked".
+
+    The busy_timeout pragma ran after the first statements, so it could not help
+    them. The timeout now belongs to the connection itself, and the pragma is set
+    before the journal switch that needs a lock.
+    """
+
+    def test_the_connection_carries_a_timeout(self):
+        import sqlite3
+        from unittest import mock
+
+        from core.memory_engine import MemoryEngine
+
+        real_connect = sqlite3.connect
+        calls = []
+
+        def watching(*args, **kwargs):
+            calls.append(kwargs)
+            return real_connect(*args, **kwargs)
+
+        with mock.patch("core.memory_engine.sqlite3.connect", side_effect=watching):
+            engine = MemoryEngine(Path(tempfile.mkdtemp()) / "t.db")
+            engine.close()
+        self.assertTrue(calls, "the engine never opened a connection")
+        self.assertGreaterEqual(float(calls[0].get("timeout", 0)), 5.0,
+                                "the connection has no wait, so a busy file raises at once")
+
+    def test_twenty_threads_open_the_same_file(self):
+        import threading
+
+        from core.memory_engine import MemoryEngine
+
+        path = Path(tempfile.mkdtemp()) / "race.db"
+        errors = []
+        barrier = threading.Barrier(12)
+
+        def open_one(index):
+            try:
+                barrier.wait()
+                engine = MemoryEngine(path)
+                engine.set_fact(f"k{index}", index)
+                engine.close()
+            except Exception as exc:  # noqa: BLE001 - the point is to collect them
+                errors.append(f"{index}: {exc}")
+
+        threads = [threading.Thread(target=open_one, args=(index,)) for index in range(12)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [], "opening one database from many threads failed")

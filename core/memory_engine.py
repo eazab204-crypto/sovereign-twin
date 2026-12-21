@@ -49,13 +49,16 @@ class MemoryEngine:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._echo = echo
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        # The timeout belongs on the connection itself: setting busy_timeout
+        # afterwards is too late for the first statement, and switching to WAL
+        # needs a lock of its own. Twenty threads opening at once on a busy CI
+        # runner got "database is locked" from the connect path before the
+        # pragma ever ran.
+        self._conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA busy_timeout=30000")
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
-        # Wait rather than raise "database is locked" when another thread or
-        # process is mid-write: the 20-thread stress test depends on this.
-        self._conn.execute("PRAGMA busy_timeout=10000")
         self._init_schema()
 
     # ------------------------------------------------------------- schema
