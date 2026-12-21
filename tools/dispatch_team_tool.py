@@ -141,6 +141,7 @@ class DispatchTeamTool(BaseTool):
             workspace_root=self.roots.get("workspace"),
             extra_roots=self.roots.get("extra") or None,
         )
+        report = getattr(result, "report", None)
         payload = {
             "ok": bool(getattr(result, "ok", False)),
             "status": str(getattr(result, "status", "")),
@@ -151,6 +152,13 @@ class DispatchTeamTool(BaseTool):
             "untrusted": bool(getattr(result, "untrusted", False)),
             "dispatches_left": max(0, self.budget - self.dispatched.get(self.session, 0)),
         }
+        if report is not None:
+            # What the caller needs in the caller's own terms: what it did, what
+            # it found, what it changed, what is blocked, and what it needs. The
+            # raw output travels too, but the report is what the brain composes
+            # from, and it says plainly what the worker left out.
+            payload["report"] = report.as_dict()
+            payload["report_lines"] = report.summary()
         if payload["status"] == "needs_approval":
             payload.update(self._ask_owner(team, capability, inputs, result))
         return payload

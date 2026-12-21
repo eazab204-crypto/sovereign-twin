@@ -373,7 +373,8 @@ class SubAgentBridge:
         artifact_root = (named_root(roots, chosen.team) or stage_root or workspace_root)
         try:
             result = validate_output(chosen, raw, redactor=self.redactor,
-                                     artifact_root=artifact_root)
+                                     artifact_root=artifact_root,
+                                     capability=str(task_type or ""))
         except ContractError as exc:
             self._audit("subagent_output_refused", decision="deny", subject=chosen.name,
                         detail=str(exc))

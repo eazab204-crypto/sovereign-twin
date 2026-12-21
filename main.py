@@ -89,11 +89,33 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         # rather than only through the research team's one-page fetch.
         browser=tools.get("browser"),
     )
+    # The brain that owns a conversation: one per session, holding the history,
+    # deciding, handing work to a worker, and composing what the person hears.
+    # This is the door a message comes through now; the single-goal loop is still
+    # there for the scripts that drive one goal directly.
+    from core.brain import ConversationBrain
+
+    # Keyed by each tool's own schema name, so the name the planner sees is the
+    # name the brain hands work to.
+    # Resolved from the orchestrator, so the brain is handed the same tool objects
+    # the planner is offered - by the name in their own schema. Keying them off the
+    # client objects instead gave the brain no browser at all: the client has no
+    # `name`, so the model was told its only worker was a code sandbox.
+    brain_tools = {}
+    for name in ("browser", "code_sandbox"):
+        tool = orchestrator._resolve_tool(name)
+        if tool is not None:
+            brain_tools[name] = tool
+    brain = ConversationBrain(session_id=settings.session_id if hasattr(settings, "session_id") else "default",
+                              router=router, memory=memory,
+                              tools={name: tool for name, tool in brain_tools.items() if tool is not None})
+    orchestrator.brain = brain
     return {
         "settings": settings,
         "redactor": redactor,
         "memory": memory,
         "router": router,
+        "brain": brain,
         "skills": skills,
         "sandbox": sandbox,
         "orchestrator": orchestrator,
@@ -181,8 +203,20 @@ def _print_run(report: Dict[str, Any]) -> None:
         print("\n=== WAITING FOR APPROVAL ===")
         print(report.get("answer") or report.get("error") or "waiting for the owner's approval")
     else:
-        print("\n=== STOPPED ===")
-        print(report.get("error") or "unknown failure")
+        answer = str(report.get("answer") or "").strip()
+        if answer:
+            # A blocked worker, a thin report or a busy model still produced words
+            # he should read. "unknown failure" printed over them hides the answer.
+            print("\n=== ANSWER (not finished) ===")
+            print(answer)
+        else:
+            print("\n=== STOPPED ===")
+            print(report.get("error") or "unknown failure")
+        if answer and "Still open:" not in answer:
+            # `_finish` already wrote the open items into the answer; printing
+            # them again makes the same list appear twice.
+            for line in report.get("open_items") or []:
+                print(f"  - {line}")
         for line in report.get("errors") or []:
             print(f"  - {line}")
     for step in report.get("steps") or []:
@@ -311,7 +345,7 @@ def repl(system: Dict[str, Any]) -> int:
             print("usage: /goal <text>")
             continue
         try:
-            report = orchestrator.run_goal_sync(goal)
+            report = orchestrator.brain_report(goal)
         except (OrchestratorError, BrainError) as exc:
             print(f"cannot run: {exc}")
             continue
@@ -1334,7 +1368,7 @@ def main(argv: Optional[list] = None) -> int:
     if args.goal:
         wire_teams(system, args, state_dir=args.state_dir)
         try:
-            report = system["orchestrator"].run_goal_sync(args.goal)
+            report = system["orchestrator"].brain_report(args.goal)
         except (OrchestratorError, BrainError) as exc:
             print(f"cannot run: {exc}", file=sys.stderr)
             return 2

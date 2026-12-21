@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from core.secrets import SecretRedactor
@@ -319,6 +319,96 @@ class SubAgentManifest:
         }
 
 
+#: What a worker has to be able to say when it reports back. The five are the
+#: owner's own words for it: what it did, what it found, what it changed, what is
+#: blocked, and what the caller needs to know.
+WORKER_REPORT_FIELDS: Tuple[str, ...] = ("did", "found", "changed", "blocked", "needs")
+
+
+def _report_lines(value: Any) -> List[str]:
+    """One report field as lines, and nothing invented when it is empty."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        return [text] if text else []
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return [str(value).strip()]
+
+
+@dataclass(frozen=True)
+class WorkerReport:
+    """What a worker reported, and what it left out.
+
+    A worker that says nothing about a field is not treated as having done
+    nothing: the field is listed in ``missing``, so the brain can say plainly that
+    the report was thin instead of filling the gap with a guess.
+    """
+
+    did: List[str] = field(default_factory=list)
+    found: List[str] = field(default_factory=list)
+    changed: List[str] = field(default_factory=list)
+    blocked: List[str] = field(default_factory=list)
+    needs: List[str] = field(default_factory=list)
+    missing: List[str] = field(default_factory=list)
+
+    @classmethod
+    def from_output(cls, output: Any, *, status: str = "", error: str = "") -> "WorkerReport":
+        """Read a report out of a worker's own output, or say it did not give one."""
+        data: Mapping[str, Any] = output if isinstance(output, Mapping) else {}
+        nested = data.get("report")
+        if isinstance(nested, Mapping):
+            data = nested
+        fields = {name: _report_lines(data.get(name)) for name in WORKER_REPORT_FIELDS}
+        # A field that is present and empty is the worker saying "none of that",
+        # which is different from a field it never mentioned. Only the second is
+        # missing, and only the second is reported as missing.
+        missing = [name for name in WORKER_REPORT_FIELDS if name not in data]
+        report = cls(missing=missing, **fields)
+        # A failure or a wait is a report even when the worker wrote nothing.
+        if error and not report.needs:
+            report = replace(report, needs=[error])
+        if status and status != "completed" and not report.blocked:
+            report = replace(report, blocked=[f"the worker finished as {status}"])
+        return report
+
+    @staticmethod
+    def _real(items: List[str]) -> List[str]:
+        """The items that say something: "none" is a worker saying there was nothing."""
+        return [item for item in items if str(item).strip().lower() not in ("", "none")]
+
+    @property
+    def finished(self) -> bool:
+        """Whether the work is done: nothing blocked, nothing needed, nothing missing.
+
+        A report that never answered four of the five fields is not a finished
+        report, however calmly it reads. Silence is not success.
+        """
+        return not self._real(self.blocked) and not self._real(self.needs) and not self.missing
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "did": list(self.did), "found": list(self.found), "changed": list(self.changed),
+            "blocked": list(self.blocked), "needs": list(self.needs),
+            "missing": list(self.missing), "finished": self.finished,
+        }
+
+    def summary(self) -> str:
+        """The report as plain lines the brain can compose from."""
+        labels = (("did", "did"), ("found", "found"), ("changed", "changed"),
+                  ("blocked", "blocked"), ("needs", "needs from the caller"))
+        lines = []
+        for name, label in labels:
+            for item in self._real(getattr(self, name)):
+                lines.append(f"- {label}: {item}")
+        if self.missing:
+            lines.append("- the worker did not report: " + ", ".join(self.missing))
+        if not self.finished:
+            lines.append("- this work is NOT finished; say what is still open.")
+        return "\n".join(lines)
+
+
 @dataclass
 class AgentResult:
     """What a plugin hands back, validated before anyone reads it."""
@@ -333,12 +423,17 @@ class AgentResult:
     warnings: List[str] = field(default_factory=list)
     error: str = ""
 
+    @property
+    def report(self) -> WorkerReport:
+        """The five things a caller needs, read from what the worker said."""
+        return WorkerReport.from_output(self.output, status=self.status, error=self.error)
+
     def as_dict(self) -> Dict[str, Any]:
         return {
             "ok": self.ok, "agent": self.agent, "team": self.team, "status": self.status,
             "output": dict(self.output), "artifacts": list(self.artifacts),
             "untrusted": bool(self.untrusted), "warnings": list(self.warnings),
-            "error": self.error,
+            "error": self.error, "report": self.report.as_dict(),
         }
 
     def serialized(self) -> str:
@@ -378,9 +473,46 @@ def _check_artifacts(artifacts: Sequence[Mapping[str, Any]], root: Optional[Any]
     return checked
 
 
+def worker_report_for(manifest: SubAgentManifest, capability: str,
+                      result: AgentResult) -> Dict[str, Any]:
+    """The five fields a caller needs, from facts the runtime already holds.
+
+    A team that answers in its own shape still answers in these five: what ran,
+    what it said, what it wrote, and why it stopped if it did. Nothing here is
+    invented - "none" means the team's own manifest or result says there was
+    nothing, and the raw answer is carried in ``found`` exactly as the team
+    returned it.
+    """
+    output = dict(result.output or {})
+    if isinstance(output.get("report"), Mapping):
+        return dict(output["report"])
+    did = [f"{manifest.name} ran {capability}".strip()]
+    found = []
+    for key, value in output.items():
+        if key == "report":
+            continue
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False,
+                                                               sort_keys=True, default=str)
+        found.append(f"{key}: {text}"[:400])
+    if not found:
+        found = ["none"]
+    changed = [str(item.get("path")) for item in (result.artifacts or [])
+               if isinstance(item, Mapping) and item.get("path")]
+    if not changed:
+        side = tuple(manifest.side_effects or ())
+        changed = ["none"] if "read_only" in side else [
+            "the team declares side effects: " + ", ".join(side)]
+    blocked = [] if result.status == "completed" else [
+        f"the team finished as {result.status}"]
+    needs = [result.error] if result.error else ([] if result.status == "completed" else ["none"])
+    return {"did": did, "found": found, "changed": changed,
+            "blocked": blocked or ["none"], "needs": needs or ["none"]}
+
+
 def validate_output(manifest: SubAgentManifest, result: AgentResult, *,
                     redactor: Optional[SecretRedactor] = None,
-                    artifact_root: Optional[Any] = None) -> AgentResult:
+                    artifact_root: Optional[Any] = None,
+                    capability: str = "") -> AgentResult:
     """Validate a plugin's answer against its own manifest, and redact it.
 
     The order matters: validate what was declared, then refuse credential-shaped
@@ -424,6 +556,12 @@ def validate_output(manifest: SubAgentManifest, result: AgentResult, *,
     singular = dict(result.output).get("artifact")
     if isinstance(singular, Mapping) and "path" in singular:
         _check_artifacts([singular], artifact_root)
+    # Every team answers in the five fields a caller needs. Added after the output
+    # schema has been checked, so a manifest is never asked to declare keys the
+    # runtime adds, and before the size cap and redaction, so they are measured and
+    # redacted like the rest of the answer.
+    report = worker_report_for(manifest, str(capability or ""), result)
+    result.output = dict(result.output, report=report)
     payload = result.serialized()
     if len(payload.encode("utf-8")) > int(manifest.max_output_bytes):
         raise ContractError(

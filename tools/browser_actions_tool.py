@@ -28,19 +28,19 @@ from tools.base_tool import BaseTool, ToolError
 #: policy recorded when it asked. `search` has its own operator action and its
 #: own policy action: it is the one that can be free inside a site the owner
 #: named, and `type_text` + Enter must stay the gated one.
-POLICY_ACTION = {"open": "navigate", "observe": "observe", "click": "click",
+POLICY_ACTION = {"open": "navigate", "observe": "observe", "read": "observe", "click": "click",
                  "type": "type_text", "press": "press_key", "select": "select_option",
                  "download": "download", "upload": "upload_file", "search": "search"}
 
 #: What a caller may ask the browser to do, and what each one needs.
-ACTIONS = ("open", "observe", "click", "type", "press", "select", "download",
+ACTIONS = ("open", "observe", "read", "click", "type", "press", "select", "download",
            "upload", "search")
 
 
 class BrowserActionsTool(BaseTool):
     name = "browser"
     description = (
-        "Drive a real browser on a real site: open a page and read it, click, "
+        "Drive a real browser on a real site: open a page, read what it says, click, "
         "type into a field, press a key, choose from a dropdown, search inside "
         "the site, download a file, or upload one. Opening a site, reading it, "
         "following its links and searching with its own search box need no "
@@ -121,6 +121,15 @@ class BrowserActionsTool(BaseTool):
             return self.client.call("observe", include_screenshot=False)
         if action == "observe":
             return self.client.call("observe", include_screenshot=False)
+        if action == "read":
+            # What the page actually says, in its own words. `observe` answers with
+            # the page's shape - the url, the title, the controls - which is what a
+            # click needs and not what "tell me what it says" needs.
+            extracted = self.client.call("extract", mode="text") or {}
+            text = str(extracted.get("content") or "")
+            return {"ok": True, "action": "read", "text": text[: self.text_limit],
+                    "url": str(extracted.get("url") or ""),
+                    "truncated": len(text) > self.text_limit}
         if action == "search":
             # A search *inside* the site: the site's own box, not a search engine.
             text = str(kwargs.get("text") or "").strip()

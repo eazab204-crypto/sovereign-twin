@@ -109,9 +109,12 @@ class Settings(BaseModel):
     unity_dir: Path = PROJECT_ROOT / "workspace" / "outputs" / "unity"
     media_dir: Path = PROJECT_ROOT / "workspace" / "outputs" / "media"
 
-    primary_provider: str = "gemini"
+    primary_provider: str = "groq"
     max_self_heal_retries: int = 3
     request_timeout: float = 60.0
+    #: How many times a model that emits a malformed tool call is asked again
+    #: before the chain moves on. Groq's gpt-oss models do this every few calls.
+    model_misfire_retries: int = 2
 
     gemini_api_key: str = ""
     groq_api_key: str = ""
@@ -197,13 +200,19 @@ class Settings(BaseModel):
     delivery_max_direct_bytes: int = 25 * 1024 * 1024
     delivery_max_total_bytes: int = 100 * 1024 * 1024
 
-    gemini_model: str = "gemini-2.0-flash"
+    #: The API answered 404 for gemini-2.0-flash on 2025-12-21 and named
+    #: models/gemini-3.8-flash in its own error. A dead default fails before the
+    #: free tier is even reached, so the default is the name the API gives.
+    gemini_model: str = "gemini-3.8-flash"
     #: Which model answers which tier. Empty means no tiering: every task goes to
     #: the chain in its configured order. Both must be models the key actually
     #: serves - scripts/tier_probe.py is how that was decided, not the name.
     gemini_light_model: str = "gemini-3.5-flash-lite"
     gemini_deep_model: str = "gemini-3.5-flash"
-    groq_model: str = "llama-3.3-70b-versatile"
+    #: Groq answered 404 for llama-3.3-70b-versatile, llama-3.1-8b-instant and
+    #: moonshotai/kimi-k2-instruct on 2025-12-21. openai/gpt-oss-120b answered the
+    #: real request end to end, so it is the name the default carries.
+    groq_model: str = "openai/gpt-oss-120b"
     openrouter_model: str = "meta-llama/llama-3.3-70b-instruct"
 
     # ---------------------------------------------------------------- paths
@@ -312,12 +321,13 @@ class Settings(BaseModel):
             load_dotenv(env_path, override=False)
 
         data: Dict[str, Any] = {
-            "primary_provider": _env_str("PRIMARY_PROVIDER", "gemini").lower() or "gemini",
+            "primary_provider": _env_str("PRIMARY_PROVIDER", "groq").lower() or "groq",
             "max_self_heal_retries": _env_int("MAX_SELF_HEAL_RETRIES", 3),
             "sandbox_memory_mb": _env_int("SANDBOX_MEMORY_MB", 512),
             "sandbox_cpu_seconds": _env_int("SANDBOX_CPU_SECONDS", 60),
             "sandbox_max_output_bytes": _env_int("SANDBOX_MAX_OUTPUT_BYTES", 65536),
             "request_timeout": _env_float("REQUEST_TIMEOUT_SECONDS", 60.0),
+            "model_misfire_retries": _env_int("MODEL_MISFIRE_RETRIES", 2),
             "gemini_api_key": _env_str("GEMINI_API_KEY"),
             "groq_api_key": _env_str("GROQ_API_KEY"),
             "openrouter_api_key": _env_str("OPENROUTER_API_KEY"),
@@ -326,10 +336,10 @@ class Settings(BaseModel):
             "blender_path": _env_str("BLENDER_PATH", "blender") or "blender",
             "unity_path": _env_str("UNITY_PATH", "Unity") or "Unity",
             "local_llm_model": _env_str("LOCAL_LLM_MODEL", "llama3.1"),
-            "gemini_model": _env_str("GEMINI_MODEL", "gemini-2.0-flash"),
+            "gemini_model": _env_str("GEMINI_MODEL", "gemini-3.8-flash"),
             "gemini_light_model": _env_str("GEMINI_LIGHT_MODEL", "gemini-3.5-flash-lite"),
             "gemini_deep_model": _env_str("GEMINI_DEEP_MODEL", "gemini-3.5-flash"),
-            "groq_model": _env_str("GROQ_MODEL", "llama-3.3-70b-versatile"),
+            "groq_model": _env_str("GROQ_MODEL", "openai/gpt-oss-120b"),
             "openrouter_model": _env_str(
                 "OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct"
             ),

@@ -658,3 +658,80 @@ class TestTheBridge(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class TestTheWorkerReport(unittest.TestCase):
+    """What a worker says back, in the five things a caller needs.
+
+    A worker that leaves a field out is not treated as having done nothing: the
+    field is named as missing, so the brain says the report was thin instead of
+    filling the gap with a guess.
+    """
+
+    def result(self, output, *, status="completed", error="", ok=True):
+        from core.agents.contract import AgentResult
+
+        return AgentResult(ok=ok, agent="a", team="t", status=status, output=output,
+                           error=error, untrusted=True)
+
+    def test_a_full_report_reads_back_as_it_was_given(self):
+        report = self.result({
+            "did": ["opened the course page"],
+            "found": "the certificate costs 20 euros",
+            "changed": ["nothing"],
+            "blocked": [],
+            "needs": [],
+        }).report
+        self.assertEqual(report.did, ["opened the course page"])
+        self.assertEqual(report.found, ["the certificate costs 20 euros"])
+        self.assertEqual(report.missing, [])
+        self.assertTrue(report.finished)
+
+    def test_a_report_under_its_own_key_is_read_too(self):
+        report = self.result({"report": {"did": "one thing", "found": "two"}}).report
+        self.assertEqual(report.did, ["one thing"])
+        self.assertEqual(report.found, ["two"])
+
+    def test_what_the_worker_left_out_is_named(self):
+        report = self.result({"did": "one thing"}).report
+        self.assertIn("found", report.missing)
+        self.assertIn("changed", report.missing)
+        self.assertIn("did not report: found, changed, blocked, needs", report.summary())
+
+    def test_a_blocked_worker_is_not_finished_and_says_so(self):
+        report = self.result({"did": "tried to register", "blocked": "the form needs a phone code"}).report
+        self.assertFalse(report.finished)
+        self.assertIn("NOT finished", report.summary())
+        self.assertIn("the form needs a phone code", report.summary())
+
+    def test_a_failure_with_no_report_is_still_a_report(self):
+        report = self.result({}, status="failed", error="the site refused the connection", ok=False).report
+        self.assertIn("the site refused the connection", report.needs)
+        self.assertFalse(report.finished)
+
+    def test_a_status_that_is_not_completed_blocks_the_report(self):
+        report = self.result({}, status="timeout").report
+        self.assertIn("the worker finished as timeout", report.blocked)
+        self.assertFalse(report.finished)
+
+    def test_the_result_carries_the_report_to_its_caller(self):
+        payload = self.result({"did": "one thing", "blocked": "a login wall"}).as_dict()
+        self.assertEqual(payload["report"]["did"], ["one thing"])
+        self.assertFalse(payload["report"]["finished"])
+
+    def test_the_brain_composes_from_the_report_and_sees_the_uncertainty(self):
+        from core.orchestrator import SovereignOrchestrator
+
+        observation = SovereignOrchestrator._observation({
+            "tool": "dispatch_team",
+            "ok": True,
+            "untrusted": True,
+            "report_lines": "- did: opened the page\n- blocked: a login wall\n"
+                            "- this work is NOT finished; say what is still open.",
+            "output": {"x": 1},
+        })
+        self.assertIn("dispatch_team reported back", observation)
+        self.assertIn("blocked: a login wall", observation)
+        self.assertIn("NOT finished", observation)
+        self.assertIn("UNTRUSTED OUTPUT", observation,
+                      "a worker's words arrived looking like a trusted observation")
