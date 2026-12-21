@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from core.secrets import SecretRedactor
@@ -319,6 +319,87 @@ class SubAgentManifest:
         }
 
 
+#: What a worker has to be able to say when it reports back. The five are the
+#: owner's own words for it: what it did, what it found, what it changed, what is
+#: blocked, and what the caller needs to know.
+WORKER_REPORT_FIELDS: Tuple[str, ...] = ("did", "found", "changed", "blocked", "needs")
+
+
+def _report_lines(value: Any) -> List[str]:
+    """One report field as lines, and nothing invented when it is empty."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        return [text] if text else []
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return [str(value).strip()]
+
+
+@dataclass(frozen=True)
+class WorkerReport:
+    """What a worker reported, and what it left out.
+
+    A worker that says nothing about a field is not treated as having done
+    nothing: the field is listed in ``missing``, so the brain can say plainly that
+    the report was thin instead of filling the gap with a guess.
+    """
+
+    did: List[str] = field(default_factory=list)
+    found: List[str] = field(default_factory=list)
+    changed: List[str] = field(default_factory=list)
+    blocked: List[str] = field(default_factory=list)
+    needs: List[str] = field(default_factory=list)
+    missing: List[str] = field(default_factory=list)
+
+    @classmethod
+    def from_output(cls, output: Any, *, status: str = "", error: str = "") -> "WorkerReport":
+        """Read a report out of a worker's own output, or say it did not give one."""
+        data: Mapping[str, Any] = output if isinstance(output, Mapping) else {}
+        nested = data.get("report")
+        if isinstance(nested, Mapping):
+            data = nested
+        fields = {name: _report_lines(data.get(name)) for name in WORKER_REPORT_FIELDS}
+        # A field that is present and empty is the worker saying "none of that",
+        # which is different from a field it never mentioned. Only the second is
+        # missing, and only the second is reported as missing.
+        missing = [name for name in WORKER_REPORT_FIELDS if name not in data]
+        report = cls(missing=missing, **fields)
+        # A failure or a wait is a report even when the worker wrote nothing.
+        if error and not report.needs:
+            report = replace(report, needs=[error])
+        if status and status != "completed" and not report.blocked:
+            report = replace(report, blocked=[f"the worker finished as {status}"])
+        return report
+
+    @property
+    def finished(self) -> bool:
+        """Whether the worker says the work is done, on its own report."""
+        return not self.blocked and not self.needs
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "did": list(self.did), "found": list(self.found), "changed": list(self.changed),
+            "blocked": list(self.blocked), "needs": list(self.needs),
+            "missing": list(self.missing), "finished": self.finished,
+        }
+
+    def summary(self) -> str:
+        """The report as plain lines the brain can compose from."""
+        labels = (("did", "did"), ("found", "found"), ("changed", "changed"),
+                  ("blocked", "blocked"), ("needs", "needs from the caller"))
+        lines = []
+        for name, label in labels:
+            for item in getattr(self, name):
+                lines.append(f"- {label}: {item}")
+        if self.missing:
+            lines.append("- the worker did not report: " + ", ".join(self.missing))
+        if not self.finished:
+            lines.append("- this work is NOT finished; say what is still open.")
+        return "\n".join(lines)
+
+
 @dataclass
 class AgentResult:
     """What a plugin hands back, validated before anyone reads it."""
@@ -333,12 +414,17 @@ class AgentResult:
     warnings: List[str] = field(default_factory=list)
     error: str = ""
 
+    @property
+    def report(self) -> WorkerReport:
+        """The five things a caller needs, read from what the worker said."""
+        return WorkerReport.from_output(self.output, status=self.status, error=self.error)
+
     def as_dict(self) -> Dict[str, Any]:
         return {
             "ok": self.ok, "agent": self.agent, "team": self.team, "status": self.status,
             "output": dict(self.output), "artifacts": list(self.artifacts),
             "untrusted": bool(self.untrusted), "warnings": list(self.warnings),
-            "error": self.error,
+            "error": self.error, "report": self.report.as_dict(),
         }
 
     def serialized(self) -> str:

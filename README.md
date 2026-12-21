@@ -175,7 +175,7 @@ sovereign-twin/
 │   ├── test_phase4d.py    the three canonical workflows: 27 unit tests
 │   ├── test_phase4d_cli.py the workflow CLI: 28 unit tests
 │   ├── test_phase4e_01.py pinned connector transport, pinned download fetch, pinned browser launch, state lock, approval rehydration, 49 unit tests
-│   ├── test_phase5_01.py the plugin contract, the registry and the approval floor: 68 unit tests
+│   ├── test_phase5_01.py the plugin contract, the registry, the approval floor and the worker report: 76 unit tests
 │   ├── test_phase5_02.py the five first-wave teams, held to what they claim: 102 unit tests
 │   ├── test_phase5b_01.py the shared machinery, the Wave-2 roots, education and office: 50 unit tests
 │   ├── test_phase5b_02.py the marketing, business and handoff teams, through the CLI and a saga: 57 unit tests
@@ -777,12 +777,12 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-1618 tests, no network and no API keys: 59 for the core, 80 for the studio and
+1626 tests, no network and no API keys: 59 for the core, 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 61 for the
 Stage 4 vault, the redactor and the approval gate, 95 for the browser operator,
 file delivery, the DNS guard and the network log, 317 for the Phase 4C-0 fixes and Phase 4C-1
 (iframes, open shadow DOM, native dialogs, keyboard, pointer and visual
-grounding), 66 for the durable approval gate, the hash-chained audit log and the diffstat check, 57 for the saga orchestrator, 56 for the Phase 4D unified runtime, the audit anchor and the spec registry, 57 for the connector guards, the pinned transport and the Telegram reply path, 49 for the pinned fetch, the pinned browser launch, the CDN pin option, the state lock, the pin reconciliation, the approval rehydration and the live smoke script, 68 for the Phase 5A plugin contract, registry, approval floor, sandbox, routing and handoff, 102 for the five first-wave teams, the agents CLI and the restart approval, 27 for the three canonical workflows, 28 for the workflow CLI, 50 for the shared
+grounding), 66 for the durable approval gate, the hash-chained audit log and the diffstat check, 57 for the saga orchestrator, 56 for the Phase 4D unified runtime, the audit anchor and the spec registry, 57 for the connector guards, the pinned transport and the Telegram reply path, 49 for the pinned fetch, the pinned browser launch, the CDN pin option, the state lock, the pin reconciliation, the approval rehydration and the live smoke script, 76 for the Phase 5A plugin contract, registry, approval floor, sandbox, routing and handoff, 102 for the five first-wave teams, the agents CLI and the restart approval, 27 for the three canonical workflows, 28 for the workflow CLI, 50 for the shared
 Wave-2 machinery, the named roots, education and office, 57 for the marketing and
 business teams, the handoff and the saga that runs it, 28 for the run log, summarisation and ranked retrieval, 11 for the approval
 channel the daemon now feeds, 13 for the syntax-tree code map and the tool that
