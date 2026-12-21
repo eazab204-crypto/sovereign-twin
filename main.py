@@ -13,6 +13,7 @@ Run it, type a goal, watch the twin plan, execute, heal itself and remember.
 from __future__ import annotations
 
 import argparse
+import atexit
 import asyncio
 import json
 import os
@@ -116,6 +117,19 @@ def _build_connector_clients(settings: Settings, redactor: Any) -> tuple:
     """
     tools: Dict[str, Any] = {}
     errors: list = []
+    # The browser is a client now, not a session: constructing it launches
+    # nothing, so a boot that never reads a page never starts a browser, and a
+    # team that reads pages can install without one having been launched.
+    try:
+        from tools.browser_tool import BrowserTool
+
+        tools["browser"] = BrowserTool(settings, redactor=redactor)
+        # A daemon that started without a browser and never used one has nothing
+        # to close; one that did launch is closed on the way out, because a
+        # Chromium that outlives the process is a leaked process.
+        atexit.register(tools["browser"].close)
+    except Exception as exc:  # noqa: BLE001
+        errors.append({"tool": "browser", "error": str(exc)})
     if getattr(settings, "github_token", ""):
         try:
             from tools.github_connector import GitHubConnectorTool
@@ -181,6 +195,9 @@ def describe_tools(system: Dict[str, Any]) -> str:
         lines.append(f"  ! {failure['tool']} failed to load: {failure['error']}")
     for failure in system.get("tool_errors", []):
         lines.append(f"  ! {failure['tool']} connector failed to build: {failure['error']}")
+    browser = (system.get("tools") or {}).get("browser")
+    if browser is not None and hasattr(browser, "describe"):
+        lines.append(f"  - {browser.describe()}")
     brief = orchestrator.director.brief()
     lines.append(
         "creative director: palettes "
@@ -499,6 +516,22 @@ def check_environment(system: Dict[str, Any]) -> int:
     redactor = system.get("redactor")
     print(f"  registered values            {redactor.count if redactor else 0}")
     print(f"  token patterns               {len(__import__('core.secrets', fromlist=['TOKEN_PATTERNS']).TOKEN_PATTERNS)}")
+
+    print("\nconnectors")
+    tools = system.get("tools") or {}
+    browser = tools.get("browser")
+    if browser is not None and hasattr(browser, "describe"):
+        # The browser is a client that starts nothing until it is used, so what
+        # matters here is whether it has launched, and why not if it cannot.
+        print(f"  browser                      {browser.describe().split(': ', 1)[-1]}")
+    for name in sorted(tools):
+        if name != "browser":
+            print(f"  {name:<28} built")
+    for failure in system.get("tool_errors", []):
+        print(f"  {failure['tool']:<28} FAILED: {failure['error']}")
+        problems += 1
+    if not tools:
+        print("  (none)                       no connector client could be built")
 
     print("\nresult")
     print(f"  {'OK' if problems == 0 else f'{problems} problem(s)'}")
@@ -899,6 +932,12 @@ def workflow_adapters(system: dict, *, stage_root: Any = None) -> dict:
             client = tools.get(name) if isinstance(tools, dict) else None
             if client is not None:
                 adapters[name] = client
+    # The browser client is not a directory, so it does not wait for a stage root:
+    # it launches on its own first use. Without this a team that reads pages could
+    # still only install when the operator named a stage directory at startup.
+    browser = tools.get("browser") if isinstance(tools, dict) else None
+    if browser is not None:
+        adapters["browser"] = browser
     return adapters
 
 

@@ -16,7 +16,7 @@ import main as cli
 from config.settings import Settings
 
 ROOTED = {"business", "education", "engineering", "gamedev_3d", "marketing",
-          "marketing_handoff", "media", "office"}
+          "marketing_handoff", "media", "office", "research"}
 
 
 class StubGithub:
@@ -61,7 +61,7 @@ class TestTheBootPathInstallsThem(BootCase):
         registry = cli.discover_agents(self.system, workspace_root=str(chosen))
         self.assertIn("engineering", [m.name for m in registry.manifests()])
 
-    def test_the_two_that_cannot_install_say_why(self):
+    def test_the_one_that_cannot_install_says_why(self):
         import argparse
 
         args = argparse.Namespace(workspace_root=None, stage_root=None, education_root=None,
@@ -72,7 +72,8 @@ class TestTheBootPathInstallsThem(BootCase):
         self.assertEqual(set(entry["team"] for entry in listed["teams"]), ROOTED)
         self.assertIn("comms", listed["not_installed"])
         self.assertIn("connector", listed["not_installed"]["comms"])
-        self.assertIn("research", listed["not_installed"])
+        self.assertNotIn("research", listed["not_installed"],
+                         "research reads pages through a client that now exists")
 
 
 class FakeTelegram:
@@ -96,6 +97,27 @@ class TestTheConnectorsTheTeamsNeedAreBuilt(BootCase):
                       "build_system built no connector, so the teams that reach outward "
                       "had nothing to register against")
         self.assertEqual(system["tool_errors"], [])
+
+    def test_check_reports_the_connectors_and_the_browser(self):
+        import contextlib
+        import io
+
+        settings = Settings(data_dir=self.root / "check",
+                            github_token="ghp_a_token_that_is_never_used")
+        settings.ensure_dirs()
+        system = cli.build_system(settings)
+        self.addCleanup(system["memory"].close)
+        self.addCleanup(system["tools"]["browser"].close)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.check_environment(system)
+        printed = out.getvalue()
+        self.assertIn("connectors", printed)
+        self.assertIn("browser", printed)
+        self.assertIn("not launched", printed)
+        self.assertIn("github", printed)
+        self.assertFalse(system["tools"]["browser"].launched,
+                         "--check started a browser")
 
     def test_a_connector_that_will_not_build_is_recorded_and_boot_continues(self):
         from tools import github_connector
@@ -177,3 +199,179 @@ class TestCommsInstallsWhenThereIsSomethingToTalkTo(BootCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class FakeOperator:
+    """An operator that answers without a browser: only the calls are counted."""
+
+    def __init__(self) -> None:
+        self.navigations = []
+
+    async def navigate(self, url):
+        self.navigations.append(url)
+        return {"ok": True, "action": "navigate", "url": url}
+
+    async def page(self):
+        return self
+
+    async def evaluate(self, expression):
+        return "a page that was read"
+
+    async def observe(self, include_screenshot=True, full_page=False):
+        return {"ok": True, "action": "observe", "text": "a page that was read"}
+
+
+class FakeManager:
+    def __init__(self) -> None:
+        self.opened = 0
+        self.closed = 0
+        self.last_operator = FakeOperator()
+
+    async def operator(self, **kwargs):
+        self.opened += 1
+        return self.last_operator
+
+    async def close(self):
+        self.closed += 1
+
+
+class TestTheBrowserLaunchesOnlyWhenUsed(unittest.TestCase):
+    def setUp(self) -> None:
+        from tools.browser_tool import BrowserTool
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.settings = Settings(data_dir=self.root)
+        self.settings.ensure_dirs()
+        self.BrowserTool = BrowserTool
+
+    def test_the_boot_path_has_a_browser_client_and_starts_nothing(self):
+        system = cli.build_system(self.settings)
+        self.addCleanup(system["memory"].close)
+        self.addCleanup(system["tools"]["browser"].close)
+        browser = system["tools"]["browser"]
+        self.assertFalse(browser.launched, "boot launched a browser nobody asked for")
+        self.assertIsNone(browser.unavailable)
+        self.assertIn("not launched", cli.describe_tools(system),
+                      "--check did not say the browser was idle")
+
+    def test_the_first_use_opens_one_session_and_the_next_reuses_it(self):
+        manager = FakeManager()
+        tool = self.BrowserTool(self.settings, manager_factory=lambda: manager)
+        self.addCleanup(tool.close)
+        tool.fetch("https://example.test/a")
+        tool.fetch("https://example.test/b")
+        self.assertEqual(manager.opened, 1, "a second call started a second browser")
+        self.assertEqual(manager.last_operator.navigations,
+                         ["https://example.test/a", "https://example.test/b"])
+
+    def test_constructing_the_client_opens_no_session(self):
+        calls = []
+
+        def factory():
+            calls.append(1)
+            raise AssertionError("constructing the client opened a browser")
+
+        tool = self.BrowserTool(self.settings, manager_factory=factory)
+        self.addCleanup(tool.close)
+        self.assertEqual(calls, [], "the client touched the browser at construction")
+        self.assertFalse(tool.launched)
+
+    def test_closing_a_browser_that_never_launched_starts_nothing(self):
+        manager = FakeManager()
+        tool = self.BrowserTool(self.settings, manager_factory=lambda: manager)
+        tool.close()
+        tool.close()
+        self.assertEqual(manager.opened, 0)
+        self.assertEqual(manager.closed, 0)
+        self.assertIn("closed", tool.describe())
+
+    def test_a_browser_that_will_not_launch_is_a_recorded_reason(self):
+        from tools.browser_tool import BrowserUnavailable
+
+        def explode():
+            raise RuntimeError("no browser binary here")
+
+        tool = self.BrowserTool(self.settings, manager_factory=explode)
+        self.addCleanup(tool.close)
+        with self.assertRaises(BrowserUnavailable):
+            tool.fetch("https://example.test/a")
+        self.assertIn("no browser binary here", tool.unavailable or "")
+        self.assertIn("unavailable", tool.describe(),
+                      "the reason never reached the operator")
+
+    def test_a_failing_browser_reaches_the_planner_as_a_failure_with_the_reason(self):
+        import argparse
+
+        system = cli.build_system(self.settings)
+        self.addCleanup(system["memory"].close)
+        system["tools"]["browser"].close()
+        system["tools"]["browser"] = self.BrowserTool(
+            self.settings, manager_factory=lambda: (_ for _ in ()).throw(
+                RuntimeError("no browser binary here")))
+        args = argparse.Namespace(workspace_root=None, stage_root=None, education_root=None,
+                                  office_root=None, marketing_root=None, business_root=None)
+        cli.wire_teams(system, args, state_dir=self.root)
+        tool = system["orchestrator"]._resolve_tool("dispatch_team")
+        result = asyncio.run(tool.execute(action="run", team="research",
+                                          capability="fetch_page",
+                                          inputs={"url": "https://example.test/a"}))
+        self.assertEqual(result["status"], "failed", result)
+        self.assertFalse(result["ok"], "a dispatch with no browser claimed it worked")
+        self.assertIn("no browser binary here", str(result.get("error") or ""))
+
+
+class TestResearchReadsARealPage(BootCase):
+    """A page, served from this machine, read through the product path."""
+
+    def serve(self, html: str):
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = html.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}/"
+
+    def test_a_dispatch_through_the_product_path_reads_the_page(self):
+        import argparse
+
+        settings = Settings(data_dir=self.root / "page",
+                            browser_allow_local_test_urls=True)
+        settings.ensure_dirs()
+        system = cli.build_system(settings)
+        self.addCleanup(system["memory"].close)
+        self.addCleanup(system["tools"]["browser"].close)
+        url = self.serve("<html><head><title>The fixture page</title></head>"
+                         "<body><h1>nothing but a heading</h1></body></html>")
+        args = argparse.Namespace(workspace_root=None, stage_root=None, education_root=None,
+                                  office_root=None, marketing_root=None, business_root=None)
+        cli.wire_teams(system, args, state_dir=self.root / "page-state")
+        tool = system["orchestrator"]._resolve_tool("dispatch_team")
+        self.assertIn("research", {entry["team"] for entry in
+                                   asyncio.run(tool.execute(action="list"))["teams"]})
+        result = asyncio.run(tool.execute(action="run", team="research",
+                                          capability="fetch_page",
+                                          inputs={"url": url}))
+        self.assertEqual(result["status"], "completed", result.get("error"))
+        output = result["output"]
+        self.assertEqual(output["url"], url)
+        self.assertIn("nothing but a heading", output["summary"],
+                      "the browser did not actually read the page")
+        self.assertFalse(output["complete"],
+                         "a single page claimed a completed walk")
+        self.assertEqual(output["pagination_status"], "single_page")

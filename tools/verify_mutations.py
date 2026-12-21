@@ -36,6 +36,22 @@ ROOT = Path(__file__).resolve().parent.parent
 
 MUTATIONS: List[Tuple[str, str, str, str, str]] = [
     (
+        'the browser client opens a session the moment it is built',
+        'tools/browser_tool.py',
+        '        self._closed = False\n        self._lock = threading.Lock()',
+        '        self._closed = False\n        self._lock = threading.Lock()\n        self._operator_for()',
+        'tests.test_teams_install.TestTheBrowserLaunchesOnlyWhenUsed'
+        '.test_constructing_the_client_opens_no_session',
+    ),
+    (
+        'the browser client launches a second browser for the second page',
+        'tools/browser_tool.py',
+        '            if self._operator is not None:\n                return self._operator',
+        '            if False:\n                return self._operator',
+        'tests.test_teams_install.TestTheBrowserLaunchesOnlyWhenUsed'
+        '.test_the_first_use_opens_one_session_and_the_next_reuses_it',
+    ),
+    (
         'phase 6: the run log accepts a blank kind',
         'core/memory_engine.py',
         '        if not name:\n            raise ValueError("record_run needs a kind")',
