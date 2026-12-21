@@ -818,7 +818,10 @@ class TestGmailConnector(Stage3Mixin, unittest.TestCase):
             refresh = server.calls_to("/token")
         self.assertEqual(token, "fresh-token")
         self.assertEqual(self.token()["access_token"], "fresh-token")
-        self.assertEqual(stat.S_IMODE(self.token_path.stat().st_mode), 0o600)
+        if sys.platform != "win32":
+            # POSIX mode bits: on Windows access is decided by ACLs, so this
+            # assertion has nothing to measure there.
+            self.assertEqual(stat.S_IMODE(self.token_path.stat().st_mode), 0o600)
         self.assertEqual(auth.get("Authorization"), "Bearer fresh-token")
         self.assertEqual(len(refresh), 1)
         self.assertIn("grant_type=refresh_token", refresh[0]["json"])

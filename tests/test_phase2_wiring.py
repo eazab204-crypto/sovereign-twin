@@ -132,12 +132,17 @@ class TestTheProductPath(unittest.TestCase):
             )
             settings.ensure_dirs()
             system = main.build_system(settings)
-            self.addCleanup(system["close"])
-            brain = system["brain"]
-            self.assertEqual(brain.memory_home.root, Path(tmp) / "memory")
-            self.assertEqual(brain.skills.root, Path(tmp) / "procedures")
-            self.assertIn("memory", brain.runner.tools,
-                          "the brain cannot keep a fact it has no way to write")
+            # Closed here, not in addCleanup: the temp folder goes away when this
+            # block ends, and Windows will not remove a folder with a database
+            # still open inside it.
+            try:
+                brain = system["brain"]
+                self.assertEqual(brain.memory_home.root, Path(tmp) / "memory")
+                self.assertEqual(brain.skills.root, Path(tmp) / "procedures")
+                self.assertIn("memory", brain.runner.tools,
+                              "the brain cannot keep a fact it has no way to write")
+            finally:
+                system["close"]()
 
 
 class TestAPageCannotWriteHisMemory(unittest.TestCase):

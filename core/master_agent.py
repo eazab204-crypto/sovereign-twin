@@ -323,6 +323,25 @@ class Runtime:
     clock: Callable[[], float]
     redactor: SecretRedactor
 
+    def open_handles(self) -> list:
+        """Which parts of this runtime still hold a live connection.
+
+        Asked of the connection itself rather than of the attribute, because a
+        closed sqlite3 connection object stays on its owner: the question is
+        whether the file is still open, not whether a reference survives.
+        """
+        held = []
+        for name in ("store", "audit", "gate"):
+            db = getattr(getattr(self, name, None), "_db", None)
+            if db is None:
+                continue
+            try:
+                db.execute("SELECT 1")
+            except Exception:  # noqa: BLE001 - a closed connection raises here
+                continue
+            held.append(name)
+        return held
+
     def close(self) -> None:
         """Release every connection this runtime opened.
 

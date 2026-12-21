@@ -131,6 +131,22 @@ class WorkflowCase(unittest.TestCase):
         return agent
 
 
+class TestTheRuntimeLetsGoOfTheFile(unittest.TestCase):
+    """One file, three connections, and a folder Windows will not remove while any is open."""
+
+    def test_close_releases_the_store_the_audit_log_and_the_gate(self):
+        from core.master_agent import build_runtime
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = build_runtime(Path(tmp) / "state", clock=Clock())
+            # All three open on the same saga.db. Closing only the store - which is
+            # what this did first - leaves two handles on a file Windows then
+            # refuses to delete, and Linux never notices.
+            self.assertEqual(sorted(runtime.open_handles()), ["audit", "gate", "store"])
+            runtime.close()
+            self.assertEqual(runtime.open_handles(), [])
+
+
 class TestTheSpecShapes(unittest.TestCase):
     def test_the_browser_workflow_has_the_steps_and_flags_the_plan_names(self):
         spec = browser_research_and_deliver(browser=FakeBrowser(), delivery=FakeDelivery(),

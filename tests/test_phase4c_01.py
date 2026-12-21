@@ -615,7 +615,9 @@ class TestUploadHardening(Phase4C0Mixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context.args["byte_size"], len(b"%PDF-1.4 test"))
         challenge = await operator.issue_approval_challenge("upload_file", file_path=str(target), selector="#email")
         await operator.upload_file(str(target), selector="#email", approval_token=challenge.token)
-        self.assertEqual(page.uploads[0][1], str(target))
+        # Resolved, both sides: Windows reports the 8.3 short name in a temp
+        # path (RUNNER~1) from one call and the long name from another.
+        self.assertEqual(Path(page.uploads[0][1]).resolve(), target.resolve())
 
     async def test_swapping_the_file_after_approval_invalidates_the_token(self):
         page = self.page()

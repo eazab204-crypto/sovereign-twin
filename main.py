@@ -124,7 +124,7 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
                               tools={name: tool for name, tool in brain_tools.items() if tool is not None},
                               memory_home=memory_home, skills=skills)
     orchestrator.brain = brain
-    return {
+    system = {
         "settings": settings,
         "redactor": redactor,
         "memory": memory,
@@ -138,15 +138,19 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         # job is talking to a connector could never install when nothing built one.
         "tools": tools,
         "tool_errors": tool_errors,
-        # Release what this call opened. A long-running console holds these for
-        # its whole life, which is right; a caller that builds the system for one
-        # job - a test, a one-shot command - has to be able to let go, or Windows
-        # cannot remove the folder underneath it.
-        "close": lambda: _close_system(memory, sandbox),
+        # Anything wired later - a gate, a runtime - registers its own close here,
+        # so releasing the system releases what it created too.
+        "_closers": [],
     }
+    # Release what this call opened. A long-running console holds these for its
+    # whole life, which is right; a caller that builds the system for one job - a
+    # test, a one-shot command - has to be able to let go, or Windows cannot
+    # remove the folder underneath it.
+    system["close"] = lambda: _close_system(system, memory, sandbox)
+    return system
 
 
-def _close_system(memory: Any, sandbox: Any) -> None:
+def _close_system(system: Dict[str, Any], memory: Any, sandbox: Any) -> None:
     for part in (memory, sandbox):
         closer = getattr(part, "close", None)
         if callable(closer):
@@ -154,6 +158,12 @@ def _close_system(memory: Any, sandbox: Any) -> None:
                 closer()
             except Exception:  # noqa: BLE001 - closing twice is not an error
                 pass
+    for closer in list(system.get("_closers") or []):
+        try:
+            closer()
+        except Exception:  # noqa: BLE001
+            pass
+    system["_closers"] = []
 
 
 def _build_connector_clients(settings: Settings, redactor: Any) -> tuple:
@@ -803,7 +813,6 @@ class _CliRuntime:
         else:
             self.state_lock = None
 
-
 #: Which payload field names the operation each team routes on, and where its
 #: resolver lives. One entry per team that has more than a name-to-name table.
 _OPERATION_FIELDS = {
@@ -1116,6 +1125,10 @@ def wire_teams(system: dict, args: Any = None, *, channel: Any = None,
     if gate is None:
         gate = DurableApprovalGate(directory / "saga.db",
                                    redactor=system.get("redactor"))
+        # This gate opened its own connection to saga.db; the system owns it now,
+        # so releasing the system releases the file.
+        closers = system.setdefault("_closers", [])
+        closers.append(gate.close)
     # The browser's critical actions answer to the same gate the teams do, so a
     # form submit or an upload is one approval away rather than impossible.
     browser = (system.get("tools") or {}).get("browser")

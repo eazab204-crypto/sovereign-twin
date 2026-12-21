@@ -235,7 +235,10 @@ class TestTheExtraRoots(unittest.TestCase):
                                extra_roots={key: self.root})
             # The context and the bridge's artifact check read the same rule now,
             # so a root the bridge can see is a root the plugin can reach.
-            self.assertEqual(ctx.root("education"), self.root, key)
+            # Resolved on both sides: the temp folder can be handed back in its
+            # 8.3 short form (C:/Users/RUNNER~1/...) on Windows, and the context
+            # returns the long form. Same folder, two spellings.
+            self.assertEqual(Path(ctx.root("education")).resolve(), self.root.resolve(), key)
         self.assertIsNone(named_root({}, "education"))
 
     def test_the_context_description_carries_no_secret(self):
@@ -325,9 +328,13 @@ class TestTheEducationTeam(unittest.TestCase):
         self.assertIn("'=cmd", exported)
 
     def test_a_card_holding_the_delimiter_round_trips(self):
+        # newline="\n" because the card under test holds a line break, and the
+        # default translates \n to the platform's line ending on the way to disk -
+        # on Windows the card would arrive holding \r\n and the deck would not be
+        # the one this test wrote.
         (self.root / "cards.tsv").write_text(
             'front\tback\n"a\tb"\t"x, y"\n"line one\nline two"\tplain\n',
-            encoding="utf-8")
+            encoding="utf-8", newline="\n")
         result = self.run_action("flashcard_deck", {"source_path": "cards.tsv"})
         self.assertEqual(result.status, "completed", result.error)
         self.assertEqual(result.output["cards"],
