@@ -258,13 +258,13 @@ class TestAQuoteHasToStateTheFact(unittest.TestCase):
         self.assertFalse(self._store(message, message, text=text)["confirmed"])
 
     def test_a_fact_his_sentence_states_whole_is_confirmed(self):
-        message = ("I study medicine at Suez Canal University, fourth year, "
-                   "and my email is esmailazab321@gmail.com")
+        message = ("I study medicine at Delta University, fourth year, "
+                   "and my email is simo@example.test")
         self.assertTrue(self._store(message, message,
-                                    text="He studies medicine at Suez Canal, fourth year."
+                                    text="He studies medicine at Delta University, fourth year."
                                     )["confirmed"])
         self.assertTrue(self._store(message, message,
-                                    text="His email is esmailazab321@gmail.com."
+                                    text="His email is simo@example.test."
                                     )["confirmed"])
 
     def test_a_name_plus_one_invented_word_is_not_his(self):

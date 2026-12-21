@@ -168,11 +168,11 @@ class TestAPageCannotWriteHisMemory(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = MemoryHome(Path(tmp) / "memory")
             tool = MemoryTool(home)
-            tool.begin_turn("remember that I study computer science at Suez Canal University")
+            tool.begin_turn("remember that I study computer science at Delta University")
             result = asyncio.run(tool.execute(
                 action="remember", kind="study", key="what he studies",
-                text="Computer science at Suez Canal University.",
-                quote="I study computer science at Suez Canal University"))
+                text="Computer science at Delta University.",
+                quote="I study computer science at Delta University"))
             self.assertTrue(result["confirmed"])
             self.assertIn("what-he-studies", home.format_for_prompt("what am I studying"))
 

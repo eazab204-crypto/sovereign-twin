@@ -1,7 +1,7 @@
 ---
 name: Searching inside a site and telling him what it says
 when: he names a site and asks what it says about something, or asks to search inside it
-source: work done with him on 2026-12-21 (the Tanta and Paris runs, a comment-box gate, and a run that answered about a search it never ran)
+source: work done with him on 2026-12-21 (two live site runs, a comment-box gate, and a run that answered about a search it never ran)
 needs: search, read
 updated: 2026-12-21T18:39:50Z
 ---
