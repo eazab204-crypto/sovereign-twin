@@ -104,10 +104,10 @@ class TestMemoryEngine(TempSettingsMixin, unittest.TestCase):
         self.addCleanup(self.memory.close)
 
     def test_set_and_get_fact_keeps_type(self):
-        self.memory.set_fact("name", "Esmail")
+        self.memory.set_fact("name", "Omar")
         self.memory.set_fact("stack", {"language": "python", "version": "3.11"})
         self.memory.set_fact("retries", 3)
-        self.assertEqual(self.memory.get_fact("name"), "Esmail")
+        self.assertEqual(self.memory.get_fact("name"), "Omar")
         self.assertEqual(self.memory.get_fact("stack")["version"], "3.11")
         self.assertEqual(self.memory.get_fact("retries"), 3)
         self.assertIsNone(self.memory.get_fact("missing"))
@@ -120,10 +120,10 @@ class TestMemoryEngine(TempSettingsMixin, unittest.TestCase):
         self.assertEqual(self.memory.all_facts(), {"mood": "awake"})
 
     def test_profile_context_renders_every_fact(self):
-        self.memory.set_fact("owner", "Esmail")
+        self.memory.set_fact("owner", "Omar")
         self.memory.set_fact("project", {"repo": "sovereign-twin"})
         context = self.memory.get_all_profile_context()
-        self.assertIn("owner: Esmail", context)
+        self.assertIn("owner: Omar", context)
         self.assertIn("sovereign-twin", context)
         self.assertEqual(MemoryEngine(self.settings.data_dir / "empty.db").get_all_profile_context(), "")
 
@@ -950,9 +950,9 @@ class TestOrchestrator(TempSettingsMixin, unittest.TestCase):
                 return {"type": "final", "content": "ok"}
 
         orchestrator = self.build(CapturingRouter([]))
-        orchestrator.memory.set_fact("owner_name", "Esmail")
+        orchestrator.memory.set_fact("owner_name", "Omar")
         orchestrator.run_goal_sync("say hi")
-        self.assertIn("Esmail", seen["context"])
+        self.assertIn("Omar", seen["context"])
         self.assertIn("code_sandbox", [tool["name"] for tool in seen["tools"]])
 
     def test_stats_exposes_the_whole_system(self):

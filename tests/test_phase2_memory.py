@@ -101,10 +101,10 @@ class TestNoLostOrStolenFacts(unittest.TestCase):
 
     def test_two_keys_that_slug_the_same_are_two_facts(self):
         """'who he is' and 'who-he-is' are different keys, so neither may eat the other."""
-        first = self.home.remember("identity", "who he is", "Esmail, a medical student.")
+        first = self.home.remember("identity", "who he is", "Omar, a medical student.")
         second = self.home.remember("identity", "who-he-is", "A different fact entirely.")
         self.assertNotEqual(first.path, second.path)
-        self.assertEqual(self.home.get("identity", "who he is").text, "Esmail, a medical student.")
+        self.assertEqual(self.home.get("identity", "who he is").text, "Omar, a medical student.")
         self.assertEqual(self.home.get("identity", "who-he-is").text, "A different fact entirely.")
 
     def test_a_write_never_truncates_the_file_first(self):
@@ -172,7 +172,7 @@ class TestItSurvivesTheProcess(unittest.TestCase):
                 sys.path.insert(0, {str(PROJECT_ROOT)!r})
                 from core.memory_home import MemoryHome
                 home = MemoryHome({str(root)!r})
-                home.remember("identity", "who he is", "Esmail, studying computer science.")
+                home.remember("identity", "who he is", "Omar, studying computer science.")
                 home.remember("open", "the certificate", "Still waiting on the course certificate.")
                 print("written")
             """)
@@ -191,7 +191,7 @@ class TestItSurvivesTheProcess(unittest.TestCase):
             """)
             second = subprocess.run([sys.executable, "-c", reader], capture_output=True, text=True)
             self.assertEqual(second.returncode, 0, second.stderr)
-            self.assertIn("Esmail, studying computer science.", second.stdout)
+            self.assertIn("Omar, studying computer science.", second.stdout)
             self.assertIn("1", second.stdout)
 
 
