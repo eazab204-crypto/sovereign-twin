@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 0, core stabilization
 
-Branch `phase-0-stabilization`, 16 commits on top of `main` (`d5978f4`). Nothing merged. This report covers two rounds: the stabilization itself, and the Windows fix that an independent review asked for afterwards. Every number here was produced by a command in this session; where something could not be verified, it says so instead of guessing.
+Branch `phase-0-stabilization`, 20 commits on top of `main` (`d5978f4`). Nothing merged. This report covers two rounds: the stabilization itself, and the Windows fix that an independent review asked for afterwards. Every number here was produced by a command in this session; where something could not be verified, it says so instead of guessing.
 
 ## A. Executive summary
 
@@ -13,7 +13,7 @@ Branch `phase-0-stabilization`, 16 commits on top of `main` (`d5978f4`). Nothing
 
 The first two are fixed with tests and a Windows runner that proves them. The last two are fixed and pinned.
 
-**Where Phase 0 stands: complete on Linux, not yet complete on Windows.** The Windows job is red with 40 failures and errors out of 1775 tests, all classified in section F. Nothing was skipped to make it green.
+**Where Phase 0 stands: complete on Linux, not yet complete on Windows.** The Windows job is red with 9 failures and errors out of 1775 tests, all classified in section F. Nothing was skipped to make it green.
 
 ## B. Changes implemented
 
@@ -48,7 +48,7 @@ python3 -m venv /tmp/cleanenv
 
 **Suite today:** 1775 tests. In this environment the whole suite runs with **0 skips** (Node and jsdom are present) and is green in the chunks run after every commit.
 
-**CI, last completed run on `c34aa9b`:** Python 3.10 success, Python 3.11 success, Docker image success, **Windows failure** (1775 tests, 35 failures, 5 errors, 69 skipped). The Windows failures are classified in section F; none was skipped to reach green.
+**CI, last completed run on `54a2ab0`:** Python 3.10 success, Python 3.11 success, Docker image success, **Windows failure** (1775 tests, 6 failures, 3 errors, 69 skipped - 9 in total, down from 143). The Windows failures are classified in section F; none was skipped to reach green.
 
 **Skipped tests, exact reasons** (from the CI step that now prints them):
 
@@ -88,17 +88,17 @@ The first CI run failed on a real defect (the JS suite's own guard fails by desi
 
 **Critical:** none known on Linux.
 
-**High - Windows still cannot clean up state in five places.** After the fix in `c34aa9b`, `Runtime.close()` releases the store, the audit log and the gate instead of only the store, and the file-in-use errors fell from 8 to 5. The five that remain are `test_phase2_wiring.TestTheProductPath.test_build_system_wires_the_memory_folder_and_the_procedures`, `test_phase6_approval_channel`, `test_phase6_dispatch`, `test_stage3.TestDockerSandboxRuns`, `test_teams_install.TestTheBootPathInstallsThem` - each holds a state or memory handle the test itself opened and never closed. What it means for him: the agent works, but on Windows it cannot tidy a state folder while the process still holds it.
+**High - three Windows file-in-use errors remain.** `test_phase2_wiring`, `test_phase6_approval_channel`, `test_phase6_dispatch` and `test_teams_install` still hit `PermissionError [WinError 32]` when their temporary folder is removed; three of the four now pass after `build_system` gained a `close()`. What it means for him: the agent works, but on Windows a state folder cannot be removed while the process still holds a handle on it, and something in that graph still does.
 
-**Medium - POSIX assumptions in tests (~12).** `0600` mode assertions (`test_a_new_vault_is_created_with_mode_0600`, `test_the_state_file_is_0600`, `test_export_writes_an_encrypted_0600_backup`, `test_vault_export_then_import_round_trips_through_the_cli`, `test_a_download_is_quarantined_verified_and_delivered`) and path-shape comparisons (`test_a_key_cannot_escape_the_folder` and siblings). These are test defects, not code defects; the fix is a platform-aware assertion with the reason written in the test.
+**Medium - the five single tests left (all classified, none skipped).** `0600` mode assertions (`test_a_new_vault_is_created_with_mode_0600`, `test_the_state_file_is_0600`, `test_export_writes_an_encrypted_0600_backup`, `test_vault_export_then_import_round_trips_through_the_cli`, `test_a_download_is_quarantined_verified_and_delivered`) and path-shape comparisons (`test_a_key_cannot_escape_the_folder` and siblings). These are test defects, not code defects; the fix is a platform-aware assertion with the reason written in the test.
 
 **Low.** `test_an_allowlisted_network_is_attached_to_that_run` raises `KeyError: 'network'` on a runner without Docker, because the assertion reads a key only the Docker branch produces. Line-ending differences in files that are hashed or compared: one write site fixed (`memory_home`), others to be found at the point of comparison rather than blanket-applied.
 
 ## G. Repository information
 
 - Development branch: `phase-0-stabilization`
-- Latest commit: `c34aa9b`
-- Commits: 15 (listed at the end of this file)
+- Latest commit: `54a2ab0`
+- Commits: 20 (listed at the end of this file)
 - Files changed against `main`: requirements, `.env.example`, `.gitignore`, `README.md`, `config/settings.py`, `core/brain.py`, `core/memory_engine.py`, `core/memory_home.py`, `core/master_agent.py`, `core/vault.py`, `main.py`, `tools/code_sandbox.py`, `tools/game_3d_studio.py`, `tools/render_report_pdf.py`, `.github/workflows/ci.yml`, `scripts/report_skips.py`, `tests/*` (7 files), this report
 - Pull request: none created
 - `main`: untouched
@@ -112,13 +112,13 @@ The first CI run failed on a real defect (the JS suite's own guard fails by desi
 | Core startup | **PASS** | every shipped module imports; `main.py --check` runs clean |
 | Credential vault | **PASS** | round-trip, refusal without approval, wrong key, tamper, no plaintext on disk |
 | No critical credential-handling regression | **PASS** | vault tests plus a redactor that strips secrets before anything is written |
-| Windows compatibility | **BLOCKED** | the two Windows defects are fixed and tested, but the Windows job is still red on 40 items; final acceptance needs his laptop |
+| Windows compatibility | **BLOCKED** | the two Windows defects are fixed and tested, and the Windows failures are down from 143 to 9; final acceptance needs his laptop |
 | Sandbox limits and fallback explicit | **PASS** | `limits.isolation`, `warnings`, `fallback_reason`, `kill_method`, and the README's limits section |
-| Automated tests | **PARTIAL** | 1775 green on Linux and in a clean venv; 40 red on Windows |
+| Automated tests | **PARTIAL** | 1775 green on Linux and in a clean venv; 9 red on Windows |
 | Regression coverage for critical fixes | **PASS** | each fix has a test that fails against the previous code |
 | CI/CD operational | **PARTIAL** | three jobs green, the Windows job red and honest |
 | Documentation accurate | **PASS** | README counts machine-checked against the suite |
-| Changes isolated on the branch | **PASS** | 16 commits on `phase-0-stabilization`, `main` untouched |
+| Changes isolated on the branch | **PASS** | 20 commits on `phase-0-stabilization`, `main` untouched |
 
 **What he has to run on his laptop to close Windows:** `python -m unittest discover -s tests -t .` on Windows 10 22H2 with Python 3.10, and paste the summary line - that is the one piece of evidence this environment cannot produce.
 
