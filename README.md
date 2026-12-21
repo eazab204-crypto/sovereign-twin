@@ -105,7 +105,7 @@ Stated, not hidden, because a wrong "closed" is worse than an honest gap.
 python -m unittest discover -s tests -v
 ```
 
-1742 tests, no network and no API keys. One failure is expected and documented:
+All 1742 tests run offline - no network and no API keys. One failure is expected and documented:
 the JavaScript suite runs in real Node against jsdom, and on a machine that has
 Node but not jsdom, `TestNodeReallyRuns` fails on purpose rather than skipping
 quietly, so a missing dependency cannot look like a pass. The full listing of
