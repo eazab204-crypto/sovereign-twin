@@ -208,6 +208,7 @@ class TestTheProductWiresTheTeams(unittest.TestCase):
         (root / "workspace" / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
         settings = Settings(data_dir=root)
         system = cli.build_system(settings)
+        self.addCleanup(system["close"])
         self.addCleanup(system["memory"].close)
         args = argparse.Namespace(workspace_root=str(root / "workspace"), stage_root=None,
                                   education_root=None, office_root=None,
@@ -230,6 +231,7 @@ class TestTheProductWiresTheTeams(unittest.TestCase):
         (root / "workspace" / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
         settings = Settings(data_dir=root)
         system = cli.build_system(settings)
+        self.addCleanup(system["close"])
         self.addCleanup(system["memory"].close)
         args = argparse.Namespace(workspace_root=str(root / "workspace"), stage_root=None,
                                   education_root=None, office_root=None,

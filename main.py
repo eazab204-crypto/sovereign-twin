@@ -138,7 +138,22 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         # job is talking to a connector could never install when nothing built one.
         "tools": tools,
         "tool_errors": tool_errors,
+        # Release what this call opened. A long-running console holds these for
+        # its whole life, which is right; a caller that builds the system for one
+        # job - a test, a one-shot command - has to be able to let go, or Windows
+        # cannot remove the folder underneath it.
+        "close": lambda: _close_system(memory, sandbox),
     }
+
+
+def _close_system(memory: Any, sandbox: Any) -> None:
+    for part in (memory, sandbox):
+        closer = getattr(part, "close", None)
+        if callable(closer):
+            try:
+                closer()
+            except Exception:  # noqa: BLE001 - closing twice is not an error
+                pass
 
 
 def _build_connector_clients(settings: Settings, redactor: Any) -> tuple:

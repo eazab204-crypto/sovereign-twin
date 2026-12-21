@@ -132,6 +132,7 @@ class TestTheProductPath(unittest.TestCase):
             )
             settings.ensure_dirs()
             system = main.build_system(settings)
+            self.addCleanup(system["close"])
             brain = system["brain"]
             self.assertEqual(brain.memory_home.root, Path(tmp) / "memory")
             self.assertEqual(brain.skills.root, Path(tmp) / "procedures")

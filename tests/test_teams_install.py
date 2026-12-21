@@ -38,6 +38,7 @@ class BootCase(unittest.TestCase):
         self.settings = Settings(data_dir=self.root)
         self.settings.ensure_dirs()
         self.system = cli.build_system(self.settings)
+        self.addCleanup(self.system["close"])
         self.addCleanup(self.system["memory"].close)
 
     def teams(self, **kwargs):
@@ -92,6 +93,7 @@ class TestTheConnectorsTheTeamsNeedAreBuilt(BootCase):
         settings = Settings(data_dir=self.root, github_token="ghp_a_token_that_is_never_used")
         settings.ensure_dirs()
         system = cli.build_system(settings)
+        self.addCleanup(system["close"])
         self.addCleanup(system["memory"].close)
         self.assertIn("github", system["tools"],
                       "build_system built no connector, so the teams that reach outward "
@@ -106,6 +108,7 @@ class TestTheConnectorsTheTeamsNeedAreBuilt(BootCase):
                             github_token="ghp_a_token_that_is_never_used")
         settings.ensure_dirs()
         system = cli.build_system(settings)
+        self.addCleanup(system["close"])
         self.addCleanup(system["memory"].close)
         self.addCleanup(system["tools"]["browser"].close)
         out = io.StringIO()
@@ -131,6 +134,7 @@ class TestTheConnectorsTheTeamsNeedAreBuilt(BootCase):
         settings = Settings(data_dir=self.root / "broken", github_token="ghp_nope")
         settings.ensure_dirs()
         system = cli.build_system(settings)
+        self.addCleanup(system["close"])
         self.addCleanup(system["memory"].close)
         self.assertNotIn("github", system["tools"])
         self.assertEqual([entry["tool"] for entry in system["tool_errors"]], ["github"])
@@ -146,6 +150,7 @@ class TestCommsInstallsWhenThereIsSomethingToTalkTo(BootCase):
                             github_token="ghp_a_token_that_is_never_used")
         settings.ensure_dirs()
         system = cli.build_system(settings)
+        self.addCleanup(system["close"])
         self.addCleanup(system["memory"].close)
         return system
 
@@ -248,6 +253,7 @@ class TestTheBrowserLaunchesOnlyWhenUsed(unittest.TestCase):
 
     def test_the_boot_path_has_a_browser_client_and_starts_nothing(self):
         system = cli.build_system(self.settings)
+        self.addCleanup(system["close"])
         self.addCleanup(system["memory"].close)
         self.addCleanup(system["tools"]["browser"].close)
         browser = system["tools"]["browser"]
@@ -307,6 +313,7 @@ class TestTheBrowserLaunchesOnlyWhenUsed(unittest.TestCase):
         import argparse
 
         system = cli.build_system(self.settings)
+        self.addCleanup(system["close"])
         self.addCleanup(system["memory"].close)
         system["tools"]["browser"].close()
         system["tools"]["browser"] = self.BrowserTool(
@@ -361,6 +368,7 @@ class TestResearchReadsARealPage(BootCase):
                             browser_allow_local_test_urls=True)
         settings.ensure_dirs()
         system = cli.build_system(settings)
+        self.addCleanup(system["close"])
         self.addCleanup(system["memory"].close)
         self.addCleanup(system["tools"]["browser"].close)
         url = self.serve("<html><head><title>The fixture page</title></head>"
@@ -394,6 +402,7 @@ class TestTheDispatchedRootIsTheInstalledRoot(BootCase):
         from core.connectors import TelegramOwnerApprovalChannel
 
         system = cli.build_system(self.settings)
+        self.addCleanup(system["close"])
         self.addCleanup(system["memory"].close)
         self.addCleanup(system["tools"]["browser"].close)
         gate = DurableApprovalGate(self.root / "saga.db")
