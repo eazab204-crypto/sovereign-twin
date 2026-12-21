@@ -15,6 +15,9 @@ from typing import Any, Dict, List
 from tools.base_tool import ToolError
 from tools.browser_actions_tool import ACTIONS, BrowserActionsTool
 
+from core.browser.driver import chromium_available
+from core.browser.operator import BrowserConfig, BrowserOperator, UrlGuardrail
+
 
 class ApprovalRequiredError(RuntimeError):
     """The policy's own refusal, with the question attached."""
@@ -32,6 +35,11 @@ class FakeClient:
         self.refuse = refuse
         self.challenge = challenge
         self.tokens: List[Any] = []
+        self.scope = ""
+
+    def set_scope(self, url: str) -> str:
+        self.scope = str(url)
+        return self.scope
 
     def call(self, action: str, **kwargs: Any) -> Dict[str, Any]:
         self.calls.append({"action": action, **kwargs})
@@ -70,10 +78,14 @@ class TestThePlannerCanDriveTheBrowser(unittest.TestCase):
         result = run(BrowserActionsTool(client), action="search",
                      selector="#q", text="Tanta")
         self.assertTrue(result["ok"])
-        typing = client.calls[0]
-        self.assertEqual(typing["action"], "type_text")
-        self.assertTrue(typing["press_enter"], "a search that never submits is not a search")
-        self.assertEqual(typing["text"], "Tanta")
+        searching = client.calls[0]
+        # Its own action, not "type and press Enter": `type_text` + Enter is the
+        # comment-box hole and stays gated, so a free search cannot be that call.
+        self.assertEqual(searching["action"], "search_site")
+        self.assertEqual(searching["text"], "Tanta")
+        self.assertEqual(searching["selector"], "#q")
+        self.assertNotIn("press_enter", searching,
+                         "the operator submits the search itself; the caller cannot ask it not to")
 
     def test_upload_passes_the_file_and_the_selector_through(self):
         client = FakeClient()
@@ -427,7 +439,7 @@ class TestTheReferenceIsWhatCollectsTheYes(unittest.TestCase):
 
     def test_every_action_the_policy_names_can_collect_its_own_yes(self):
         for action in ("upload_file", "type_text", "press_key", "select_option",
-                       "click", "download", "navigate"):
+                       "click", "download", "navigate", "search"):
             broker = self.ask(action)
             reference = broker.last_reference
             self.assertTrue(self.gate.grant(self.channel.delivered[-1]["raw_token"]))
@@ -483,3 +495,311 @@ class TestTheQuestionSurvivesTheRunThatAskedIt(unittest.TestCase):
                          "the retry instruction is stated twice")
         # and a question that was never asked carries no reference
         self.assertNotIn("reference", orchestrator._awaiting_answer({"note": "refused"}))
+
+
+class TestOpeningASiteNamesIt(unittest.TestCase):
+    """The scope is set by the one thing that means "work in this site"."""
+
+    def test_open_tells_the_client_which_site_he_named(self):
+        client = FakeClient()
+        run(BrowserActionsTool(client), action="open", url="https://shop.test/a")
+        self.assertEqual(client.scope, "https://shop.test/a")
+
+    def test_a_client_that_cannot_hold_a_scope_still_opens_the_page(self):
+        # The planner's older doubles have no set_scope. A page that opens is
+        # better than a crash, and the real client does implement it.
+        class NoScope:
+            def __init__(self) -> None:
+                self.calls: List[Dict[str, Any]] = []
+
+            def call(self, action: str, **kwargs: Any) -> Dict[str, Any]:
+                self.calls.append({"action": action, **kwargs})
+                if action == "observe":
+                    return {"ok": True, "text": "url: about:blank", "observation": {}}
+                return {"ok": True, "action": action}
+
+        client = NoScope()
+        result = run(BrowserActionsTool(client), action="open", url="https://shop.test/a")
+        self.assertTrue(result["ok"])
+        self.assertEqual([call["action"] for call in client.calls], ["navigate", "observe"])
+
+
+class TestReadingAndSearchingInsideTheSiteHeNamed(unittest.TestCase):
+    """The owner's rule, on the real policy.
+
+    His request to work in a site is the permission to work in it: opening it,
+    reading it, following its links and using its own search box need no yes.
+    Anything that changes something on the site, and anything that leaves it,
+    still asks. Each case below is one line of the grading table.
+    """
+
+    def policy(self, scope: str = "shop.test"):
+        from core.browser.policy import BrowserPolicy
+
+        policy = BrowserPolicy()
+        if scope:
+            policy.set_scope(f"https://{scope}/")
+        return policy
+
+    def classify(self, action: str, *, scope: str = "shop.test", label: str = "",
+                 args: Any = None) -> str:
+        from urllib.parse import urlsplit
+
+        from core.browser.policy import ActionContext
+
+        args = dict(args or {})
+        # The operator builds the domain from the URL it is navigating to, so a
+        # navigation test has to say where it goes in both places.
+        domain = "shop.test"
+        if action == "navigate":
+            domain = urlsplit(str(args.get("url") or "")).hostname or ""
+        return self.policy(scope).classify(
+            ActionContext(action=action, url="https://shop.test/x", domain=domain,
+                          target_selector="#t", target_label=label, args=args))
+
+    def link(self, href: str) -> Dict[str, Any]:
+        return {"tag": "a", "has_href": True, "href": href}
+
+    # ------------------------------------------------------------- reading
+    def test_reading_and_following_links_inside_the_site_is_free(self):
+        from core.browser.policy import CRITICAL
+
+        self.assertNotEqual(self.classify("navigate", args={"url": "https://shop.test/y"}),
+                            CRITICAL)
+        self.assertNotEqual(self.classify("click", label="Read more",
+                                          args=self.link("https://shop.test/y")), CRITICAL)
+        # A subdomain of the named site is the same site.
+        self.assertNotEqual(self.classify("navigate", args={"url": "https://www.shop.test/y"}),
+                            CRITICAL)
+
+    def test_the_first_site_needs_no_scope_because_nothing_is_being_left(self):
+        from core.browser.policy import CRITICAL
+
+        self.assertNotEqual(self.classify("navigate", scope="",
+                                          args={"url": "https://shop.test/start"}), CRITICAL)
+
+    # ------------------------------------------------------------ leaving
+    def test_leaving_the_site_he_named_asks(self):
+        from core.browser.policy import CRITICAL
+
+        self.assertEqual(self.classify("navigate", args={"url": "https://other.test/"}), CRITICAL)
+        self.assertEqual(self.classify("click", label="Read more",
+                                       args=self.link("https://other.test/x")), CRITICAL)
+
+    def test_a_suffix_is_not_a_site_and_a_link_to_it_leaves(self):
+        from core.browser.policy import CRITICAL
+
+        # "org" ends the name of the site; it is not the site.
+        self.assertEqual(self.classify("click", args=self.link("https://org/")), CRITICAL)
+
+    # ------------------------------------------------------------- search
+    def test_a_search_box_inside_the_site_is_free(self):
+        from core.browser.policy import SAFE
+
+        self.assertEqual(self.classify("search", args={"search_box": True}), SAFE)
+
+    def test_a_search_with_no_site_named_asks(self):
+        from core.browser.policy import CRITICAL
+
+        self.assertEqual(self.classify("search", scope="", args={"search_box": True}), CRITICAL)
+
+    def test_a_box_that_is_not_a_search_box_asks(self):
+        from core.browser.policy import CRITICAL
+
+        self.assertEqual(self.classify("search", label="Add a comment",
+                                       args={"search_box": False}), CRITICAL)
+
+    def test_a_search_whose_form_posts_to_another_site_asks(self):
+        from core.browser.policy import CRITICAL
+
+        self.assertEqual(self.classify("search", args={
+            "search_box": True, "form_action": "https://other.test/search"}), CRITICAL)
+        # and the site's own search endpoint is not a departure
+        self.assertNotEqual(self.classify("search", args={
+            "search_box": True, "form_action": "https://shop.test/search"}), CRITICAL)
+
+    # -------------------------------------------------- things that commit
+    def test_a_link_that_is_not_really_a_link_asks(self):
+        from core.browser.policy import CRITICAL
+
+        # An <a> with no href is not a link: it is a control the page runs, and
+        # what it runs is not on the page for the policy to read. Labels here are
+        # calm on purpose, so the grade comes from the shape and not the words.
+        self.assertEqual(self.classify("click", label="Next", args={
+            "tag": "a", "has_href": False, "href": ""}), CRITICAL)
+        # And an href that is not a web address is not a page it goes to.
+        self.assertEqual(self.classify("click", label="Read more", args={
+            "tag": "a", "has_href": True, "href": "javascript:del(5)"}), CRITICAL)
+
+    def test_a_bare_button_keeps_the_grade_it_had(self):
+        from core.browser.policy import CRITICAL
+
+        # A <button> with no type attribute and no form around it. Gating it was
+        # tried and measured: it made every cookie banner's "Reject all" and every
+        # "Load more" an approval, and the operator dismisses banners and turns
+        # pages as part of reading, so reading would become a queue of questions.
+        # A button that is a submit control, sits in a form, or says role=button
+        # is critical, and that is what actually commits.
+        self.assertNotEqual(self.classify("click", label="Load more",
+                                          args={"tag": "button"}), CRITICAL)
+
+    def test_typing_and_enter_is_still_the_gated_gesture(self):
+        from core.browser.policy import CRITICAL
+
+        # The contenteditable hole: the policy cannot tell a search box from a
+        # comment box, so the generic gesture keeps asking.
+        self.assertEqual(self.classify("type_text", args={"press_enter": True,
+                                                          "in_form": True}), CRITICAL)
+        self.assertEqual(self.classify("type_text", args={"press_enter": True}), CRITICAL)
+
+    def test_a_page_that_does_not_report_its_href_is_graded_as_before(self):
+        from core.browser.policy import CRITICAL
+
+        # A tag with no has_href is a driver that cannot answer, not a link that
+        # is secretly a control: it keeps the old grade rather than asking. This
+        # is the shape the 4B fake pages report, and gating it made every link on
+        # every fake page ask.
+        self.assertNotEqual(self.classify("click", label="Read more",
+                                          args={"tag": "a", "href": ""}), CRITICAL)
+
+
+class TestTheSearchBoxTestReadsBothProbes(unittest.TestCase):
+    """Two readers describe an element, and a search box must be recognised by both."""
+
+    def test_the_probe_flag_and_the_two_attributes_both_count(self):
+        from core.browser.operator import _is_search_box
+
+        self.assertTrue(_is_search_box({"search_box": True}))
+        # The mark-based reader answers with the smaller description.
+        self.assertTrue(_is_search_box({"type": "search"}))
+        self.assertTrue(_is_search_box({"role": "searchbox"}))
+        self.assertFalse(_is_search_box({"type": "text", "role": ""}))
+        self.assertFalse(_is_search_box({}))
+
+
+_CHROMIUM_OK, _CHROMIUM_NOTE = chromium_available()
+
+
+@unittest.skipUnless(_CHROMIUM_OK, f"no real browser here: {_CHROMIUM_NOTE}")
+class TestTheGradingTableOnARealPage(unittest.IsolatedAsyncioTestCase):
+    """The same table, against a real Chromium and a real DOM.
+
+    Two loopback servers under two names, because the scope is a host: the same
+    pages are reached as 127.0.0.1 and as localhost, and only the second name is
+    another site. A fake page cannot prove this one - what is being graded is
+    what the browser reports about an element it really resolved.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import http.server
+        import threading
+
+        cls.routes: Dict[str, Any] = {}
+        cls.servers: List[Any] = []
+        ports: List[int] = []
+
+        def serve() -> Any:
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self) -> None:  # noqa: N802 - http.server's spelling
+                    path = self.path.split("?")[0]
+                    status, body = cls.routes.get(path, (404, "not found"))
+                    payload = body.encode()
+                    self.send_response(status)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+
+                def log_message(self, *args: Any) -> None:
+                    return None
+
+            return Handler
+
+        for _ in range(2):
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), serve())
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            cls.servers.append(server)
+            ports.append(server.server_address[1])
+
+        cls.site = f"http://127.0.0.1:{ports[0]}"
+        cls.other = f"http://localhost:{ports[1]}"
+        cls.routes.update({
+            "/": (200, f"""<!doctype html><html><body>
+                <form role="search" action="/search"><input id="q" name="q" type="search"></form>
+                <form action="{cls.other}/search"><input id="q2" name="q2" type="search"></form>
+                <input id="comment" type="text">
+                <a id="next" href="/page2">next</a>
+                <a id="offsite" href="{cls.other}/">somewhere else</a>
+                <a id="js" href="javascript:void(0)">script</a>
+                <button id="plain">Continue</button>
+                </body></html>"""),
+            "/page2": (200, "<!doctype html><html><body><p id=done>done</p></body></html>"),
+            "/search": (200, "<!doctype html><html><body><p id=results>results</p></body></html>"),
+        })
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        for server in cls.servers:
+            server.shutdown()
+            server.server_close()
+
+    async def open_operator(self) -> Any:
+        import shutil
+        import tempfile
+
+        from core.browser.driver import PlaywrightBrowserDriver
+        from core.browser.policy import BrowserPolicy
+
+        download_dir = tempfile.mkdtemp(prefix="scope-")
+        self.addCleanup(shutil.rmtree, download_dir, True)
+        config = BrowserConfig(allow_local_test_urls=True, viewport=(1000, 800))
+        session = await PlaywrightBrowserDriver.launch(config)
+        self.addAsyncCleanup(session.close)
+        operator = BrowserOperator(session, config=config, policy=BrowserPolicy(),
+                                   guardrail=UrlGuardrail(allow_local_test_urls=True),
+                                   download_dir=download_dir)
+        operator.policy.set_scope(self.site + "/")
+        return operator
+
+    async def test_the_table_line_by_line(self):
+        from core.browser.policy import ApprovalRequiredError, GUARDED, SAFE
+
+        operator = await self.open_operator()
+        page = await operator.page()
+        await operator.navigate(self.site + "/")
+
+        # reading: following the site's own link is free, and it goes there
+        self.assertEqual((await operator.click(selector="#next"))["risk"], GUARDED)
+        self.assertEqual(str(page.url), self.site + "/page2")
+        await operator.navigate(self.site + "/")
+
+        # searching: the site's own box is free, and it lands inside the site
+        self.assertEqual((await operator.search_site("Tanta", selector="#q"))["risk"], SAFE)
+        self.assertIn("/search?q=Tanta", str(page.url))
+        await operator.navigate(self.site + "/")
+
+        # leaving the site asks, by link and by address
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.click(selector="#offsite")
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.navigate(self.other + "/")
+
+        # a search whose form posts to another site is a search that leaves
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.search_site("Tanta", selector="#q2")
+
+        # a box that is not a search box is not a search
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.search_site("hello", selector="#comment")
+
+        # typing and Enter is still the gated gesture, in the site's own box
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.type_text("hello", selector="#q", press_enter=True)
+
+        # a link that is not a link still asks
+        with self.assertRaises(ApprovalRequiredError):
+            await operator.click(selector="#js")
+        # and a bare <button> outside a form keeps the grade it had, because the
+        # operator presses one to dismiss a cookie banner or turn a page
+        self.assertEqual((await operator.click(selector="#plain"))["risk"], GUARDED)

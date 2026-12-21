@@ -268,12 +268,26 @@ SOM_JS_DEFS = r"""
     if (!label && el.labels && el.labels.length) {
       label = Array.from(el.labels).map((n) => (n.innerText || '').trim()).join(' ');
     }
+    // What the element *is*, not only what it says. A click that is graded on a
+    // label can be talked past; these facts cannot. The form action is here
+    // because a search box whose form posts to another site leaves the site.
+    const form = el.form || null;
     return {
       found: true,
       label: label.slice(0, 160),
-      in_form: Boolean(el.form),
+      in_form: Boolean(form),
       tag: el.tagName.toLowerCase(),
-      type: attr(el, 'type').toLowerCase()
+      type: attr(el, 'type').toLowerCase(),
+      role: attr(el, 'role').toLowerCase(),
+      href: (el.href ? String(el.href) : ''),
+      has_href: Boolean(el.hasAttribute && el.hasAttribute('href')),
+      form_action: (form && form.action) ? String(form.action) : '',
+      search_box: Boolean(
+        attr(el, 'type') === 'search' || attr(el, 'role') === 'searchbox'
+        || (form && (String(attr(form, 'role')) === 'search'
+                     || /search/i.test(String(attr(form, 'action')))))
+        || (el.closest && el.closest('[role="search"]') !== null)
+      )
     };
   };
 

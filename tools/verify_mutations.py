@@ -59,6 +59,38 @@ MUTATIONS: List[Tuple[str, str, str, str, str]] = [
         'tests.test_phase1_browser_tool.TestAnApprovedActionRunsOnTheRetry.test_the_tool_collects_the_owners_yes_and_spends_it',
     ),
     (
+        "leaving the site the owner named is free",
+        'core/browser/policy.py',
+        '            host = destination_host(destination)',
+        '            host = ""',
+        'tests.test_phase1_browser_tool.TestReadingAndSearchingInsideTheSiteHeNamed'
+        '.test_leaving_the_site_he_named_asks',
+    ),
+    (
+        "any search box is free, not only one inside the site he named",
+        'core/browser/policy.py',
+        '            if args.get("search_box") and self.scope_host:',
+        '            if args.get("search_box"):',
+        'tests.test_phase1_browser_tool.TestReadingAndSearchingInsideTheSiteHeNamed'
+        '.test_a_search_with_no_site_named_asks',
+    ),
+    (
+        "a search whose form posts to another site is treated as a search",
+        'core/browser/policy.py',
+        '                destination = str(args.get("form_action") or "")',
+        '                destination = ""',
+        'tests.test_phase1_browser_tool.TestReadingAndSearchingInsideTheSiteHeNamed'
+        '.test_a_search_whose_form_posts_to_another_site_asks',
+    ),
+    (
+        "a link with no web address is treated as a link",
+        'core/browser/policy.py',
+        '                if not web_href(str(args.get("href") or "")):',
+        '                if False:',
+        'tests.test_phase1_browser_tool.TestReadingAndSearchingInsideTheSiteHeNamed'
+        '.test_a_link_that_is_not_really_a_link_asks',
+    ),
+    (
         'the browser client opens a session the moment it is built',
         'tools/browser_tool.py',
         '        self._closed = False\n        self._lock = threading.Lock()',

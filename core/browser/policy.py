@@ -33,6 +33,7 @@ import hashlib
 import json
 import re
 import secrets
+import urllib.parse
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Pattern, Sequence, Tuple
@@ -271,6 +272,43 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
 
 
+def destination_host(value: str) -> str:
+    """The host an action is declared to go to, or "" when it is not a hop.
+
+    A relative href, a bare fragment and an in-page query resolve against the
+    page's own origin, so they stay where they are and this returns nothing. A
+    script URL (``javascript:``, ``data:``) has no host at all: it cannot be
+    resolved here, so it is left to the caller to grade on the scheme rather
+    than being mistaken for the site the owner named.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(raw)
+        if parts.scheme in ("http", "https"):
+            return (parts.hostname or "").lower()
+    except ValueError:  # a URL too malformed to parse is not a host we trust
+        return ""
+    if parts.scheme:
+        return ""
+    if raw.startswith(("/", "#", "?")):
+        return ""
+    return (raw.split("/")[0].split("?")[0]).lower().strip(".")
+
+
+def web_href(value: str) -> bool:
+    """Whether a link's own href is a plain web address.
+
+    Anything else - ``javascript:``, ``data:``, an empty string - is a control
+    the page runs rather than a page it goes to, and a control can commit.
+    """
+    try:
+        return urllib.parse.urlsplit(str(value or "").strip()).scheme.lower() in ("http", "https")
+    except ValueError:
+        return False
+
+
 def canonical_json(payload: Dict[str, Any]) -> str:
     """Deterministic JSON: sorted keys, no incidental whitespace.
 
@@ -489,6 +527,9 @@ class BrowserPolicy:
     ) -> None:
         self.allowed_domains = {str(domain).lower().strip(".") for domain in (allowed_domains or [])}
         self.auto_login_domains = {str(domain).lower().strip(".") for domain in (auto_login_domains or [])}
+        #: The host the owner named when he asked for this work. Reading and
+        #: searching inside it is what he asked for; leaving it is not.
+        self.scope_host = ""
         self.gate = gate
         self.tokens = tokens or ApprovalTokenStore(clock=clock)
         self.clock = clock or time.time
@@ -512,9 +553,60 @@ class BrowserPolicy:
         return any(host == allowed or host.endswith("." + allowed) for allowed in self.auto_login_domains)
 
     # -------------------------------------------------------------- risk
+    def set_scope(self, url_or_host: str) -> str:
+        """Name the site this work is about: the host the owner pointed at."""
+        host = str(url_or_host or "").strip().lower()
+        if "//" in host:
+            host = urllib.parse.urlsplit(host).hostname or ""
+        self.scope_host = host.strip(".")
+        return self.scope_host
+
+    def within_scope(self, host: str) -> bool:
+        """Whether this host is the site he named, or under it.
+
+        A subdomain of the named site is the same site, and a parent of it is
+        too - a link from ``www.example.com`` to ``example.com`` never leaves.
+        The parent only counts when it has a dot of its own: ``org`` is a suffix,
+        not a site, and a link to it is a departure.
+        """
+        wanted = self.scope_host
+        host = str(host or "").lower().strip(".")
+        if not wanted or not host:
+            return False
+        if host == wanted or host.endswith("." + wanted):
+            return True
+        return "." in host and wanted.endswith("." + host)
+
     def classify(self, context: ActionContext) -> str:
         """The risk grade of one action. Never returns a lower grade by accident."""
         action = str(context.action or "").lower()
+        # Leaving the site the owner named is not reading, so it is never free.
+        # It is checked first, because every rule below is about work inside one
+        # site and none of them should be able to downgrade a departure. What
+        # counts as the destination differs by action: a navigation names it, a
+        # click carries the link's own href, and a search carries the form it
+        # would submit - a site's search box that posts somewhere else is a
+        # search that leaves the site, whatever the box is called.
+        if self.scope_host and action in ("navigate", "click", "search"):
+            args = context.args or {}
+            if action == "navigate":
+                destination = str(context.domain or "")
+            elif action == "click":
+                destination = str(args.get("href") or "")
+            else:
+                destination = str(args.get("form_action") or "")
+            host = destination_host(destination)
+            if host and not self.within_scope(host):
+                return CRITICAL
+        if action == "search":
+            # The owner's request to search a site he named is the permission to
+            # search it - but only the site's own search box is a search, and only
+            # inside the site he named. A comment box, a form that happens to
+            # submit on Enter, or a box used before any site was named is not.
+            args = context.args or {}
+            if args.get("search_box") and self.scope_host:
+                return SAFE
+            return CRITICAL
         labels = (context.target_label, str((context.args or {}).get("text", "")))
         if action in CRITICAL_ACTIONS:
             if action == "fill_secret" and self.auto_login_allowed(context.domain):
@@ -540,14 +632,30 @@ class BrowserPolicy:
             # A click is graded on what the element is, not only on what it says.
             # "Continue", "Next", "Add to cart", "Save changes" and an icon-only
             # button all commit something, and a page that calls its submit
-            # control "Continue" is ordinary. Inside a form, or on a submit
-            # control, a click is critical whatever the label reads.
+            # control "Continue" is ordinary. Inside a form, on a submit control,
+            # or on anything a page calls a button, a click is critical whatever
+            # the label reads. A bare <button> with no type attribute and no form
+            # around it keeps its old grade on purpose: the operator dismisses
+            # cookie banners and presses "Load more" as part of reading a page,
+            # and gating those would turn reading into a queue of questions.
             args = context.args or {}
             element_type = str(args.get("element_type") or "").lower()
             role = str(args.get("role") or "").lower()
+            tag = str(args.get("tag") or "").lower()
             if (args.get("in_form") or element_type in ("submit", "image", "button")
                     or role == "button"):
                 return CRITICAL
+            if tag == "a" and "has_href" in args:
+                # A link is reading only when it really is one. An anchor with no
+                # href reports an empty one, and an anchor with a script URL has
+                # one that is not a page: both are controls the page runs, and the
+                # old `<a href="javascript:del(5)">Delete</a>` is exactly that
+                # shape. Where the href points has already been checked, above.
+                # `has_href` in args is the probe saying it read the element at
+                # all: a driver that reports the tag and nothing else keeps the
+                # grade it had, rather than every link it cannot describe asking.
+                if not web_href(str(args.get("href") or "")):
+                    return CRITICAL
         if action == "press_key":
             # A key is not a label, so the generic destructive-label rule below is
             # the wrong question here: "Delete" on an ordinary field is an editing
