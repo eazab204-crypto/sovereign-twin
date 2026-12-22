@@ -86,7 +86,7 @@ class Grant:
     """
 
     __slots__ = ("_grant_id", "operation", "digest", "risk", "approved_by",
-                 "issued_at", "_spent", "_lock", "_mint")
+                 "issued_at", "_spent", "_claimed_by", "_lock", "_mint")
 
     def __init__(self, *, mint: Any, operation: str, digest: str, risk: str,
                  approved_by: str, issued_at: float) -> None:
@@ -113,6 +113,7 @@ class Grant:
         self.approved_by = str(approved_by)
         self.issued_at = float(issued_at)
         self._spent = False
+        self._claimed_by = ""
         self._lock = threading.Lock()
 
     @property
@@ -151,6 +152,7 @@ class Grant:
 
 
 def require_grant(grant: Any, operation: str) -> "Grant":
+    """Claim a spent grant for one driver call, and refuse a second one."""
     """The check every driver makes before it touches anything.
 
     A driver that takes a grant and does not check it is decoration; a driver that
@@ -169,6 +171,16 @@ def require_grant(grant: Any, operation: str) -> "Grant":
     if not grant.spent:
         raise PolicyDenied(
             f"the grant for {operation} was never spent; the facade spends it before it runs")
+    # Spent is not the same as used. A driver that is called twice with the same
+    # grant would otherwise run twice on one approval, so the claim is made here,
+    # under the grant's own lock, and it is a driver-level property rather than a
+    # promise the facade makes.
+    with grant._lock:
+        if grant._claimed_by:
+            raise PolicyDenied(
+                f"the grant for {operation} was already used by a driver; "
+                "one approval covers one action")
+        grant._claimed_by = operation
     return grant
 
 

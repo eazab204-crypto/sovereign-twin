@@ -183,13 +183,15 @@ _OPERATION_LIST: Tuple[Operation, ...] = (
         target="key",
         verification="the window that was asked for is still the foreground window "
                      "and the key was delivered to it"),
-    _op("key.hotkey", LOW_RISK,
+    # A hotkey is a program launcher: Win+R, then typing, runs anything the shell gate refuses without a yes.
+    _op("key.hotkey", DESTRUCTIVE,
         "Press a key combination, modifiers held down together.",
         required=("keys",),
         optional=("window",),
         target="keys",
         verification="the combination was delivered with every modifier held"),
-    _op("text.type", LOW_RISK,
+    # Typing into a window reaches whatever that window runs, a terminal included.
+    _op("text.type", DESTRUCTIVE,
         "Type a string as keystrokes into the foreground window.",
         required=("text",),
         optional=("window", "interval_ms"),

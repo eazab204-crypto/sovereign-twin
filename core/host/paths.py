@@ -294,15 +294,26 @@ class PathPolicy:
         # attacker would try is the one spelling the list does not see.
         checked = path
         if self.platform == "nt" and ":" in checked[2:]:
-            head, _, tail = checked.rpartition(":")
-            if tail and "\\" not in tail and "/" not in tail:
+            # Strip stream suffixes repeatedly: ".env::$DATA" names the default
+            # stream of ".env", and ".env:s:$DATA" names a named stream of it.
+            # One strip is one spelling short, so the loop runs until the name
+            # stops changing.
+            while ":" in checked[2:]:
+                head, _, tail = checked.rpartition(":")
+                if not tail or "\\" in tail or "/" in tail:
+                    break
                 checked = head
+            # "\.env::$DATA" leaves a trailing colon once the suffix is gone; the
+            # name is what is left of it.
+            checked = checked.rstrip(":")
         name = self._fold(path_module.basename(checked.rstrip(self._sep())))
         if name:
             for pattern in SENSITIVE_NAMES:
                 if _glob_match(name, self._fold(pattern)):
                     return True
-        folded = self._fold(path.replace("\\", "/"))
+        # The directory and relative rules read the same stripped path as the name
+        # rule: ".git\\config:$DATA" is ".git\\config" with a stream on the end.
+        folded = self._fold(checked.replace("\\", "/"))
         for directory in SENSITIVE_DIRS:
             marker = f"/{self._fold(directory)}/"
             if marker in folded + "/":

@@ -84,7 +84,12 @@ DENIED_PATTERNS: Tuple[Tuple[str, str], ...] = (
 
 #: Shapes that are refused because they exist to hide what a command does.
 ENCODED_PATTERNS: Tuple[Tuple[str, str], ...] = (
-    (r"(?i)-e(ncodedcommand)?\s+[A-Za-z0-9+/=]{20,}", "an encoded command hides what it runs"),
+    # Any flag that is a prefix of -EncodedCommand is the same flag to PowerShell:
+    # -e, -en, -enc, -ec, -Encoded, -encodedco, with - or / and an optional colon.
+    # One regex per spelling is a game of whack-a-mole, so the spellings are
+    # matched by prefix in _encoded_payloads and this entry is only the catch-all
+    # for a payload that could not be decoded.
+    (r"(?i)[-/]e[a-z]{0,13}:?\s*[A-Za-z0-9+/=]{20,}", "an encoded command hides what it runs"),
     (r"(?i)\bfrombase64string\b", "a base64 blob hides what it runs"),
     (r"(?i)\binvoke-expression\b|\biex\b\s*[\(\s]", "Invoke-Expression evaluates text as code"),
     (r"(?i)\bdownloadstring\b|\bdownloadfile\b|\bcurl\b|\biwr\b|\binvoke-webrequest\b",
@@ -164,10 +169,28 @@ class CommandPolicy:
         return CommandDecision(True, "allowed", decoded=decoded)
 
 
+#: ``-EncodedCommand`` and every prefix of it that PowerShell accepts as the same
+#: flag, after either separator and with or without a colon before the payload.
+_ENCODED_FLAG = re.compile(r"(?i)(?:^|[\s\"'`])[-/]([a-z]{1,14}):?\s*([A-Za-z0-9+/=]{20,})")
+
+
+def _is_encoded_flag(name: str) -> bool:
+    """True when this flag name is a spelling PowerShell reads as -EncodedCommand."""
+    return bool(name) and "encodedcommand".startswith(name.casefold())
+
+
 def _encoded_payloads(text: str) -> List[str]:
-    """Decode every ``-EncodedCommand`` payload in a command, for scanning."""
+    """Decode every ``-EncodedCommand`` payload in a command, for scanning.
+
+    Matched by prefix rather than by spelling: PowerShell accepts any unambiguous
+    prefix, so ``-e``, ``-en``, ``-enc``, ``-ec`` and ``-Encoded`` are one flag,
+    and a list of literal spellings would be one abbreviation behind forever.
+    """
     found: List[str] = []
-    for match in re.finditer(r"(?i)-e(?:ncodedcommand)?\s+([A-Za-z0-9+/=]{20,})", text):
+    for match in _ENCODED_FLAG.finditer(text):
+        if not _is_encoded_flag(match.group(1)):
+            continue
+        blob = match.group(2)
         blob = match.group(1)
         for decoder in (_b64_utf16, _b64_utf8):
             try:

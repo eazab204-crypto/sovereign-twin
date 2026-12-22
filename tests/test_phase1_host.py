@@ -112,6 +112,20 @@ class TestThePathRules(unittest.TestCase):
             with self.assertRaises(ProtectedPath, msg=name):
                 self.policy.check_write(str(self.root / name))
 
+    def test_an_alternate_data_stream_does_not_hide_a_credential_name(self):
+        # On NTFS ":<name>" is a stream of the same file, so writing it writes the
+        # file. Every spelling of that has to be refused, not the first one.
+        nt = PathPolicy(roots=[r"C:\workspace"], platform="nt")
+        for probe in (r"C:\workspace\.env:$DATA", r"C:\workspace\.env::$DATA",
+                      r"C:\workspace\.env:s:$DATA", r"C:\workspace\.git\config:$DATA",
+                      r"C:\workspace\.ssh\id_rsa:$DATA", r"C:\workspace\.env:stream"):
+            with self.assertRaises(ProtectedPath, msg=probe):
+                nt.check_write(probe)
+            with self.assertRaises(ProtectedPath, msg=probe):
+                nt.check_read(probe)
+        # A stream on an ordinary file is the same ordinary file.
+        self.assertTrue(nt.check_write(r"C:\workspace\notes.txt:$DATA"))
+
     def test_reading_outside_the_workspace_needs_the_switch(self):
         outside = tempfile.mkdtemp()
         with self.assertRaises(ProtectedPath):
@@ -170,6 +184,21 @@ class TestTheSingleDoor(unittest.TestCase):
             grant.consume("fs.write", {"path": str(self.root / "b.txt"), "content": "two"})
         with self.assertRaises(PolicyDenied):
             grant.consume("fs.write", {"path": str(self.root / "a.txt"), "content": "one"})
+
+    def test_one_grant_cannot_drive_two_driver_calls(self):
+        from core.host.policy import require_grant
+
+        engine = FileSystemEngine(self.policy.paths)
+        target = str(self.root / "once.txt")
+        authorization = self.policy.authorize("fs.write", {"path": target, "content": "x"})
+        grant = authorization.grant
+        grant.consume("fs.write", {"path": target, "content": "x"})
+        engine.write_text(grant, target, "x")
+        with self.assertRaises(PolicyDenied):
+            engine.write_text(grant, target, "x")
+        # And the check that makes it so is the one every driver calls.
+        with self.assertRaises(PolicyDenied):
+            require_grant(grant, "fs.write")
 
     def test_a_grant_for_a_read_does_not_cover_a_delete(self):
         authorization = self.policy.authorize("fs.read", {"path": str(self.root / "a.txt")})
@@ -271,10 +300,28 @@ class TestTheFacadeOnASimulatedDesktop(unittest.TestCase):
         self.assertEqual(tuple(self.backend.pointer_position()), (120, 240))
 
     def test_typing_reaches_the_window_and_is_reported_as_delivered(self):
+        # Typing is destructive now, because the window it reaches may be a
+        # terminal: the owner says yes, then the text lands and is read back.
+        from core.approval import DurableApprovalGate
+
+        gate = DurableApprovalGate(self.root / "saga.db")
+        self.addCleanup(gate.close)
+        agent = WindowsHostAgent(self.backend, _policy(self.root, gate=gate),
+                                 evidence_dir=self.root / "evidence")
         handle = self.backend.list_windows()[0].handle
-        receipt = self.agent.execute("text.type", {"text": "hello", "window": handle})
+        parameters = {"text": "hello", "window": handle}
+        refused = agent.execute("text.type", parameters)
+        self.assertEqual(refused["status"], Status.APPROVAL_REQUIRED, refused)
+
+        asked = agent.request_approval("text.type", parameters)
+        self.assertTrue(agent.policy.grant_approval(asked["token"]))
+        receipt = agent.execute("text.type", parameters, approval_token=asked["token"])
         self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
         self.assertIn("hello", self.backend.typed_in(handle))
+
+    def test_a_hotkey_that_can_start_a_program_asks_first(self):
+        receipt = self.agent.execute("key.hotkey", {"keys": ["win", "r"]})
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
 
     def test_a_launch_is_verified_by_the_process_and_a_close_by_the_window(self):
         launched = self.agent.execute("app.launch", {"executable": "notepad.exe"})
@@ -340,12 +387,24 @@ class TestTheCommandPolicy(unittest.TestCase):
             self.assertFalse(decision.allowed, command)
             self.assertIn(reason, decision.reason, command)
 
-    def test_an_encoded_command_is_decoded_and_scanned_rather_than_waved_through(self):
+    def test_every_spelling_of_an_encoded_command_is_caught(self):
+        # The class, not the example: PowerShell accepts any unambiguous prefix of
+        # -EncodedCommand, after either separator, with or without a colon.
         import base64
 
         payload = "reg add HKLM\\Software\\X /v Y /d Z"
         encoded = base64.b64encode(payload.encode("utf-16-le")).decode("ascii")
-        decision = self.policy.check(f"powershell -EncodedCommand {encoded}")
+        for flag in ("-EncodedCommand", "-Encoded", "-encodedco", "-enc", "-en", "-e",
+                     "-ec", "/e", "-E:", "-ec:", "/enc:"):
+            decision = self.policy.check(f"powershell {flag} {encoded}")
+            self.assertFalse(decision.allowed, f"{flag} was allowed: {decision.reason}")
+
+    def test_a_nested_encoded_command_is_caught_too(self):
+        import base64
+
+        payload = "reg add HKLM\\Software\\X /v Y /d Z"
+        encoded = base64.b64encode(payload.encode("utf-16-le")).decode("ascii")
+        decision = self.policy.check(f'powershell -c "powershell -enc {encoded}"')
         self.assertFalse(decision.allowed, decision.reason)
 
     def test_a_command_that_fetches_code_is_refused(self):
@@ -470,6 +529,27 @@ class TestTheHostToolAdapter(unittest.TestCase):
         self.assertIn("cmd.elevated", capabilities["unimplemented"])
         # The tool class exists and is the one the runtime registers under "host".
         self.assertEqual(HostTool.name, "host")
+
+
+class TestTheSuiteLeavesNoJunkInTheTree(unittest.TestCase):
+    """A test that writes where it should not is a test that breaks the checkout."""
+
+    def test_no_file_in_the_repository_root_has_a_backslash_in_its_name(self):
+        # A Windows-shaped path handed to a POSIX write lands in the working
+        # directory as one file with backslashes in its name. Fourteen of those
+        # reached a commit once, and git then refused to check the branch out on
+        # Windows at all, so this is the guard that would have caught it.
+        root = Path(__file__).resolve().parent.parent
+        offenders = sorted(name for name in os.listdir(root) if "\\" in name or ":" in name)
+        self.assertEqual(offenders, [],
+                         f"the working tree has Windows-shaped names in it: {offenders}")
+
+    def test_a_windows_path_given_to_a_posix_policy_is_not_written_here(self):
+        # The policy that normalises Windows paths is for the rules, not for the
+        # disk: asking it about a path must not create anything.
+        nt = PathPolicy(roots=[r"C:\workspace"], platform="nt")
+        nt.check_write(r"C:\workspace\notes.txt")
+        self.assertFalse(os.path.exists(os.path.join(os.getcwd(), "C:\\workspace\\notes.txt")))
 
 
 class TestTheBackendChoice(unittest.TestCase):

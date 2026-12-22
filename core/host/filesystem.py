@@ -114,18 +114,21 @@ class FileSystemEngine:
     def observe(self, path: Any, *, with_digest: bool = True) -> Dict[str, Any]:
         """What one path is right now, for a verifier, in the shape ``stat`` returns."""
         try:
-            return self._info(self.policy.resolve(path), with_digest=with_digest).as_dict()
+            return self._info(self.policy.check_read(path), with_digest=with_digest).as_dict()
         except TargetNotFound:
             return {"path": str(path), "exists": False}
 
     def observe_exists(self, path: Any) -> bool:
         """Whether one path is there right now, for a verifier."""
-        resolved = self.policy.resolve(path)
+        try:
+            resolved = self.policy.check_read(path)
+        except (ProtectedPath, InvalidArgument):
+            return False
         return Path(resolved.path).exists()
 
     def observe_dir(self, path: Any, *, limit: int = 200) -> List[str]:
         """The names in one directory right now, for a verifier."""
-        resolved = self.policy.resolve(path)
+        resolved = self.policy.check_read(path)
         try:
             return sorted(item.name for item in Path(resolved.path).iterdir())[:limit]
         except OSError:
