@@ -227,6 +227,15 @@ class NativeDialog:
             ctypes.cast(self.template, ctypes.c_void_p), None, self.proc, 0) or 0)
         if not self.handle:
             raise OSError(f"the dialog could not be created: {ctypes.get_last_error()}")
+        self.kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+        self.creation_thread = int(self.kernel32.GetCurrentThreadId())
+        if no_default:
+            # Windows gives a fresh dialog a default button whether or not one carries
+            # BS_DEFPUSHBUTTON, so a fixture that only omits the style still answers
+            # DM_GETDEFID with the first push button. Clearing it is what makes the
+            # dialog genuinely have none - and it has to be cleared after the dialog
+            # exists, which is why it is here and not beside the styles.
+            self.user32.SendMessageW(wintypes.HWND(self.handle), 0x0401, 0, 0)
         self.user32.ShowWindow(wintypes.HWND(self.handle), SW_SHOW)
         self._settle()
 
@@ -678,6 +687,8 @@ class ActivationDialog:
         self.commands = []         # every WM_COMMAND, notifications included
         self.focused_id = 0        # the control the test last focused
         self.attached = False      # whether bring_forward attached the input queues
+        self.dialog_thread = 0     # the thread that owns this dialog
+        self.dialog_process = 0    # the process that owns it
         self.trace = []            # every message the dialog procedure received
         self.pump_thread = 0       # the thread the last pump ran on
         self.creation_thread = 0   # the thread that created the dialog
@@ -756,13 +767,6 @@ class ActivationDialog:
         ]
         self.default_control_id = 0 if no_default else (
             ID_DELETE if destructive else IDOK)
-        DM_SETDEFID = 0x0401
-        if no_default:
-            # Windows gives a fresh dialog a default button whether or not one carries
-            # BS_DEFPUSHBUTTON, so a fixture that only omits the style still answers
-            # DM_GETDEFID with the first push button. Clearing it is what makes the
-            # dialog genuinely have none, and the fixture proves it below.
-            self.user32.SendMessageW(wintypes.HWND(self.handle), DM_SETDEFID, 0, 0)
         raw = _template(title, items)
         self.template = ctypes.create_string_buffer(raw, len(raw))
         self.handle = int(self.user32.CreateDialogIndirectParamW(
@@ -797,12 +801,18 @@ class ActivationDialog:
         self.kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
         owner = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(wintypes.HWND(self.handle), ctypes.byref(owner))
+        # The return value is the thread that owns the window; the out parameter is the
+        # process. AttachThreadInput takes a thread id, so passing the process id made
+        # every attach fail silently and "attached" always False.
+        owner_thread = int(user32.GetWindowThreadProcessId(
+            wintypes.HWND(self.handle), ctypes.byref(owner)) or 0)
+        self.dialog_thread = owner_thread
+        self.dialog_process = int(owner.value)
         mine = int(self.kernel32.GetCurrentThreadId())
         attached = False
-        if int(owner.value) and int(owner.value) != mine:
+        if owner_thread and owner_thread != mine:
             attached = bool(user32.AttachThreadInput(wintypes.DWORD(mine),
-                                                     wintypes.DWORD(int(owner.value)),
+                                                     wintypes.DWORD(owner_thread),
                                                      wintypes.BOOL(True)))
         self.attached = bool(attached)
         try:
@@ -816,7 +826,7 @@ class ActivationDialog:
         finally:
             if attached:
                 user32.AttachThreadInput(wintypes.DWORD(mine),
-                                         wintypes.DWORD(int(owner.value)),
+                                         wintypes.DWORD(owner_thread),
                                          wintypes.BOOL(False))
         time.sleep(0.15)
         return self.foreground()
@@ -1290,6 +1300,11 @@ class TestRealEnterActivation(unittest.TestCase):
     def test_h_buttons_with_no_default_are_not_guessed_at(self):
         dialog = ActivationDialog(default="OK", no_default=True)
         try:
+            # The fixture proves itself before the scenario proves anything: a dialog
+            # that quietly has a default would make this a test of the resolver against
+            # a fixture that is not what its name says.
+            self.assertEqual(dialog.default_id(), 0,
+                             "the fixture's dialog reports a default button")
             self.assertTrue(dialog.focus(100), "the edit could not be focused")
             target, reported, focused_handle = self._observe(dialog)
             dialog.activations.clear()

@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 96 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 97 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -645,10 +645,18 @@ which is the shape of every Enter and Tab scenario so far.
 **Test H was a fixture defect, and the fixture now proves itself.** The detail line said
 `manager default 1, source 'dm_getdefid'`, so that dialog really did have a default:
 Windows gives a fresh dialog a default button whether or not one carries
-`BS_DEFPUSHBUTTON`. The fixture now clears it with `DM_SETDEFID` and the scenario asserts
-`default_id() == 0` before it asserts anything about the resolver, so a fixture that
-quietly has a default fails as a fixture rather than passing as a resolver result. The
-positive case - a dialog with a real default - keeps its own test.
+`BS_DEFPUSHBUTTON`. The fixture clears it with `DM_SETDEFID` after the dialog exists -
+the first attempt sent it before `self.handle` was assigned, which would have been an
+`AttributeError` on Windows and is exactly the kind of harness defect CI cannot see - and
+scenario H now asserts `default_id() == 0` before it asserts anything about the resolver,
+so a fixture that quietly has a default fails as a fixture rather than passing as a
+resolver result. The positive case - a dialog with a real default - keeps its own test.
+
+**The same process-id mistake was still in `bring_forward()`.** `AttachThreadInput` takes
+a thread id, and the harness was handing it the process id from the same out parameter,
+so every attach failed silently and the `attached` field the specialist asked for read
+False while the queues were never joined. Both call sites now use the owning thread, and
+`dialog_thread` and `dialog_process` are recorded separately.
 
 ## D2. The security acceptance gate
 
@@ -885,13 +893,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-96 commits, then this document, which is the 97th. Its own sha
+97 commits, then this document, which is the 98th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 97.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 98.
 
 ```
 this commit  The report's numbers are this run's numbers
+1e8ff7b Host agent: run dialog navigation in the pump, and trace the dialog's messages
 76744d7 Host agent: bind GetCurrentThreadId from kernel32, and prove the COM ledger
 70918c7 Report: regenerate the commit list and count at the code commit
 7983ec5 Host agent: bound the UIA queue, keep a custom dialog's default, regenerate the numbers
