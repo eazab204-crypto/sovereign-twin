@@ -117,7 +117,8 @@ def _posix_zone_name() -> str:
     return ""
 
 
-def local_zone(timezone_name: str = "") -> Tuple[str, str]:
+def local_zone(timezone_name: str = "",
+               moment: "Any" = None) -> Tuple[str, str]:
     """The zone's name and this machine's local time in it, or ("", "") when unknown.
 
     The order is deliberate. A configured name wins, because a deployment that says
@@ -126,6 +127,11 @@ def local_zone(timezone_name: str = "") -> Tuple[str, str]:
     only thing that knows about daylight saving for that moment. On POSIX the zone
     comes from ``TZ`` or ``/etc/localtime``.
 
+    ``moment`` is the instant to show, not "now": the receipt's own start. Passing
+    nothing shows the current time, which is right for a caller asking what the
+    machine's zone is and wrong for a receipt, whose two clocks have to be the same
+    instant. A receipt stamped two hours after its action must say so in both fields.
+
     What it does not do: fall back to UTC and call it local. A receipt that says
     ``timezone: UTC`` on a machine in Cairo is a wrong fact that looks right, and a
     memory service reading it has no way to tell. When the zone cannot be named, the
@@ -133,7 +139,8 @@ def local_zone(timezone_name: str = "") -> Tuple[str, str]:
     """
     from datetime import datetime, timezone as _timezone
 
-    moment = datetime.now(_timezone.utc)
+    if moment is None:
+        moment = datetime.now(_timezone.utc)
     if timezone_name:
         try:
             zone = ZoneInfo(timezone_name)
@@ -213,7 +220,7 @@ class ActionReceipt:
         self.timestamp_utc = moment.isoformat(timespec="seconds").replace("+00:00", "Z")
         # The local fields are the machine's local time and its zone name, or they
         # are empty and the receipt says why. Never UTC wearing a local label.
-        name, local = local_zone(timezone_name)
+        name, local = local_zone(timezone_name, moment)
         self.timezone = name
         self.timestamp_local = local
         if not local:

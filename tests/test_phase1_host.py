@@ -689,18 +689,28 @@ class TestTheDurableEventMetadata(unittest.TestCase):
 
         from core.host import receipts as receipts_module
 
-        name, local = receipts_module.local_zone()
+        # A fixed instant, two hours back: the two clocks on one receipt have to be
+        # the same moment, and a receipt stamped "now" would hide a mismatch.
+        import datetime as _dt2
+        import time as _time
+
+        started = _time.time() - 7200
+        moment = _dt2.datetime.fromtimestamp(started, tz=_dt2.timezone.utc)
+        name, local = receipts_module.local_zone("", moment)
         if ON_WINDOWS:
             # The runner may genuinely be in UTC, so identity is what is checked,
             # not the absence of the string "UTC".
             self.assertTrue(name, "no zone name on Windows")
             self.assertEqual(name, receipts_module.windows_zone_name(),
                              "the zone name is not the one Windows reports")
-            expected = _dt.datetime.now(_dt.timezone.utc).astimezone()
-            self.assertEqual(local, expected.isoformat(timespec="seconds"),
+            self.assertEqual(local, moment.astimezone().isoformat(timespec="seconds"),
                              "the local time is not the machine's local time")
         else:
             self.assertTrue(name or not local, "a local time with no zone name")
+        if local:
+            self.assertEqual(_dt2.datetime.fromisoformat(local),
+                             moment.replace(microsecond=0),
+                             "the local field is a different instant from the UTC one")
         receipt = ActionReceipt(operation="window.list", started_at=1_700_000_000.0)
         receipt.stamp(clock=lambda: 1_700_000_000.0)
         self.assertTrue(receipt.timestamp_utc.endswith("Z"))
@@ -743,8 +753,27 @@ class TestTheDurableEventMetadata(unittest.TestCase):
         self.assertEqual(name, from_api, "TZ overrode the machine's own zone")
         import datetime as _dt
 
-        self.assertEqual(local, _dt.datetime.now(_dt.timezone.utc).astimezone()
-                         .isoformat(timespec="seconds"))
+        self.assertTrue(local, "no local time from the Windows zone")
+        # The local field is the same instant as the UTC one, in this machine's zone.
+        utc_now = _dt.datetime.now(_dt.timezone.utc)
+        self.assertLessEqual(abs((_dt.datetime.fromisoformat(local) - utc_now).total_seconds()), 5)
+
+    def test_both_clocks_on_a_receipt_are_the_same_instant(self):
+        # The local field used to be "now" while the UTC field was the action's
+        # start, so one receipt carried two instants. A ten-minute command was ten
+        # minutes out, and nothing said so.
+        import datetime as _dt
+        import time as _time
+
+        started = _time.time() - 7200
+        receipt = ActionReceipt(operation="cmd.run", started_at=started)
+        receipt.stamp(clock=lambda: _time.time())
+        utc = _dt.datetime.fromisoformat(receipt.timestamp_utc.replace("Z", "+00:00"))
+        self.assertEqual(int(utc.timestamp()), int(started))
+        if receipt.timestamp_local:
+            local = _dt.datetime.fromisoformat(receipt.timestamp_local)
+            self.assertEqual(local, utc.replace(microsecond=0),
+                             "timestamp_local is not the instant timestamp_utc names")
 
     def test_a_configured_zone_wins_and_is_not_silently_utc(self):
         from core.host import receipts as receipts_module
