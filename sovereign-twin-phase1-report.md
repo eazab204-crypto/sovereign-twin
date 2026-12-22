@@ -292,60 +292,42 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | **partly met** | the design and its ten decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 22 checks: 15 against native windows and dialogs, 7 that deliver real Enter and compare the activation Windows reported; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51063511132 on `fdf4d0d`: all four jobs success, `Ran 2042 tests`, Linux `OK (skipped=46)` twice, Windows `OK (skipped=132)`, Docker green |
+| 12 | full CI matrix passes | met | run 51110636490 on `b02413d`: all four jobs success, `Ran 2059 tests`, Linux `OK (skipped=53)` twice, Windows `OK (skipped=139)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51063511132 on `fdf4d0d`: `Ran 2042 tests` on both Linux versions, Windows and the Docker build, all four jobs success; the same 2042 green locally in five chunks over all 39 modules; README counts machine-checked |
+| 14 | no regressions | met | run 51110636490 on `b02413d`: `Ran 2059 tests` on both Linux versions, Windows and the Docker build, all four jobs success; the same 2059 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
-**Verdict: NOT ACCEPTED.** Items 9 and 10 are open: the real UI Automation path has
-not been exercised on Windows by anyone. Fifteen checks are written, they skip on every
-CI job with that reason, and a skip is not a pass. Everything the hosted runner can
-prove is green - 2042 tests on both Linux versions, Windows and the Docker build - and
-that is the whole of the claim this report makes.
+**Verdict: PARTIALLY VERIFIED - NATIVE WINDOWS ACCEPTANCE PENDING.** Item 9 is partly
+met: the apartment design and its ten decision tests exist, and the apartment itself has
+not been exercised. Item 10 is written and unrun: twenty-two native checks, including
+seven that deliver real Enter through `SendInput` and compare the activation Windows
+reported with the one the layer predicted. Everything a hosted runner can prove is green
+- 2059 tests on both Linux versions, Windows and the Docker build - and that is the
+whole of the claim. It is not "all tests passed": the native half has not run.
 
 ## E. CI
 
-Run 51063511132 on `fdf4d0d`:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51063511132
+Run 51110636490 on `b02413d`:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51110636490
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 2042 tests in 111.549s`, `OK (skipped=46)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 2042 tests in 107.646s`, `OK (skipped=46)` |
-| Windows 3.10 (windows-latest) | success | `Ran 2042 tests in 179.955s`, `OK (skipped=132)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 2059 tests in 109.086s`, `OK (skipped=53)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 2059 tests in 118.545s`, `OK (skipped=53)` |
+| Windows 3.10 (windows-latest) | success | `Ran 2059 tests in 189.831s`, `OK (skipped=139)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
-`fdf4d0d` is the sha this run tested. The commit that carries this paragraph changes
-one file, `sovereign-twin-phase1-report.md`, and `git diff --stat fdf4d0d HEAD` is the
-check that it changes no executable code - the same arrangement the previous paragraph
-describes for `a4a637e`, which run 51060077758 tested and which also passed all four
-jobs. One earlier run, 51059613221 on `e493b10`, was **cancelled** by the push of
-`a4a637e` before its Python jobs finished: the workflow cancels a superseded run on the
-same branch, so it is named here rather than quoted.
+Skips rose by seven on every runner: the native suite's Enter-activation scenarios went
+from fifteen checks to twenty-two, and all twenty-two need Windows, comtypes and an
+interactive desktop. **Real UI Automation and real Enter activation were not exercised
+in CI.** A skip is not a pass.
 
-Skips grew by ten on every runner when the real-automation suite went from five checks
-to fifteen, and all ten need Windows, comtypes and an interactive desktop. **Real UI
-Automation was not exercised in CI.** A skip is not a pass: the command that runs them
-is `python -m tests.test_phase1_uia_windows` on the machine with the desktop, and its
-result is the owner's to give.
+The Windows reasons, counted from this run's log - 140 reason lines for 139 skips,
+because the POSIX group-kill test prints its skip line in two places: 40 POSIX
+permission bits, 40 POSIX shell-script fake engines, 27 no real browser, **22
+comtypes**, 6 `setrlimit`, 2 `killpg`, 1 fake Blender, 1 `flock`, 1 Playwright.
 
-The Windows skip reasons, counted from the log of the run before this one (same suite,
-same reasons) - 133 reason lines for 132 skips, because the POSIX group-kill test
-prints its skip line in two places:
-
-| Reason | Lines |
-| --- | --- |
-| POSIX permission bits do not exist on Windows | 40 |
-| the fake engine is a POSIX shell script | 40 |
-| no real browser: playwright is not installed | 27 |
-| comtypes is not installed, so the automation client is not available | 15 |
-| `setrlimit` is POSIX-only | 6 |
-| `killpg` does not exist on Windows | 2 |
-| the fake Blender is a POSIX shell script | 1 |
-| `flock` does not exist on Windows | 1 |
-| Playwright is not installed; the recorded-reason test covers it | 1 |
-
-Local, this session: 2042 tests green in five chunks covering all 39 modules.
+Local, this session: 2059 tests green in chunks over all 39 modules.
 
 ## F. Capability verification matrix
 
@@ -436,13 +418,16 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-Fifty-eight commits, then this document, which is the fifty-ninth. Its own sha
+Sixty-three commits, then this document, which is the sixty-fourth. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 59.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 64.
 
 ```
 this commit  The report's numbers are this run's numbers
+b02413d The apartment has one owner per thread, and Enter is proved by SendInput
+d51417a The report cites the run on the commit the branch is at
+fdf4d0d The three nits, and the one constant a published table could not check
 e493b10 The document says what Enter does, and keeps five kinds of proof apart
 d5919d2 Enter is resolved to the control it would press, from identifiers read rather than recalled
 76a5f06 The report's numbers are this run's numbers, at 56 commits
