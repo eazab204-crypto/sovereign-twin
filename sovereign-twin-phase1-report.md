@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 101 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 103 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -936,13 +936,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-101 commits, then this document, which is the 102nd. Its own sha
+103 commits, then this document, which is the 104th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 102.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 103.
 
 ```
 this commit  The report's numbers are this run's numbers
+c5eee66 Host agent: report G as two checks, one for Windows and one for the policy
 e58fae3 Host agent: Enter is kept only when the control asks for it, and the trace covers the control
 22fca4d Host agent: trace the focused control, and fix the fixture that was hiding G
 f57a5b1 Host agent: put the default-clearing block in the class that has the parameter
