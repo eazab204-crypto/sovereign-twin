@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 86 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 87 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -442,6 +442,35 @@ fake `SystemRoot` and does not invent one that is absent, and that the type-libr
 helper raises a sentence rather than an ImportError. The suite has not been re-run on
 Windows since the fix.
 
+## C5. The second real Windows run
+
+The owner ran the native suite again, and it found three defects that no Linux test
+could: two in the native test file itself, one in a claim the test made about the
+product.
+
+**1. The dialog template could not be built.** Every activation check died in
+`NativeDialog`/`ActivationDialog` construction, before a dialog existed: `struct.pack`
+was given `identifier = -1` for a WORD field and the style as a WORD when `WS_POPUP`
+alone overflows it. A DLGTEMPLATE id is a WORD and -1 means `0xFFFF`; the style is a
+DWORD. Both are packed correctly now, and a Linux test builds the template and asserts
+the bytes - the style as a DWORD, the count as a WORD, the no-id value as `0xFFFF` - so
+this cannot come back on a machine where nobody can run the native suite.
+
+**2. The fail-closed check asserted the wrong thing.** `test_f_an_invalid_handle_fails_closed`
+called `WindowsBackend().enter_target(0)` and expected a report; the backend raises
+`TargetNotFound`, because a window that does not exist is not something to observe. The
+backend is right and the test was wrong: the refusal is the contract, and the layer above
+it turns a refusal into an unavailable observation, which is what makes the decision ask.
+The test now asserts both halves - the backend raises, and an unavailable observation
+resolves to "ask" - and says in its own line which half it is proving.
+
+**3. The type-library fix was in the wrong place, or so the run suggested.** The run
+reported the same ImportError, but it had started before the checkout moved: the block
+pulled after the native suite had already begun, so it measured `834ea22`, where
+`_automation()` still imported `comtypes.gen` directly. At the current tip that import
+exists in exactly one place, `_uiautomation_client()`, and a Linux test now reads the
+package and fails if a generated comtypes module is imported anywhere else.
+
 ## D2. The security acceptance gate
 
 Filled in with evidence, not asserted. "Met" means a named check proves it here;
@@ -675,13 +704,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-86 commits, then this document, which is the 87th. Its own sha
+87 commits, then this document, which is the 88th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 87.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 88.
 
 ```
 this commit  The report's numbers are this run's numbers
+41681d5 Say what the launch check actually does: a copy, not a protected binary
 fe6fc83 Section E cites the run on the code commit, Windows included
 55b821f The skip reason is the layer's own, and a group's failure is labelled as one
 b719a56 Launch a copy of Notepad from the workspace, not System32

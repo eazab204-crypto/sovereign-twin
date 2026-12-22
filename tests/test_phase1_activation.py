@@ -86,6 +86,47 @@ class TestTheIdentifiersAreTheSdkValues(unittest.TestCase):
         self.assertEqual(winapi.IDOK, 1)
         self.assertEqual(winapi.SMTO_ABORTIFHUNG, 0x0002)
 
+
+        # The native suite builds its dialogs from a DLGTEMPLATE, and both of these
+        # stopped the first real Windows run: the template's id field is a WORD, so -1
+        # has to travel as 0xFFFF, and the style is a DWORD, not a WORD. Neither can be
+        # exercised here, but the bytes can.
+        with self.subTest(guard="a dialog template can be built at all"):
+            import struct
+
+            from tests.test_phase1_uia_windows import _item, _template
+
+            item = _item(-1, 0x0082, "static", 10, 10, 300, 20, 0x50000000)
+            self.assertEqual(struct.unpack("<I", item[:4])[0], 0x50000000)
+            self.assertEqual(struct.unpack("<H", item[16:18])[0], 0xFFFF,
+                             "the no-id value has to be packed as a WORD, not as -1")
+            template = _template("t", [item])
+            self.assertEqual(struct.unpack("<I", template[:4])[0] & 0x80000000,
+                             0x80000000, "WS_POPUP has to survive as a DWORD")
+            self.assertEqual(struct.unpack("<H", template[8:10])[0], 1,
+                             "the control count is a WORD")
+
+        with self.subTest(guard="the generated comtypes module is imported in one place"):
+            import inspect
+            from pathlib import Path
+
+            from core.host import uia as uia_module
+
+            helper = inspect.getsource(uia_module._uiautomation_client)
+            self.assertIn("comtypes.gen", helper)
+            whole = Path("core/host/uia.py").read_text(encoding="utf-8")
+            self.assertEqual(
+                whole.count("from comtypes.gen import"),
+                helper.count("from comtypes.gen import"),
+                "a generated comtypes module is imported outside _uiautomation_client, "
+                "which is the line a fresh machine fails on")
+            offenders = [f"{path.name}:{number}"
+                         for path in sorted(Path("core/host").glob("*.py"))
+                         if path.name != "uia.py"
+                         for number, line in enumerate(
+                             path.read_text(encoding="utf-8").splitlines(), 1)
+                         if "comtypes.gen" in line]
+            self.assertEqual(offenders, [], "another module imports a generated module")
     def test_an_element_carries_no_default_flag_it_was_never_given(self):
         class Fake:
             CurrentControlType = 50000

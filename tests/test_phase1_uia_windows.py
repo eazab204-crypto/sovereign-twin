@@ -126,7 +126,11 @@ def _pad(data: bytes) -> bytes:
 def _item(identifier: int, klass: int, text: str, x: int, y: int, cx: int, cy: int,
           style: int) -> bytes:
     """One DLGITEMTEMPLATE, as the dialog manager reads it."""
-    body = struct.pack("<I I h h h h H", style, 0, x, y, cx, cy, identifier)
+    # A DLGITEMTEMPLATE id is a WORD: -1 is the "no id" value and has to travel as
+    # 0xFFFF, not as a signed -1, which struct refuses for "H". That refusal is what
+    # stopped every activation dialog from being built on the first real Windows run.
+    identity = 0xFFFF if int(identifier) < 0 else int(identifier)
+    body = struct.pack("<I I h h h h H", style, 0, x, y, cx, cy, identity)
     body += struct.pack("<H", 0xFFFF) + struct.pack("<H", klass)  # class as an ordinal
     body += _wsz(text)
     body += struct.pack("<H", 0)  # no creation data
@@ -135,7 +139,10 @@ def _item(identifier: int, klass: int, text: str, x: int, y: int, cx: int, cy: i
 
 def _template(title: str, items) -> bytes:
     """A DLGTEMPLATE with a menu-less, class-less dialog and its controls."""
-    header = struct.pack("<H I h h h h h",
+    # DLGTEMPLATE is a DWORD style, a DWORD extended style, a WORD control count and
+    # four shorts. The style was packed as a WORD, and WS_POPUP alone overflows that,
+    # so the template could not be built at all.
+    header = struct.pack("<I I H h h h h",
                          WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME,
                          0, len(items), 0, 0, 340, 220)
     data = header + struct.pack("<H", 0) + struct.pack("<H", 0) + _wsz(title)
@@ -1000,13 +1007,21 @@ class TestRealEnterActivation(unittest.TestCase):
 
     def test_f_an_invalid_handle_fails_closed(self):
         from core.host import activation
+        from core.host.errors import TargetNotFound
         from core.host.win32 import WindowsBackend
 
-        reported = WindowsBackend().enter_target(0, buttons_present=True)
+        # The backend refuses to answer for a window that does not exist: there is
+        # nothing to observe, and inventing an observation would be a guess. That is
+        # its contract, and the layer above turns the refusal into an unavailable
+        # observation - which is the fail-closed answer this scenario is about.
+        with self.assertRaises(TargetNotFound):
+            WindowsBackend().enter_target(0, buttons_present=True)
         target = activation.resolve(
             "Enter", (), focused=None,
-            observation=activation.EnterObservation.from_dict(reported))
-        self._report("F: an invalid handle asks rather than assumes",
+            observation=activation.EnterObservation(
+                available=False, buttons_present=True,
+                reason="there is no window with handle 0"))
+        self._report("F: an invalid handle is refused, and the decision asks",
                      target.asks, f"kind {target.kind}")
         self.assertTrue(target.asks)
 
