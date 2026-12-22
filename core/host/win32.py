@@ -235,6 +235,13 @@ class WindowsBackend(HostBackend):
         When the first and the third disagree, the answer is ambiguous rather than a
         choice between them: two sources that each claim to know, disagreeing, is not
         a fact. Nothing here guesses a default from the presence of a button.
+
+        One more fact travels with the answer: whether the focused control takes Enter
+        itself. A multiline edit inserts a newline, and Windows never gives that Enter
+        to a button - so a resolver that treats every non-button focus as "the default
+        gets it" would be wrong there. It is read from the focused control's own window
+        style (``ES_MULTILINE``), not guessed from its role, because a single-line and
+        a multiline edit are the same role and behave differently.
         """
         info = self.window_info(int(handle))
         classic = str(info.class_name or "").casefold() == "#32770"
@@ -318,11 +325,24 @@ class WindowsBackend(HostBackend):
         elif dialog is True:
             reason.append("the dialog reports no default button")
 
+        takes_enter, takes_source = False, ""
+        try:
+            focused_now = uia.focused()
+            element = focused_now.get("element") or {}
+            if str(element.get("role") or "") in ("edit", "document", "text"):
+                control = int(focused_now.get("window_handle") or 0)
+                if control and winapi.control_is_multiline(control):
+                    takes_enter, takes_source = True, "ES_MULTILINE"
+        except Exception as exc:  # noqa: BLE001 - focus is best effort, never a crash
+            reason.append(f"whether the focus takes Enter is unknown ({exc})")
+
         return {"available": answered or dialog is not None,
                 "dialog": dialog, "dialog_source": dialog_source,
                 "default": default, "default_source": source,
                 "buttons_present": bool(buttons_present),
                 "conflict": bool(conflict),
+                "focused_takes_enter": takes_enter,
+                "focused_takes_enter_source": takes_source,
                 "reason": "; ".join(part for part in reason if part)}
 
     def window_at(self, x: int, y: int) -> Optional[WindowInfo]:

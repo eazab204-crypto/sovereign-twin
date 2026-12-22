@@ -520,6 +520,8 @@ def _target_phrase(target: activation_module.ActivationTarget) -> str:
     name = normalise_name((target.control or {}).get("name"))
     if target.kind == activation_module.FROM_FOCUS:
         return f"the focused push button {name!r}"
+    if target.kind == activation_module.FROM_FOCUS_TEXT:
+        return f"the focused text control {name!r}"
     if target.kind == activation_module.FROM_DIALOG_DEFAULT:
         return f"the dialog's default button {name!r}"
     return "the control it reaches"

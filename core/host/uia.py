@@ -124,10 +124,14 @@ APTTYPE_MAINSTA = 3
 class _ThreadApartment:
     """What this module knows about one thread's COM apartment.
 
-    ``owned`` means *this module* made the successful ``CoInitializeEx`` call on this
-    thread and therefore owes exactly one ``CoUninitialize``. An apartment somebody
-    else created - ``comtypes`` at import time, a host application, a test harness -
-    is used and not owned, and this module never uninitialises it.
+    ``owned`` means *this module* made a successful ``CoInitializeEx`` call on this
+    thread and therefore owes exactly one ``CoUninitialize``. "Successful" includes
+    ``S_FALSE``: Microsoft's rule for ``CoInitializeEx`` is that every call that
+    succeeds, **including one that returns ``S_FALSE``**, must be balanced, because
+    ``S_FALSE`` still increments the count for that thread. An apartment somebody else
+    created and this module never called for - ``comtypes`` at import time, a host
+    application, a test harness - is used and not owned, and is never uninitialised
+    here.
     """
 
     def __init__(self) -> None:
@@ -184,10 +188,10 @@ def _coinitialize_ex(flags: int = COINIT_APARTMENTTHREADED) -> int:
 
     ``comtypes.CoInitialize()`` cannot be used for this: it calls ``CoInitializeEx``
     and discards the result, so a caller cannot tell ``S_OK`` (this call created the
-    apartment and owes an uninitialise) from ``S_FALSE`` (somebody else already had)
-    or from ``RPC_E_CHANGED_MODE`` (the thread is in the other apartment model). Those
-    three need different handling, so the call is made here where its result is
-    visible.
+    apartment) from ``S_FALSE`` (it was already there, and this call still took a
+    reference) or from ``RPC_E_CHANGED_MODE`` (the thread is in the other apartment
+    model, and nothing was taken). The first two both owe an uninitialise and the
+    third owes nothing, so the call is made here where its result is visible.
     """
     import ctypes
 
@@ -205,7 +209,8 @@ def _apartment_type() -> Tuple[str, int]:
     """This thread's apartment: ``sta``, ``mta``, ``none`` or ``unknown``.
 
     ``CoGetApartmentType`` is the API that answers "is this thread initialised, and
-    how" without changing anything. It is available from Windows 8. When it cannot be
+    how" without changing anything. Microsoft's page gives Windows 7 as the minimum
+    supported client, so every Windows this layer runs on has it. When it cannot be
     called at all the answer is ``unknown`` and the caller fails closed rather than
     assuming either state.
     """
@@ -245,11 +250,12 @@ def ensure_apartment() -> Tuple[bool, str]:
     * **MTA or neutral** - do not use UI Automation here. An STA object created in a
       multi-threaded apartment is a different object with different rules, and the
       honest answer is a reason rather than a quiet downgrade;
-    * **not initialised** - ``CoInitializeEx`` once, and only the result ``S_OK``
-      makes this module the owner that owes the matching ``CoUninitialize``.
-      ``S_FALSE`` means somebody else got there first (own nothing);
-      ``RPC_E_CHANGED_MODE`` means the thread changed apartment between the check and
-      the call, which is a refusal, not a success.
+    * **not initialised** - ``CoInitializeEx`` once. ``S_OK`` and ``S_FALSE`` both
+      succeed and both owe one ``CoUninitialize``: ``S_FALSE`` means the count was
+      already above zero for this thread, and the call incremented it anyway, so the
+      module owns the reference it just took. ``RPC_E_CHANGED_MODE`` means the thread
+      changed apartment between the check and the call, which is a refusal, not a
+      success, and nothing is owed.
     """
     if not _on_windows():
         return False, "UI Automation is a Windows API; this is not Windows"
@@ -275,7 +281,11 @@ def ensure_apartment() -> Tuple[bool, str]:
         state.reason = "the apartment was initialised by this module"
         return True, state.reason
     if code == S_FALSE:
-        state.reason = "the apartment was initialised elsewhere first"
+        # A successful call that incremented the count: the apartment was already
+        # initialised on this thread, and this call still owes a CoUninitialize.
+        state.owned = True
+        state.reason = ("the apartment was already initialised on this thread; this "
+                        "call returned S_FALSE and still owes an uninitialise")
         return True, state.reason
     if code == RPC_E_CHANGED_MODE:
         state.reason = ("the thread changed to another apartment model between the "

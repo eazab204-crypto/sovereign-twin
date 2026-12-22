@@ -238,9 +238,15 @@ receipt records which of four answers it is:
 | Resolution | What Enter would press | Effect |
 | --- | --- | --- |
 | `focused_push_button` | the focused button itself | judged as that control |
+| `focused_text_control` | the focused multiline edit, which inserts a newline | judged as that control |
 | `dialog_default` | the dialog's default push button | judged as that control |
 | `no_activation_target` | nothing: the window is not a dialog, or the dialog has no buttons | judged as the focused control |
 | `unknown` | nothing could say | asks |
+
+A focused multiline edit is the case that keeps the order honest: Windows inserts a
+newline there and never presses the default, and a single-line edit and a multiline one
+carry the same role. The fact comes from the focused control's own window style
+(`ES_MULTILINE`), read from its native handle, not from its role.
 
 The default button is read from the dialog manager - `DM_GETDEFID` and `DC_HASDEFID`,
 sent with `SendMessageTimeout` so a hung window cannot hang the agent - and, for a
@@ -349,9 +355,11 @@ facts, and none of them reached the caller.
   apartment-bound object created in an MTA is a different object with different rules,
   and the honest answer is a reason, not a quiet downgrade;
 * **not initialised** - `CoInitializeEx` once, through `ole32` directly so the HRESULT
-  is visible. Only `S_OK` makes this module the owner that owes the matching
-  `CoUninitialize`; `S_FALSE` means somebody else got there first; `RPC_E_CHANGED_MODE`
-  is a refusal, never a success; any other failure is reported with its code;
+  is visible. `S_OK` and `S_FALSE` both succeed and both owe exactly one
+  `CoUninitialize`: `S_FALSE` means the count was already above zero on this thread,
+  and the call incremented it anyway, so the reference it took is the module's to give
+  back. `RPC_E_CHANGED_MODE` is a refusal, never a success, and owes nothing; any other
+  failure is reported with its code;
 * **undeterminable** - `CoGetApartmentType` is what answers "is this thread
   initialised, and how" without changing anything. If it cannot be called, the answer
   is `unknown` and the call fails closed.
@@ -362,9 +370,13 @@ creation failure caches nothing, so the next attempt retries against the same
 apartment. `release_thread()` gives back exactly one apartment, only one this module
 owns, and it is what the tests call to prove the balance.
 
-**The limits.** A thread that ends without Python running its cleanup - a C thread,
-`os._exit`, a thread killed mid-call - leaks one reference count for the life of the
-process; `comtypes`' own `atexit` shutdown still runs at exit. Nothing here makes UI
+**The limits.** In production the destructor is the release path: nothing calls
+`release_thread()` outside the tests, and the apartment is given back when the thread's
+`threading.local` storage is dropped at thread exit. A thread that ends without Python
+running that cleanup - a C thread, `os._exit`, a thread killed mid-call - leaks one
+reference count for the life of the process; `comtypes`' own `atexit` shutdown still
+runs at exit, and `release_thread()` is the explicit form for code that wants to be
+certain. A destructor test asserts that the path releases once and only once. Nothing here makes UI
 Automation work from a multi-threaded apartment, and nothing tries to: the refusal is
 the design. The lifecycle is proved by unit tests against a fake `ole32` and a fake
 `comtypes` - one initialisation per thread, one matching uninitialise, no initialisation

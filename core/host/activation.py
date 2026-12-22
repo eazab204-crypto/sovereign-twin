@@ -55,6 +55,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 #: Where the answer came from. Recorded in the receipt, because "Enter pressed the
 #: focused button" and "Enter pressed the dialog's default" are different claims.
 FROM_FOCUS = "focused_push_button"
+FROM_FOCUS_TEXT = "focused_text_control"
 FROM_DIALOG_DEFAULT = "dialog_default"
 NO_ACTIVATION = "no_activation_target"
 UNKNOWN = "unknown"
@@ -116,6 +117,10 @@ class EnterObservation:
     default_source: str = ""
     buttons_present: bool = False
     conflict: bool = False
+    #: Whether the focused control takes Enter itself instead of passing it on. A
+    #: multiline edit inserts a newline; Windows never gives that Enter to a button.
+    focused_takes_enter: bool = False
+    focused_takes_enter_source: str = ""
     reason: str = ""
 
     @classmethod
@@ -133,6 +138,8 @@ class EnterObservation:
             default_source=str(value.get("default_source") or ""),
             buttons_present=bool(value.get("buttons_present")),
             conflict=bool(value.get("conflict")),
+            focused_takes_enter=bool(value.get("focused_takes_enter")),
+            focused_takes_enter_source=str(value.get("focused_takes_enter_source") or ""),
             reason=str(value.get("reason") or ""),
         )
 
@@ -142,7 +149,10 @@ class EnterObservation:
                 "default": dict(self.default) if self.default else None,
                 "default_source": self.default_source,
                 "buttons_present": self.buttons_present,
-                "conflict": self.conflict, "reason": self.reason}
+                "conflict": self.conflict,
+                "focused_takes_enter": self.focused_takes_enter,
+                "focused_takes_enter_source": self.focused_takes_enter_source,
+                "reason": self.reason}
 
 
 @dataclass(frozen=True)
@@ -161,7 +171,8 @@ class ActivationTarget:
     @property
     def reliable(self) -> bool:
         """Was the target established, or is the answer a shrug?"""
-        return self.kind in (FROM_FOCUS, FROM_DIALOG_DEFAULT, NO_ACTIVATION)
+        return self.kind in (FROM_FOCUS, FROM_FOCUS_TEXT, FROM_DIALOG_DEFAULT,
+                             NO_ACTIVATION)
 
     @property
     def asks(self) -> bool:
@@ -202,7 +213,8 @@ def resolve(key: Any, modifiers: Tuple[str, ...] = (), *,
     is the platform's order, and it matters:
 
     1. a focused push button takes Enter itself - Windows presses the button the
-       keyboard is on, whether or not another button carries the default;
+       keyboard is on, whether or not another button carries the default - and so does
+       a focused multiline text control, which inserts a newline instead;
     2. otherwise the dialog's default push button is what Enter presses, when the
        dialog manager (or, failing that, the provider's MSAA state) named one;
     3. otherwise nothing named a default: a window that is not a dialog has none, a
@@ -230,6 +242,17 @@ def resolve(key: Any, modifiers: Tuple[str, ...] = (), *,
             source="focused",
             reason=(f"the focus is the push button {_name(focused)!r}, and Enter presses "
                     "the button the keyboard is on"))
+
+    if seen.focused_takes_enter and role in TEXT_ENTRY_ROLES:
+        # A multiline edit inserts a newline: Windows does not give that Enter to a
+        # button, so the focused control is the target and no button is pressed.
+        return ActivationTarget(
+            kind=FROM_FOCUS_TEXT, control=focused, focused=focused,
+            default=seen.default, dialog=seen.dialog, dialog_title=dialog_title,
+            source=seen.focused_takes_enter_source or "style",
+            reason=(f"the focused {role} takes Enter itself "
+                    f"({seen.focused_takes_enter_source or 'its window style'}), so no "
+                    "button is pressed"))
 
     if seen.conflict:
         return _unknown(focused, seen, reason=(

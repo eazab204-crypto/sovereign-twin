@@ -209,7 +209,9 @@ class SimulatedBackend(HostBackend):
     def set_enter_target(self, handle: int, *, default: Optional[Mapping[str, Any]] = None,
                          dialog: Optional[bool] = None, available: bool = True,
                          source: str = "dm_getdefid", dialog_source: str = "class",
-                         conflict: bool = False, reason: str = "") -> None:
+                         conflict: bool = False, reason: str = "",
+                         focused_takes_enter: bool = False,
+                         focused_takes_enter_source: str = "") -> None:
         """Declare what Enter would activate in this window, as Windows would report it.
 
         ``default`` is the control the dialog manager named. A test that wants "the
@@ -222,7 +224,9 @@ class SimulatedBackend(HostBackend):
             "dialog_source": dialog_source if dialog is not None else "",
             "default": dict(default) if default else None,
             "default_source": source if default else "",
-            "conflict": bool(conflict), "reason": str(reason)}
+            "conflict": bool(conflict), "reason": str(reason),
+            "focused_takes_enter": bool(focused_takes_enter),
+            "focused_takes_enter_source": str(focused_takes_enter_source)}
 
     def enter_target(self, handle: int, *, buttons_present: bool = False) -> Dict[str, Any]:
         """The declared Enter behaviour, with the buttons the caller counted."""

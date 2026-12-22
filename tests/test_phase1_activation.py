@@ -191,6 +191,35 @@ class TestWhichControlEnterWouldActivate(unittest.TestCase):
         target = self._resolve(focused=edit(), observation=None)
         self.assertEqual(target.kind, activation.UNKNOWN)
 
+    def test_a_multiline_text_control_keeps_enter(self):
+        target = self._resolve(focused=edit(),
+                               observation=activation.EnterObservation(
+                                   available=True, dialog=True, default=button("Delete"),
+                                   default_source="dm_getdefid", buttons_present=True,
+                                   focused_takes_enter=True,
+                                   focused_takes_enter_source="ES_MULTILINE"))
+        self.assertEqual(target.kind, activation.FROM_FOCUS_TEXT)
+        self.assertEqual(target.control["name"], "Notes")
+        self.assertFalse(target.asks)
+        self.assertIn("ES_MULTILINE", target.reason)
+
+    def test_a_multiline_fact_about_a_button_focus_is_ignored(self):
+        # The style only means something for a text control; a button that reported it
+        # would be a provider bug, and the button rule still wins.
+        target = self._resolve(focused=button("Cancel", focused=True),
+                               observation=activation.EnterObservation(
+                                   available=True, dialog=True, default=button("Delete"),
+                                   default_source="dm_getdefid", buttons_present=True,
+                                   focused_takes_enter=True))
+        self.assertEqual(target.kind, activation.FROM_FOCUS)
+
+    def test_the_multiline_fact_survives_the_report_shape(self):
+        parsed = activation.EnterObservation.from_dict(
+            {"available": True, "dialog": True, "focused_takes_enter": True,
+             "focused_takes_enter_source": "ES_MULTILINE"})
+        self.assertTrue(parsed.focused_takes_enter)
+        self.assertEqual(parsed.focused_takes_enter_source, "ES_MULTILINE")
+
     def test_space_is_not_an_enter_question(self):
         self.assertIsNone(self._resolve(focused=button("OK", focused=True), key="space"))
 
@@ -396,12 +425,28 @@ class TestTheComApartmentLifecycle(unittest.TestCase):
         self.assertIsNotNone(self.uia._automation())
         self.assertEqual(self.calls["coinitialize"], 2)
 
-    def test_s_false_means_somebody_else_owns_it(self):
+    def test_s_false_still_owes_an_uninitialise(self):
+        # Microsoft's rule for CoInitializeEx: every call that succeeds, including one
+        # that returns S_FALSE, must be balanced - S_FALSE increments the count too.
         self.init_result[0] = self.uia.S_FALSE
         self.uia._automation()
+        self.assertEqual(self.calls["coinitialize"], 1)
         self.uia.release_thread()
-        self.assertEqual(self.calls["couninitialize"], 0,
-                         "S_FALSE means the apartment was not this module's to give back")
+        self.assertEqual(self.calls["couninitialize"], 1,
+                         "a successful S_FALSE call was never balanced")
+
+    def test_the_destructor_is_a_release_path(self):
+        # In production nothing calls release_thread(): the thread ending is what
+        # releases the apartment, through this object's destructor.
+        self.uia._automation()
+        state = self.uia._state()
+        self.assertTrue(state.owned)
+        state.__del__()
+        self.assertEqual(self.calls["couninitialize"], 1)
+        self.assertIsNone(state.automation)
+        # And a second destructor call does not uninitialise twice.
+        state.__del__()
+        self.assertEqual(self.calls["couninitialize"], 1)
 
     def test_a_failed_creation_caches_nothing_and_retries(self):
         self.create_fails[0] = True

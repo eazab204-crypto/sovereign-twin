@@ -42,6 +42,7 @@ SW_SHOWMINIMIZED = 2
 SW_SHOWMAXIMIZED = 3
 SW_RESTORE = 9
 GWL_STYLE = -16
+ES_MULTILINE = 0x0004
 WS_VISIBLE = 0x10000000
 WS_DISABLED = 0x08000000
 SRCCOPY = 0x00CC0020
@@ -655,3 +656,17 @@ def window_enabled(handle: int) -> bool:
 
 def window_visible(handle: int) -> bool:
     return bool(_libs()["user32"].IsWindowVisible(wintypes.HWND(int(handle))))
+
+
+def control_is_multiline(handle: int) -> bool:
+    """Does this control carry ES_MULTILINE, so Enter inserts a newline?
+
+    Read from the control's own window style rather than guessed from its role: an
+    edit box and a multiline edit box are the same role, and they treat Enter
+    differently. Only an edit control can have this style, so a handle that is not one
+    answers False.
+    """
+    if not is_window(int(handle)):
+        return False
+    style = int(_libs()["user32"].GetWindowLongW(wintypes.HWND(int(handle)), GWL_STYLE) or 0)
+    return bool(style & ES_MULTILINE)

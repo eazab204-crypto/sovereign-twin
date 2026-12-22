@@ -176,12 +176,11 @@ purpose is to run something else (`mshta`, `regsvr32` with a remote scriptlet,
 destructive, so every one goes to the owner, and a refused verb is `DENIED` at the
 door rather than after the question.
 
-**5. Report reconciled** with the branch as it stands: 56 commits relative to
-`3fc4ab6` (`git rev-list --count 3fc4ab6..HEAD` at the tip of this branch, this
-document included), 1979 tests, 122 Windows skips and 36 on each Linux job, CI run
-51047608659 on `6fe1040`, the capability matrix regenerated from `risk.py`, and local
-acceptance coverage stated per capability in section F. Every number in this document
-was read out of that run's log, not written before it.
+**5. Report reconciled** with the branch as it stands: the commit count and the test
+numbers are the ones in section E of this document - `git rev-list --count
+3fc4ab6..HEAD` on this branch, and the counts read out of run 51110636490's log - and
+the capability matrix is regenerated from `risk.py`. Every number in this document is
+read out of a run's log or out of git, not written before it.
 
 **6. Regression and CI.** Phase 1 tests, the full Phase 0 suite, Linux 3.10, Linux
 3.11, Windows 3.10 and the Docker build, all in the run named in section E. Security
@@ -241,16 +240,18 @@ result of `ole32.CoInitializeEx` is dropped on the floor.
 `ensure_apartment()` now decides, once per thread, from `CoGetApartmentType` and a
 direct `ole32.CoInitializeEx` whose HRESULT it reads: use an existing STA and own
 nothing; refuse an MTA or neutral apartment with a reason; initialise when nothing has,
-owning the matching `CoUninitialize` only on `S_OK`; treat `S_FALSE` as somebody else's
-apartment and `RPC_E_CHANGED_MODE` as a refusal. The object is created once per thread
+owning exactly one `CoUninitialize` for `S_OK` **and for `S_FALSE`** - Microsoft's rule
+is that every successful call, `S_FALSE` included, must be balanced, because `S_FALSE`
+increments the thread's count too; `RPC_E_CHANGED_MODE` is a refusal and owes nothing. The object is created once per thread
 and cached there; a creation failure caches nothing. `release_thread()` gives back
 exactly one apartment and only one this module owns.
 
-Ten unit tests prove the decision against a fake ole32 and a fake comtypes: one
+Eleven unit tests prove the decision against a fake ole32 and a fake comtypes: one
 initialisation per thread across repeated calls, one matching uninitialise, none when
 the apartment already exists, a refusal in an MTA, `RPC_E_CHANGED_MODE` refused and
-retried, `S_FALSE` not owned, a failed creation retried, two threads with two
-apartments, and the main thread's record not shared with a worker's. They prove the
+retried, `S_FALSE` balanced, the destructor releasing once and only once, a failed
+creation retried, two threads with two apartments, and the main thread's record not
+shared with a worker's. They prove the
 decision, not COM.
 
 **Finding B - Enter, proved by Windows.** The native suite now settles the claim the
@@ -269,6 +270,8 @@ button's callback.
 | D destructive default, focus in the edit | `dialog_default` -> Delete, asks | not run | no |
 | E harmless default | `dialog_default` -> OK, does not ask | not run | no |
 | F destroyed dialog / invalid handle | unknown, asks | not run | no |
+| G multiline edit focused | `focused_text_control`, no button | not run | no |
+| H buttons with no default | unknown, asks | not run | no |
 
 Every one of those rows says **not run**, because they need an interactive Windows
 desktop and no such desktop exists on a hosted runner. That is the whole point of the

@@ -71,6 +71,8 @@ DS_MODALFRAME = 0x00000080
 BS_PUSHBUTTON = 0x00000000
 BS_DEFPUSHBUTTON = 0x00000001
 ES_AUTOHSCROLL = 0x00000080
+ES_MULTILINE = 0x00000004
+WS_VSCROLL = 0x00200000
 SS_LEFT = 0x00000000
 SW_SHOW = 5
 IDOK = 1
@@ -526,7 +528,8 @@ class ActivationDialog:
     it activated.
     """
 
-    def __init__(self, *, default: str = "OK", destructive: bool = False):
+    def __init__(self, *, default: str = "OK", destructive: bool = False,
+                 no_default: bool = False, multiline: bool = False):
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self.activations = []
@@ -561,18 +564,21 @@ class ActivationDialog:
         title = "Delete this project?" if destructive else "Save your work"
         items = [
             _item(-1, 0x0082, title, 10, 10, 300, 20, WS_CHILD | WS_VISIBLE | SS_LEFT),
-            _item(100, 0x0081, "", 10, 40, 300, 22,
-                  WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL),
+            _item(100, 0x0081, "", 10, 40, 300, 22 if not multiline else 80,
+                  WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL
+                  | (ES_MULTILINE | WS_VSCROLL if multiline else 0)),
             _item(ID_DELETE if destructive else IDOK, 0x0080,
                   "Delete" if destructive else "OK", 30, 150, 80, 26,
-                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON),
+                  WS_CHILD | WS_VISIBLE | WS_TABSTOP
+                  | (BS_PUSHBUTTON if no_default else BS_DEFPUSHBUTTON)),
             _item(IDCANCEL, 0x0080, "Cancel", 130, 150, 80, 26,
                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON),
             _item(IDOK if destructive else ID_DELETE, 0x0080,
                   "OK" if destructive else "Delete", 230, 150, 80, 26,
                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON),
         ]
-        self.default_control_id = ID_DELETE if destructive else IDOK
+        self.default_control_id = 0 if no_default else (
+            ID_DELETE if destructive else IDOK)
         raw = _template(title, items)
         self.template = ctypes.create_string_buffer(raw, len(raw))
         self.handle = int(self.user32.CreateDialogIndirectParamW(
@@ -740,6 +746,47 @@ class TestRealEnterActivation(unittest.TestCase):
                          f"observed {observed}, asks {judged.asks}")
             self.assertEqual(observed, [IDOK])
             self.assertFalse(judged.asks)
+        finally:
+            dialog.close()
+
+    def test_g_a_multiline_edit_takes_enter_itself(self):
+        # Windows inserts a newline in a multiline edit and never presses the default.
+        # A resolver that treats every non-button focus as "the default gets it" is
+        # wrong here, and this is the scenario that says so.
+        dialog = ActivationDialog(default="OK", multiline=True)
+        try:
+            self.assertTrue(dialog.focus(100), "the multiline edit could not be focused")
+            target, reported = self._predict(dialog)
+            dialog.activations.clear()
+            self._press_enter()
+            observed = [identifier for identifier, _ in dialog.activations]
+            self._report("G: a multiline edit keeps Enter, no button is pressed",
+                         target.kind == "focused_text_control" and observed == [],
+                         f"predicted {target.kind}, observed {observed}, "
+                         f"style source {reported.get('focused_takes_enter_source')!r}")
+            self.assertEqual(target.kind, "focused_text_control")
+            self.assertEqual(observed, [])
+        finally:
+            dialog.close()
+
+    def test_h_buttons_with_no_default_are_not_guessed_at(self):
+        # Every button is a plain BS_PUSHBUTTON, so the dialog manager names no
+        # default. What Windows does with Enter here is not something this layer
+        # claims to know: it asks. The observed activation is printed either way.
+        dialog = ActivationDialog(default="OK", no_default=True)
+        try:
+            self.assertTrue(dialog.focus(100), "the edit could not be focused")
+            target, reported = self._predict(dialog)
+            dialog.activations.clear()
+            self._press_enter()
+            observed = [identifier for identifier, _ in dialog.activations]
+            self._report("H: buttons with no default are a question, not a guess",
+                         target.kind == "unknown" and target.asks,
+                         f"predicted {target.kind} (asks {target.asks}), "
+                         f"DM_GETDEFID {reported.get('default_source')!r}, "
+                         f"Windows activated {observed}")
+            self.assertEqual(target.kind, "unknown")
+            self.assertTrue(target.asks)
         finally:
             dialog.close()
 
