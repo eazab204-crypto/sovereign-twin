@@ -293,6 +293,33 @@ class TestAnUnidentifiedTargetFailsClosed(GuiCase):
         receipt = self.press("Enter")
         self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
 
+        # The join between a refusing backend and the decision. enter_target raises for
+        # a window that does not exist; the agent has to keep that refusal as a refusal
+        # - an unavailable observation, which asks - rather than letting it escape or
+        # reading it as "nothing dangerous here". Deleting the catch in
+        # WindowsHostAgent._enter_observation fails this.
+        from core.host.errors import TargetNotFound
+
+        # A window with buttons, so the layer does ask, and a backend that refuses to
+        # answer - the shape of a window that vanished between the two calls.
+        self.controls(self.button("Save"), self.button("Delete"))
+        real = self.backend.enter_target
+
+        def refusing(handle, *, buttons_present=False):
+            raise TargetNotFound(f"there is no window with handle {handle}")
+
+        self.backend.enter_target = refusing
+        try:
+            refused = self.press("Enter")
+        finally:
+            self.backend.enter_target = real
+        self.assertEqual(refused["status"], Status.APPROVAL_REQUIRED, refused)
+        self.assertTrue(refused["gui"]["enter"]["asks"], refused["gui"]["enter"])
+        self.assertIn("could not be asked for", refused["gui"]["enter"]["reason"],
+                      refused["gui"]["enter"])
+        self.assertIn("no window with handle", refused["gui"]["enter"]["reason"],
+                      refused["gui"]["enter"])
+
     def test_an_inspection_failure_is_not_a_silent_downgrade(self):
         # The backend says it cannot inspect. The classification must not read that
         # as "no controls, therefore nothing dangerous".

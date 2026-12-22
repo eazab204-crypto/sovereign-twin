@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 87 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 88 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -461,6 +461,11 @@ called `WindowsBackend().enter_target(0)` and expected a report; the backend rai
 `TargetNotFound`, because a window that does not exist is not something to observe. The
 backend is right and the test was wrong: the refusal is the contract, and the layer above
 it turns a refusal into an unavailable observation, which is what makes the decision ask.
+That join is tested now, through the agent rather than by hand: a backend whose
+`enter_target` raises `TargetNotFound`, driven through a real key press, has to produce
+an asking decision that carries the refusal in its reason. Deleting the catch in
+`_enter_observation` fails that test with the `TargetNotFound` escaping, which is the
+shape the native check alone could not have caught.
 The test now asserts both halves - the backend raises, and an unavailable observation
 resolves to "ask" - and says in its own line which half it is proving.
 
@@ -704,13 +709,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-87 commits, then this document, which is the 88th. Its own sha
+88 commits, then this document, which is the 89th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 88.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 89.
 
 ```
 this commit  The report's numbers are this run's numbers
+da80d64 The native dialogs could not be built, and one check asserted the wrong contract
 41681d5 Say what the launch check actually does: a copy, not a protected binary
 fe6fc83 Section E cites the run on the code commit, Windows included
 55b821f The skip reason is the layer's own, and a group's failure is labelled as one
