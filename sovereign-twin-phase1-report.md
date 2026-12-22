@@ -228,41 +228,57 @@ Windows tree kill that is a tree walk rather than a job object; a hung driver ca
 abandoned on a daemon thread; a window title that names a shell only by coincidence
 would be over-gated rather than under-gated.
 
+## D2. The security acceptance gate
+
+Filled in with evidence, not asserted. "Met" means a named check proves it here;
+"unmet" means it does not, and the reason is given.
+
+| # | Item | Status | Evidence |
+| --- | --- | --- | --- |
+| 1 | incorrect UI Automation property-id usage eliminated | met | `core/host/uia.py` names the SDK source next to every identifier; the invented `_is_default` is gone; `tests/test_phase1_activation.py::TestTheIdentifiersAreTheSdkValues` fails if any id moves |
+| 2 | effective Enter activation target handled | met | `core/host/activation.py` resolves in the platform's order; `TestWhichControlEnterWouldActivate` covers all eleven outcomes |
+| 3 | an unknown target fails closed | met | `ActivationTarget.asks`; `TestTheLayerFailsClosedOnEnter`; `test_a_window_that_cannot_say_what_enter_does_asks` |
+| 4 | default-button scenarios tested | met against a stand-in, **not** against Windows | `TestEnterMayActivateTheDefaultButton` (11 cases). The native scenarios are written and have not run: see item 10 |
+| 5 | multi-step sequences handled | met | `tests/test_phase1_sequence.py`, 24 tests across the fourteen named cases |
+| 6 | ordinary text editing preserved | met | select-all then Delete and Backspace in an edit execute without asking; Delete without a select-all too |
+| 7 | selection invalidation verified | met | focus, window, process, dialog, click, drag, typing, expiry and unknown focus each have a test that asserts the decision |
+| 8 | approval bound to the activation target and context | met | the selection is in the digest; an approval for one target is `DENIED` on another; a changed default after approval is `DENIED` |
+| 9 | COM lifecycle reviewed and tested | **unmet** | explicit per-thread `CoInitialize`, one automation object per thread, unit-tested for the per-thread shape; the apartment itself has only been exercised by the native suite, which has not run |
+| 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 15 checks against a native `#32770` dialog; skips on every CI job with its reason |
+| 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
+| 12 | full CI matrix passes | **unmet at the time of writing** | run 51059613221 on `e493b10` was queued when this section was written; the table in section E carries the result |
+| 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
+| 14 | no regressions | met locally, CI pending | 2042 tests green in five chunks over all 39 modules; README counts machine-checked |
+| 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
+
+**Verdict: NOT ACCEPTED.** Items 9, 10 and 12 are open: the real UI Automation path
+has not been exercised on Windows by anyone, and the CI run for this commit had not
+finished when this was written. Everything the hosted runner can prove is green
+locally; nothing here claims more than that.
+
 ## E. CI
 
-Run 51047608659 on `6fe1040`:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51047608659
+Run 51059613221 on `e493b10`:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51059613221
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 1979 tests in 107.914s`, `OK (skipped=36)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 1979 tests in 116.970s`, `OK (skipped=36)` |
-| Windows 3.10 (windows-latest) | success | `Ran 1979 tests in 209.685s`, `OK (skipped=122)` |
-| Docker image builds (ubuntu-latest) | success | builds only |
+| Python 3.10 (ubuntu-latest) | PENDING | |
+| Python 3.11 (ubuntu-latest) | PENDING | |
+| Windows 3.10 (windows-latest) | PENDING | |
+| Docker image builds (ubuntu-latest) | PENDING | |
 
-The new security and timezone tests were read out of the Windows log, not assumed:
-`test_the_windows_zone_is_read_from_the_api_and_not_from_the_environment`,
-`test_the_local_fields_are_the_machines_zone_not_a_label_on_utc`,
-`test_a_configured_zone_wins_and_is_not_silently_utc`,
-`test_a_terminal_that_appears_under_the_point_does_not_receive_the_click` and
-`test_an_approval_for_one_window_cannot_be_spent_on_another` each print `ok` there.
-One earlier run of this branch failed on the Windows job: the runner is in UTC and
-Windows ships no IANA database, so a configured zone could not resolve there. Both
-are fixed in `c028f9a` (a Windows-only `tzdata` dependency, and tests that check
-identity rather than the absence of the string "UTC").
+Head of the branch is `e493b10`; that is the sha this run tested.
 
-Skips on the Windows runner: 122, every one with a written reason. Five of those are
-new: `tests/test_phase1_uia_windows.py` needs Windows, comtypes and an interactive
-desktop, and comtypes is not installed on the hosted runner, so **real UI Automation
-was not exercised in CI**. The same five skip on both Linux jobs, which is why those
-read 36. A skip is not a pass: the real-automation checks are the owner's to run, with
-`python -m unittest tests.test_phase1_uia_windows -v` on the machine with the desktop. The printed reason
-lines are 40 POSIX permission bits, 40 POSIX shell-script fake engines, 27 missing
-real browser, 6 `setrlimit`, 5 comtypes, 2 `killpg`, 1 `flock`, 1 fake Blender and 1
-Playwright - 123 lines for 122 skips, because `test_the_posix_group_kill_is_the_one_used`
-prints a skip line in two places under one count.
+The real-automation suite grew from five checks to fifteen and still does not run
+here: a hosted runner has no interactive session, so there is no foreground window to
+give a control the focus. All fifteen skip with that reason on every job, and **real UI
+Automation was not exercised in CI**. A skip is not a pass. The command that runs them
+is `python -m tests.test_phase1_uia_windows` on the machine with the desktop, and it
+prints one line per check and one verdict; its result is the owner's to give, and no
+result is claimed here.
 
-Local, this session: 1979 tests green in five chunks covering all 35 modules.
+Local, this session: 2042 tests green in five chunks covering all 39 modules.
 
 ## F. Capability verification matrix
 
@@ -353,13 +369,16 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-Fifty-five commits, then this document, which is the fifty-sixth. Its own sha
+Fifty-eight commits, then this document, which is the fifty-ninth. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 56.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 59.
 
 ```
 this commit  The report's numbers are this run's numbers
+e493b10 The document says what Enter does, and keeps five kinds of proof apart
+d5919d2 Enter is resolved to the control it would press, from identifiers read rather than recalled
+76a5f06 The report's numbers are this run's numbers, at 56 commits
 6fe1040 Only what changes a selection clears the selection state
 46c3bb3 The document splits four kinds of proof, and the report has this run
 072f50a Real UI Automation is local acceptance, and comtypes stays optional
