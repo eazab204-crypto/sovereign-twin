@@ -18,6 +18,7 @@ what it actually saw rather than what it assumed.
 
 from __future__ import annotations
 
+import queue
 import threading
 import unittest
 
@@ -779,3 +780,69 @@ class TestUiAutomationRunsWhereItIsSafe(unittest.TestCase):
         self.assertIsNone(answer["element"])
         self.assertNotEqual(seen["thread"], threading.get_ident(),
                             "UI Automation was called from the MTA thread")
+
+
+    def test_a_full_queue_is_refused_rather_than_grown(self):
+        from core.host.errors import HostUnavailable
+
+        blocked = self.uia._StaWorker()
+        blocked.start()
+        self.addCleanup(blocked.stop)
+        release = threading.Event()
+        # Put the blocking request straight on the queue: going through call() would
+        # make this test wait for the very request it is using to occupy the thread.
+        blocked._queue.put_nowait((release.wait, {}, threading.Event()))
+        try:
+            while True:
+                try:
+                    blocked._queue.put_nowait((lambda: None, {}, threading.Event()))
+                except queue.Full:
+                    break       # the worker may already have taken the blocking one
+            with self.assertRaises(HostUnavailable):
+                blocked.call(lambda: "never queued", timeout=1)
+        finally:
+            release.set()
+
+    def test_a_request_abandoned_by_its_caller_does_not_run_later(self):
+        from core.host.errors import HostUnavailable
+
+        worker = self.uia._StaWorker()
+        worker.start()
+        self.addCleanup(worker.stop)
+        release = threading.Event()
+        worker._queue.put_nowait((release.wait, {}, threading.Event()))
+        ran = []
+        try:
+            with self.assertRaises(HostUnavailable):
+                worker.call(lambda: ran.append(1), timeout=0.05)
+        finally:
+            release.set()
+        worker.call(lambda: None, timeout=5)       # let the queue drain
+        self.assertEqual(ran, [], "a request nobody waited for was still run")
+
+    def test_a_dispatch_failure_is_an_unavailable_tree_not_an_exception(self):
+        from unittest import mock
+
+        from core.host.errors import HostUnavailable
+
+        with mock.patch.object(self.uia, "available_reason", return_value=None), \
+             mock.patch.object(self.uia, "_apartment_type", return_value=("mta", 0)), \
+             mock.patch.object(self.uia, "_sta_worker",
+                               side_effect=HostUnavailable("the thread could not start")):
+            answer = self.uia.tree(42)
+            focused = self.uia.focused()
+        self.assertFalse(answer["available"])
+        self.assertIn("could not start", answer["reason"])
+        self.assertEqual(answer["nodes"], [])
+        self.assertFalse(focused["available"])
+        self.assertIsNone(focused["element"])
+
+    def test_a_worker_that_cannot_enter_an_apartment_is_not_used(self):
+        from unittest import mock
+
+        from core.host.errors import HostUnavailable
+
+        self.uia.stop_sta_thread()
+        with mock.patch.object(self.uia._StaWorker, "start", return_value=False):
+            with self.assertRaises(HostUnavailable):
+                self.uia._sta_worker()

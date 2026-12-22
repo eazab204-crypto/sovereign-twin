@@ -1142,7 +1142,7 @@ class TestTheDefaultButtonComesFromTheDialogManager(unittest.TestCase):
     checks depend on.
     """
 
-    def _reported(self, *, manager, legacy):
+    def _reported(self, *, manager, legacy, class_name="#32770"):
         from unittest import mock
 
         from core.host import win32 as win32_module
@@ -1151,10 +1151,13 @@ class TestTheDefaultButtonComesFromTheDialogManager(unittest.TestCase):
         # WindowsBackend refuses to be built off Windows, and this method only ever
         # asks it for one window, so it is given a stand-in rather than a real backend.
         backend = object.__new__(win32_module.WindowsBackend)
-        backend.window_info = lambda handle: WindowInfo(handle=42, class_name="#32770")
+        backend.window_info = lambda handle: WindowInfo(handle=42, class_name=class_name)
         with mock.patch.object(win32_module.winapi, "dialog_default_id", manager), \
              mock.patch.object(win32_module.uia, "legacy_default", return_value=legacy), \
-             mock.patch.object(win32_module.uia, "focused", return_value={}):
+             mock.patch.object(win32_module.uia, "focused", return_value={}), \
+             mock.patch.object(win32_module.uia, "dialog_flag",
+                               return_value={"available": True, "dialog": True,
+                                             "reason": ""}):
             return backend.enter_target(42, buttons_present=True)
 
     def _kind(self, reported):
@@ -1201,3 +1204,27 @@ class TestTheDefaultButtonComesFromTheDialogManager(unittest.TestCase):
         target = self._kind(reported)
         self.assertEqual(target.kind, activation.FROM_DIALOG_DEFAULT)
         self.assertFalse(target.asks)
+
+    def test_a_window_that_is_not_a_classic_dialog_keeps_the_providers_answer(self):
+        """DM_GETDEFID is only an answer for a #32770.
+
+        Any other window answers zero because it does not implement the message, which
+        looks exactly like "no default" and means nothing. Suppressing the provider
+        there would leave a custom dialog with no way to say what Enter presses.
+        """
+        from core.host import activation
+
+        def manager(handle, **kwargs):
+            return None
+
+        reported = self._reported(
+            manager=manager,
+            legacy={"available": True, "count": 1,
+                    "default": {"name": "Save", "control_id": 7}, "reason": ""},
+            class_name="Chrome_WidgetWin_1")
+        self.assertTrue(reported["dialog"], "a custom dialog is still a dialog")
+        self.assertIsNotNone(reported["default"],
+                             "a non-classic window's only evidence was thrown away")
+        self.assertEqual(reported["default_source"], "uia_legacy_state")
+        target = self._kind(reported)
+        self.assertEqual(target.kind, activation.FROM_DIALOG_DEFAULT)

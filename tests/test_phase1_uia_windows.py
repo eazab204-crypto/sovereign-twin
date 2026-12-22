@@ -675,6 +675,8 @@ class ActivationDialog:
         self.activations = []      # BN_CLICKED only: a button was pressed
         self.commands = []         # every WM_COMMAND, notifications included
         self.focused_id = 0        # the control the test last focused
+        self.attached = False      # whether bring_forward attached the input queues
+        self.dispatched = 0        # how many messages the last pump dispatched
         self.focus_events = []
         self.user32.CreateDialogIndirectParamW.argtypes = [
             wintypes.HINSTANCE, ctypes.c_void_p, wintypes.HWND, ctypes.c_void_p,
@@ -773,6 +775,7 @@ class ActivationDialog:
             attached = bool(user32.AttachThreadInput(wintypes.DWORD(mine),
                                                      wintypes.DWORD(int(owner.value)),
                                                      wintypes.BOOL(True)))
+        self.attached = bool(attached)
         try:
             user32.ShowWindow(wintypes.HWND(self.handle), SW_SHOW)
             user32.SetForegroundWindow(wintypes.HWND(self.handle))
@@ -840,12 +843,17 @@ class ActivationDialog:
         Windows runs showed.
         """
         message = wintypes.MSG()
+        dispatched = 0
         end = time.monotonic() + float(seconds)
         while time.monotonic() < end:
             while self.user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
                 self.user32.TranslateMessage(ctypes.byref(message))
                 self.user32.DispatchMessageW(ctypes.byref(message))
+                dispatched += 1
             time.sleep(0.02)
+        # "no message arrived" and "messages arrived and nothing was dispatched" are
+        # different failures, and this number is what tells them apart.
+        self.dispatched = dispatched
 
     def default_id(self) -> int:
         answer = int(self.user32.SendMessageW(wintypes.HWND(self.handle), 0x0400, 0, 0))
@@ -988,15 +996,19 @@ class TestRealEnterActivation(unittest.TestCase):
         sent = winapi.press_key("enter", ())
         after = self._foreground_handle(dialog) if dialog is not None else 0
         self.last_send_count = sent
-        self.last_delivery = {"sent": sent, "requested": 2,
-                              "last_error": int(ctypes.get_last_error()),
+        # Read from the module that made the call: the error code belongs to
+        # SendInput, and asking for it later would report whichever call came last.
+        self.last_delivery = {"sent": sent, "requested": int(winapi.last_send["requested"]),
+                              "last_error": int(winapi.last_send["error"]),
                               "foreground_before": before,
                               "foreground_after": after,
+                              "attached": bool(getattr(dialog, "attached", False)),
                               "dialog": int(dialog.handle) if dialog is not None else 0,
                               "focused": dialog.focused_handle() if dialog is not None else 0,
                               **(self._thread_facts(dialog) if dialog is not None else {})}
         if dialog is not None:
             dialog.pump(0.6)
+            self.last_delivery["dispatched"] = int(dialog.dispatched)
         else:
             time.sleep(0.4)
         return sent
@@ -1011,15 +1023,19 @@ class TestRealEnterActivation(unittest.TestCase):
         sent = winapi.press_key("tab", ())
         after = self._foreground_handle(dialog) if dialog is not None else 0
         self.last_send_count = sent
-        self.last_delivery = {"sent": sent, "requested": 2,
-                              "last_error": int(ctypes.get_last_error()),
+        # Read from the module that made the call: the error code belongs to
+        # SendInput, and asking for it later would report whichever call came last.
+        self.last_delivery = {"sent": sent, "requested": int(winapi.last_send["requested"]),
+                              "last_error": int(winapi.last_send["error"]),
                               "foreground_before": before,
                               "foreground_after": after,
+                              "attached": bool(getattr(dialog, "attached", False)),
                               "dialog": int(dialog.handle) if dialog is not None else 0,
                               "focused": dialog.focused_handle() if dialog is not None else 0,
                               **(self._thread_facts(dialog) if dialog is not None else {})}
         if dialog is not None:
             dialog.pump(0.4)
+            self.last_delivery["dispatched"] = int(dialog.dispatched)
         else:
             time.sleep(0.3)
         return sent

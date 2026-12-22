@@ -236,10 +236,14 @@ class WindowsBackend(HostBackend):
         choice between them: two sources that each claim to know, disagreeing, is not
         a fact. Nothing here guesses a default from the presence of a button.
 
-        The third source fills a silence, not a refusal. If the dialog manager answered
-        that there is no default button, that answer stands and the MSAA state is not
-        used to overrule it: the manager is what presses a button when Enter arrives, so
-        a default it does not have is a default Enter will not press.
+        The third source fills a silence, not a refusal - and only for a classic dialog.
+        ``DM_GETDEFID`` is authoritative for a ``#32770`` because the same manager is
+        what presses the button when Enter arrives, so when it says there is no default,
+        a default the accessibility provider names is a button Enter will not press. A
+        window that is not a classic dialog does not answer that question at all:
+        ``DefWindowProc`` returns zero for any window that does not implement the
+        message, which looks exactly like "no default" and means nothing. There the
+        provider is the only evidence there is, and it is used.
 
         One more fact travels with the answer: whether the focused control takes Enter
         itself. A multiline edit inserts a newline, and Windows never gives that Enter
@@ -304,7 +308,7 @@ class WindowsBackend(HostBackend):
                               "different default buttons")
         elif manager_node is not None:
             default, source = manager_node, "dm_getdefid"
-        elif legacy_node is not None and not conflict and manager_said_none:
+        elif legacy_node is not None and not conflict and manager_said_none and classic:
             # The dialog manager was asked and said it has no default button, which is
             # what decides whether Enter presses anything at all. The accessibility
             # provider's STATE_SYSTEM_DEFAULT is supporting evidence, and evidence that

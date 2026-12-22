@@ -313,9 +313,15 @@ class _StaWorker:
     here at all and this thread is never created.
     """
 
+    #: How many requests may wait for the thread. A hung provider holds the thread
+    #: forever, so an unbounded queue would turn one hang into unbounded memory; a full
+    #: queue is refused instead, and the caller is told rather than queued behind a
+    #: request that may never finish.
+    MAX_PENDING = 64
+
     def __init__(self, name: str = "instinct-uia-sta") -> None:
         self.name = name
-        self._queue: "queue.Queue" = queue.Queue()
+        self._queue: "queue.Queue" = queue.Queue(maxsize=self.MAX_PENDING)
         self._ready = threading.Event()
         self._closed = False
         self.apartment = "not started"
@@ -323,9 +329,18 @@ class _StaWorker:
         self._thread = threading.Thread(target=self._run, name=name, daemon=True)
 
     def start(self, timeout: float = 10.0) -> bool:
+        """Start the thread and say whether UI Automation may be used on it.
+
+        On Windows that means the apartment is single-threaded: anything else is a
+        refusal and the caller must be told. Off Windows there is no COM to enter, and
+        the thread runs as a plain dispatcher so this mechanism can be tested where UI
+        Automation itself cannot run.
+        """
         self._thread.start()
         self._ready.wait(timeout)
-        return self._thread.is_alive() and self.apartment == "sta"
+        if not self._thread.is_alive():
+            return False
+        return self.apartment == "sta" or (not _on_windows() and self.apartment == "none")
 
     def _run(self) -> None:
         try:
@@ -349,6 +364,12 @@ class _StaWorker:
                 if request is None:
                     break
                 work, box, done = request
+                if box.get("abandoned"):
+                    # The caller gave up waiting. Running it now would block the thread
+                    # for a request nobody is listening to, and hold up every request
+                    # behind it.
+                    done.set()
+                    continue
                 try:
                     box["result"] = work()
                 except BaseException as exc:  # noqa: BLE001 - handed to the caller
@@ -367,8 +388,14 @@ class _StaWorker:
             raise HostUnavailable(f"the {self.name} thread is not running")
         box: Dict[str, Any] = {}
         done = threading.Event()
-        self._queue.put((work, box, done))
+        try:
+            self._queue.put_nowait((work, box, done))
+        except queue.Full:
+            raise HostUnavailable(
+                f"the {self.name} thread already has {self.MAX_PENDING} requests "
+                "waiting; this one was not queued") from None
         if not done.wait(timeout):
+            box["abandoned"] = True
             raise HostUnavailable(f"the {self.name} thread did not answer in {timeout} s")
         if "error" in box:
             raise box["error"]
@@ -393,7 +420,12 @@ def _sta_worker() -> _StaWorker:
         worker = _STA_WORKER
         if worker is None or not worker._thread.is_alive():
             worker = _StaWorker()
-            worker.start()
+            if not worker.start():
+                # A thread that could not enter a single-threaded apartment is not a
+                # thread UI Automation may be used on, and pretending otherwise would
+                # move the failure to the first call that matters.
+                raise HostUnavailable(
+                    f"the UI Automation thread could not start: {worker.apartment}")
             _STA_WORKER = worker
         return worker
 
@@ -423,23 +455,42 @@ def stop_sta_thread() -> None:
 
 
 def tree(handle: int, max_depth: int = 4) -> Dict[str, Any]:
-    """The automation tree of one window, read in an apartment that can host it."""
-    return _on_sta_thread(lambda: _tree_in_apartment(handle, max_depth))
+    """The automation tree of one window, read in an apartment that can host it.
+
+    A dispatch that cannot happen is an unavailable tree with the reason, not an
+    exception: every caller of this function is reading a window it already decided to
+    read, and none of them has a better answer for "the automation thread is gone" than
+    "the tree could not be read".
+    """
+    try:
+        return _on_sta_thread(lambda: _tree_in_apartment(handle, max_depth))
+    except HostUnavailable as exc:
+        return {"available": False, "reason": str(exc), "nodes": [], "source": "uia"}
 
 
 def focused() -> Dict[str, Any]:
     """The element with the keyboard focus, read in an apartment that can host it."""
-    return _on_sta_thread(_focused_in_apartment)
+    try:
+        return _on_sta_thread(_focused_in_apartment)
+    except HostUnavailable as exc:
+        return {"available": False, "reason": str(exc), "element": None,
+                "window_handle": 0, "source": "uia"}
 
 
 def dialog_flag(handle: int) -> Dict[str, Any]:
     """Whether one window is a dialog, read in an apartment that can host it."""
-    return _on_sta_thread(lambda: _dialog_flag_in_apartment(handle))
+    try:
+        return _on_sta_thread(lambda: _dialog_flag_in_apartment(handle))
+    except HostUnavailable as exc:
+        return {"available": False, "dialog": None, "reason": str(exc)}
 
 
 def legacy_default(handle: int, max_depth: int = 6) -> Dict[str, Any]:
     """The provider's default-button state, read in an apartment that can host it."""
-    return _on_sta_thread(lambda: _legacy_default_in_apartment(handle, max_depth))
+    try:
+        return _on_sta_thread(lambda: _legacy_default_in_apartment(handle, max_depth))
+    except HostUnavailable as exc:
+        return {"available": False, "default": None, "count": 0, "reason": str(exc)}
 
 
 def release_thread() -> None:

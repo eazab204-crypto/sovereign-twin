@@ -397,12 +397,22 @@ def set_cursor_position(x: int, y: int) -> bool:
     return bool(_libs()["user32"].SetCursorPos(int(x), int(y)))
 
 
+#: What the last ``SendInput`` call returned, and the error code read immediately
+#: after it. Read straight after the call because any other API call in between can
+#: overwrite the thread's last error, which would make the recorded code a fact about
+#: something else.
+last_send: Dict[str, Any] = {"sent": 0, "requested": 0, "error": 0}
+
+
 def _send(inputs: Sequence[INPUT]) -> int:
     """Send one sequence atomically. Returns how many events the OS accepted."""
     if not inputs:
+        last_send.update({"sent": 0, "requested": 0, "error": 0})
         return 0
     array = (INPUT * len(inputs))(*inputs)
     sent = int(_libs()["user32"].SendInput(len(inputs), array, ctypes.sizeof(INPUT)) or 0)
+    last_send.update({"sent": sent, "requested": len(inputs),
+                      "error": int(ctypes.get_last_error())})
     return sent
 
 
