@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 44 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 47 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -84,6 +84,18 @@ action refuses) and after it (the receipt is `EXECUTED_UNVERIFIED`, never
 back `APPROVAL_REQUIRED` rather than a grant, and an approval prompt that names the
 window by its title and process, with the handle kept.
 
+**1c. Six answers, the Delete key, real focus, and the dialog in the approval.**
+The classification now returns one of six named kinds - `identified_safe`,
+`identified_destructive`, `non_interactive`, `unidentified`, `root_only`,
+`no_accessibility` - and the receipt says which it decided. A window with no usable
+controls is `root_only` and asks, which is what a custom-drawn application looks like;
+an empty or failed inspection is `no_accessibility` and asks. The Delete key is judged
+by the focused control: an edit is editing, a list item or a row is destructive, and a
+focus that says neither asks. Focus comes from `GetFocusedElement`, with an element, no
+element and a failed or stale read kept apart. The approval digest now covers the
+dialog's meaning - its title and text, hashed - so an ordinary OK that becomes a
+destructive confirmation invalidates the approval it was granted under.
+
 **1b. A click or a keystroke is judged by the control it would land on.** The
 layer asked which window an input was aimed at and never what was inside it, so a
 Delete button in an ordinary application was a low-risk click and Enter activated
@@ -155,10 +167,10 @@ purpose is to run something else (`mshta`, `regsvr32` with a remote scriptlet,
 destructive, so every one goes to the owner, and a refused verb is `DENIED` at the
 door rather than after the question.
 
-**5. Report reconciled** with the branch as it stands: 44 commits relative to
+**5. Report reconciled** with the branch as it stands: 47 commits relative to
 `3fc4ab6` (`git rev-list --count 3fc4ab6..HEAD` at the tip of this branch, this
-document included), 1923 tests, 117 Windows skips and 31 on each Linux job, CI run
-51014468086 on `3b0bd9f`, the capability matrix regenerated from `risk.py`, and local
+document included), 1950 tests, 117 Windows skips and 31 on each Linux job, CI run
+51021228959 on `24b2e0b`, the capability matrix regenerated from `risk.py`, and local
 acceptance coverage stated per capability in section F. Every number in this document
 was read out of that run's log, not written before it.
 
@@ -193,7 +205,11 @@ risk ceiling; every destructive action through the approval store; every shell c
 through the refusal list including the encoded-command family with quoted payloads;
 secrets redacted out of receipts; input target-aware.
 
-Remaining risks, stated: GUI risk is judged from what a control says about itself,
+Remaining risks, stated: the focus is read through `GetFocusedElement` and the tests
+for it use a stand-in, so the wiring is proved and real UI Automation behaviour is not;
+a change between the re-read and the injection is recorded as `EXECUTED_UNVERIFIED`
+rather than prevented; applications with no accessibility provider ask on every click;
+GUI risk is judged from what a control says about itself,
 so a button named "Go" that deletes every row is invisible to it and a provider that
 lies about a role is believed; a window that changes between the re-read and the injection
 of the input - the receipt shows it as `EXECUTED_UNVERIFIED` with both window ids
@@ -205,14 +221,14 @@ would be over-gated rather than under-gated.
 
 ## E. CI
 
-Run 51014468086 on `3b0bd9f`:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51014468086
+Run 51021228959 on `24b2e0b`:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51021228959
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 1923 tests in 99.808s`, `OK (skipped=31)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 1923 tests in 100.376s`, `OK (skipped=31)` |
-| Windows 3.10 (windows-latest) | success | `Ran 1923 tests in 138.352s`, `OK (skipped=117)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 1950 tests in 117.169s`, `OK (skipped=31)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 1950 tests in 108.719s`, `OK (skipped=31)` |
+| Windows 3.10 (windows-latest) | success | `Ran 1950 tests in 176.413s`, `OK (skipped=117)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
 The new security and timezone tests were read out of the Windows log, not assumed:
@@ -232,7 +248,7 @@ real browser, 6 `setrlimit`, 2 `killpg`, 1 `flock`, 1 fake Blender and 1 Playwri
 118 lines for 117 skips, because `test_the_posix_group_kill_is_the_one_used` prints a
 skip line in two places under one count.
 
-Local, this session: 1923 tests green in five chunks covering all 35 modules.
+Local, this session: 1950 tests green in five chunks covering all 35 modules.
 
 ## F. Capability verification matrix
 
@@ -323,13 +339,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-Forty-three commits, then this document, which is the forty-fourth. Its own sha
+Forty-six commits, then this document, which is the forty-seventh. Its own sha
 cannot appear in its own text, so the first line below names it rather than carrying
 a sha that would be wrong the moment the file is committed. A reader who runs
-`git rev-list --count 3fc4ab6..HEAD` on this branch gets 44.
+`git rev-list --count 3fc4ab6..HEAD` on this branch gets 47.
 
 ```
 this commit  The report's numbers are this run's numbers
+5be0427 The document covers the six answers, and the report has the run
 24b2e0b Six answers instead of a chain of ifs, and the focus read from the API
 37f4fb9 The report's numbers are this run's numbers, at 44 commits
 3b0bd9f A click on a button's caption is a click on the button
