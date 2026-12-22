@@ -91,20 +91,19 @@ abandoned on a daemon thread.
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Local, Linux 3.10 | success, four chunks covering all 34 modules | `Ran 1858 tests`, `OK (skipped=2)` |
-| Local, clean virtualenv | success | `pip install -r requirements.txt` exit 0, imports clean |
+| Python 3.10 (ubuntu) | success | `Ran 1858 tests`, `OK (skipped=28)` |
+| Python 3.11 (ubuntu) | success | `Ran 1858 tests`, `OK (skipped=28)` |
+| Windows 3.10 | success | `Ran 1858 tests in 156.856s`, `OK (skipped=117)` |
+| Docker image builds | success | builds only |
 
-**CI on this tip is pending.** The rows above are what this session ran. The last
-completed CI run is 50982994874 on `11c0ec7`: Python 3.10, Python 3.11, Windows
-3.10 and the Docker build all succeeded, with `Ran 1836 tests` and `OK
-(skipped=117)` on Windows. This round's run is the one to read for its own
-numbers, and it is not written here until it has them.
+Run: https://github.com/eazab204-crypto/sovereign-twin/actions/runs/50986278542
 
-Skips on the Windows runner: **117**, every one with a written reason. The reason
-lines printed per test are 40 POSIX permission bits, 40 POSIX shell-script fake
-engines, 25 missing real browser, 6 `setrlimit`, 2 `killpg`, 1 `flock`, 1 fake
-Blender and 1 Playwright, which comes to more lines than skips because one test
-prints a skip line in two places under one count.
+Skips on the Windows runner: **117**, every one with a written reason. Counted from
+that run's log, the printed reason lines are 40 POSIX permission bits, 40 POSIX
+shell-script fake engines, 27 missing real browser, 6 `setrlimit`, 2 `killpg`, 1
+`flock`, 1 fake Blender and 1 Playwright - 118 lines for 117 skips, because
+`test_the_posix_group_kill_is_the_one_used` prints a skip line in two places under
+one count.
 
 Phase 1's own tests: 56 for the host layer, 19 for the operations, and 7 for the
 acceptance checks, 82 in total. The acceptance script on the simulated desktop
@@ -115,9 +114,8 @@ Linux - the honest answer rather than a pass.
 ## F. Evidence
 
 - Branch: `phase-1-windows-host-agent`
-- The local numbers in section E are from this session; the last completed CI run
-  is 50982994874 on `11c0ec7`, and this round's own run is named here once it has
-  finished
+- The numbers in section E are CI run 50986278542 on `da1e8ef`, and every one of
+  them was read from that run's own log
 - CI: the run above; every earlier run's failures are in the commit messages that fixed them.
 - The acceptance script: `scripts/host_acceptance.py`, one line per capability.
 - Receipts: written by every action to `HOST_EVIDENCE_DIR` as redacted JSONL.
