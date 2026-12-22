@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 117 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 118 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -751,6 +751,80 @@ pass, and the owner's next run is what decides it. Everything a
 hosted runner can prove is green; the numbers are in section E, and they are generated
 by `scripts/phase1_numbers.py` rather than typed here.
 
+## D3. The input boundary: every path to the keyboard, and where it is stopped
+
+A security layer that exists is not a boundary. What follows is the whole map of the
+ways input can leave this process, and for each one, the line of code that decides.
+Everything that is not closed is listed as not approved rather than described as closed.
+
+```
+   planner / brain / orchestrator
+                |
+                |  agent.execute(operation, params, approval_token=...)
+                v
+   +-------------------------- core/host/agent.py --------------------------+
+   | policy.authorize  ->  a decision (Authorization, sealed by policy.py)   |
+   |        |  refused / needs an approval -> APPROVAL_REQUIRED, no dispatch |
+   |        v                                                               |
+   | _perform: the decision is put in a context variable for this call only  |
+   |        |                                                               |
+   | handler (key.press, key.hotkey, text.type, mouse.click, ...)            |
+   |        |  mints a grant from that decision: grants.mint(decision, op)   |
+   |        v                                                               |
+   | self.backend.<input>(..., grant=grant)      <- the only call sites       |
+   +---------------------------------|---------------------------------------+
+                                     |
+                    +----------------v-----------------+
+                    |  SimulatedBackend / WindowsBackend |
+                    |  simulated: grants.require(grant)  |  -> spends it, records nothing
+                    |  windows:  forwards grant down     |
+                    +----------------|------------------+
+                                     |
+                    +----------------v---------------------------------------+
+                    |  winapi primitive: click / scroll / drag / press_key    |
+                    |  opens a lease: grants.dispatch(grant, operation=...)   |
+                    +----------------|----------------------------------------+
+                                     |
+                    +----------------v---------------------------------------+
+                    |  _send(sequence, grant=grant)                          |
+                    |  grants.require_open(grant)  <- THE BOUNDARY            |
+                    |  then SendInput(...)                                   |
+                    +----------------|----------------------------------------+
+                                     v
+                               the operating system
+```
+
+| Path to input | What stops it | Where |
+| --- | --- | --- |
+| planner or any caller above the agent, without an approval | the policy refuses, the receipt says `APPROVAL_REQUIRED`, nothing is dispatched | `policy.authorize`, before `_perform` |
+| the host agent asked to press a key it was not authorised for | same: the decision is refused before a handler runs | `agent.execute` |
+| a caller that holds a backend object and calls `press_key` / `click` / `type_text` directly | `GrantRefused`: no grant, nothing recorded on the desktop | `SimulatedBackend.press_key`, `WindowsBackend.press_key` |
+| a caller that reaches the Win32 primitives directly | `GrantRefused` before any Win32 call, on every platform | `grants.dispatch` at the top of each primitive |
+| a caller that reaches `_send` itself with a fresh grant it never opened | `GrantRefused`: a lease must be open | `_send` -> `grants.require_open` |
+| a second `SendInput` under another function name | the sweep test fails: `SendInput` is reached from a single function | `tests/test_phase1_input_boundary.py` |
+| a grant replayed after its dispatch, or used for another operation, or expired | refused, and the attempt spends it | `grants.require`, `grants.require_open` |
+| a hand-built decision object | refused: the decision carries a seal only `policy.py` names | `grants.mint` |
+| an import of the Win32 layer from outside `core/host` | refused by the structural sweep over `core/` and `scripts/` imports | `tests/test_phase1_input_boundary.py` |
+| a refusal nobody hears about | every refusal is recorded before it is raised, with the operation and the reason | `grants._refuse`, `grants.refusals()` |
+
+**Not approved.** These are real ways past the boundary today. They are not closed, and
+this report does not call the boundary complete while they stand:
+
+| Capability still open | Why it is open | What it would take |
+| --- | --- | --- |
+| a caller that imports `ctypes` and calls `SendInput` itself | Python cannot stop code in its own process from calling the OS | a separate process boundary or an OS-level hook; not attempted |
+| naming `policy._DECISION` to seal a hand-built decision | the seal is a module attribute; Python has no private names | a process boundary between the policy and the dispatcher |
+| `command_id` on the grant | it is carried and checked when a caller passes one; the two dispatch sites do not pass one, so it is a record, not an enforcement | compute the command id at dispatch time in `agent.py` and pass it |
+| the target digest at the two dispatch sites | the digest is bound at approval and re-checked by `_revalidate_target`, but the grant does not carry it into `_send` | pass the digest into `grants.mint` at both sites and check it in the lease |
+| the native harness's decision | the harness is the approval path for its own presses, and it says so | nothing; it is a test, and it is labelled as one |
+| the simulated backend's own key lists | they are ordinary Python attributes | not a production path; the real backend has no such lists |
+
+So the honest statement is this: every path that exists in this tree goes through one
+check, and the check is at the call that inserts the events. A caller who is willing to
+leave the tree - `ctypes`, a private name, the interpreter - can still reach the machine.
+That is the ceiling of a boundary written in the same process as the code it guards, and
+it is why the row above says not approved instead of met.
+
 ## E. CI
 
 Run 51176900550 on `cf487a0`, the last full matrix run whose code commit is in this
@@ -945,13 +1019,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-117 commits, then this document, which is the 118th. Its own sha
+118 commits, then this document, which is the 119th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 118.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 119.
 
 ```
 this commit  The report's numbers are this run's numbers
+e3bede6 The boundary moves to the function that inserts the events
 22c3297 The dispatcher demands a grant, and only the approval path mints one
 bca1965 Host agent: a security regression set for the destructive confirmation, and the gap it found
 ee93d21 Host agent: a button carries its dialog, so a destructive confirmation stays destructive
