@@ -288,6 +288,52 @@ class TestTheWindowIsCheckedByWhatItIsNotByItsNumber(OperationsCase):
         self.assertFalse(names["target_is_still_the_authorised_window"])
 
 
+class TestTheOwnerIsToldWhichWindowHeIsApproving(OperationsCase):
+    """The prompt names the window in words. A handle is not a name."""
+
+    def _terminal(self) -> int:
+        pid = self.backend.add_process("conemu64.exe",
+                                       executable=r"C:\Program Files\ConEmu\ConEmu64.exe")
+        return self.backend.add_window("C:\\src", class_name="VirtualConsole",
+                                       process_id=pid)
+
+    def test_the_approval_request_names_the_title_and_the_process(self):
+        handle = self.backend.list_windows()[0].handle
+        asked = self.agent.request_approval("text.type", {"text": "hello", "window": handle})
+        info = self.backend.window_info(handle)
+        self.assertEqual(asked["target_window"]["handle"], handle)
+        self.assertIn(info.title, asked["summary"])
+        self.assertIn(info.process_name, asked["summary"])
+        self.assertIn(str(handle), asked["summary"])
+
+    def test_the_refusal_reason_names_the_window_too(self):
+        handle = self._terminal()
+        receipt = self.agent.execute("text.type", {"text": "dir", "window": handle})
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        reason = receipt["approval"]["reason"]
+        self.assertIn("shell", reason.lower())
+        self.assertIn("conemu64.exe", reason)
+
+    def test_conemu_is_a_shell_by_its_process_its_class_or_its_title(self):
+        # Each of the three ways ConEmu can present itself has to be enough on its
+        # own, because on a real machine only one of them is always there.
+        for window in list(self.backend.list_windows()):
+            self.backend.close_window(window.handle)
+        cases = (
+            ("C:\\src", "VirtualConsole", "conemu64.exe"),
+            ("ConEmu", "ConEmuMainWindow", "conemu64.exe"),
+            ("C:\\src", "SimWindow", "ConEmu64.exe"),
+            ("ConEmu", "VirtualConsole", "explorer.exe"),
+        )
+        for title, window_class, process in cases:
+            pid = self.backend.add_process(process, executable=process)
+            handle = self.backend.add_window(title, class_name=window_class, process_id=pid)
+            receipt = self.agent.execute("key.press", {"key": "a", "window": handle})
+            self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED,
+                             f"{title!r} {window_class} {process}: {receipt}")
+            self.backend.close_window(handle)
+
+
 class TestInputIntoAShellNeedsAYes(OperationsCase):
     """A click into a terminal is a command path, and it is authorised as one."""
 

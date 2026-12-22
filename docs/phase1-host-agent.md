@@ -152,9 +152,28 @@ for an approval and has no way to grant one.
 A click, a key press or typing is not treated as harmless. The facade resolves the
 target - the window named, the window under the point for a click, or the foreground
 window - and the policy asks whether that window can run a command. If it is a
-terminal (cmd, PowerShell, Windows Terminal, conhost, WSL, the common third-party
-terminals, or a window whose title names a shell), the input is authorised as a
-command is: the owner is asked. If the target cannot be identified, it asks too,
+terminal, the input is authorised as a command is: the owner is asked.
+
+What counts as a terminal, exactly, because "the common ones" is a claim the list has
+to support. Matched case-folded against three things, any one of which is enough:
+
+* the process: `cmd.exe`, `powershell.exe`, `pwsh.exe`, `windowsterminal.exe`,
+  `wt.exe`, `conhost.exe`, `bash.exe`, `wsl.exe`, `ubuntu.exe`, `mintty.exe`,
+  `putty.exe`, `kitty.exe`, `alacritty.exe`, `wezterm-gui.exe`, `hyper.exe`,
+  `terminus.exe`, `conemu.exe`, `conemu64.exe`, `conemuc.exe`, `conemuc64.exe`,
+  `cmder.exe`, and `python.exe`, `python3.exe`, `node.exe`;
+* the window class: `ConsoleWindowClass`, `CASCADIA_HOSTING_WINDOW_CLASS`, `mintty`,
+  `PuTTY`, `WindowsTerminal`, `VirtualConsoleClass`, `VirtualConsole` (ConEmu),
+  `ConEmuMainWindow`;
+* the title: it names a shell (command prompt, PowerShell, terminal, bash, WSL,
+  cmd.exe), or it is nothing but a drive path such as `C:\src`, which is how ConEmu
+  and cmder title themselves.
+
+The last rule is the one with a known cost: an Explorer folder window is titled the
+same way, so a click into a folder window showing `C:\src` is asked about. That is
+over-gating, and it is the side of the trade this layer takes - a question costs
+seconds, a keystroke into a shell costs the machine. The window is also re-read after
+the focus and judged again, because a handle is a number Windows recycles. If the target cannot be identified, it asks too,
 because a policy that guesses "probably harmless" about a window it could not name is
 the one that gets a machine changed without a question. An ordinary application
 window stays as it was, so GUI automation is still usable.

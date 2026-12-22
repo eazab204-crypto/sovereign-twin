@@ -68,15 +68,30 @@ TERMINAL_PROCESSES: Tuple[str, ...] = (
     "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "wt.exe",
     "conhost.exe", "bash.exe", "wsl.exe", "ubuntu.exe", "mintty.exe", "putty.exe",
     "kitty.exe", "alacritty.exe", "wezterm-gui.exe", "hyper.exe", "terminus.exe",
+    "conemu.exe", "conemu64.exe", "conemuc.exe", "conemuc64.exe", "cmder.exe",
     "python.exe", "python3.exe", "node.exe",
 )
 TERMINAL_CLASSES: Tuple[str, ...] = (
     "consolewindowclass", "cascadia_hosting_window_class", "mintty",
     "putty", "windowsterminal", "virtualconsoleclass",
+    "virtualconsole", "conemumainwindow",
 )
 TERMINAL_TITLE_WORDS: Tuple[str, ...] = (
     "command prompt", "powershell", "terminal", "bash", "wsl", "cmd.exe",
 )
+
+
+def _looks_like_a_directory_title(title: str) -> bool:
+    """Is this title a Windows path and nothing else, like ``C:\\src``?
+
+    Only a drive-letter path with no other words: a document called
+    "C:\\notes.txt - Notepad" is not this, and neither is a sentence that happens
+    to mention a folder.
+    """
+    text = str(title or "").strip().strip('"')
+    if len(text) < 4 or text[1:3] != ":\\" or not text[0].isalpha():
+        return False
+    return " " not in text and "\\" in text
 
 
 def input_target_risk(target: Optional[Mapping[str, Any]]) -> Tuple[bool, str]:
@@ -99,6 +114,13 @@ def input_target_risk(target: Optional[Mapping[str, Any]]) -> Tuple[bool, str]:
     for word in TERMINAL_TITLE_WORDS:
         if word in title:
             return True, f"the target's title names a shell ({word})"
+    # ConEmu and cmder title themselves with the current directory, and nothing
+    # else in the process or class says what they are. A bare drive path is how a
+    # terminal says "this is where you are". A folder window in Explorer is titled
+    # the same way and is caught by this: over-gating a folder window costs a
+    # question, under-gating a shell costs the machine.
+    if _looks_like_a_directory_title(title):
+        return True, "the target's title is a directory path, which is how a terminal titles itself"
     return False, f"the target is {process or window_class or 'an ordinary window'}"
 
 
@@ -468,6 +490,13 @@ class HostPolicy:
             into_shell, why = input_target_risk(input_target)
             if into_shell:
                 needs_approval, reason = True, f"input aimed at a shell: {why}"
+            elif input_target:
+                # The owner approves a window, not a number. Name what it is.
+                title = str(input_target.get("title") or "").strip()
+                process = str(input_target.get("process_name") or "").strip()
+                if title or process:
+                    reason = (f"{reason}; the target is {title!r} "
+                              f"({process or 'unknown process'})").strip()
         if not needs_approval:
             grant = None if dry_run else Grant(
                 mint=_MINT, operation=operation.name,

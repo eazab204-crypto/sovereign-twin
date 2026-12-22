@@ -118,8 +118,21 @@ class WindowsHostAgent:
 
     def request_approval(self, operation: str, parameters: Optional[Mapping[str, Any]] = None,
                          *, requester: str = "agent", ttl_s: Optional[float] = None) -> Dict[str, Any]:
-        return self.policy.request_approval(operation, dict(parameters or {}),
-                                            requester=requester, ttl_s=ttl_s)
+        params = dict(parameters or {})
+        asked = self.policy.request_approval(operation, params, requester=requester, ttl_s=ttl_s)
+        # The owner is the one deciding, and "window 132456" tells him nothing. The
+        # window is resolved and named in words, with the handle kept so the same
+        # action can still be matched to the receipt.
+        target = self._input_target(operation, params)
+        if target:
+            title = str(target.get("title") or "").strip()
+            process = str(target.get("process_name") or "").strip()
+            named = f"{title!r} ({process or 'unknown process'})" if title else \
+                f"a window of {process or 'unknown process'}"
+            asked["target_window"] = target
+            asked["summary"] = (f"{operation} into {named}, window {target.get('handle')}: "
+                                f"{asked.get('target', '')}").strip()
+        return asked
 
     # ------------------------------------------------------------ the door
     def execute(self, operation: str, parameters: Optional[Mapping[str, Any]] = None, *,

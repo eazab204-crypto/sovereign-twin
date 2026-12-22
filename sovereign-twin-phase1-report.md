@@ -63,16 +63,26 @@ the acceptance table in the document says which group a runner can prove.
 against the window it would land on. The facade resolves the target (the window
 named, the window under the point for a click via `WindowFromPoint` and the root
 ancestor, or the foreground window); the policy asks whether that window can run a
-command. A terminal (cmd, PowerShell, Windows Terminal, conhost, WSL, the common
-third-party terminals, or a title naming a shell) means the input is authorised as a
-command: approval required. An unidentifiable target also asks. Ordinary windows are
+command. A terminal means the input is authorised as a command: approval required.
+The list is exact and in the document: by process (cmd, PowerShell, pwsh, Windows
+Terminal, wt, conhost, bash, WSL, mintty, PuTTY, Kitty, Alacritty, WezTerm, Hyper,
+Terminus, ConEmu, cmder, python, node), by window class (console and Cascadia
+hosting, mintty, PuTTY, Windows Terminal, ConEmu's `VirtualConsole` and
+`ConEmuMainWindow`), or by title (naming a shell, or a bare drive path like `C:\src`,
+which is how ConEmu and cmder title themselves - and, as the document says, an
+Explorer folder window, which is over-gating on purpose). An unidentifiable target also asks. Ordinary windows are
 untouched. Authorised against one window and delivered to another was a real defect
 and is closed: the named window is focused, read back as the foreground window, and
 the action refuses if it did not become the foreground one, because the keyboard goes
 wherever the foreground is. Three tests fail against the commit before that fix - a
 press named for a window behind another, typing named for a window behind a terminal,
-and a window that will not come to the front. Tests include a direct tool call with a terminal target coming back
-`APPROVAL_REQUIRED` rather than a grant.
+and a window that will not come to the front. A handle is a number Windows recycles,
+so the window is read again after the read-back and judged again: the target closing
+and a terminal being given its number is a test, both before the input lands (the
+action refuses) and after it (the receipt is `EXECUTED_UNVERIFIED`, never
+`VERIFIED_SUCCESS`). Tests include a direct tool call with a terminal target coming
+back `APPROVAL_REQUIRED` rather than a grant, and an approval prompt that names the
+window by its title and process, with the handle kept.
 
 **3. Temporal and project context on receipts.** `timestamp_utc` (ISO 8601, Z),
 `timestamp_local` with offset, `timezone`, `project_id`, `session_id`, `agent_id` sit
