@@ -159,6 +159,7 @@ def check_input(agent: Any, workspace: Path, *, allow_destructive: bool) -> List
         results.append(_no("2 input", "its window can be identified",
                            f"no window for pid {pid}; nothing was typed anywhere"))
         return results
+    # From here on the window this check opened is closed however the rest goes.
     handle = int(window["handle"])
     info = _run(agent, "window.inspect", {"window": handle})
     process = ((info.get("result") or {}).get("window") or {}).get("process_name", "")
@@ -166,7 +167,9 @@ def check_input(agent: Any, workspace: Path, *, allow_destructive: bool) -> List
         results.append(_skip("2 input", "input into the test window",
                              f"the window belongs to {process}, not to the application this "
                              "check opened; refusing to type into it"))
-        return results
+        # The window this check opened is still open, and leaving it open because a
+        # check was skipped is how a desktop fills with Notepads.
+        return _close_test_window(agent, handle, allow_destructive, results)
     results.append(_ok("2 input", "its window is identified and focused", f"handle {handle}"))
 
     focused = _run(agent, "window.focus", {"window": handle})
@@ -442,10 +445,13 @@ def run(agent: Any, workspace: Path, *, allow_destructive: bool = False,
     workspace = Path(workspace).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     if fresh:
-        import tempfile as _tempfile
+        # One directory, cleared at the start of each run: evidence of the last run
+        # is kept, and a hundred run-* directories are not left behind.
+        import shutil as _shutil
 
-        workspace = Path(_tempfile.mkdtemp(prefix="run-", dir=str(workspace)))
-    else:
+        workspace = workspace / "run"
+        if workspace.exists():
+            _shutil.rmtree(workspace, ignore_errors=True)
         workspace.mkdir(parents=True, exist_ok=True)
     groups = [
         ("1", lambda: check_perception(agent, workspace)),

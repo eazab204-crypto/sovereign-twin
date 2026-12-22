@@ -16,6 +16,7 @@ from core.host import acceptance
 from core.host.agent import WindowsHostAgent
 from core.host.paths import PathPolicy
 from core.host.policy import HostPolicy
+from core.host.receipts import Status
 from core.host.simulated import simulated_host
 
 ON_WINDOWS = sys.platform == "win32"
@@ -30,6 +31,44 @@ def _agent(root: Path, *, with_gate: bool = True) -> WindowsHostAgent:
     policy = HostPolicy(path_policy=PathPolicy(roots=[str(root)]), gate=gate)
     return WindowsHostAgent(simulated_host(windows=["Notepad"]), policy,
                             evidence_dir=root / "evidence")
+
+
+class TestTheInputCheckClosesTheWindowItOpened(unittest.TestCase):
+    """The window the input check opened is closed even when the check stops early."""
+
+    class _Agent:
+        """A facade that answers like Windows, and records what it was asked."""
+
+        def __init__(self, process_name):
+            self.calls = []
+            self.process_name = process_name
+
+        def execute(self, operation, parameters=None, *, approval_token=None, **kwargs):
+            self.calls.append(operation)
+            if operation == "app.launch":
+                return {"status": Status.VERIFIED_SUCCESS, "result": {"pid": 4242}}
+            if operation == "window.list":
+                return {"status": Status.VERIFIED_SUCCESS,
+                        "result": {"windows": [{"handle": 77, "rect": {"left": 0, "top": 0}}]}}
+            if operation == "window.inspect":
+                return {"status": Status.VERIFIED_SUCCESS,
+                        "result": {"window": {"process_name": self.process_name},
+                                   "controls": []}}
+            return {"status": Status.VERIFIED_SUCCESS, "result": {}}
+
+    def test_a_window_that_is_not_the_one_opened_is_left_closed(self):
+        # The application came back under another process name. The check must not
+        # type into it - and must not walk away leaving it open either.
+        from core.host import acceptance
+
+        agent = self._Agent("powershell.exe")
+        results = acceptance.check_input(agent, Path(tempfile.mkdtemp()),
+                                        allow_destructive=False)
+        self.assertEqual(results[-1].name, "the test window is closed")
+        self.assertIn("window.close", agent.calls,
+                      "the check skipped typing and left its own window open")
+        self.assertNotIn("text.type", agent.calls)
+        self.assertNotIn("key.press", agent.calls)
 
 
 class TestTheAcceptanceChecksOnASimulatedDesktop(unittest.TestCase):
@@ -121,6 +160,8 @@ class TestTheAcceptanceChecksOnASimulatedDesktop(unittest.TestCase):
         root = self.root / "twice"
         first = acceptance.run(self.agent, root, allow_destructive=True, only=["4"])
         second = acceptance.run(self.agent, root, allow_destructive=True, only=["4"])
+        self.assertEqual(sorted(p.name for p in root.iterdir()), ["run"],
+                         "a run left more than its own directory behind")
         for attempt in (first, second):
             failed = [item.line() for item in attempt if item.status == acceptance.FAILED]
             self.assertEqual(failed, [], "\n".join(failed))
