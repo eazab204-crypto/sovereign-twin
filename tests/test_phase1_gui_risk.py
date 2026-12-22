@@ -121,6 +121,82 @@ class TestAControlThatDestroysSomethingAsksFirst(GuiCase):
         self.assertEqual(len(self.backend.window(self.window).clicks), 1)
 
 
+class TestAClickOnTheInsideOfAButtonIsAClickOnTheButton(GuiCase):
+    """Frameworks put a caption and a glyph inside the button, and the click lands on
+    the button. Judging the caption would grade a Delete as harmless."""
+
+    def _delete_with_inside(self, *, inner_role: str, nested: bool = False):
+        inside = [{"role": inner_role, "name": "Delete" if inner_role == "text" else "",
+                   "automation_id": "", "rect": {"left": 30, "top": 28, "width": 40,
+                                                 "height": 14},
+                   "enabled": True, "visible": True, "patterns": [], "children": []}]
+        if nested:
+            inside = [{"role": "text", "name": "Delete", "automation_id": "",
+                       "rect": {"left": 30, "top": 28, "width": 40, "height": 14},
+                       "enabled": True, "visible": True, "patterns": [],
+                       "children": [{"role": "image", "name": "", "automation_id": "",
+                                     "rect": {"left": 32, "top": 30, "width": 10,
+                                              "height": 10},
+                                     "enabled": True, "visible": True, "patterns": [],
+                                     "children": []}]}]
+        button = self.button("Delete", x=20, y=20, width=120, height=40)
+        button["children"] = inside
+        self.controls(button)
+
+    def test_clicking_the_icon_inside_a_delete_button_asks(self):
+        self._delete_with_inside(inner_role="image")
+        receipt = self.click(x=36, y=34)
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertIn("delete", receipt["approval"]["reason"].lower())
+        self.assertEqual(self.backend.window(self.window).clicks, [])
+
+    def test_clicking_the_caption_inside_a_delete_button_asks(self):
+        self._delete_with_inside(inner_role="text")
+        receipt = self.click(x=40, y=34)
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertIn("delete", receipt["approval"]["reason"].lower())
+
+    def test_an_icon_inside_a_caption_inside_a_button_asks(self):
+        self._delete_with_inside(inner_role="text", nested=True)
+        receipt = self.click(x=34, y=32)
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+
+    def test_the_caption_of_ok_in_a_destructive_dialog_asks(self):
+        # The same defect on the affirmative side: clicking the word "OK" inside the
+        # button is clicking the button.
+        button = self.button("OK", x=300, y=500, width=90, height=30)
+        button["children"] = [{"role": "text", "name": "OK", "automation_id": "",
+                               "rect": {"left": 320, "top": 508, "width": 24,
+                                        "height": 14},
+                               "enabled": True, "visible": True, "patterns": [],
+                               "children": []}]
+        self.controls(self.dialog("Delete this project? This cannot be undone.", button))
+        receipt = self.click(x=325, y=512)
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertIn("delete", receipt["approval"]["reason"].lower())
+
+    def test_a_click_on_the_blank_part_of_the_same_button_grades_the_same(self):
+        self._delete_with_inside(inner_role="image")
+        blank = self.click(x=120, y=50)
+        inside = self.click(x=36, y=34)
+        self.assertEqual(blank["status"], Status.APPROVAL_REQUIRED, blank)
+        self.assertEqual(inside["status"], Status.APPROVAL_REQUIRED, inside)
+        self.assertEqual(blank["gui"]["control"], inside["gui"]["control"])
+
+
+class TestAControlThatSaysNothingIsNotIdentified(GuiCase):
+    def test_a_control_with_no_role_no_name_and_no_id_is_unidentified(self):
+        # It used to come back identified=True with the reason "custom '' is an
+        # ordinary control", which executed with no approval.
+        self.controls({"role": "", "name": "", "automation_id": "",
+                       "rect": {"left": 0, "top": 0, "width": 200, "height": 60},
+                       "enabled": True, "visible": True, "patterns": [], "children": []})
+        receipt = self.click(x=40, y=40)
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertFalse(receipt["gui"]["identified"], receipt["gui"])
+        self.assertIn("no role", receipt["gui"]["reason"])
+
+
 class TestAnOrdinaryControlStaysUsable(GuiCase):
     def test_clicking_an_ordinary_button_does_not_ask(self):
         self.controls(self.button("Save"), self.button("Cancel", x=160))

@@ -180,6 +180,15 @@ def classify(element: Optional[Mapping[str, Any]], *,
     common = dict(identified=True, source=source, role=role, name=name,
                   automation_id=automation_id, dialog=dialog, control=identity)
 
+    if not role and not name and not automation_id:
+        # Nothing at all: no role, no name, no id. A control that says nothing about
+        # itself is unidentified in everything but the word, and unidentified is
+        # dangerous. Its box is all that is known, so the identity keeps that.
+        return GuiTarget(identified=False, destructive=True,
+                         reason=("the control reports no role, no name and no automation "
+                                 "id, so nothing identifies what it would do"),
+                         source=source, dialog=dialog, control=identity)
+
     if not enabled:
         return GuiTarget(destructive=False, reason=f"{role or 'control'} {name!r} is "
                                                    "disabled, so activating it does nothing",
@@ -262,34 +271,54 @@ def classify_key(key: Any, modifiers: Sequence[Any] = (), *,
                      control=target.control)
 
 
-def element_under_point(nodes: Sequence[Mapping[str, Any]], x: int, y: int) -> Optional[Dict[str, Any]]:
-    """The smallest control whose box contains the point, from a flat or tree list.
+def chain_under_point(nodes: Sequence[Mapping[str, Any]], x: int, y: int) -> List[Dict[str, Any]]:
+    """Every control whose box contains the point, outermost first.
 
-    Smallest, because a dialog contains a button and the button is what the click
-    lands on. The tree is walked depth-first and the deepest match wins.
+    A dialog contains a button, a button contains a label, a label contains an icon,
+    and a click on the icon is a click on the button. So the answer is the chain, not
+    one node: :func:`element_under_point` walks it from the inside out until it finds
+    something that can be activated.
     """
-    best: Optional[Dict[str, Any]] = None
-    best_area = None
+    chain: List[Dict[str, Any]] = []
 
     def walk(items: Sequence[Mapping[str, Any]], dialog: str = "") -> None:
-        nonlocal best, best_area
         for node in items or ():
             box = node.get("rect") or {}
             left, top = int(box.get("left", 0) or 0), int(box.get("top", 0) or 0)
             width, height = int(box.get("width", 0) or 0), int(box.get("height", 0) or 0)
-            inside = left <= int(x) < left + width and top <= int(y) < top + height
-            label = dialog or str(node.get("dialog") or "")
-            if inside and width > 0 and height > 0:
-                area = width * height
-                if best_area is None or area <= best_area:
-                    candidate = dict(node)
-                    if label:
-                        candidate["dialog"] = label
-                    best, best_area = candidate, area
-            walk(node.get("children") or (), label)
+            if width > 0 and height > 0 and left <= int(x) < left + width \
+                    and top <= int(y) < top + height:
+                candidate = dict(node)
+                label = dialog or str(node.get("dialog") or "")
+                if label:
+                    candidate["dialog"] = label
+                chain.append(candidate)
+                walk(node.get("children") or (), label)
 
     walk(list(nodes or ()))
-    return best
+    return chain
+
+
+def element_under_point(nodes: Sequence[Mapping[str, Any]], x: int, y: int) -> Optional[Dict[str, Any]]:
+    """The control a click at this point would activate, from a flat or tree list.
+
+    The smallest control containing the point is the first answer - a dialog contains
+    a button and the button is what the click lands on. But the smallest control is
+    often not a control at all: frameworks expose a button's caption as a text child
+    and its glyph as an image child, so the smallest box under the point can be the
+    word "Delete" rather than the button that deletes. The click still lands on the
+    button, so the chain is walked outwards from the smallest box to the nearest
+    ancestor that can be activated, and that one is judged.
+
+    Only when no ancestor can be activated does the smallest control stand - a click
+    into a document area is a click into a document area.
+    """
+    chain = chain_under_point(nodes, x, y)
+    for node in reversed(chain):
+        role = str(node.get("role") or "").strip().casefold()
+        if role not in NON_ACTIVATING_ROLES:
+            return node
+    return chain[-1] if chain else None
 
 
 def focused_element(nodes: Sequence[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:

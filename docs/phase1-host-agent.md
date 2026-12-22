@@ -182,6 +182,22 @@ when it cannot be activated at all: a disabled Delete button does nothing, and a
 box named "Delete reason" is a place to type, not an action. Typing text is not an
 activation and is not judged here; moving the pointer is not a click.
 
+What it reads, exactly, and what it does not. It reads the control's role, its name,
+its automation id, its box, whether it is enabled, and the text and title of the dialog
+it sits in. It does **not** read the dialog's automation id, the control's help text or
+accessible description, its keyboard accelerator, its tooltip, or its position in a
+menu hierarchy beyond which control contains it. A destructive word that appears only
+in one of those is not a signal this layer sees.
+
+The click lands on a button even when the smallest box under the point is the button's
+own caption or glyph, which is how WinUI, WPF content, Qt and a web view's accessibility
+tree present a button. So the smallest box under the point is walked outwards to the
+nearest ancestor that can be activated, and that ancestor is judged; the caption of an
+"OK" inside a destructive dialog is therefore graded as the "OK" button, not as text.
+A control that reports no role, no name and no automation id is unidentified, whatever
+its role string looks like, because a control that says nothing about itself is the
+case the fail-closed rule exists for.
+
 The control's identity - role, name, automation id, box - goes into the approval
 digest next to the window's, so an approval given for "Keep" cannot be spent on the
 "Delete" that replaced it, and an approval for one window cannot be spent on another.
@@ -334,7 +350,7 @@ refused, and has no code path.
 ## 9. Testing
 
 ```bash
-python -m unittest discover -s tests -t .          # 1917 tests, no network
+python -m unittest discover -s tests -t .          # 1923 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance
 python scripts/host_acceptance.py --simulated      # no desktop needed
 ```
@@ -459,6 +475,13 @@ the receipt records what ran, what it printed and what the check observed.
   the click has already happened by then. Closing that gap needs an atomic
   "click in this window" call, which Win32 does not offer; the honest statement is
   that the window is checked as close to the input as this layer can get.
+- **Select-all then Delete is not gated.** The shortcut list is Shift+Delete and its
+  variants; a click on the application's own Delete button is judged by that button,
+  but Ctrl+A followed by a plain Delete key in an application where Delete is permanent
+  is two ordinary keystrokes to this layer.
+- **Enter is judged at the focus, not at the dialog's default button.** A dialog whose
+  default button destroys something but whose focus sits on Cancel passes when Enter is
+  pressed, because Enter activates the focus.
 - **A drag that starts in one window and ends in another is refused.** The drag is
   authorised against the window under its start point, and the drop is required to
   land in that same window. Dragging between two applications is therefore not
