@@ -1672,7 +1672,9 @@ class TestStage3Wiring(Stage3Mixin, unittest.TestCase):
         tool that does belongs behind the checks in the tests below, not here.
         `browser` joins it for the same reason: the client launches nothing at
         boot, and without it the planner could only reach the web through the
-        research team's one-page fetch.
+        research team's one-page fetch. `host` joins it the same way: it builds
+        its backend on first use, so a machine with no Windows host still boots
+        and the call answers with the reason instead of the boot failing.
         """
         settings = self.make_settings()
         system = build_system(settings)
@@ -1683,7 +1685,7 @@ class TestStage3Wiring(Stage3Mixin, unittest.TestCase):
         self.assertEqual(
             names,
             ["code_sandbox", "doc_architect", "game_3d_studio", "media_bridge",
-             "code_map", "dispatch_team", "research_tutor", "browser"],
+             "code_map", "dispatch_team", "research_tutor", "host", "browser"],
         )
         self.assertEqual(system["orchestrator"].tool_errors, [])
 
