@@ -1183,71 +1183,64 @@ class TestRealEnterActivation(unittest.TestCase):
         dialog.user32.GetForegroundWindow.restype = wintypes.HWND
         return int(dialog.user32.GetForegroundWindow() or 0)
 
-    def _deliver_enter(self, dialog=None) -> int:
-        """Press Enter, and record what the OS accepted and where the focus was."""
+    def _deliver(self, key: str, seconds: float, dialog=None) -> int:
+        """Press one key, record what happened, and always put the control back.
+
+        One path for both keys, because the two drifted apart: the Tab delivery did not
+        trace the focused control and did not restore it on failure, so the scenario
+        whose whole point is focus movement had no control entries, and a raise inside
+        the pump left a Python callback installed as a window procedure.
+        """
         from core.host import winapi
 
         before = self._foreground_handle(dialog) if dialog is not None else 0
-        if dialog is not None:
-            dialog.bring_forward()
-            self._trace_focused_control(dialog)
-        sent = winapi.press_key("enter", ())
-        after = self._foreground_handle(dialog) if dialog is not None else 0
-        self.last_send_count = sent
-        # Read from the module that made the call: the error code belongs to
-        # SendInput, and asking for it later would report whichever call came last.
-        self.last_delivery = {"sent": sent, "requested": int(winapi.last_send["requested"]),
-                              "last_error": int(winapi.last_send["error"]),
-                              "foreground_before": before,
-                              "foreground_after": after,
-                              "attached": bool(getattr(dialog, "attached", False)),
-                              "dialog": int(dialog.handle) if dialog is not None else 0,
-                              "focused": dialog.focused_handle() if dialog is not None else 0,
-                              "focus_id": dialog.focused_control_id() if dialog is not None else 0,
-                              "focus_before": (self._gui_thread_focus(dialog)
-                                               if dialog is not None else {}),
-                              **(self._thread_facts(dialog) if dialog is not None else {})}
-        if dialog is not None:
-            dialog.pump(0.6)
-            self._stop_tracing_control(dialog)
-            self.last_delivery["focus_after"] = self._gui_thread_focus(dialog)
-            self.last_delivery["focus_id_after"] = int(dialog.focused_control_id())
-            self.last_delivery["dispatched"] = int(dialog.dispatched)
-            self.last_delivery["navigated"] = int(dialog.navigated)
-        else:
-            time.sleep(0.4)
+        sent = 0
+        try:
+            if dialog is not None:
+                dialog.bring_forward()
+                self._trace_focused_control(dialog)
+            sent = winapi.press_key(key, ())
+            after = self._foreground_handle(dialog) if dialog is not None else 0
+            self.last_send_count = sent
+            # Read from the module that made the call: the error code belongs to
+            # SendInput, and asking for it later would report whichever call came last.
+            self.last_delivery = {
+                "key": key, "sent": sent,
+                "requested": int(winapi.last_send["requested"]),
+                "last_error": int(winapi.last_send["error"]),
+                "foreground_before": before,
+                "foreground_after": after,
+                "attached": bool(getattr(dialog, "attached", False)),
+                "dialog": int(dialog.handle) if dialog is not None else 0,
+                "focused": dialog.focused_handle() if dialog is not None else 0,
+                "focus_id": dialog.focused_control_id() if dialog is not None else 0,
+                "focus_before": (self._gui_thread_focus(dialog)
+                                 if dialog is not None else {}),
+                **(self._thread_facts(dialog) if dialog is not None else {})}
+            # The pump is inside the trace, because the key is processed while the
+            # thread dispatches, not while SendInput returns.
+            if dialog is not None:
+                dialog.pump(seconds)
+                self.last_delivery["focus_after"] = self._gui_thread_focus(dialog)
+                self.last_delivery["focus_id_after"] = int(dialog.focused_control_id())
+                self.last_delivery["dispatched"] = int(dialog.dispatched)
+                self.last_delivery["navigated"] = int(dialog.navigated)
+            else:
+                time.sleep(seconds)
+        finally:
+            # Restored however the delivery ended: a Python callback left installed as a
+            # window procedure crashes the process when it is collected.
+            if dialog is not None:
+                self._stop_tracing_control(dialog)
         return sent
+
+    def _deliver_enter(self, dialog=None) -> int:
+        """Press Enter, and record what the OS accepted and where the focus was."""
+        return self._deliver("enter", 0.6, dialog)
 
     def _deliver_tab(self, dialog=None) -> int:
         """Press Tab, and record what the OS accepted and where the focus was."""
-        from core.host import winapi
-
-        before = self._foreground_handle(dialog) if dialog is not None else 0
-        if dialog is not None:
-            dialog.bring_forward()
-        sent = winapi.press_key("tab", ())
-        after = self._foreground_handle(dialog) if dialog is not None else 0
-        self.last_send_count = sent
-        # Read from the module that made the call: the error code belongs to
-        # SendInput, and asking for it later would report whichever call came last.
-        self.last_delivery = {"sent": sent, "requested": int(winapi.last_send["requested"]),
-                              "last_error": int(winapi.last_send["error"]),
-                              "foreground_before": before,
-                              "foreground_after": after,
-                              "attached": bool(getattr(dialog, "attached", False)),
-                              "dialog": int(dialog.handle) if dialog is not None else 0,
-                              "focused": dialog.focused_handle() if dialog is not None else 0,
-                              "focus_id": dialog.focused_control_id() if dialog is not None else 0,
-                              "focus_before": (self._gui_thread_focus(dialog)
-                                               if dialog is not None else {}),
-                              **(self._thread_facts(dialog) if dialog is not None else {})}
-        if dialog is not None:
-            dialog.pump(0.4)
-            self.last_delivery["dispatched"] = int(dialog.dispatched)
-            self.last_delivery["navigated"] = int(dialog.navigated)
-        else:
-            time.sleep(0.3)
-        return sent
+        return self._deliver("tab", 0.4, dialog)
 
     def test_a_edit_focused_activates_the_predicted_default(self):
         dialog = ActivationDialog(default="OK")
