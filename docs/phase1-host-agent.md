@@ -147,6 +147,18 @@ row for the *same* digest, and every issue, grant, deny and spend is in the same
 hash-chained audit log as everything else the twin does. The `host` tool can ask
 for an approval and has no way to grant one.
 
+### Input is authorised against the window it lands on
+
+A click, a key press or typing is not treated as harmless. The facade resolves the
+target - the window named, the window under the point for a click, or the foreground
+window - and the policy asks whether that window can run a command. If it is a
+terminal (cmd, PowerShell, Windows Terminal, conhost, WSL, the common third-party
+terminals, or a window whose title names a shell), the input is authorised as a
+command is: the owner is asked. If the target cannot be identified, it asks too,
+because a policy that guesses "probably harmless" about a window it could not name is
+the one that gets a machine changed without a question. An ordinary application
+window stays as it was, so GUI automation is still usable.
+
 ## 6. The tool
 
 One tool, `host`, registered with the runtime and reachable by any planner:
@@ -173,6 +185,15 @@ evidence, error, and a sentence for the planner.
 | `TIMED_OUT` | it started and did not finish inside its budget |
 | `DENIED` | policy refused it |
 | `APPROVAL_REQUIRED` | the owner has to say yes; the receipt carries the token |
+
+### What a receipt carries
+
+Alongside the epoch fields (`started_at`, `finished_at`, `duration_ms`, unchanged):
+`timestamp_utc` (ISO 8601, Z), `timestamp_local` with its offset, `timezone`,
+`project_id`, `session_id`, `agent_id`, the `action_id`, the operation and its
+parameters, the risk grade, the approval, the result, the checks, the evidence paths,
+any error and any warning. The wall-clock fields are additive: a receipt written
+before they existed still parses and verifies, and a test says so.
 
 ## 8. Capability matrix
 
@@ -266,6 +287,46 @@ are only ever exercised against the simulated backend there. That is why
 So: groups 4, 6, 7 and 8 are proved by CI on both platforms; group 5 is proved by
 CI on Windows; groups 1, 2 and most of 3 are **local acceptance** - they are what
 `scripts/host_acceptance.py` is for, and a green CI run says nothing about them.
+
+## 9a. Command execution boundaries
+
+**The sentence that matters: the command layer is a policy, not a sandbox.** A
+PowerShell command this list does not name can do anything the account can do. What
+the layer does is make a command a question rather than a keystroke, and make the
+common ways of hiding one fail.
+
+What is enforced, in order:
+
+1. **Every shell command is destructive**, so it always goes to the owner. There is
+   no configuration that turns that off, because a shell is not a moderate action.
+2. **The command is checked at the door, before the owner is asked.** A verb the
+   policy refuses is `DENIED` outright; asking him to approve `format C:` and then
+   refusing it would teach him the approval means nothing.
+3. **Refused outright:** elevation (`runas`, `Start-Process -Verb RunAs`), registry
+   modification, boot configuration, disk and partition operations, disk format and
+   wipe, security configuration, network configuration, account creation, privilege
+   grants, ownership and ACL changes, scheduled-task creation, service control, WMI
+   deletion, software installation, host power state, shadow-copy deletion, event-log
+   clearing, and the execution proxies whose only purpose is to run something else:
+   `mshta`, `regsvr32` with a remote scriptlet, `installutil`, `bitsadmin /transfer`.
+4. **Asked about, never silently run:** deletion, process termination, `git push`,
+   `Start-Process`, a nested `cmd /c`, `wscript`/`cscript`, `rundll32`, `msbuild`,
+   `dotnet run`, and an interpreter given inline code (`python -c`, `node -e`).
+5. **An encoded command is decoded and scanned**, in every spelling PowerShell
+   accepts, including a quoted payload. `Invoke-Expression`, `FromBase64String`, and
+   anything that fetches code (`Invoke-WebRequest`, `DownloadString`, `curl`) are
+   refused.
+6. **The approval is bound to the command's digest**, not to the word "command": an
+   approval for `dir` does not cover `del`.
+
+**What it does not cover, exactly:** any .NET call (`[IO.File]::Delete(...)`,
+`[System.IO.Directory]::Delete(...)`), `Register-ScheduledTask` and the other cmdlets
+that wrap what the refused verbs do, `wmic process call create`, `certutil
+-urlcache`, registry writes through `Set-ItemProperty -Path Registry::...`, a
+PowerShell alias for a refused verb, a parameter abbreviation outside the
+encoded-command family, and any program on the machine that does the same thing under
+another name. Approval is a decision about a command, not a proof about its effect;
+the receipt records what ran, what it printed and what the check observed.
 
 ## 10. Known limitations
 

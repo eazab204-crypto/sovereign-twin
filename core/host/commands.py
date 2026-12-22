@@ -80,6 +80,13 @@ DENIED_PATTERNS: Tuple[Tuple[str, str], ...] = (
     (r"(?i)\b(shutdown|restart-computer|stop-computer)\b", "host power state"),
     (r"(?i)\bvssadmin\b[^\n]*\bdelete\b", "shadow copy deletion"),
     (r"(?i)\bwevtutil\b[^\n]*\s/cl\b", "event log clearing"),
+    # Execution proxies: a binary whose whole purpose is to run something else.
+    # None of them is something a host action needs, and each is a way to put a
+    # payload on the far side of this list.
+    (r"(?i)\bmshta(\.exe)?\b", "mshta runs script from a URL or a file"),
+    (r"(?i)\bregsvr32(\.exe)?\b[^\n]*(/i:|/s\s+/u)", "regsvr32 with a remote scriptlet"),
+    (r"(?i)\binstallutil(\.exe)?\b", "installutil runs code from an assembly"),
+    (r"(?i)\bbitsadmin(\.exe)?\b[^\n]*/transfer", "bitsadmin fetches a file to run later"),
 )
 
 #: Shapes that are refused because they exist to hide what a command does.
@@ -104,6 +111,14 @@ APPROVAL_PATTERNS: Tuple[Tuple[str, str], ...] = (
     (r"(?i)\bdel\b|\berase\b|\brmdir\b|\brd\b", "deletion"),
     (r"(?i)\bstop-process\b|\btaskkill\b|\bkill\b", "process termination"),
     (r"(?i)\bgit\s+push\b", "publishing to a remote"),
+    # Proxies that run something else: not refused, because a legitimate action can
+    # need them, but never run on a click either.
+    (r"(?i)\bstart-process\b", "starting another process"),
+    (r"(?i)\bcmd(\.exe)?\s+/c\b", "a nested command interpreter"),
+    (r"(?i)\bwscript(\.exe)?\b|\bcscript(\.exe)?\b", "a script host"),
+    (r"(?i)\brundll32(\.exe)?\b", "rundll32 runs an exported function"),
+    (r"(?i)\bmsbuild(\.exe)?\b|\bdotnet\s+run\b", "a build tool that runs code"),
+    (r"(?i)\bpython(w)?(\.exe)?\s+-c\b|\bnode\s+-e\b", "an interpreter with inline code"),
 )
 
 
