@@ -458,14 +458,21 @@ def vk_for(name: str) -> int:
     raise HostUnavailable(f"{name!r} is not a key this layer knows")
 
 
-def press_key(name: str, modifiers: Sequence[str] = ()) -> None:
+def press_key(name: str, modifiers: Sequence[str] = ()) -> int:
+    """Press and release a key, and say how many events were actually sent.
+
+    ``SendInput`` returns the number of events it inserted into the input queue, and
+    zero means nothing was sent at all - a blocked queue, a higher-integrity foreground
+    window, a session that is not interactive. Discarding that number is how a test ends
+    up asserting "the key did not arrive" when the truth is "the key was never sent".
+    """
     modifier_vks = [vk_for(item) for item in modifiers]
     key_vk = vk_for(name)
     sequence: List[INPUT] = [_key_input(vk) for vk in modifier_vks]
     sequence.append(_key_input(key_vk))
     sequence.append(_key_input(key_vk, up=True))
     sequence.extend(_key_input(vk, up=True) for vk in reversed(modifier_vks))
-    _send(sequence)
+    return int(_send(sequence))
 
 
 def type_text(text: str, *, interval_ms: int = 0) -> int:

@@ -18,6 +18,7 @@ what it actually saw rather than what it assumed.
 
 from __future__ import annotations
 
+import threading
 import unittest
 
 from core.host import activation, gui, uia, winapi
@@ -680,3 +681,101 @@ class TestTheComApartmentLifecycle(unittest.TestCase):
             self.uia._automation()
         self.assertIn("could not be determined", str(caught.exception))
         self.assertEqual(self.calls["created"], 0)
+
+
+class TestUiAutomationRunsWhereItIsSafe(unittest.TestCase):
+    """UI Automation must work when the process's main thread is in an MTA.
+
+    An MTA thread cannot host an STA object, and a process that already initialised its
+    main thread as multi-threaded is not going to change its mind for this module. The
+    answer is a thread the module owns, in an STA, with every request run on it; these
+    tests prove the dispatch, the isolation, and that a failure on that thread comes
+    back as an exception rather than a hang or a silent empty answer.
+    """
+
+    def setUp(self):
+        from core.host import uia
+
+        self.uia = uia
+        self.addCleanup(uia.stop_sta_thread)
+
+    def test_an_sta_thread_runs_the_work_here(self):
+        from unittest import mock
+
+        seen = {}
+
+        def work():
+            seen["thread"] = threading.get_ident()
+            return "here"
+
+        with mock.patch.object(self.uia, "_apartment_type", return_value=("sta", 0)):
+            self.assertEqual(self.uia._on_sta_thread(work), "here")
+        self.assertEqual(seen["thread"], threading.get_ident())
+        self.assertIsNone(self.uia._STA_WORKER, "an STA thread started a worker anyway")
+
+    def test_an_mta_thread_runs_the_work_on_the_modules_own_thread(self):
+        from unittest import mock
+
+        seen = []
+
+        def work():
+            seen.append(threading.get_ident())
+            return "there"
+
+        with mock.patch.object(self.uia, "_apartment_type", return_value=("mta", 0)):
+            self.assertEqual(self.uia._on_sta_thread(work), "there")
+            self.assertEqual(self.uia._on_sta_thread(work), "there")
+        self.assertEqual(len(seen), 2)
+        self.assertNotEqual(seen[0], threading.get_ident(),
+                            "the work ran on the MTA thread it was dispatched from")
+        self.assertEqual(seen[0], seen[1], "each request got a different thread")
+
+    def test_an_error_on_the_worker_reaches_the_caller_and_the_worker_survives(self):
+        from unittest import mock
+
+        def boom():
+            raise ValueError("the provider refused")
+
+        with mock.patch.object(self.uia, "_apartment_type", return_value=("mta", 0)):
+            with self.assertRaises(ValueError):
+                self.uia._on_sta_thread(boom)
+            self.assertEqual(self.uia._on_sta_thread(lambda: "still here"), "still here")
+
+    def test_a_stopped_worker_refuses_instead_of_hanging(self):
+        from core.host.errors import HostUnavailable
+
+        worker = self.uia._StaWorker()
+        worker.start()
+        worker.stop()
+        with self.assertRaises(HostUnavailable):
+            worker.call(lambda: 1)
+
+    def test_stopping_and_asking_again_gives_a_new_thread(self):
+        from unittest import mock
+
+        # The thread object, not its id: an operating system may hand the same id to
+        # the next thread it starts, and that is not the same thread.
+        with mock.patch.object(self.uia, "_apartment_type", return_value=("mta", 0)):
+            first = self.uia._on_sta_thread(threading.current_thread)
+            self.uia.stop_sta_thread()
+            second = self.uia._on_sta_thread(threading.current_thread)
+        self.assertIsNot(first, second, "the stopped thread was used again")
+
+    def test_the_focused_element_is_read_on_the_workers_thread(self):
+        from unittest import mock
+
+        seen = {}
+
+        class Automation:
+            def GetFocusedElement(self):
+                seen["thread"] = threading.get_ident()
+                return None
+
+        with mock.patch.object(self.uia, "available_reason", return_value=None), \
+             mock.patch.object(self.uia, "_automation", return_value=Automation()), \
+             mock.patch.object(self.uia, "_apartment_type", return_value=("mta", 0)):
+            answer = self.uia.focused()
+        self.assertTrue(answer["available"], answer)
+        self.assertIsNone(answer["element"])
+        self.assertNotEqual(seen["thread"], threading.get_ident(),
+                            "UI Automation was called from the MTA thread")

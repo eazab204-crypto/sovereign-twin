@@ -1126,3 +1126,78 @@ class TestWhatClearsTheSelectionState(GuiCase):
         receipt = self._press("Delete")
         self.assertNotIn("select-all", receipt["approval"].get("reason", "").lower()
                          if receipt["status"] == Status.APPROVAL_REQUIRED else "")
+
+
+class TestTheDefaultButtonComesFromTheDialogManager(unittest.TestCase):
+    """The manager decides what Enter presses; the accessibility state fills a silence.
+
+    ``STATE_SYSTEM_DEFAULT`` is supporting evidence. When the dialog manager answered
+    that the dialog has no default button, a button the accessibility provider calls
+    "default" is not one Enter will press, and naming it would be the guess this layer
+    exists to avoid. When the manager never answered, the provider's answer is the only
+    one there is, and it is used and labelled.
+
+    Both cases are faked here so they run on every platform: the native checks in
+    ``tests/test_phase1_uia_windows.py`` need a desktop, and these are the rules those
+    checks depend on.
+    """
+
+    def _reported(self, *, manager, legacy):
+        from unittest import mock
+
+        from core.host import win32 as win32_module
+        from core.host.backend import WindowInfo
+
+        # WindowsBackend refuses to be built off Windows, and this method only ever
+        # asks it for one window, so it is given a stand-in rather than a real backend.
+        backend = object.__new__(win32_module.WindowsBackend)
+        backend.window_info = lambda handle: WindowInfo(handle=42, class_name="#32770")
+        with mock.patch.object(win32_module.winapi, "dialog_default_id", manager), \
+             mock.patch.object(win32_module.uia, "legacy_default", return_value=legacy), \
+             mock.patch.object(win32_module.uia, "focused", return_value={}):
+            return backend.enter_target(42, buttons_present=True)
+
+    def _kind(self, reported):
+        from core.host import activation
+
+        target = activation.resolve(
+            "Enter", (), focused=None,
+            observation=activation.EnterObservation.from_dict(reported))
+        return target
+
+    def test_a_manager_that_says_none_is_not_overruled_by_the_provider(self):
+        from core.host import activation
+
+        def manager(handle, **kwargs):
+            return None
+
+        reported = self._reported(
+            manager=manager,
+            legacy={"available": True, "count": 1,
+                    "default": {"name": "OK", "control_id": 1}, "reason": ""})
+        self.assertIsNone(reported["default"],
+                          "a default the dialog manager says does not exist was named")
+        self.assertEqual(reported["default_source"], "")
+        self.assertIn("no default button", reported["reason"])
+        target = self._kind(reported)
+        self.assertEqual(target.kind, activation.UNKNOWN)
+        self.assertTrue(target.asks)
+
+    def test_a_manager_that_never_answered_leaves_the_provider_its_answer(self):
+        from core.host import activation
+        from core.host.errors import HostUnavailable
+
+        def manager(handle, **kwargs):
+            raise HostUnavailable("window 42 did not answer DM_GETDEFID within 250 ms")
+
+        reported = self._reported(
+            manager=manager,
+            legacy={"available": True, "count": 1,
+                    "default": {"name": "OK", "control_id": 1}, "reason": ""})
+        self.assertIsNotNone(reported["default"],
+                             "the only evidence available was thrown away")
+        self.assertEqual(reported["default_source"], "uia_legacy_state")
+        self.assertEqual(reported["default"].get("control_id"), 1)
+        target = self._kind(reported)
+        self.assertEqual(target.kind, activation.FROM_DIALOG_DEFAULT)
+        self.assertFalse(target.asks)

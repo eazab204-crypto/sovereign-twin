@@ -19,8 +19,9 @@ fallback, and the receipt records which source answered.
 from __future__ import annotations
 
 import os
+import queue
 import threading
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.host.errors import HostUnavailable
 
@@ -295,6 +296,152 @@ def ensure_apartment() -> Tuple[bool, str]:
     return False, state.reason
 
 
+class _StaWorker:
+    """A thread this module owns, in a single-threaded apartment, for UI Automation.
+
+    UI Automation is COM, and a COM object may only be used from the apartment it was
+    created in. A process's main thread is not always the module's to choose: an
+    application that initialised it as multi-threaded (a plugin host, an embedded
+    runtime, a test runner) leaves no STA to call into, and the honest options are to
+    refuse UI Automation forever or to own a thread that is an STA.
+
+    So this thread exists: it is created lazily, it initialises its own apartment, runs
+    every request on itself in order, and gives the apartment back when it is told to
+    stop. Nothing else initialises or releases it, and it never touches another
+    thread's apartment. When the calling thread is already an STA - the common case,
+    and the one where ``comtypes`` initialised it at import - nothing is dispatched
+    here at all and this thread is never created.
+    """
+
+    def __init__(self, name: str = "instinct-uia-sta") -> None:
+        self.name = name
+        self._queue: "queue.Queue" = queue.Queue()
+        self._ready = threading.Event()
+        self._closed = False
+        self.apartment = "not started"
+        self.code = 0
+        self._thread = threading.Thread(target=self._run, name=name, daemon=True)
+
+    def start(self, timeout: float = 10.0) -> bool:
+        self._thread.start()
+        self._ready.wait(timeout)
+        return self._thread.is_alive() and self.apartment == "sta"
+
+    def _run(self) -> None:
+        try:
+            if _on_windows():
+                self.code = int(_coinitialize_ex())
+                if self.code in (S_OK, S_FALSE):
+                    self.apartment = "sta"
+                else:
+                    self.apartment = f"refused (0x{self.code & 0xFFFFFFFF:08X})"
+            else:
+                # Not Windows: the thread still dispatches, so the mechanism can be
+                # tested where UI Automation itself cannot run.
+                self.apartment = "none"
+        except Exception as exc:  # noqa: BLE001 - a thread that cannot start says why
+            self.apartment = f"failed ({type(exc).__name__}: {exc})"
+        finally:
+            self._ready.set()
+        try:
+            while True:
+                request = self._queue.get()
+                if request is None:
+                    break
+                work, box, done = request
+                try:
+                    box["result"] = work()
+                except BaseException as exc:  # noqa: BLE001 - handed to the caller
+                    box["error"] = exc
+                finally:
+                    done.set()
+        finally:
+            if _on_windows() and self.code in (S_OK, S_FALSE):
+                try:
+                    _co_uninitialize()
+                except Exception:  # noqa: BLE001 - cleanup must not raise at exit
+                    pass
+
+    def call(self, work: Any, timeout: float = 30.0) -> Any:
+        if self._closed or not self._thread.is_alive():
+            raise HostUnavailable(f"the {self.name} thread is not running")
+        box: Dict[str, Any] = {}
+        done = threading.Event()
+        self._queue.put((work, box, done))
+        if not done.wait(timeout):
+            raise HostUnavailable(f"the {self.name} thread did not answer in {timeout} s")
+        if "error" in box:
+            raise box["error"]
+        return box.get("result")
+
+    def stop(self, timeout: float = 5.0) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._queue.put(None)
+        self._thread.join(timeout)
+
+
+_STA_WORKER: Optional[_StaWorker] = None
+_STA_LOCK = threading.Lock()
+
+
+def _sta_worker() -> _StaWorker:
+    """The module's STA thread, created on first use and kept for the process."""
+    global _STA_WORKER
+    with _STA_LOCK:
+        worker = _STA_WORKER
+        if worker is None or not worker._thread.is_alive():
+            worker = _StaWorker()
+            worker.start()
+            _STA_WORKER = worker
+        return worker
+
+
+def _on_sta_thread(work: Callable[[], Any]) -> Any:
+    """Run `work` where UI Automation is safe: here if this thread is an STA, else there.
+
+    "Here" keeps the fast path - an STA thread calls into UI Automation directly, and
+    the automation object cached for it is reused. "There" is the module's own STA
+    thread, used only when the calling thread is in an apartment that cannot host an
+    STA object (multi-threaded or neutral), which is a fact about the process, not a
+    reason to stop working.
+    """
+    kind, _ = _apartment_type()
+    if kind in ("mta", "neutral"):
+        return _sta_worker().call(work)
+    return work()
+
+
+def stop_sta_thread() -> None:
+    """Stop the module's STA thread, if one was ever started."""
+    global _STA_WORKER
+    with _STA_LOCK:
+        worker, _STA_WORKER = _STA_WORKER, None
+    if worker is not None:
+        worker.stop()
+
+
+def tree(handle: int, max_depth: int = 4) -> Dict[str, Any]:
+    """The automation tree of one window, read in an apartment that can host it."""
+    return _on_sta_thread(lambda: _tree_in_apartment(handle, max_depth))
+
+
+def focused() -> Dict[str, Any]:
+    """The element with the keyboard focus, read in an apartment that can host it."""
+    return _on_sta_thread(_focused_in_apartment)
+
+
+def dialog_flag(handle: int) -> Dict[str, Any]:
+    """Whether one window is a dialog, read in an apartment that can host it."""
+    return _on_sta_thread(lambda: _dialog_flag_in_apartment(handle))
+
+
+def legacy_default(handle: int, max_depth: int = 6) -> Dict[str, Any]:
+    """The provider's default-button state, read in an apartment that can host it."""
+    return _on_sta_thread(lambda: _legacy_default_in_apartment(handle, max_depth))
+
+
 def release_thread() -> None:
     """Give back an apartment this module owns, and forget the cached object.
 
@@ -324,7 +471,7 @@ def available_reason() -> Optional[str]:
     return None
 
 
-def tree(handle: int, max_depth: int = 4) -> Dict[str, Any]:
+def _tree_in_apartment(handle: int, max_depth: int = 4) -> Dict[str, Any]:
     """The automation tree of one window, or a reason it could not be read."""
     reason = available_reason()
     if reason:
@@ -349,7 +496,7 @@ def tree(handle: int, max_depth: int = 4) -> Dict[str, Any]:
     return {"available": True, "reason": "", "nodes": nodes, "source": "uia"}
 
 
-def focused() -> Dict[str, Any]:
+def _focused_in_apartment() -> Dict[str, Any]:
     """The element with the keyboard focus, from the automation API.
 
     ``GetFocusedElement`` is the only way to know what Enter would activate. The tree
@@ -557,7 +704,7 @@ def _int(value: Any) -> int:
         return 0
 
 
-def dialog_flag(handle: int) -> Dict[str, Any]:
+def _dialog_flag_in_apartment(handle: int) -> Dict[str, Any]:
     """Whether this window is a dialog, from ``UIA_IsDialogPropertyId`` (30174).
 
     Three answers, kept apart: True, False, and None for "could not be asked". A
@@ -578,7 +725,7 @@ def dialog_flag(handle: int) -> Dict[str, Any]:
     return {"available": True, "dialog": bool(value), "reason": ""}
 
 
-def legacy_default(handle: int, max_depth: int = 6) -> Dict[str, Any]:
+def _legacy_default_in_apartment(handle: int, max_depth: int = 6) -> Dict[str, Any]:
     """The control a provider reports as the window's default button.
 
     This is supporting evidence and is labelled as such by the caller: it is the

@@ -40,12 +40,43 @@ from ctypes import wintypes
 
 ON_WINDOWS = sys.platform == "win32"
 
+
+def _apartment_now() -> str:
+    """This thread's COM apartment, asked of ole32 without initialising anything.
+
+    ``CoGetApartmentType`` reports what is already true and creates nothing, so it can
+    be asked before any library that might initialise the thread - which is the only
+    way to tell "this process started in an apartment" from "an import put it there".
+    """
+    if not ON_WINDOWS:
+        return "not Windows"
+    try:
+        import ctypes as _ctypes
+
+        kind = _ctypes.c_int(0)
+        quality = _ctypes.c_int(0)
+        code = int(_ctypes.WinDLL("ole32", use_last_error=True).CoGetApartmentType(
+            _ctypes.byref(kind), _ctypes.byref(quality)))
+        if code != 0:
+            return f"none (0x{code & 0xFFFFFFFF:08X})"
+        return {0: "sta", 1: "mta", 2: "none", 3: "main-sta"}.get(
+            int(kind.value), f"type {int(kind.value)}")
+    except Exception as exc:  # noqa: BLE001 - a diagnostic must never break the module
+        return f"unknown ({type(exc).__name__}: {exc})"
+
+
+#: Recorded before anything below can touch COM, so the next run can say who put this
+#: thread in an apartment: the process, the automation library, or this module.
+APARTMENT_AT_IMPORT = _apartment_now()
+
 try:  # the automation client is optional; without it these tests cannot run
     import comtypes  # noqa: F401
 
     HAVE_COMTYPES = True
 except Exception:  # noqa: BLE001
     HAVE_COMTYPES = False
+
+APARTMENT_AFTER_COMTYPES = _apartment_now()
 
 
 def _reason() -> str:
@@ -87,6 +118,8 @@ IDOK = 1
 IDCANCEL = 2
 ID_DELETE = 200
 WM_COMMAND = 0x0111
+WM_KEYDOWN = 0x0100
+WM_CHAR = 0x0102
 WM_SETFOCUS = 0x0007
 BN_CLICKED = 0
 
@@ -632,11 +665,16 @@ class ActivationDialog:
     it activated.
     """
 
+    last_send_count = 0     # how many events the last delivery handed to the OS
+    last_delivery = {}      # the same, plus the windows and threads it happened in
+
     def __init__(self, *, default: str = "OK", destructive: bool = False,
                  no_default: bool = False, multiline: bool = False):
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        self.activations = []
+        self.activations = []      # BN_CLICKED only: a button was pressed
+        self.commands = []         # every WM_COMMAND, notifications included
+        self.focused_id = 0        # the control the test last focused
         self.focus_events = []
         self.user32.CreateDialogIndirectParamW.argtypes = [
             wintypes.HINSTANCE, ctypes.c_void_p, wintypes.HWND, ctypes.c_void_p,
@@ -654,10 +692,24 @@ class ActivationDialog:
         self.user32.DestroyWindow.argtypes = [wintypes.HWND]
         self.kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
+        self.keys = []
+
         def proc(hwnd, message, wparam, lparam):
+            if message in (WM_KEYDOWN, WM_CHAR):
+                self.keys.append((message, int(wparam)))
+                return 0
             if message == WM_COMMAND:
-                # LOWORD(wParam) is the control id, HIWORD(wParam) the notification.
-                self.activations.append((int(wparam) & 0xFFFF, (int(wparam) >> 16) & 0xFFFF))
+                # LOWORD(wParam) is the control id, HIWORD(wParam) the notification. A
+                # button press is BN_CLICKED (0); an edit reports EN_CHANGE and
+                # EN_UPDATE through the same message, and recording those as
+                # activations would read "the edit told the dialog its text changed" as
+                # "a button was pressed" - which is how a multiline edit looked like it
+                # had activated itself.
+                identifier = int(wparam) & 0xFFFF
+                notification = (int(wparam) >> 16) & 0xFFFF
+                self.commands.append((identifier, notification))
+                if notification == 0:
+                    self.activations.append((identifier, notification))
                 return 1
             if message == WM_SETFOCUS:
                 self.focus_events.append(int(wparam))
@@ -698,13 +750,48 @@ class ActivationDialog:
         return int(self.user32.GetDlgItem(wintypes.HWND(self.handle), identifier) or 0)
 
     def bring_forward(self) -> bool:
-        self.user32.ShowWindow(wintypes.HWND(self.handle), SW_SHOW)
-        self.user32.SetForegroundWindow(wintypes.HWND(self.handle))
-        self.user32.SetActiveWindow(wintypes.HWND(self.handle))
+        """Make this dialog the window that input is delivered to, and say whether it is.
+
+        ``SetForegroundWindow`` can be refused, and a refused call still returns without
+        an error, so the answer is read back rather than assumed. The input queues are
+        attached first: a thread that does not own the foreground window cannot focus or
+        type into it, which is why a key can be sent and never arrive.
+        """
+        user32 = self.user32
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
+                                                    ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.GetCurrentThreadId.restype = wintypes.DWORD
+        user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+        user32.AttachThreadInput.restype = wintypes.BOOL
+
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(wintypes.HWND(self.handle), ctypes.byref(owner))
+        mine = int(user32.GetCurrentThreadId())
+        attached = False
+        if int(owner.value) and int(owner.value) != mine:
+            attached = bool(user32.AttachThreadInput(wintypes.DWORD(mine),
+                                                     wintypes.DWORD(int(owner.value)),
+                                                     wintypes.BOOL(True)))
+        try:
+            user32.ShowWindow(wintypes.HWND(self.handle), SW_SHOW)
+            user32.SetForegroundWindow(wintypes.HWND(self.handle))
+            user32.SetActiveWindow(wintypes.HWND(self.handle))
+            # Activating a window can move the focus inside it, and a key goes to
+            # whatever has the focus, not to whatever the test focused a moment ago.
+            if self.focused_id:
+                user32.SetFocus(wintypes.HWND(self.control(self.focused_id)))
+        finally:
+            if attached:
+                user32.AttachThreadInput(wintypes.DWORD(mine),
+                                         wintypes.DWORD(int(owner.value)),
+                                         wintypes.BOOL(False))
         time.sleep(0.15)
-        return True
+        return self.foreground()
 
     def focus(self, identifier: int) -> bool:
+        """Focus one control and remember it, so bringing the dialog forward keeps it."""
+        self.focused_id = int(identifier)
         self.bring_forward()
         return bool(self.user32.SetFocus(wintypes.HWND(self.control(identifier))))
 
@@ -870,27 +957,72 @@ class TestRealEnterActivation(unittest.TestCase):
                 "caption": caption,
                 "kind": getattr(target, "kind", "")}
 
-    def _deliver_enter(self, dialog=None) -> None:
+    def _thread_facts(self, dialog) -> dict:
+        """The thread that owns the dialog and the thread doing the injecting.
+
+        A key goes to the input queue of the thread that owns the foreground window. If
+        that is not the thread calling ``SendInput`` the events are still delivered, but
+        knowing which is which is what separates "the key never went in" from "the key
+        went in somewhere else".
+        """
+        user32 = dialog.user32
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
+                                                    ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(wintypes.HWND(dialog.handle), ctypes.byref(owner))
+        return {"dialog_thread": int(owner.value),
+                "injecting_thread": int(dialog.kernel32.GetCurrentThreadId())}
+
+    def _foreground_handle(self, dialog) -> int:
+        dialog.user32.GetForegroundWindow.restype = wintypes.HWND
+        return int(dialog.user32.GetForegroundWindow() or 0)
+
+    def _deliver_enter(self, dialog=None) -> int:
+        """Press Enter, and record what the OS accepted and where the focus was."""
         from core.host import winapi
 
+        before = self._foreground_handle(dialog) if dialog is not None else 0
         if dialog is not None:
             dialog.bring_forward()
-        winapi.press_key("enter", ())
+        sent = winapi.press_key("enter", ())
+        after = self._foreground_handle(dialog) if dialog is not None else 0
+        self.last_send_count = sent
+        self.last_delivery = {"sent": sent, "requested": 2,
+                              "last_error": int(ctypes.get_last_error()),
+                              "foreground_before": before,
+                              "foreground_after": after,
+                              "dialog": int(dialog.handle) if dialog is not None else 0,
+                              "focused": dialog.focused_handle() if dialog is not None else 0,
+                              **(self._thread_facts(dialog) if dialog is not None else {})}
         if dialog is not None:
             dialog.pump(0.6)
         else:
             time.sleep(0.4)
+        return sent
 
-    def _deliver_tab(self, dialog=None) -> None:
+    def _deliver_tab(self, dialog=None) -> int:
+        """Press Tab, and record what the OS accepted and where the focus was."""
         from core.host import winapi
 
+        before = self._foreground_handle(dialog) if dialog is not None else 0
         if dialog is not None:
             dialog.bring_forward()
-        winapi.press_key("tab", ())
+        sent = winapi.press_key("tab", ())
+        after = self._foreground_handle(dialog) if dialog is not None else 0
+        self.last_send_count = sent
+        self.last_delivery = {"sent": sent, "requested": 2,
+                              "last_error": int(ctypes.get_last_error()),
+                              "foreground_before": before,
+                              "foreground_after": after,
+                              "dialog": int(dialog.handle) if dialog is not None else 0,
+                              "focused": dialog.focused_handle() if dialog is not None else 0,
+                              **(self._thread_facts(dialog) if dialog is not None else {})}
         if dialog is not None:
             dialog.pump(0.4)
         else:
             time.sleep(0.3)
+        return sent
 
     def test_a_edit_focused_activates_the_predicted_default(self):
         dialog = ActivationDialog(default="OK")
@@ -905,7 +1037,7 @@ class TestRealEnterActivation(unittest.TestCase):
             self._report("A: edit focused, Enter activates the predicted default",
                          observed == [predicted] and predicted == IDOK,
                          f"predicted id {predicted} ({caption!r}), observed {observed}, "
-                         f"kind {target.kind}, dialog foreground {dialog.foreground()}")
+                         f"kind {target.kind}, dialog foreground {dialog.foreground()}, delivery {self.last_delivery}, events sent {self.last_send_count}, keys seen {dialog.keys}")
             self.assertEqual(predicted, IDOK)
             self.assertEqual(observed, [predicted])
         finally:
@@ -957,7 +1089,8 @@ class TestRealEnterActivation(unittest.TestCase):
                 f"{focus_moved}; DM_GETDEFID {before['default']} -> {after['default']}, "
                 f"changed {default_changed}; predicted {before['predicted']} -> "
                 f"{after['predicted']} ({after['caption']!r}, kind {after['kind']}); "
-                f"Windows activated {observed}")
+                f"Windows activated {observed}; tab sent {self.last_send_count}, "
+                f"keys seen {dialog.keys}")
             # A Tab that moves nothing means the input never reached the dialog, and the
             # scenario would prove nothing.
             self.assertTrue(focus_moved,
@@ -1032,6 +1165,8 @@ class TestRealEnterActivation(unittest.TestCase):
                          target.kind == "focused_text_control" and observed == []
                          and not target.asks,
                          f"kind {target.kind}, observed {observed}, "
+                         f"commands {dialog.commands}, "
+                         f"keys seen {dialog.keys}, "
                          f"style source {reported.get('focused_takes_enter_source')!r}")
             self.assertEqual(target.kind, "focused_text_control")
             self.assertEqual(observed, [])
@@ -1049,6 +1184,10 @@ class TestRealEnterActivation(unittest.TestCase):
             self._report("H: no default is a question, and Windows' answer is recorded",
                          target.kind == "unknown" and target.asks,
                          f"kind {target.kind}, asks {target.asks}, "
+                         f"manager default {dialog.default_id()}, "
+                         f"source {reported.get('default_source')!r}, "
+                         f"named {reported.get('default')}, "
+                         f"reason {reported.get('reason')!r}, "
                          f"Windows activated {observed}")
             self.assertEqual(target.kind, "unknown")
             self.assertTrue(target.asks)
@@ -1111,9 +1250,16 @@ class TestRealComApartment(unittest.TestCase):
     def _report(self, name: str, ok: bool, detail: str) -> None:
         print(f"{'PASS' if ok else 'FAIL'} com: {name} - {detail}")
 
+    _said_who_initialised = False
+
     def setUp(self):
         from core.host import uia
 
+        if not TestRealComApartment._said_who_initialised:
+            TestRealComApartment._said_who_initialised = True
+            print(f"NOTE com: the main thread's apartment - at import "
+                  f"{APARTMENT_AT_IMPORT}, after importing comtypes "
+                  f"{APARTMENT_AFTER_COMTYPES}, now {uia._apartment_type()[0]}")
         self.apartment_before = uia._apartment_type()[0]
         self.addCleanup(self._restore_main_thread)
 
@@ -1124,6 +1270,34 @@ class TestRealComApartment(unittest.TestCase):
             uia.release_thread()
         self.assertEqual(uia._apartment_type()[0], self.apartment_before,
                          "this test left the main thread in another apartment")
+
+    def _sta_thread(self, work):
+        """Run `work` on a thread this test has itself put into a single-threaded apartment.
+
+        The "somebody already initialised this thread" case needs an apartment that exists
+        before the call under test. On a machine where the main thread is already in one -
+        importing the accessibility library initialises it, in whichever mode it likes -
+        the only thread whose state a test can state as a precondition is one it makes.
+        """
+        from core.host import uia
+
+        def run():
+            kind, _ = uia._apartment_type()
+            dropped = 0
+            while kind in ("sta", "mta") and dropped < 8:
+                uia._co_uninitialize()
+                dropped += 1
+                kind, _ = uia._apartment_type()
+            code = int(uia._coinitialize_ex())
+            try:
+                return work()
+            finally:
+                if code == 0:
+                    uia._co_uninitialize()
+                for _ in range(dropped):
+                    uia._coinitialize_ex()
+
+        return self._thread(run)
 
     def _clean_thread(self, work):
         """Run `work` on a thread this test puts into a known apartment and restores.
@@ -1170,7 +1344,10 @@ class TestRealComApartment(unittest.TestCase):
     def test_an_existing_apartment_is_used_and_not_owned(self):
         from core.host import uia
 
-        kind, reason = assert_an_existing_apartment_is_used_and_not_owned(self, uia)
+        seen = self._sta_thread(
+            lambda: assert_an_existing_apartment_is_used_and_not_owned(self, uia))
+        self.assertNotIn("error", seen, seen.get("error"))
+        kind, reason = seen["result"]
         self._report("this thread already has an apartment and the module owns none",
                      True, f"kind {kind}, owned {uia._state().owned}, reason {reason!r}")
 
@@ -1264,11 +1441,17 @@ class TestRealComApartment(unittest.TestCase):
     def test_repeated_access_reuses_one_object_and_leaves_the_apartment_alone(self):
         from core.host import uia
 
-        first = uia._automation()
-        kind_before, _ = uia._apartment_type()
-        second = uia._automation()
-        third = uia._automation()
-        kind_after, _ = uia._apartment_type()
+        def work():
+            first = uia._automation()
+            kind_before, _ = uia._apartment_type()
+            second = uia._automation()
+            third = uia._automation()
+            kind_after, _ = uia._apartment_type()
+            return first, second, third, kind_before, kind_after
+
+        seen = self._clean_thread(work)
+        self.assertNotIn("error", seen, seen.get("error"))
+        first, second, third, kind_before, kind_after = seen["result"]
         self._report("repeated access reuses one object and leaves the apartment alone",
                      first is second and second is third and kind_before == kind_after,
                      f"same object {first is third}, apartment {kind_before} -> "

@@ -236,6 +236,11 @@ class WindowsBackend(HostBackend):
         choice between them: two sources that each claim to know, disagreeing, is not
         a fact. Nothing here guesses a default from the presence of a button.
 
+        The third source fills a silence, not a refusal. If the dialog manager answered
+        that there is no default button, that answer stands and the MSAA state is not
+        used to overrule it: the manager is what presses a button when Enter arrives, so
+        a default it does not have is a default Enter will not press.
+
         One more fact travels with the answer: whether the focused control takes Enter
         itself. A multiline edit inserts a newline, and Windows never gives that Enter
         to a button - so a resolver that treats every non-button focus as "the default
@@ -259,6 +264,11 @@ class WindowsBackend(HostBackend):
             answered = True
         except (HostUnavailable, OSError) as exc:
             reason.append(f"the dialog manager did not answer ({exc})")
+
+        # "the manager answered and there is no default" is a fact, and a different one
+        # from "the manager did not answer". Only the second leaves room for another
+        # provider to supply the default; the first settles it.
+        manager_said_none = bool(manager_asked and manager_id is None)
 
         manager_node: Optional[Dict[str, Any]] = None
         if manager_asked and manager_id is not None:
@@ -294,6 +304,15 @@ class WindowsBackend(HostBackend):
                               "different default buttons")
         elif manager_node is not None:
             default, source = manager_node, "dm_getdefid"
+        elif legacy_node is not None and not conflict and manager_said_none:
+            # The dialog manager was asked and said it has no default button, which is
+            # what decides whether Enter presses anything at all. The accessibility
+            # provider's STATE_SYSTEM_DEFAULT is supporting evidence, and evidence that
+            # contradicts the manager is not a reason to name a button the manager will
+            # not press - that is the guess this layer exists to avoid.
+            reason.append("the dialog manager reports no default button and the "
+                          "accessibility provider names one; the manager decides what "
+                          "Enter presses, so no default is named")
         elif legacy_node is not None and not conflict:
             default, source = dict(legacy_node), "uia_legacy_state"
 

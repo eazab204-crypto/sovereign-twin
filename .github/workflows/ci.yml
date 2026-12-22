@@ -93,6 +93,11 @@ jobs:
       - name: Entry point smoke test
         run: python main.py --check
 
+      - name: Who initialises COM on this runner
+        # Evidence, not a check: it prints the apartment before and after each import
+        # so the first transition is named rather than guessed at.
+        run: python -m tests.diagnose_com_apartment
+
       - name: Sandbox platform detection and the timeout path
         run: |
           python -m unittest -v tests.test_phase0_stabilization
