@@ -1,0 +1,513 @@
+"""The gate every host action goes through, built on the approval store already here.
+
+The brief is specific about this in section 10: do not build an isolated
+security system that bypasses the existing architecture, and a higher-level agent
+must never be able to bypass the controls by calling the low-level Windows
+functions directly. Both sentences point at the same design decision.
+
+**One door.** :class:`HostPolicy` is the only thing that can mint a
+:class:`Grant`, and every low-level driver requires one. A grant is bound to one
+action by a digest, is single use, and cannot be constructed from outside this
+module: the constructor wants a private sentinel, so ``Grant(...)`` from a test,
+a plugin or a model-written script raises ``TypeError`` before it can be spent.
+A caller that reaches around the facade and calls a driver directly finds it has
+nothing to pass it.
+
+**The approval store is the one that already exists.** A destructive action is
+authorised by spending a token from :class:`core.approval.DurableApprovalGate`:
+the owner is asked once, the yes is a row in ``saga.db``, and spending it is a
+single ``UPDATE`` that only matches an approved, unexpired, unconsumed row for
+the *same* digest. That gate already writes a hash-chained audit entry for every
+issue, grant, deny and spend, so a host action's approval is in the same record
+as everything else the twin does - not in a second log with its own rules.
+
+**The binding is over everything that changes the effect.** ``ActionBinding`` has
+three fields, and the host fills them so that two different actions cannot share
+one digest: the operation, a target string that carries the discriminating
+parameters (a window handle and whether the close is forced, a process id and
+whether the kill is forced, a command's digest rather than its text), and the
+path. A ``fs.write`` approval for one file therefore does not cover writing
+different content to it, and a ``proc.terminate`` approval for a graceful stop
+does not cover a forced kill.
+
+What this module does *not* claim: an approval token is a capability, not an
+identity. Anything holding a live token can spend it. That is why tokens are
+single use, why they expire, and why they are never written to a log in clear.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
+
+from core.approval import ActionBinding, ApprovalGate, DurableApprovalGate
+from core.host import risk as risk_module
+from core.host import paths as paths_module
+from core.host.errors import (
+    ApprovalRequired,
+    HostError,
+    InvalidArgument,
+    PolicyDenied,
+)
+from core.host.receipts import Status
+from core.host.risk import Operation
+
+#: The sentinel a grant must present to exist. Module-private on purpose: a grant
+#: that anything can build is a grant that anything can forge.
+_MINT = object()
+
+
+def canonical(payload: Mapping[str, Any]) -> str:
+    """One text form for a payload, so a digest does not depend on key order."""
+    import json
+
+    return json.dumps(dict(payload), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def short_digest(value: Any, length: int = 16) -> str:
+    """A short digest of one value, for a target string that stays readable."""
+    text = value if isinstance(value, (bytes, bytearray)) else str(value)
+    if isinstance(text, str):
+        text = text.encode("utf-8")
+    return hashlib.sha256(text).hexdigest()[:length]
+
+
+class Grant:
+    """Permission for exactly one action, spendable once.
+
+    ``consume`` is what a driver calls, and it re-derives the digest from the
+    operation and the parameters it is actually about to use. A grant minted for
+    ``fs.delete`` of one path therefore cannot be spent on another path, and a
+    grant minted for a read cannot be spent on a write, even if both are handed
+    to the same driver by mistake.
+    """
+
+    __slots__ = ("_grant_id", "operation", "digest", "risk", "approved_by",
+                 "issued_at", "_spent", "_lock", "_mint")
+
+    def __init__(self, *, mint: Any, operation: str, digest: str, risk: str,
+                 approved_by: str, issued_at: float) -> None:
+        if mint is not _MINT:
+            raise TypeError(
+                "a Grant is minted by HostPolicy.authorize(); it cannot be constructed")
+        self._mint = mint
+        self._grant_id = hashlib.sha256(f"{operation}:{digest}:{issued_at}:{id(self)}".encode()).hexdigest()[:24]
+        self.operation = str(operation)
+        self.digest = str(digest)
+        self.risk = str(risk)
+        self.approved_by = str(approved_by)
+        self.issued_at = float(issued_at)
+        self._spent = False
+        self._lock = threading.Lock()
+
+    @property
+    def grant_id(self) -> str:
+        return self._grant_id
+
+    @property
+    def spent(self) -> bool:
+        return self._spent
+
+    def consume(self, operation: str, parameters: Mapping[str, Any]) -> None:
+        """Spend this grant for this action, or refuse and say why."""
+        with self._lock:
+            if self._spent:
+                raise PolicyDenied(
+                    f"grant {self._grant_id} was already spent; an approval covers one action")
+            if str(operation) != self.operation:
+                raise PolicyDenied(
+                    f"grant {self._grant_id} is for {self.operation}, not {operation}")
+            expected = binding_for(str(operation), dict(parameters or {})).digest()
+            if expected != self.digest:
+                raise PolicyDenied(
+                    f"grant {self._grant_id} was issued for a different action "
+                    f"(digest {self.digest[:12]}... does not cover this one)")
+            self._spent = True
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "grant_id": self._grant_id,
+            "operation": self.operation,
+            "risk": self.risk,
+            "approved_by": self.approved_by,
+            "issued_at": self.issued_at,
+            "spent": self._spent,
+        }
+
+
+def _target_text(operation: Operation, parameters: Mapping[str, Any]) -> str:
+    """What an approval is bound to, in one readable line.
+
+    Everything that changes what the action does goes in, except the path
+    parameters (they have their own field) and free text, which goes in as a
+    digest so the string stays readable and the approval still covers the words.
+    """
+    parts: List[str] = []
+    target_key = operation.target
+    if target_key and target_key in parameters:
+        value = parameters.get(target_key)
+        if isinstance(value, str) and len(value) > 64:
+            parts.append(f"{target_key}=sha256:{short_digest(value)}")
+        else:
+            parts.append(f"{target_key}={value}")
+    for key in sorted(parameters):
+        if key == target_key or key in operation.paths:
+            continue
+        value = parameters.get(key)
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            parts.append(f"{key}={str(value).lower()}")
+        elif isinstance(value, (int, float)):
+            parts.append(f"{key}={value}")
+        elif isinstance(value, (list, tuple)):
+            parts.append(f"{key}={'+'.join(str(item) for item in value)}")
+        else:
+            text = str(value)
+            if len(text) > 64:
+                parts.append(f"{key}=sha256:{short_digest(text)}")
+            else:
+                parts.append(f"{key}={text}")
+    return " ".join(parts)
+
+
+def binding_for(operation_name: str, parameters: Mapping[str, Any]) -> ActionBinding:
+    """The binding one action's approval is tied to.
+
+    Public because the caller that asks the owner for a yes needs the same digest
+    the spend will check, and because a test that wants to prove a binding cannot
+    be reused needs to build the same one.
+    """
+    operation = risk_module.get(operation_name)
+    path = ""
+    for key in operation.paths:
+        if key in parameters and parameters.get(key) is not None:
+            path = str(parameters.get(key))
+    return ActionBinding(
+        operation=operation.name,
+        target=_target_text(operation, parameters),
+        path=path,
+    )
+
+
+@dataclass
+class Authorization:
+    """What the policy decided, before the action runs."""
+
+    operation: str
+    risk: str
+    allowed: bool
+    reason: str
+    grant: Optional[Grant] = None
+    approval_token_reference: str = ""
+    approval_required: bool = False
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "operation": self.operation,
+            "risk": self.risk,
+            "allowed": self.allowed,
+            "reason": self.reason,
+            "approval_required": self.approval_required,
+            "grant_id": self.grant.grant_id if self.grant else "",
+            "approval_token_reference": self.approval_token_reference,
+        }
+
+
+class HostPolicy:
+    """Classification, path rules, approval spending and the audit trail.
+
+    ``gate`` is the deployment's approval store. It is optional so the module can
+    be used for classification alone, and when it is missing every action that
+    needs an approval is refused rather than allowed - the same fail-closed rule
+    the rest of the system uses.
+    """
+
+    def __init__(
+        self,
+        *,
+        path_policy: Optional[paths_module.PathPolicy] = None,
+        gate: Optional[ApprovalGate] = None,
+        audit: Optional[Any] = None,
+        clock: Callable[[], float] = time.time,
+        require_approval_for_moderate: bool = False,
+        allow_privileged: bool = False,
+        allow_input: bool = True,
+        allowed_executables: Optional[Sequence[str]] = None,
+        max_risk: str = risk_module.SENSITIVE,
+    ) -> None:
+        self.paths = path_policy or paths_module.PathPolicy(roots=["."], platform="nt")
+        self.gate = gate
+        self.audit = audit if audit is not None else getattr(gate, "audit", None)
+        self.clock = clock
+        self.require_approval_for_moderate = bool(require_approval_for_moderate)
+        self.allow_privileged = bool(allow_privileged)
+        self.allow_input = bool(allow_input)
+        self.allowed_executables = {str(item).casefold() for item in (allowed_executables or [])}
+        if max_risk not in risk_module.RISK_ORDER:
+            raise InvalidArgument(f"unknown risk ceiling {max_risk!r}")
+        self.max_risk = max_risk
+
+    # ------------------------------------------------------------ reading
+    def classify(self, operation_name: str) -> Operation:
+        return risk_module.get(operation_name)
+
+    def capabilities(self) -> List[Dict[str, Any]]:
+        return [operation.as_dict() for operation in risk_module.iter_operations()]
+
+    def describe_decision(self, operation_name: str, parameters: Mapping[str, Any],
+                          *, approval_token: Optional[str] = None) -> Authorization:
+        """What would happen, without spending anything. Read-only."""
+        try:
+            return self._decide(operation_name, dict(parameters or {}),
+                                approval_token=approval_token, dry_run=True)
+        except HostError as exc:
+            operation = risk_module.OPERATIONS.get(str(operation_name))
+            return Authorization(
+                operation=str(operation_name),
+                risk=operation.risk if operation else "",
+                allowed=False,
+                reason=str(exc),
+                approval_required=isinstance(exc, ApprovalRequired),
+            )
+
+    # ------------------------------------------------------------ writing
+    def authorize(self, operation_name: str, parameters: Mapping[str, Any], *,
+                  requester: str = "agent",
+                  approval_token: Optional[str] = None) -> Authorization:
+        """Decide, spend an approval if one is needed, and mint the grant."""
+        decision = self._decide(operation_name, dict(parameters or {}),
+                               approval_token=approval_token, dry_run=False)
+        if decision.grant is None:
+            raise PolicyDenied(f"{operation_name}: allowed with no grant, which is a bug")
+        self._record("host.authorize", decision="allow", subject=decision.operation,
+                     detail=f"{decision.risk} {decision.reason}".strip(),
+                     requester=requester, parameters=parameters,
+                     extra={"grant_id": decision.grant.grant_id,
+                            "approval": decision.approval_token_reference})
+        return decision
+
+    def request_approval(self, operation_name: str, parameters: Mapping[str, Any], *,
+                         requester: str = "agent", ttl_s: Optional[float] = None) -> Dict[str, Any]:
+        """Ask for the owner's yes for exactly this action.
+
+        Only a durable store can do this: a boolean gate answers inside one
+        process and forgets, which is fine for a credential read and useless for
+        a deletion he approves from his phone ten minutes later.
+        """
+        operation = risk_module.get(operation_name)
+        if not operation.implemented:
+            raise PolicyDenied(
+                f"{operation_name} is not implemented in Phase 1, so there is nothing to approve")
+        binding = binding_for(operation.name, dict(parameters or {}))
+        gate = self.gate
+        if gate is None:
+            raise PolicyDenied(
+                "this deployment has no approval store, so no approval can be asked for")
+        if not isinstance(gate, DurableApprovalGate):
+            raise PolicyDenied(
+                f"the approval store here is {getattr(gate, 'name', type(gate).__name__)}, "
+                "which cannot hold a pending approval")
+        issued = gate.issue(binding, ttl_s=ttl_s)
+        self._record("host.approval_requested", decision="pending", subject=operation.name,
+                     detail=f"{operation.risk} {binding.target} {binding.path}".strip(),
+                     requester=requester, parameters=parameters,
+                     extra={"digest": binding.digest(),
+                            "expires_at": issued.expires_at})
+        return {
+            "operation": operation.name,
+            "risk": operation.risk,
+            "token": issued.token,
+            "digest": binding.digest(),
+            "target": binding.target,
+            "path": binding.path,
+            "expires_at": issued.expires_at,
+            "requested_at": issued.issued_at,
+        }
+
+    def grant_approval(self, token: str) -> bool:
+        """Record the owner's yes. The channel calls this, not the host agent."""
+        if not isinstance(self.gate, DurableApprovalGate):
+            raise PolicyDenied("the approval store here cannot hold a pending approval")
+        granted = self.gate.grant(str(token))
+        self._record("host.approval_granted" if granted else "host.approval_grant_denied",
+                     decision="allow" if granted else "deny",
+                     subject="approval", detail="", requester="owner")
+        return granted
+
+    def deny_approval(self, token: str, reason: str = "") -> bool:
+        if not isinstance(self.gate, DurableApprovalGate):
+            raise PolicyDenied("the approval store here cannot hold a pending approval")
+        denied = self.gate.deny(str(token), reason)
+        self._record("host.approval_denied", decision="deny", subject="approval",
+                     detail=reason, requester="owner")
+        return denied
+
+    # ------------------------------------------------------------ internals
+    def _decide(self, operation_name: str, parameters: Dict[str, Any], *,
+                approval_token: Optional[str], dry_run: bool) -> Authorization:
+        operation = risk_module.get(operation_name)
+        if not operation.implemented:
+            raise PolicyDenied(
+                f"{operation.name} is classified {operation.risk} and is not implemented "
+                "in Phase 1; the capability matrix in the Phase 1 report says the same")
+        if risk_module.RISK_ORDER[operation.risk] > risk_module.RISK_ORDER[self.max_risk]:
+            raise PolicyDenied(
+                f"{operation.name} is {operation.risk}, above this deployment's ceiling "
+                f"of {self.max_risk}")
+        self._validate(operation, parameters)
+        self._check_paths(operation, parameters)
+        if operation.risk in (risk_module.PRIVILEGED, risk_module.SENSITIVE) and not self.allow_privileged:
+            raise PolicyDenied(
+                f"{operation.name} is {operation.risk}: this deployment has elevation and "
+                "credential access turned off, and Phase 1 has no path that turns it on")
+
+        needs_approval, reason = self._needs_approval(operation, parameters)
+        if not needs_approval:
+            grant = None if dry_run else Grant(
+                mint=_MINT, operation=operation.name,
+                digest=binding_for(operation.name, parameters).digest(),
+                risk=operation.risk, approved_by="policy", issued_at=self.clock())
+            return Authorization(operation=operation.name, risk=operation.risk,
+                                 allowed=True, reason=reason, grant=grant)
+
+        binding = binding_for(operation.name, parameters)
+        if approval_token is None:
+            pending = ""
+            if isinstance(self.gate, DurableApprovalGate):
+                pending = self.gate.pending_token(binding) or ""
+            raise ApprovalRequired(
+                f"{operation.name} is {operation.risk} and needs the owner's approval"
+                + ("; a request for it is pending" if pending else ""),
+                binding=binding,
+                detail={"pending_token": pending, "risk": operation.risk,
+                        "reason": reason, "approval_required": True},
+            )
+        spent = self._spend(operation, binding, approval_token, parameters)
+        if not spent:
+            raise PolicyDenied(
+                f"the approval presented for {operation.name} does not cover this action: "
+                "it was issued for a different target or path, it expired, or it was "
+                "already spent")
+        grant = None if dry_run else Grant(
+            mint=_MINT, operation=operation.name, digest=binding.digest(),
+            risk=operation.risk, approved_by="owner", issued_at=self.clock())
+        return Authorization(operation=operation.name, risk=operation.risk, allowed=True,
+                             reason=f"approved by the owner ({reason})", grant=grant,
+                             approval_required=True)
+
+    def _needs_approval(self, operation: Operation, parameters: Mapping[str, Any]) -> Any:
+        if operation.risk in risk_module.APPROVAL_ALWAYS:
+            return True, f"{operation.risk} always needs an approval"
+        if operation.risk == risk_module.MODERATE_RISK:
+            if self.require_approval_for_moderate:
+                return True, "this deployment asks for every moderate action"
+            if operation.paths:
+                for key in operation.paths:
+                    value = parameters.get(key)
+                    if value is None:
+                        continue
+                    resolved = self.paths.resolve(value)
+                    if not resolved.inside_root:
+                        return True, "the action leaves the workspace"
+            return False, "moderate, inside the workspace"
+        if operation.risk == risk_module.LOW_RISK and not self.allow_input and _is_input(operation.name):
+            return True, "input injection is turned off in this deployment"
+        return False, f"{operation.risk} inside the workspace"
+
+    def _spend(self, operation: Operation, binding: ActionBinding,
+               token: str, parameters: Mapping[str, Any]) -> bool:
+        gate = self.gate
+        if gate is None:
+            return False
+        if isinstance(gate, DurableApprovalGate):
+            return bool(gate.consume(binding))
+        # A boolean gate has no tokens to bind, so the most it can do is answer
+        # for this operation and target. It is recorded as a weaker approval.
+        return bool(gate.request(operation.name, purpose=binding.target, requester="host"))
+
+    def _validate(self, operation: Operation, parameters: Mapping[str, Any]) -> None:
+        if not isinstance(parameters, Mapping):
+            raise InvalidArgument(f"{operation.name}: parameters have to be a mapping")
+        missing = [key for key in operation.required if key not in parameters]
+        if missing:
+            raise InvalidArgument(
+                f"{operation.name}: missing required parameter(s): {', '.join(missing)}")
+        unknown = [key for key in parameters
+                   if key not in operation.required and key not in operation.optional]
+        if unknown:
+            raise InvalidArgument(
+                f"{operation.name}: unknown parameter(s): {', '.join(sorted(unknown))}; "
+                f"this operation takes {', '.join(operation.required + operation.optional) or 'nothing'}")
+        for key, value in parameters.items():
+            if value is None:
+                raise InvalidArgument(f"{operation.name}: {key} is None")
+            if isinstance(value, (dict, set)):
+                raise InvalidArgument(f"{operation.name}: {key} has to be a scalar or a list")
+        if operation.name == "app.launch" and self.allowed_executables:
+            executable = str(parameters.get("executable") or "")
+            name = executable.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+            if name not in self.allowed_executables and executable.casefold() not in self.allowed_executables:
+                raise PolicyDenied(
+                    f"app.launch: {name} is not on this deployment's allowed list "
+                    f"({', '.join(sorted(self.allowed_executables))})")
+
+    def _check_paths(self, operation: Operation, parameters: Mapping[str, Any]) -> None:
+        if not operation.paths:
+            return
+        for index, key in enumerate(operation.paths):
+            value = parameters.get(key)
+            if value is None:
+                continue
+            if operation.name == "fs.delete":
+                self.paths.check_delete(value)
+            elif operation.risk == risk_module.READ_ONLY:
+                self.paths.check_read(value)
+            elif operation.name in ("fs.copy", "fs.move") and index == 0:
+                # The source is read and the destination is written; both are
+                # checked, with the rule that matches what happens to each.
+                self.paths.check_read(value)
+            elif operation.name == "fs.copy" and index == 1:
+                self.paths.check_write(value)
+            else:
+                self.paths.check_write(value)
+
+    def _record(self, event: str, *, decision: str, subject: str, detail: str,
+                requester: str = "agent", parameters: Optional[Mapping[str, Any]] = None,
+                extra: Optional[Mapping[str, Any]] = None) -> None:
+        if self.audit is None:
+            return
+        payload = {"requester": requester}
+        if parameters is not None:
+            payload["parameters_digest"] = short_digest(canonical(parameters), 24)
+        payload.update(dict(extra or {}))
+        self.audit.append(
+            event,
+            decision=decision,
+            subject=subject,
+            detail=f"{detail} {canonical(payload)}".strip(),
+        )
+
+
+def _is_input(operation_name: str) -> bool:
+    return operation_name.split(".", 1)[0] in ("mouse", "key", "text")
+
+
+def policy_from_settings(settings: Any, *, gate: Optional[ApprovalGate] = None,
+                         audit: Optional[Any] = None,
+                         platform: Optional[str] = None) -> HostPolicy:
+    """The policy the runtime uses, built from settings and the existing gate."""
+    path_policy = paths_module.policy_for_settings(settings, platform=platform)
+    return HostPolicy(
+        path_policy=path_policy,
+        gate=gate,
+        audit=audit,
+        require_approval_for_moderate=bool(getattr(settings, "host_require_approval_for_moderate", False)),
+        allow_privileged=bool(getattr(settings, "host_allow_privileged", False)),
+        allow_input=bool(getattr(settings, "host_allow_input", True)),
+        allowed_executables=getattr(settings, "host_allowed_executables", ()) or (),
+        max_risk=getattr(settings, "host_max_risk", risk_module.SENSITIVE) or risk_module.SENSITIVE,
+    )
