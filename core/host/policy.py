@@ -90,9 +90,21 @@ class Grant:
 
     def __init__(self, *, mint: Any, operation: str, digest: str, risk: str,
                  approved_by: str, issued_at: float) -> None:
+        # Two locks on the same door. The sentinel stops a caller that builds a
+        # grant by name; the frame check stops the caller that imports the
+        # sentinel and passes it, which is what a determined bypass would do
+        # first. Neither is a security boundary against code running in this
+        # process - nothing is - but both turn "quietly construct a capability"
+        # into a TypeError the caller cannot miss.
         if mint is not _MINT:
             raise TypeError(
                 "a Grant is minted by HostPolicy.authorize(); it cannot be constructed")
+        import sys as _sys
+
+        caller = _sys._getframe(1).f_globals.get("__name__", "")
+        if caller != __name__:
+            raise TypeError(
+                "a Grant can only be minted inside core.host.policy, by HostPolicy.authorize()")
         self._mint = mint
         self._grant_id = hashlib.sha256(f"{operation}:{digest}:{issued_at}:{id(self)}".encode()).hexdigest()[:24]
         self.operation = str(operation)
@@ -136,6 +148,28 @@ class Grant:
             "issued_at": self.issued_at,
             "spent": self._spent,
         }
+
+
+def require_grant(grant: Any, operation: str) -> "Grant":
+    """The check every driver makes before it touches anything.
+
+    A driver that takes a grant and does not check it is decoration; a driver that
+    does not take one is a way around the policy. This is the single place the
+    check lives, so there is one sentence to audit: a driver runs only with a
+    grant that is a real one, that has been spent for this operation, and that was
+    spent for this operation and no other.
+    """
+    if not isinstance(grant, Grant):
+        raise PolicyDenied(
+            f"{operation} needs a grant minted by HostPolicy.authorize(); "
+            f"it was given {type(grant).__name__}")
+    if grant.operation != operation:
+        raise PolicyDenied(
+            f"{operation} was given a grant for {grant.operation}")
+    if not grant.spent:
+        raise PolicyDenied(
+            f"the grant for {operation} was never spent; the facade spends it before it runs")
+    return grant
 
 
 def _target_text(operation: Operation, parameters: Mapping[str, Any]) -> str:

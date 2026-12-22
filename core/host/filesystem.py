@@ -35,6 +35,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from core.host.errors import InvalidArgument, ProtectedPath, TargetNotFound
 from core.host.paths import PathPolicy, Resolved
+from core.host.policy import require_grant
 
 #: How much of a file a read returns by default.
 DEFAULT_READ_BYTES = 1024 * 1024
@@ -104,6 +105,32 @@ class FileSystemEngine:
         self.list_limit = int(list_limit)
         self.clock = clock
 
+    # --------------------------------------------------------- observation
+    # Verification reads the world back, and it is not an action: it cannot create,
+    # change or remove anything, and it runs inside the action whose grant has
+    # already been spent. Making it demand a second grant would be a formality
+    # that teaches the next reader to wave grants through, so it is named
+    # separately and it only answers questions.
+    def observe(self, path: Any, *, with_digest: bool = True) -> Dict[str, Any]:
+        """What one path is right now, for a verifier, in the shape ``stat`` returns."""
+        try:
+            return self._info(self.policy.resolve(path), with_digest=with_digest).as_dict()
+        except TargetNotFound:
+            return {"path": str(path), "exists": False}
+
+    def observe_exists(self, path: Any) -> bool:
+        """Whether one path is there right now, for a verifier."""
+        resolved = self.policy.resolve(path)
+        return Path(resolved.path).exists()
+
+    def observe_dir(self, path: Any, *, limit: int = 200) -> List[str]:
+        """The names in one directory right now, for a verifier."""
+        resolved = self.policy.resolve(path)
+        try:
+            return sorted(item.name for item in Path(resolved.path).iterdir())[:limit]
+        except OSError:
+            return []
+
     # ------------------------------------------------------------ internals
     def _info(self, resolved: Resolved, *, with_digest: bool = False) -> FileInfo:
         path = Path(resolved.path)
@@ -148,7 +175,8 @@ class FileSystemEngine:
         return path
 
     # --------------------------------------------------------------- reads
-    def list_dir(self, path: Any, *, limit: Optional[int] = None) -> Dict[str, Any]:
+    def list_dir(self, grant: Any, path: Any, *, limit: Optional[int] = None) -> Dict[str, Any]:
+        require_grant(grant, "fs.list")
         resolved = self.policy.check_read(path)
         directory = self._require_dir(resolved)
         cap = self.list_limit if limit is None else max(0, int(limit))
@@ -181,11 +209,13 @@ class FileSystemEngine:
         return {"path": resolved.path, "count": len(entries), "entries": entries,
                 "truncated": truncated, "limit": cap}
 
-    def stat(self, path: Any) -> Dict[str, Any]:
+    def stat(self, grant: Any, path: Any) -> Dict[str, Any]:
+        require_grant(grant, "fs.stat")
         resolved = self.policy.check_read(path)
         return self._info(resolved, with_digest=True).as_dict()
 
-    def exists(self, path: Any) -> Dict[str, Any]:
+    def exists(self, grant: Any, path: Any) -> Dict[str, Any]:
+        require_grant(grant, "fs.exists")
         try:
             resolved = self.policy.resolve(path)
         except InvalidArgument:
@@ -199,7 +229,8 @@ class FileSystemEngine:
                 "is_dir": target.is_dir() if target.exists() else False,
                 "is_file": target.is_file() if target.exists() else False}
 
-    def read_text(self, path: Any, *, max_bytes: Optional[int] = None) -> Dict[str, Any]:
+    def read_text(self, grant: Any, path: Any, *, max_bytes: Optional[int] = None) -> Dict[str, Any]:
+        require_grant(grant, "fs.read")
         resolved = self.policy.check_read(path)
         target = self._require_file(resolved)
         cap = self.max_read_bytes if max_bytes is None else max(0, int(max_bytes))
@@ -250,8 +281,9 @@ class FileSystemEngine:
         return {"path": resolved.path, "bytes": len(data), "sha256": digest_bytes(data),
                 "created": not existed, "replaced": existed}
 
-    def write_text(self, path: Any, content: Any, *, create_parents: bool = False,
+    def write_text(self, grant: Any, path: Any, content: Any, *, create_parents: bool = False,
                    encoding: str = "utf-8") -> Dict[str, Any]:
+        require_grant(grant, "fs.write")
         resolved = self.policy.check_write(path)
         text = "" if content is None else str(content)
         try:
@@ -263,7 +295,8 @@ class FileSystemEngine:
                 f"the content is {len(data)} bytes and the write cap is {self.max_write_bytes}")
         return self._write_bytes(resolved, data, create_parents=create_parents)
 
-    def append_text(self, path: Any, content: Any, *, encoding: str = "utf-8") -> Dict[str, Any]:
+    def append_text(self, grant: Any, path: Any, content: Any, *, encoding: str = "utf-8") -> Dict[str, Any]:
+        require_grant(grant, "fs.append")
         resolved = self.policy.check_write(path)
         text = "" if content is None else str(content)
         data = text.encode(encoding)
@@ -280,7 +313,8 @@ class FileSystemEngine:
         return {"path": resolved.path, "bytes_before": int(before), "bytes_after": int(after),
                 "appended": len(data), "sha256": digest_file(target)}
 
-    def mkdir(self, path: Any, *, parents: bool = False) -> Dict[str, Any]:
+    def mkdir(self, grant: Any, path: Any, *, parents: bool = False) -> Dict[str, Any]:
+        require_grant(grant, "fs.mkdir")
         resolved = self.policy.check_write(path)
         target = Path(resolved.path)
         if target.exists():
@@ -295,7 +329,8 @@ class FileSystemEngine:
             target.mkdir()
         return {"path": resolved.path, "created": True, "existed": False}
 
-    def copy(self, source: Any, destination: Any, *, overwrite: bool = False) -> Dict[str, Any]:
+    def copy(self, grant: Any, source: Any, destination: Any, *, overwrite: bool = False) -> Dict[str, Any]:
+        require_grant(grant, "fs.copy")
         source_resolved = self.policy.check_read(source)
         destination_resolved = self.policy.check_write(destination)
         src = Path(source_resolved.path)
@@ -316,7 +351,8 @@ class FileSystemEngine:
         return {"source": source_resolved.path, "destination": destination_resolved.path,
                 "kind": "file", "bytes": int(dst.stat().st_size), "sha256": digest_file(dst)}
 
-    def move(self, source: Any, destination: Any, *, overwrite: bool = False) -> Dict[str, Any]:
+    def move(self, grant: Any, source: Any, destination: Any, *, overwrite: bool = False) -> Dict[str, Any]:
+        require_grant(grant, "fs.move")
         source_resolved = self.policy.check_read(source)
         destination_resolved = self.policy.check_write(destination)
         src = Path(source_resolved.path)
@@ -332,7 +368,8 @@ class FileSystemEngine:
         return {"source": source_resolved.path, "destination": destination_resolved.path,
                 "sha256": digest, "source_exists": src.exists(), "kind": "directory" if src.is_dir() else "file"}
 
-    def rename(self, path: Any, name: Any) -> Dict[str, Any]:
+    def rename(self, grant: Any, path: Any, name: Any) -> Dict[str, Any]:
+        require_grant(grant, "fs.rename")
         resolved = self.policy.check_read(path)
         new_name = str(name or "").strip()
         if not new_name or new_name in (".", ".."):
@@ -350,7 +387,8 @@ class FileSystemEngine:
         source.rename(destination)
         return {"from": resolved.path, "to": str(destination), "sha256": digest}
 
-    def delete(self, path: Any, *, recursive: bool = False) -> Dict[str, Any]:
+    def delete(self, grant: Any, path: Any, *, recursive: bool = False) -> Dict[str, Any]:
+        require_grant(grant, "fs.delete")
         resolved = self.policy.check_delete(path)
         target = Path(resolved.path)
         if not target.exists() and not target.is_symlink():

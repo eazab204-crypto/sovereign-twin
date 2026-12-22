@@ -163,7 +163,11 @@ class PathPolicy:
     """
 
     roots: Sequence[str]
-    platform: str = "nt"
+    #: Empty means "the platform this process is running on". Testing the Windows
+    #: rules on Linux passes "nt" explicitly; the filesystem engine, which has to
+    #: touch real files, must use the real one or it normalises to paths that do
+    #: not exist here.
+    platform: str = ""
     extra_protected: Sequence[str] = ()
     allow_read_outside: bool = False
     allow_network_paths: bool = False
@@ -171,6 +175,8 @@ class PathPolicy:
     environment: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if not self.platform:
+            self.platform = "nt" if os.name == "nt" else "posix"
         if self.platform not in ("nt", "posix"):
             raise InvalidArgument(f"platform has to be 'nt' or 'posix', not {self.platform!r}")
         self._path = _platform_paths(self.platform)
@@ -282,7 +288,16 @@ class PathPolicy:
 
     def _is_sensitive(self, path: str) -> bool:
         path_module = self._path
-        name = self._fold(path_module.basename(path.rstrip(self._sep())))
+        # ``C:\workspace\.env:$DATA`` is the default stream of ``.env`` on NTFS:
+        # writing it writes the file. The stream suffix is not part of the name, so
+        # it is stripped before the name is matched - otherwise the one spelling an
+        # attacker would try is the one spelling the list does not see.
+        checked = path
+        if self.platform == "nt" and ":" in checked[2:]:
+            head, _, tail = checked.rpartition(":")
+            if tail and "\\" not in tail and "/" not in tail:
+                checked = head
+        name = self._fold(path_module.basename(checked.rstrip(self._sep())))
         if name:
             for pattern in SENSITIVE_NAMES:
                 if _glob_match(name, self._fold(pattern)):

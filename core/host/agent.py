@@ -24,6 +24,8 @@ and with a duck-typed impostor.
 
 from __future__ import annotations
 
+import os
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -258,10 +260,35 @@ class WindowsHostAgent:
         if handler is None:
             raise PolicyDenied(f"{operation} is classified but has no implementation")
         spec = risk_module.OPERATIONS[operation]
-        return self._timeout_call(operation, spec.timeout_s, lambda: handler(self, params))
+        return self._timeout_call(operation, spec.timeout_s,
+                                  lambda: handler(self, params, grant))
+
+    def _write_artifact(self, path: Path, data: bytes) -> None:
+        """Write an artifact the way the filesystem engine writes a file.
+
+        The capture is its own operation, so it cannot borrow the ``fs.write``
+        grant; what it can do is write the same way that engine does - into a
+        temporary file in the destination directory, then one rename - so a reader
+        never sees half a PNG and a crash never leaves one.
+        """
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = tempfile.NamedTemporaryFile(dir=str(path.parent), delete=False,
+                                            prefix=path.name + ".", suffix=".part")
+        try:
+            with handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(handle.name, path)
+        except BaseException:
+            try:
+                os.unlink(handle.name)
+            except OSError:
+                pass
+            raise
 
     # -- perception
-    def _screen_capture(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _screen_capture(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         window = params.get("window")
         monitor = params.get("monitor")
         region = params.get("region")
@@ -270,18 +297,16 @@ class WindowsHostAgent:
             monitor=int(monitor) if monitor is not None else None,
             window=int(window) if window is not None else None)
         path = Path(self.policy.paths.check_write(params["path"]).path)
-        if not path.parent.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(capture.png)
+        self._write_artifact(path, capture.png)
         return {"path": str(path), "width": capture.width, "height": capture.height,
                 "bytes": len(capture.png), "source": capture.source,
                 "rect": capture.rect.as_dict() if capture.rect else None}
 
-    def _screen_monitors(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _screen_monitors(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         monitors = self.backend.monitors()
         return {"monitors": [item.as_dict() for item in monitors], "count": len(monitors)}
 
-    def _desktop_state(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _desktop_state(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         windows = self.backend.list_windows(visible_only=True)
         active = self.backend.active_window()
         return {"monitors": [item.as_dict() for item in self.backend.monitors()],
@@ -290,7 +315,7 @@ class WindowsHostAgent:
                 "active": active.as_dict() if active else None,
                 "session": self.backend.session_info()}
 
-    def _window_list(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _window_list(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         windows = self.backend.list_windows(visible_only=bool(params.get("visible_only", True)))
         if params.get("process_id") is not None:
             windows = [item for item in windows if item.process_id == int(params["process_id"])]
@@ -299,11 +324,11 @@ class WindowsHostAgent:
             windows = [item for item in windows if needle in item.title.casefold()]
         return {"windows": [item.as_dict() for item in windows], "count": len(windows)}
 
-    def _window_active(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _window_active(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         active = self.backend.active_window()
         return {"window": active.as_dict() if active else None}
 
-    def _window_inspect(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _window_inspect(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         handle = int(params["window"])
         source = str(params.get("source") or "auto")
         info = self.backend.window_info(handle)
@@ -320,11 +345,11 @@ class WindowsHostAgent:
                 "control_count": len(controls)}
 
     # -- input
-    def _mouse_move(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _mouse_move(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         self.backend.move_mouse(int(params["x"]), int(params["y"]))
         return {"x": int(params["x"]), "y": int(params["y"])}
 
-    def _mouse_click(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _mouse_click(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         self.backend.click(int(params["x"]), int(params["y"]),
                            button=str(params.get("button") or "left"),
                            double=bool(params.get("double", False)))
@@ -332,35 +357,35 @@ class WindowsHostAgent:
                 "button": str(params.get("button") or "left"),
                 "double": bool(params.get("double", False))}
 
-    def _mouse_scroll(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _mouse_scroll(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         self.backend.scroll(int(params["x"]), int(params["y"]), int(params["clicks"]))
         return {"x": int(params["x"]), "y": int(params["y"]), "clicks": int(params["clicks"])}
 
-    def _mouse_drag(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _mouse_drag(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         self.backend.drag(int(params["from_x"]), int(params["from_y"]),
                           int(params["to_x"]), int(params["to_y"]))
         return {"from_x": int(params["from_x"]), "from_y": int(params["from_y"]),
                 "to_x": int(params["to_x"]), "to_y": int(params["to_y"])}
 
-    def _key_press(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _key_press(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         modifiers = [str(item) for item in (params.get("modifiers") or [])]
         self.backend.press_key(str(params["key"]), modifiers)
         return {"key": str(params["key"]), "modifiers": modifiers, "keys_sent": 1}
 
-    def _key_hotkey(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _key_hotkey(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         keys = [str(item) for item in (params.get("keys") or [])]
         if not keys:
             raise InvalidArgument("a hotkey needs at least one key")
         self.backend.press_key(keys[-1], keys[:-1])
         return {"keys": keys, "keys_sent": 1}
 
-    def _text_type(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _text_type(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         text = str(params["text"])
         sent = int(self.backend.type_text(text, interval_ms=int(params.get("interval_ms", 0) or 0)))
         return {"text": text, "characters_sent": sent, "characters": len(text)}
 
     # -- windows and applications
-    def _window_focus(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _window_focus(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         self.backend.focus_window(int(params["window"]))
         return {"window": int(params["window"])}
 
@@ -368,36 +393,36 @@ class WindowsHostAgent:
         self.backend.show_window(int(params["window"]), state)
         return {"window": int(params["window"]), "state": state}
 
-    def _window_minimize(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _window_minimize(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         return self._window_show(params, "minimize")
 
-    def _window_maximize(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _window_maximize(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         return self._window_show(params, "maximize")
 
-    def _window_restore(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _window_restore(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         return self._window_show(params, "restore")
 
-    def _window_move(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _window_move(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         info = self.backend.window_info(int(params["window"]))
         self.backend.move_window(int(params["window"]), int(params["x"]), int(params["y"]),
                                  info.rect.width, info.rect.height)
         return {"window": int(params["window"]), "x": int(params["x"]), "y": int(params["y"])}
 
-    def _window_resize(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _window_resize(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         info = self.backend.window_info(int(params["window"]))
         self.backend.move_window(int(params["window"]), info.rect.left, info.rect.top,
                                  int(params["width"]), int(params["height"]))
         return {"window": int(params["window"]), "width": int(params["width"]),
                 "height": int(params["height"])}
 
-    def _window_close(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _window_close(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         closed = self.backend.close_window(
             int(params["window"]), force=bool(params.get("force", False)),
             timeout_s=float(params.get("timeout_s", 5.0) or 5.0))
         return {"window": int(params["window"]), "closed": bool(closed),
                 "forced": bool(params.get("force", False))}
 
-    def _app_list(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _app_list(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         windows = self.backend.list_windows(visible_only=bool(params.get("visible_only", True)))
         by_pid: Dict[int, List[Dict[str, Any]]] = {}
         for item in windows:
@@ -406,7 +431,7 @@ class WindowsHostAgent:
                  "windows": items} for pid, items in sorted(by_pid.items())]
         return {"apps": apps, "count": len(apps), "processes": [{"pid": pid} for pid in apps]}
 
-    def _app_launch(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _app_launch(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         arguments = params.get("arguments") or []
         if isinstance(arguments, str):
             arguments = [arguments]
@@ -416,70 +441,70 @@ class WindowsHostAgent:
         return {"pid": pid, "executable": str(params["executable"]),
                 "arguments": [str(item) for item in arguments]}
 
-    def _app_close(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _app_close(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         result = self.procs.terminate(int(params["process_id"]),
                                       force=bool(params.get("force", False)),
                                       timeout_s=float(params.get("timeout_s", 5.0) or 5.0))
         return dict(result)
 
     # -- filesystem
-    def _fs_list(self, params: Mapping[str, Any]) -> Dict[str, Any]:
-        return self.fs.list_dir(params["path"], limit=params.get("limit"))
+    def _fs_list(self, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
+        return self.fs.list_dir(grant, params["path"], limit=params.get("limit"))
 
-    def _fs_stat(self, params: Mapping[str, Any]) -> Dict[str, Any]:
-        return self.fs.stat(params["path"])
+    def _fs_stat(self, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
+        return self.fs.stat(grant, params["path"])
 
-    def _fs_exists(self, params: Mapping[str, Any]) -> Dict[str, Any]:
-        return self.fs.exists(params["path"])
+    def _fs_exists(self, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
+        return self.fs.exists(grant, params["path"])
 
-    def _fs_read(self, params: Mapping[str, Any]) -> Dict[str, Any]:
-        return self.fs.read_text(params["path"], max_bytes=params.get("max_bytes"))
+    def _fs_read(self, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
+        return self.fs.read_text(grant, params["path"], max_bytes=params.get("max_bytes"))
 
-    def _fs_mkdir(self, params: Mapping[str, Any]) -> Dict[str, Any]:
-        return self.fs.mkdir(params["path"], parents=bool(params.get("parents", False)))
+    def _fs_mkdir(self, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
+        return self.fs.mkdir(grant, params["path"], parents=bool(params.get("parents", False)))
 
-    def _fs_write(self, params: Mapping[str, Any]) -> Dict[str, Any]:
-        return self.fs.write_text(params["path"], params["content"],
+    def _fs_write(self, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
+        return self.fs.write_text(grant, params["path"], params["content"],
                                   create_parents=bool(params.get("create_parents", False)),
                                   encoding=str(params.get("encoding") or "utf-8"))
 
-    def _fs_append(self, params: Mapping[str, Any]) -> Dict[str, Any]:
-        return self.fs.append_text(params["path"], params["content"])
+    def _fs_append(self, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
+        return self.fs.append_text(grant, params["path"], params["content"])
 
-    def _fs_copy(self, params: Mapping[str, Any]) -> Dict[str, Any]:
-        return self.fs.copy(params["source"], params["destination"],
+    def _fs_copy(self, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
+        return self.fs.copy(grant, params["source"], params["destination"],
                             overwrite=bool(params.get("overwrite", False)))
 
-    def _fs_move(self, params: Mapping[str, Any]) -> Dict[str, Any]:
-        return self.fs.move(params["source"], params["destination"],
+    def _fs_move(self, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
+        return self.fs.move(grant, params["source"], params["destination"],
                             overwrite=bool(params.get("overwrite", False)))
 
-    def _fs_rename(self, params: Mapping[str, Any]) -> Dict[str, Any]:
-        return self.fs.rename(params["path"], params["name"])
+    def _fs_rename(self, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
+        return self.fs.rename(grant, params["path"], params["name"])
 
-    def _fs_delete(self, params: Mapping[str, Any]) -> Dict[str, Any]:
-        return self.fs.delete(params["path"], recursive=bool(params.get("recursive", False)))
+    def _fs_delete(self, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
+        return self.fs.delete(grant, params["path"], recursive=bool(params.get("recursive", False)))
 
     # -- commands and processes
-    def _cmd_powershell(self, params: Mapping[str, Any]) -> Dict[str, Any]:
-        result = self.commands.run_powershell(str(params["command"]),
+    def _cmd_powershell(self, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
+        result = self.commands.run_powershell(grant, str(params["command"]),
                                               timeout_s=float(params.get("timeout_s", 120) or 120),
                                               cwd=str(params.get("cwd") or ""))
         return result.as_dict()
 
-    def _cmd_cmd(self, params: Mapping[str, Any]) -> Dict[str, Any]:
-        result = self.commands.run_cmd(str(params["command"]),
+    def _cmd_cmd(self, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
+        result = self.commands.run_cmd(grant, str(params["command"]),
                                        timeout_s=float(params.get("timeout_s", 120) or 120),
                                        cwd=str(params.get("cwd") or ""))
         return result.as_dict()
 
-    def _proc_list(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _proc_list(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         return self.procs.list(name_contains=params.get("name_contains"))
 
-    def _proc_inspect(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _proc_inspect(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         return self.procs.inspect(params["process_id"])
 
-    def _proc_terminate(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+    def _proc_terminate(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         return self.procs.terminate(int(params["process_id"]),
                                     force=bool(params.get("force", False)),
                                     timeout_s=float(params.get("timeout_s", 5.0) or 5.0))
@@ -527,6 +552,27 @@ class WindowsHostAgent:
     }
 
 
+def _backend_from_settings(settings: Any) -> HostBackend:
+    """The backend ``HOST_BACKEND`` asks for.
+
+    ``auto`` is the real machine and refuses on anything that is not Windows,
+    which is the honest default: a caller that asked for the host on Linux should
+    be told there is none, not handed a desktop that does not exist. ``simulated``
+    is for tests and for a demo on a machine with no desktop session.
+    """
+    from core.host.backend import default_backend
+
+    choice = str(getattr(settings, "host_backend", "auto") or "auto").strip().lower()
+    if choice in ("simulated", "simulate", "sim"):
+        from core.host.simulated import SimulatedBackend
+
+        return SimulatedBackend()
+    if choice not in ("auto", "windows", "win32", "real"):
+        raise InvalidArgument(
+            f"HOST_BACKEND={choice!r} is not a backend; use auto or simulated")
+    return default_backend()
+
+
 def agent_from_settings(settings: Any, *, backend: Optional[HostBackend] = None,
                         gate: Any = None, audit: Any = None,
                         redactor: Optional[SecretRedactor] = None) -> WindowsHostAgent:
@@ -535,7 +581,7 @@ def agent_from_settings(settings: Any, *, backend: Optional[HostBackend] = None,
     from core.host.commands import runner_from_settings
     from core.host.policy import policy_from_settings
 
-    chosen = backend or default_backend()
+    chosen = backend or _backend_from_settings(settings)
     policy = policy_from_settings(settings, gate=gate, audit=audit,
                                   platform=chosen.platform)
     evidence = Path(str(getattr(settings, "host_evidence_dir", "")

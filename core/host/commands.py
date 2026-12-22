@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from core.host.errors import InvalidArgument, OperationTimeout, PolicyDenied
+from core.host.policy import require_grant
 from core.secrets import SecretRedactor
 
 #: Default ceiling for one command's run time.
@@ -254,19 +255,22 @@ class CommandRunner:
         self.default_cwd = str(cwd or "")
 
     # -------------------------------------------------------------- public
-    def run_powershell(self, command: str, *, timeout_s: float = DEFAULT_TIMEOUT_S,
+    def run_powershell(self, grant: Any, command: str, *, timeout_s: float = DEFAULT_TIMEOUT_S,
                        cwd: str = "") -> CommandResult:
+        require_grant(grant, "cmd.powershell")
         return self.run("powershell", command, timeout_s=timeout_s, cwd=cwd)
 
-    def run_cmd(self, command: str, *, timeout_s: float = DEFAULT_TIMEOUT_S,
+    def run_cmd(self, grant: Any, command: str, *, timeout_s: float = DEFAULT_TIMEOUT_S,
                 cwd: str = "") -> CommandResult:
+        require_grant(grant, "cmd.cmd")
         return self.run("cmd", command, timeout_s=timeout_s, cwd=cwd)
 
-    def run(self, kind: str, command: str, *, timeout_s: float = DEFAULT_TIMEOUT_S,
+    def run(self, grant: Any, kind: str, command: str, *, timeout_s: float = DEFAULT_TIMEOUT_S,
             cwd: str = "") -> CommandResult:
         kind = str(kind or "").strip().lower()
         if kind not in ("powershell", "cmd"):
             raise InvalidArgument(f"kind has to be powershell or cmd, not {kind!r}")
+        require_grant(grant, f"cmd.{kind}")
         decision = self.policy.check(command, kind=kind)
         if not decision.allowed:
             raise PolicyDenied(decision.reason, detail={"denied_by": decision.denied_by})

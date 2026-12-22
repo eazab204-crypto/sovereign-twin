@@ -243,7 +243,7 @@ def _launched(params: Mapping[str, Any], result: Mapping[str, Any], *,
 # ---------------------------------------------------------------- filesystem
 def _fs_written(params: Mapping[str, Any], result: Mapping[str, Any], *,
                 fs: Any, **_: Any) -> List[Check]:
-    data = fs.stat(params.get("path"))
+    data = fs.observe(params.get("path"))
     return [
         _check("file_exists", data["is_file"], data["path"]),
         _check("digest_matches", data["sha256"] == result.get("sha256"),
@@ -255,7 +255,7 @@ def _fs_written(params: Mapping[str, Any], result: Mapping[str, Any], *,
 
 def _fs_read(params: Mapping[str, Any], result: Mapping[str, Any], *,
              fs: Any, **_: Any) -> List[Check]:
-    data = fs.stat(params.get("path"))
+    data = fs.observe(params.get("path"))
     return [
         _check("file_exists", data["is_file"], data["path"]),
         _check("digest_matches_receipt", data["sha256"] == result.get("sha256"),
@@ -265,30 +265,35 @@ def _fs_read(params: Mapping[str, Any], result: Mapping[str, Any], *,
 
 def _fs_listed(params: Mapping[str, Any], result: Mapping[str, Any], *,
                fs: Any, **_: Any) -> List[Check]:
-    again = fs.list_dir(params.get("path"))
+    again = fs.observe_dir(params.get("path"))
     return [_check("listing_is_stable", again["count"] == result.get("count"),
                    f"second read {again['count']}, first {result.get('count')}")]
 
 
 def _fs_exists(params: Mapping[str, Any], result: Mapping[str, Any], *,
                fs: Any, **_: Any) -> List[Check]:
-    again = fs.exists(params.get("path"))
+    again = fs.observe(params.get("path"))
     return [_check("answer_is_stable", bool(again.get("exists")) == bool(result.get("exists")),
                    f"second read exists={again.get('exists')}")]
 
 
 def _fs_mkdir(params: Mapping[str, Any], result: Mapping[str, Any], *,
               fs: Any, **_: Any) -> List[Check]:
-    data = fs.stat(params.get("path"))
+    data = fs.observe(params.get("path"))
     return [_check("is_a_directory", bool(data["is_dir"]), data["path"])]
 
 
 def _fs_moved(params: Mapping[str, Any], result: Mapping[str, Any], *,
               fs: Any, **_: Any) -> List[Check]:
     checks: List[Check] = []
-    source_exists = fs.exists(params.get("source"))["exists"]
+    # A rename names its destination as ``name`` next to ``path``, and the engine
+    # reports where the file ended up; a move names both paths. Reading the
+    # engine's own answer covers both without guessing which operation ran.
+    source = params.get("source") or params.get("path")
+    destination_path = params.get("destination") or result.get("to") or ""
+    source_exists = fs.observe_exists(source)
     checks.append(_check("source_gone", not source_exists, f"source exists={source_exists}"))
-    destination = fs.stat(params.get("destination"))
+    destination = fs.observe(destination_path)
     checks.append(_check("destination_exists", True, destination["path"]))
     if result.get("sha256"):
         checks.append(_check("digest_preserved", destination.get("sha256") == result.get("sha256"),
@@ -299,7 +304,7 @@ def _fs_moved(params: Mapping[str, Any], result: Mapping[str, Any], *,
 
 def _fs_copied(params: Mapping[str, Any], result: Mapping[str, Any], *,
                fs: Any, **_: Any) -> List[Check]:
-    destination = fs.stat(params.get("destination"))
+    destination = fs.observe(params.get("destination"))
     checks = [_check("destination_exists", True, destination["path"])]
     if result.get("sha256"):
         checks.append(_check("digest_matches_source", destination.get("sha256") == result.get("sha256"),
@@ -310,7 +315,7 @@ def _fs_copied(params: Mapping[str, Any], result: Mapping[str, Any], *,
 
 def _fs_deleted(params: Mapping[str, Any], result: Mapping[str, Any], *,
                 fs: Any, **_: Any) -> List[Check]:
-    present = fs.exists(params.get("path"))["exists"]
+    present = fs.observe_exists(params.get("path"))
     return [_check("path_is_gone", not present, f"exists={present}")]
 
 

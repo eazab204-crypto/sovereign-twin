@@ -326,7 +326,12 @@ _OPERATION_LIST: Tuple[Operation, ...] = (
         verification="the path does not exist afterwards"),
 
     # --------------------------------------------------------- commands
-    _op("cmd.powershell", MODERATE_RISK,
+    # A shell is not a moderate action. It deletes, writes anywhere and reads
+    # credential material, and the only path parameter the policy can see is the
+    # working directory, which is optional. It is graded destructive so every
+    # command goes to the owner, and the refusal list in ``commands`` is a second
+    # fence in front of it rather than the only one.
+    _op("cmd.powershell", DESTRUCTIVE,
         "Run a PowerShell command or script with a timeout and a captured result.",
         required=("command",),
         optional=("timeout_s", "cwd", "shell"),
@@ -335,7 +340,7 @@ _OPERATION_LIST: Tuple[Operation, ...] = (
         timeout_s=120.0,
         verification="the process exited, its output was captured, and its exit code "
                      "is the one in the receipt"),
-    _op("cmd.cmd", MODERATE_RISK,
+    _op("cmd.cmd", DESTRUCTIVE,
         "Run a CMD command with a timeout and a captured result.",
         required=("command",),
         optional=("timeout_s", "cwd"),
@@ -369,35 +374,41 @@ _OPERATION_LIST: Tuple[Operation, ...] = (
         "Run a command with administrator elevation. Not implemented in Phase 1.",
         required=("command",),
         target="command",
-        implemented=False),
+        implemented=False,
+        verification="the command runs in an elevated token and the token's integrity level reads back as high"),
     _op("registry.write", PRIVILEGED,
         "Write a registry value. Not implemented in Phase 1.",
         required=("key", "name", "value"),
         target="key",
-        implemented=False),
+        implemented=False,
+        verification="the value reads back from the key with the data that was written"),
     _op("system.config", PRIVILEGED,
         "Change a system setting (power, security, network, time). Not implemented "
         "in Phase 1.",
         required=("setting", "value"),
         target="setting",
-        implemented=False),
+        implemented=False,
+        verification="the setting reads back with the value that was requested"),
     _op("service.control", PRIVILEGED,
         "Start, stop or change a Windows service. Not implemented in Phase 1.",
         required=("service", "action"),
         target="service",
-        implemented=False),
+        implemented=False,
+        verification="the service's state reads back as the state that was requested"),
     _op("disk.operate", PRIVILEGED,
         "Partition, format or repair a disk. Not implemented in Phase 1.",
         required=("device", "action"),
         target="device",
-        implemented=False),
+        implemented=False,
+        verification="the volume's geometry and file system read back as the ones that were requested"),
     _op("credential.read", SENSITIVE,
         "Read credential material from disk or a store. Not implemented in Phase 1, "
         "and not planned to be reachable from this layer.",
         required=("path",),
         paths=("path",),
         target="path",
-        implemented=False),
+        implemented=False,
+        verification="nothing: a read of credential material has no verification that makes it acceptable"),
 )
 
 #: The table itself, keyed by operation name.
