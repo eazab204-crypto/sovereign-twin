@@ -246,9 +246,9 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | **unmet** | explicit per-thread `CoInitialize`, one automation object per thread, unit-tested for the per-thread shape; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 15 checks against a native `#32770` dialog; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51060077758 on `a4a637e`: all four jobs success, `Ran 2042 tests`, Linux `OK (skipped=46)` twice, Windows `OK (skipped=132)`, Docker green |
+| 12 | full CI matrix passes | met | run 51063511132 on `fdf4d0d`: all four jobs success, `Ran 2042 tests`, Linux `OK (skipped=46)` twice, Windows `OK (skipped=132)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51060077758 on `a4a637e`: `Ran 2042 tests` on both Linux versions, Windows and the Docker build, all four jobs success; the same 2042 green locally in five chunks over all 39 modules; README counts machine-checked |
+| 14 | no regressions | met | run 51063511132 on `fdf4d0d`: `Ran 2042 tests` on both Linux versions, Windows and the Docker build, all four jobs success; the same 2042 green locally in five chunks over all 39 modules; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: NOT ACCEPTED.** Items 9 and 10 are open: the real UI Automation path has
@@ -259,33 +259,33 @@ that is the whole of the claim this report makes.
 
 ## E. CI
 
-Run 51060077758 on `a4a637e`:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51060077758
+Run 51063511132 on `fdf4d0d`:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51063511132
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 2042 tests in 112.327s`, `OK (skipped=46)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 2042 tests in 117.692s`, `OK (skipped=46)` |
-| Windows 3.10 (windows-latest) | success | `Ran 2042 tests in 179.384s`, `OK (skipped=132)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 2042 tests in 111.549s`, `OK (skipped=46)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 2042 tests in 107.646s`, `OK (skipped=46)` |
+| Windows 3.10 (windows-latest) | success | `Ran 2042 tests in 179.955s`, `OK (skipped=132)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
-`a4a637e` is the sha this run tested, and it is the tip of the branch as this report
-was written. One earlier run, 51059613221 on `e493b10`, was **cancelled** by the push
-of `a4a637e` before its Python jobs finished - the workflow cancels a superseded run
-on the same branch - so the numbers above are the numbers for the tip. `a4a637e`
-differs from `e493b10` in one file, `sovereign-twin-phase1-report.md`, and
-`git diff --stat e493b10 a4a637e` is the check: no executable code changed between the
-code commit and the commit CI ran.
+`fdf4d0d` is the sha this run tested. The commit that carries this paragraph changes
+one file, `sovereign-twin-phase1-report.md`, and `git diff --stat fdf4d0d HEAD` is the
+check that it changes no executable code - the same arrangement the previous paragraph
+describes for `a4a637e`, which run 51060077758 tested and which also passed all four
+jobs. One earlier run, 51059613221 on `e493b10`, was **cancelled** by the push of
+`a4a637e` before its Python jobs finished: the workflow cancels a superseded run on the
+same branch, so it is named here rather than quoted.
 
-Skips grew by ten on every runner, and the ten are exactly the new real-automation
-checks: `tests/test_phase1_uia_windows.py` went from 5 to 15, and all fifteen need
-Windows, comtypes and an interactive desktop. **Real UI Automation was not exercised
-in CI.** A skip is not a pass: the command that runs them is
-`python -m tests.test_phase1_uia_windows` on the machine with the desktop, and its
+Skips grew by ten on every runner when the real-automation suite went from five checks
+to fifteen, and all ten need Windows, comtypes and an interactive desktop. **Real UI
+Automation was not exercised in CI.** A skip is not a pass: the command that runs them
+is `python -m tests.test_phase1_uia_windows` on the machine with the desktop, and its
 result is the owner's to give.
 
-The Windows skip reasons, counted from the log of this run - 133 reason lines for 132
-skips, because the POSIX group-kill test prints its skip line in two places:
+The Windows skip reasons, counted from the log of the run before this one (same suite,
+same reasons) - 133 reason lines for 132 skips, because the POSIX group-kill test
+prints its skip line in two places:
 
 | Reason | Lines |
 | --- | --- |
