@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 47 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 49 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -167,10 +167,10 @@ purpose is to run something else (`mshta`, `regsvr32` with a remote scriptlet,
 destructive, so every one goes to the owner, and a refused verb is `DENIED` at the
 door rather than after the question.
 
-**5. Report reconciled** with the branch as it stands: 47 commits relative to
+**5. Report reconciled** with the branch as it stands: 49 commits relative to
 `3fc4ab6` (`git rev-list --count 3fc4ab6..HEAD` at the tip of this branch, this
-document included), 1950 tests, 117 Windows skips and 31 on each Linux job, CI run
-51021228959 on `24b2e0b`, the capability matrix regenerated from `risk.py`, and local
+document included), 1954 tests, 117 Windows skips and 31 on each Linux job, CI run
+51023418899 on `ed2843a`, the capability matrix regenerated from `risk.py`, and local
 acceptance coverage stated per capability in section F. Every number in this document
 was read out of that run's log, not written before it.
 
@@ -221,14 +221,14 @@ would be over-gated rather than under-gated.
 
 ## E. CI
 
-Run 51021228959 on `24b2e0b`:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51021228959
+Run 51023418899 on `ed2843a`:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51023418899
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 1950 tests in 117.169s`, `OK (skipped=31)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 1950 tests in 108.719s`, `OK (skipped=31)` |
-| Windows 3.10 (windows-latest) | success | `Ran 1950 tests in 176.413s`, `OK (skipped=117)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 1954 tests in 113.246s`, `OK (skipped=31)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 1954 tests in 97.925s`, `OK (skipped=31)` |
+| Windows 3.10 (windows-latest) | success | `Ran 1954 tests in 186.108s`, `OK (skipped=117)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
 The new security and timezone tests were read out of the Windows log, not assumed:
@@ -248,7 +248,7 @@ real browser, 6 `setrlimit`, 2 `killpg`, 1 `flock`, 1 fake Blender and 1 Playwri
 118 lines for 117 skips, because `test_the_posix_group_kill_is_the_one_used` prints a
 skip line in two places under one count.
 
-Local, this session: 1950 tests green in five chunks covering all 35 modules.
+Local, this session: 1954 tests green in five chunks covering all 35 modules.
 
 ## F. Capability verification matrix
 
@@ -339,13 +339,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-Forty-six commits, then this document, which is the forty-seventh. Its own sha
+Forty-eight commits, then this document, which is the forty-ninth. Its own sha
 cannot appear in its own text, so the first line below names it rather than carrying
 a sha that would be wrong the moment the file is committed. A reader who runs
-`git rev-list --count 3fc4ab6..HEAD` on this branch gets 47.
+`git rev-list --count 3fc4ab6..HEAD` on this branch gets 49.
 
 ```
 this commit  The report's numbers are this run's numbers
+a54af97 The report's numbers are this run's numbers, at 49 commits
 ed2843a A key is recorded as the control it would activate
 4b393a5 The document covers the six answers, and the report has the run
 5be0427 The document covers the six answers, and the report has the run
