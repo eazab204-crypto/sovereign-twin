@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 21 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 27 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -53,7 +53,10 @@ typing. It launches its own Notepad, refuses to type if the window does not belo
 that process, moves the pointer, clicks inside the window, presses a key, types, then
 reads the control back with `WM_GETTEXT` and asserts the application holds the text.
 It closes the window at the end, and closing without `--yes` is a SKIP with a reason,
-never a pass. Simulated results say `host=simulated` and real ones `host=windows`;
+never a pass. The early return is covered too: a window that comes back under another
+process name is closed rather than left open. A run uses one `run` directory, cleared
+at its start, so a hundred runs do not leave a hundred directories behind and the
+evidence of the last run survives. Simulated results say `host=simulated` and real ones `host=windows`;
 the acceptance table in the document says which group a runner can prove.
 
 **2. Input security, target-aware.** A click, key press or typing is authorised
@@ -63,12 +66,21 @@ ancestor, or the foreground window); the policy asks whether that window can run
 command. A terminal (cmd, PowerShell, Windows Terminal, conhost, WSL, the common
 third-party terminals, or a title naming a shell) means the input is authorised as a
 command: approval required. An unidentifiable target also asks. Ordinary windows are
-untouched. Tests include a direct tool call with a terminal target coming back
+untouched. Authorised against one window and delivered to another was a real defect
+and is closed: the named window is focused, read back as the foreground window, and
+the action refuses if it did not become the foreground one, because the keyboard goes
+wherever the foreground is. Three tests fail against the commit before that fix - a
+press named for a window behind another, typing named for a window behind a terminal,
+and a window that will not come to the front. Tests include a direct tool call with a terminal target coming back
 `APPROVAL_REQUIRED` rather than a grant.
 
 **3. Temporal and project context on receipts.** `timestamp_utc` (ISO 8601, Z),
 `timestamp_local` with offset, `timezone`, `project_id`, `session_id`, `agent_id` sit
-alongside `started_at`/`finished_at`/`duration_ms`, which are unchanged. A receipt
+alongside `started_at`/`finished_at`/`duration_ms`, which are unchanged. `session_id`
+is the orchestrator's session, passed down to the host agent, and a test says a
+receipt carries it. **`project_id` has no source in the product yet**: the field is
+there for the memory service, it is empty, and the document says so rather than
+leaving it looking filled. A receipt
 written in the old shape parses and verifies; a test says so. The new fields reach
 the JSONL on disk, and another test says that.
 
@@ -84,10 +96,11 @@ purpose is to run something else (`mshta`, `regsvr32` with a remote scriptlet,
 destructive, so every one goes to the owner, and a refused verb is `DENIED` at the
 door rather than after the question.
 
-**5. Report reconciled** with the branch as it stands: 21 commits relative to
-`3fc4ab6`, 1869 tests, 117 Windows skips, CI run 50990458260, the capability matrix
-regenerated from `risk.py`, and local acceptance coverage stated per capability in
-section F.
+**5. Report reconciled** with the branch as it stands: 27 commits relative to
+`3fc4ab6`, 1874 tests, 117 Windows skips and 30 Linux skips, CI run 50992867152 on
+`43eb068`, the capability matrix regenerated from `risk.py`, and local acceptance
+coverage stated per capability in section F. Every number in this document was read
+out of that run's log, not written before it.
 
 **6. Regression and CI.** Phase 1 tests, the full Phase 0 suite, Linux 3.10, Linux
 3.11, Windows 3.10 and the Docker build, all in the run named in section E. Security
@@ -127,14 +140,14 @@ would be over-gated rather than under-gated.
 
 ## E. CI
 
-Run 50990458260 on `73a08f6`:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/50990458260
+Run 50992867152 on `43eb068`:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/50992867152
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 1869 tests`, `OK (skipped=28)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 1869 tests`, `OK (skipped=28)` |
-| Windows 3.10 (windows-latest) | success | `Ran 1869 tests in 151.197s`, `OK (skipped=117)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 1874 tests in 106.921s`, `OK (skipped=30)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 1874 tests in 93.902s`, `OK (skipped=30)` |
+| Windows 3.10 (windows-latest) | success | `Ran 1874 tests in 140.977s`, `OK (skipped=117)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
 Skips on the Windows runner: 117, every one with a written reason. The printed reason
@@ -143,7 +156,7 @@ real browser, 6 `setrlimit`, 2 `killpg`, 1 `flock`, 1 fake Blender and 1 Playwri
 118 lines for 117 skips, because `test_the_posix_group_kill_is_the_one_used` prints a
 skip line in two places under one count.
 
-Local, this session: 1869 tests green in four chunks covering all 34 modules.
+Local, this session: 1874 tests green in five chunks covering all 34 modules.
 
 ## F. Capability verification matrix
 
@@ -219,8 +232,9 @@ Each line names one capability and its outcome. A failure prints one sentence:
 needs to send.
 
 What it touches: it opens its own Notepad and closes it; it writes only inside the
-workspace it was given; it takes a PNG of the screen into that workspace, which is
-his screen and he should know it is there.
+workspace it was given, in one `run` directory that is cleared at the start of each
+run; it takes a PNG of the screen into that workspace, which is his screen and he
+should know it is there.
 
 ## H. Readiness for Phase 2
 
@@ -233,7 +247,17 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
+Twenty-six commits, then this document, which is the twenty-seventh. Its own sha
+cannot appear in its own text, so the first line below names it rather than
+carrying a sha that would be wrong the moment the file is committed.
+
 ```
+this commit  The report's numbers are this run's numbers
+43eb068 The acceptance run leaves one directory, and closes the window it opened
+105172f A receipt says which session it came from, and the document says what it does not
+9713fb3 Input goes to the window it was authorised against
+4afdf3c The report's CI section is the run on this branch, read from its log
+73a08f6 The Phase 1 report, reconciled with the branch it describes
 8839fee The proxies that run something else, and what a command policy is not
 168d507 Input aimed at a shell is authorised as a command, and receipts say when
 8faaed4 The report's numbers are the run's numbers
