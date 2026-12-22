@@ -429,7 +429,8 @@ class WindowsHostAgent:
             by_pid.setdefault(item.process_id, []).append(item.as_dict())
         apps = [{"process_id": pid, "process_name": items[0].get("process_name", ""),
                  "windows": items} for pid, items in sorted(by_pid.items())]
-        return {"apps": apps, "count": len(apps), "processes": [{"pid": pid} for pid in apps]}
+        return {"apps": apps, "count": len(apps),
+                "processes": [{"pid": item["process_id"]} for item in apps]}
 
     def _app_launch(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         arguments = params.get("arguments") or []

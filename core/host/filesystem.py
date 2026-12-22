@@ -114,9 +114,11 @@ class FileSystemEngine:
     def observe(self, path: Any, *, with_digest: bool = True) -> Dict[str, Any]:
         """What one path is right now, for a verifier, in the shape ``stat`` returns."""
         try:
-            return self._info(self.policy.check_read(path), with_digest=with_digest).as_dict()
+            data = self._info(self.policy.check_read(path), with_digest=with_digest).as_dict()
         except TargetNotFound:
             return {"path": str(path), "exists": False}
+        data["exists"] = True
+        return data
 
     def observe_exists(self, path: Any) -> bool:
         """Whether one path is there right now, for a verifier."""

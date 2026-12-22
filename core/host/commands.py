@@ -89,7 +89,8 @@ ENCODED_PATTERNS: Tuple[Tuple[str, str], ...] = (
     # One regex per spelling is a game of whack-a-mole, so the spellings are
     # matched by prefix in _encoded_payloads and this entry is only the catch-all
     # for a payload that could not be decoded.
-    (r"(?i)[-/]e[a-z]{0,13}:?\s*[A-Za-z0-9+/=]{20,}", "an encoded command hides what it runs"),
+    (r"(?i)[-/]e[a-z]{0,13}:?\s*[\"']?\s*[A-Za-z0-9+/=]{20,}",
+     "an encoded command hides what it runs"),
     (r"(?i)\bfrombase64string\b", "a base64 blob hides what it runs"),
     (r"(?i)\binvoke-expression\b|\biex\b\s*[\(\s]", "Invoke-Expression evaluates text as code"),
     (r"(?i)\bdownloadstring\b|\bdownloadfile\b|\bcurl\b|\biwr\b|\binvoke-webrequest\b",
@@ -171,7 +172,11 @@ class CommandPolicy:
 
 #: ``-EncodedCommand`` and every prefix of it that PowerShell accepts as the same
 #: flag, after either separator and with or without a colon before the payload.
-_ENCODED_FLAG = re.compile(r"(?i)(?:^|[\s\"'`])[-/]([a-z]{1,14}):?\s*([A-Za-z0-9+/=]{20,})")
+#: The quote after the flag is optional and legal: ``-enc "<b64>"`` is the same
+#: command as ``-enc <b64>``, and a scanner that needs them adjacent is one quote
+#: away from useless.
+_ENCODED_FLAG = re.compile(
+    r"(?i)(?:^|[\s\"'`])[-/]([a-z]{1,14}):?\s*(?:[\"']\s*)?([A-Za-z0-9+/=]{20,})")
 
 
 def _is_encoded_flag(name: str) -> bool:

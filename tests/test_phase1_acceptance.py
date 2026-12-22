@@ -92,6 +92,36 @@ class TestTheAcceptanceChecksOnASimulatedDesktop(unittest.TestCase):
         self.assertIn("the window was not there", summary["first_failure"])
         self.assertEqual(summary["first_failure"].count("\n"), 0)
 
+    def test_two_runs_in_a_row_both_pass(self):
+        # The first version of the script failed its second run on the file its
+        # first run left behind, and printed a false FIRST FAILURE. Each run gets
+        # its own directory now.
+        root = self.root / "twice"
+        first = acceptance.run(self.agent, root, allow_destructive=True, only=["4"])
+        second = acceptance.run(self.agent, root, allow_destructive=True, only=["4"])
+        for attempt in (first, second):
+            failed = [item.line() for item in attempt if item.status == acceptance.FAILED]
+            self.assertEqual(failed, [], "\n".join(failed))
+        self.assertNotEqual(acceptance.summarise(first)["total"], 0)
+
+    def test_the_capability_matrix_in_the_document_matches_the_table(self):
+        # A document that says "45 operations" while the table says 46 is a
+        # document that will be quoted wrongly. Parsed, not trusted.
+        import re
+
+        from core.host import risk
+
+        document = (Path(__file__).resolve().parent.parent
+                    / "docs" / "phase1-host-agent.md").read_text(encoding="utf-8")
+        rows = {name: grade for name, grade, _implemented in
+                re.findall(r"^\| `([a-z.]+)` \| (\w+) \| (yes|\*\*no\*\*) \|",
+                           document, re.M)}
+        self.assertTrue(rows, "the capability matrix was not found in the document")
+        self.assertEqual(sorted(rows), sorted(risk.OPERATIONS),
+                         "the document and the risk table list different operations")
+        for name, operation in risk.OPERATIONS.items():
+            self.assertEqual(rows[name], operation.risk, name)
+
     def test_the_summary_counts_add_up(self):
         results = self._run(only=["1", "6"])
         summary = acceptance.summarise(results)

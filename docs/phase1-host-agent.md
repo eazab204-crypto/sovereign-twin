@@ -230,12 +230,14 @@ refused, and has no code path.
 ## 9. Testing
 
 ```bash
-python -m unittest discover -s tests -t .          # 1836 tests, no network
+python -m unittest discover -s tests -t .          # 1857 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance
 python scripts/host_acceptance.py --simulated      # no desktop needed
 ```
 
-What the suite covers: the operation table, the path rules (traversal, sibling
+Every implemented operation is exercised by `tests/test_phase1_operations.py`,
+which also fails if an operation in the table has no test behind it. What the suite
+covers: the operation table, the path rules (traversal, sibling
 prefixes, UNC, protected prefixes, credential names, alternate data streams,
 symlinks out of the workspace), the single door and its refusals, approvals
 against a real `DurableApprovalGate`, the facade on a simulated desktop, the

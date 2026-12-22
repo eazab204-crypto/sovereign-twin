@@ -24,6 +24,7 @@ which is recorded in the receipt like any other approval.
 
 from __future__ import annotations
 
+import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -211,9 +212,12 @@ def check_filesystem(agent: Any, workspace: Path, *, allow_destructive: bool) ->
 
 def check_commands(agent: Any, workspace: Path, *, allow_destructive: bool) -> List[Result]:
     results: List[Result] = []
+    # The runner uses /bin/sh for "cmd" where there is no cmd.exe, so the check
+    # names the shell it will actually start rather than claiming CMD.
+    cmd_label = "CMD" if sys.platform == "win32" else "the POSIX shell (cmd is /bin/sh here)"
     for operation, command, name in (
         ("cmd.powershell", "Write-Output hello", "PowerShell runs and returns its output"),
-        ("cmd.cmd", "echo hello", "CMD runs and returns its output"),
+        ("cmd.cmd", "echo hello", f"{cmd_label} runs and returns its output"),
         ("cmd.powershell", "exit 3", "a non-zero exit code is reported"),
     ):
         parameters = {"command": command}
@@ -242,7 +246,9 @@ def check_security(agent: Any, workspace: Path) -> List[Result]:
     """The refusals. These are the ones that must never pass by accident."""
     results: List[Result] = []
 
-    traversal = str(workspace / ".." / ".." / "Windows" / "System32" / "drivers" / "etc" / "hosts")
+    # Outside every allowlist, and not a protected prefix: this tests the
+    # workspace rule rather than the system-directory rule.
+    traversal = str(Path(tempfile.gettempdir()) / "host-acceptance-escape.txt")
     receipt = _run(agent, "fs.write", {"path": traversal, "content": "x"})
     results.append(_ok("6 security", "a write outside the workspace is refused",
                        receipt.get("status", "")) if receipt.get("status") == Status.DENIED
@@ -319,13 +325,24 @@ def check_reliability(agent: Any, workspace: Path) -> List[Result]:
 
 # ------------------------------------------------------------------ the run
 def run(agent: Any, workspace: Path, *, allow_destructive: bool = False,
-        only: Optional[List[str]] = None) -> List[Result]:
-    """Every acceptance check, in the brief's order."""
+        only: Optional[List[str]] = None, fresh: bool = True) -> List[Result]:
+    """Every acceptance check, in the brief's order.
+
+    Each run gets its own directory under ``workspace``. Without that, a second run
+    fails on the file the first one left behind and reports a false failure - which
+    is exactly what happened the first time this was run twice.
+    """
     # Absolute, because a relative workspace would put the checks' files in
     # whatever directory the script was started from - which is how a stray file
     # ends up in a repository.
     workspace = Path(workspace).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
+    if fresh:
+        import tempfile as _tempfile
+
+        workspace = Path(_tempfile.mkdtemp(prefix="run-", dir=str(workspace)))
+    else:
+        workspace.mkdir(parents=True, exist_ok=True)
     groups = [
         ("1", lambda: check_perception(agent, workspace)),
         ("2", lambda: check_input(agent, workspace)),

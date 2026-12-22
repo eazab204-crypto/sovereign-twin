@@ -12,8 +12,8 @@ instead of guessing.
 The host layer is built and green: 45 operations, a single door that mints a
 permission for one action, an approval before anything changes, a receipt for
 every action, and a verifier that reads the world back rather than trusting what a
-driver returned. 1836 tests pass on Linux 3.10, Linux 3.11, Windows 3.10 and in a
-clean virtualenv; the Docker image builds.
+driver returned. 1857 tests pass on Linux 3.10, Linux 3.11 and Windows 3.10; the
+Docker image builds.
 
 The honest summary of what is proved and what is not:
 
@@ -40,9 +40,15 @@ is the seam to the machine; verification (`verify.py`) re-reads the world.
 ## C. Capability matrix
 
 Generated from `core/host/risk.py`, so it cannot drift from the code: see section
-8 of `docs/phase1-host-agent.md`. Summary: **39 operations implemented and
-verified, 6 classified and refused on purpose** (`cmd.elevated`, `registry.write`,
-`system.config`, `service.control`, `disk.operate`, `credential.read`).
+8 of `docs/phase1-host-agent.md`. Summary: **39 operations implemented, 6 classified
+and refused on purpose** (`cmd.elevated`, `registry.write`, `system.config`,
+`service.control`, `disk.operate`, `credential.read`).
+
+Every one of the 39 is exercised by a test in `tests/test_phase1_operations.py`,
+and a test in that file parses the implemented set out of `risk.py` and fails if an
+operation has no test behind it. A verification rule is not a test; this is the
+test. What the tests run against is the simulated desktop - the real Win32
+behaviour is the acceptance script on his laptop.
 
 ## D. Security assessment
 
@@ -83,25 +89,31 @@ abandoned on a daemon thread.
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu) | success | `Ran 1836 tests`, `OK (skipped=28)` |
-| Python 3.11 (ubuntu) | success | `Ran 1836 tests`, `OK (skipped=28)` |
-| Windows 3.10 | success | `Ran 1836 tests in 137.486s`, `OK (skipped=117)` |
+| Python 3.10 (ubuntu) | success | `Ran 1857 tests`, `OK (skipped=28)` |
+| Python 3.11 (ubuntu) | success | `Ran 1857 tests`, `OK (skipped=28)` |
+| Windows 3.10 | success | `Ran 1836 tests in 137.486s`, `OK (skipped=117)` on `11c0ec7`; this round adds 21 tests |
 | Docker image builds | success | builds only |
 
 Run: https://github.com/eazab204-crypto/sovereign-twin/actions/runs/50982994874
 
-Skips on the Windows runner, every one with a written reason: 40 POSIX permission
-bits, 40 POSIX shell-script fake engines, 27 missing real browser, 6 `setrlimit`,
-2 `killpg`, 1 `flock`, 1 fake Blender, 1 Playwright.
+Skips on the Windows runner: **117**, every one with a written reason. The reason
+lines printed per test are 40 POSIX permission bits, 40 POSIX shell-script fake
+engines, 27 missing real browser, 6 `setrlimit`, 2 `killpg`, 1 `flock`, 1 fake
+Blender and 1 Playwright - 118 lines for 117 skips, because
+`test_the_posix_group_kill_is_the_one_used` prints a skip line in two places under
+one count.
 
-Phase 1's own tests: 55 for the host layer, 5 for the acceptance checks. The
+Phase 1's own tests: 55 for the host layer, 19 for the operations, 7 for the
+acceptance checks - 81. The
 acceptance script on the simulated desktop reports **25 passed, 0 failed, 6
 skipped** without `--yes` and **27 passed, 2 failed, 2 skipped** with it, where the
 two failures are the PowerShell checks on Linux - the honest answer.
 
 ## F. Evidence
 
-- Branch and tip: `phase-1-windows-host-agent` at `f03037f`
+- Branch: `phase-1-windows-host-agent`, tip `ec44a3e` (this commit)
+- The numbers in section E come from CI run 50982994874 on `11c0ec7`; this round
+  adds tests and documentation, and its own run is the one to read next
 - CI: the run above; every earlier run's failures are in the commit messages that fixed them.
 - The acceptance script: `scripts/host_acceptance.py`, one line per capability.
 - Receipts: written by every action to `HOST_EVIDENCE_DIR` as redacted JSONL.

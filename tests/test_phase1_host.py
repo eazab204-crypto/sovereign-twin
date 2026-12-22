@@ -414,6 +414,11 @@ class TestTheCommandPolicy(unittest.TestCase):
                      "-ec", "/e", "-E:", "-ec:", "/enc:"):
             decision = self.policy.check(f"powershell {flag} {encoded}")
             self.assertFalse(decision.allowed, f"{flag} was allowed: {decision.reason}")
+            # A quote between the flag and the payload is the same command.
+            for quoted in (f'"{encoded}"', f"'{encoded}'"):
+                decision = self.policy.check(f"powershell {flag} {quoted}")
+                self.assertFalse(decision.allowed,
+                                 f"{flag} with a quoted payload was allowed: {decision.reason}")
 
     def test_a_nested_encoded_command_is_caught_too(self):
         import base64

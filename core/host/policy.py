@@ -152,8 +152,9 @@ class Grant:
 
 
 def require_grant(grant: Any, operation: str) -> "Grant":
-    """Claim a spent grant for one driver call, and refuse a second one."""
-    """The check every driver makes before it touches anything.
+    """Claim a spent grant for one driver call, and refuse a second one.
+
+    The check every driver makes before it touches anything.
 
     A driver that takes a grant and does not check it is decoration; a driver that
     does not take one is a way around the policy. This is the single place the

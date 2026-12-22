@@ -248,8 +248,11 @@ def _fs_written(params: Mapping[str, Any], result: Mapping[str, Any], *,
         _check("file_exists", data["is_file"], data["path"]),
         _check("digest_matches", data["sha256"] == result.get("sha256"),
                f"on disk {data['sha256'][:16]}, written {str(result.get('sha256'))[:16]}"),
-        _check("size_matches", int(data["size"]) == int(result.get("bytes", -1)),
-               f"{data['size']} bytes on disk, {result.get('bytes')} written"),
+        # An append reports the size it ended at, not the bytes it sent.
+        _check("size_matches",
+               int(data["size"]) == int(result.get("bytes", result.get("bytes_after", -1))),
+               f"{data['size']} bytes on disk, "
+               f"{result.get('bytes', result.get('bytes_after'))} reported"),
     ]
 
 
@@ -266,8 +269,8 @@ def _fs_read(params: Mapping[str, Any], result: Mapping[str, Any], *,
 def _fs_listed(params: Mapping[str, Any], result: Mapping[str, Any], *,
                fs: Any, **_: Any) -> List[Check]:
     again = fs.observe_dir(params.get("path"))
-    return [_check("listing_is_stable", again["count"] == result.get("count"),
-                   f"second read {again['count']}, first {result.get('count')}")]
+    return [_check("listing_is_stable", len(again) == result.get("count"),
+                   f"second read {len(again)}, first {result.get('count')}")]
 
 
 def _fs_exists(params: Mapping[str, Any], result: Mapping[str, Any], *,
@@ -336,6 +339,18 @@ def _command(params: Mapping[str, Any], result: Mapping[str, Any], **_: Any) -> 
     return checks
 
 
+def _process_inspected(params: Mapping[str, Any], result: Mapping[str, Any], *,
+                       backend: HostBackend, **_: Any) -> List[Check]:
+    """A process that was inspected is read again, by pid, and must still be there."""
+    pid = result.get("pid", params.get("process_id"))
+    try:
+        again = backend.process_info(int(pid))
+    except (TargetNotFound, TypeError, ValueError):
+        return [_check("process_readable", False, f"pid {pid} is gone")]
+    same = again.pid == int(pid)
+    return [_check("process_readable", same, f"pid {pid} reads back as {again.pid}")]
+
+
 def _processes_listed(params: Mapping[str, Any], result: Mapping[str, Any], *,
                       backend: HostBackend, **_: Any) -> List[Check]:
     processes = (result.get("processes") or [])[:20]
@@ -387,6 +402,6 @@ _HANDLERS: Dict[str, Callable[..., List[Check]]] = {
     "cmd.powershell": _command,
     "cmd.cmd": _command,
     "proc.list": _processes_listed,
-    "proc.inspect": _processes_listed,
+    "proc.inspect": _process_inspected,
     "proc.terminate": _process_gone,
 }
