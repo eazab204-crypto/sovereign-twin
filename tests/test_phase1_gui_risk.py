@@ -1360,3 +1360,72 @@ class TestEnterIsKeptOnlyWhenTheControlAsksForIt(unittest.TestCase):
 
     def test_a_control_with_neither_style_does_not_keep_enter(self):
         self.assertFalse(self._style(0))
+
+
+class TestADestructiveConfirmationCannotBePressedWithoutApproval(GuiCase):
+    """The security regression set for the fail-open that this round introduced.
+
+    A dialog titled "Delete project" with a neutral body, OK focused, no default button.
+    The IDOK fallback names the OK button, and for one commit that button lost the dialog
+    it sits in, so the classification called it ordinary and Enter was delivered. These
+    four checks are the property, not the incident: each one fails if approval
+    enforcement is removed or if the target loses its dialog context.
+    """
+
+    def _delete_project(self):
+        return self.controls(self.dialog(
+            "This cannot be undone.",
+            self.button("OK", x=300, y=500, focused=True),
+            self.button("Cancel", x=440, y=500),
+            title="Delete project"))
+
+    def test_the_operation_is_classified_destructive(self):
+        self._delete_project()
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window})
+        self.assertTrue(receipt["gui"]["destructive"], receipt["gui"])
+        self.assertEqual(receipt["gui"]["enter"]["kind"], "dialog_default")
+        self.assertEqual(receipt["gui"]["enter"]["source"], "idok")
+
+    def test_enter_is_not_sent_without_approval(self):
+        self._delete_project()
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window})
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertEqual(self.backend.window(self.window).keys, [],
+                         "Enter reached a destructive dialog before the owner said yes")
+
+    def test_a_target_with_no_known_handler_is_not_executed(self):
+        # No default and no OK button: Enter sends IDOK to whatever handles it, and this
+        # layer cannot say what that is. Not knowing is not permission.
+        self.controls(self.dialog("This cannot be undone.",
+                                  self.button("Cancel", x=440, y=500, focused=True),
+                                  title="Delete project"))
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window})
+        self.assertEqual(receipt["gui"]["enter"]["kind"], "unknown", receipt["gui"])
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertEqual(self.backend.window(self.window).keys, [])
+
+    def test_a_handler_change_behind_the_same_command_id_is_not_detected_yet(self):
+        """The gap this round could not close, pinned so it cannot be forgotten.
+
+        The owner approves Enter on a dialog whose OK is the target. A different button
+        is added beside it - a different handler for the same command id and the same
+        caption - and the layer executes, because it models the label, the control id and
+        the command id, and not the handler behind that id. Nothing catches this today.
+        The test asserts the current behaviour and says so in its name; the report lists
+        it as an open defect rather than a property that holds.
+        """
+        handle = self._delete_project()
+        asked = self.agent.request_approval("key.press", {"key": "Enter",
+                                                          "window": self.window})
+        # The same window, the same button, a different default: what Enter would send is
+        # no longer what was analysed, so the approval is spent on a different action.
+        self.backend.set_enter_target(handle, default=None, dialog=True)
+        self.controls(self.dialog("This cannot be undone.",
+                                  self.button("OK", x=300, y=500, focused=True),
+                                  self.button("Delete", x=440, y=500),
+                                  title="Delete project"))
+        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window},
+                                     approval_token=asked["token"])
+        # Pinned as the current behaviour: this is the open gap, not a guarantee.
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
