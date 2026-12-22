@@ -168,9 +168,10 @@ class TestTheIdentifiersAreTheSdkValues(unittest.TestCase):
 class TestWhichControlEnterWouldActivate(unittest.TestCase):
     """The order the platform uses, and every way the answer can be too weak."""
 
-    def _resolve(self, *, focused=None, observation=None, key="Enter"):
+    def _resolve(self, *, focused=None, observation=None, key="Enter", buttons=None):
         return activation.resolve(key, (), focused=focused,
-                                  observation=observation, window_title="Confirm")
+                                  observation=observation, window_title="Confirm",
+                                  buttons=buttons)
 
     def test_a_focused_push_button_does_not_take_enter_from_the_default(self):
         # The rule this replaces said a focused push button is what Enter presses. The
@@ -189,15 +190,31 @@ class TestWhichControlEnterWouldActivate(unittest.TestCase):
                          "the focused button is still recorded, it is just not the target")
         self.assertIn("Space", target.reason)
 
-    def test_a_focused_push_button_with_no_default_is_the_only_candidate(self):
-        # Nothing else could take Enter here, so the focused button is the answer - and
-        # it is recorded as such rather than as a default the dialog does not have.
+    def test_a_focused_push_button_with_no_default_and_no_ok_asks(self):
+        # Enter sends WM_COMMAND IDOK when there is no default. With no OK button there
+        # is nothing to name, and naming the focused button would be a guess - the
+        # dangerous kind, because a focused Cancel is not what Enter presses.
         target = self._resolve(focused=button("Cancel", focused=True),
                                observation=activation.EnterObservation(
                                    available=True, dialog=True, default=None,
                                    buttons_present=True))
-        self.assertEqual(target.kind, activation.FROM_FOCUS)
-        self.assertEqual(target.control["name"], "Cancel")
+        self.assertEqual(target.kind, activation.UNKNOWN)
+        self.assertTrue(target.asks)
+
+    def test_a_focused_push_button_with_no_default_falls_back_to_ok(self):
+        # Microsoft's default-processing table: Enter sends WM_COMMAND with IDOK when
+        # the dialog has no default button. That is a real target, and naming it is what
+        # stops a destructive OK being pressed without a question.
+        target = self._resolve(
+            focused=button("Cancel", focused=True),
+            observation=activation.EnterObservation(
+                available=True, dialog=True, default=None, buttons_present=True),
+            buttons=[dict(button("OK"), control_id=1),
+                     dict(button("Cancel"), control_id=2)])
+        self.assertEqual(target.kind, activation.FROM_DIALOG_DEFAULT)
+        self.assertEqual(target.control["name"], "OK")
+        self.assertEqual(target.source, "idok")
+        self.assertFalse(target.asks)
 
     def test_a_focused_disabled_button_does_not_take_enter(self):
         target = self._resolve(focused=button("Cancel", enabled=False),

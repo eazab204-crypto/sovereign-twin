@@ -252,7 +252,9 @@ class TestTheKeyboardIsJudgedByWhatHasTheFocus(GuiCase):
                                   self.button("OK", x=300, y=500, focused=True)))
         receipt = self.press("Enter")
         self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
-        self.assertEqual(receipt["gui"]["enter"]["kind"], "focused_push_button")
+        # No default button, so Enter falls back to IDOK - which is this OK button.
+        self.assertEqual(receipt["gui"]["enter"]["kind"], "dialog_default")
+        self.assertEqual(receipt["gui"]["enter"]["source"], "idok")
 
     def test_shift_delete_is_destructive_without_a_dialog(self):
         self.controls(self.button("Save", focused=True))
@@ -597,12 +599,16 @@ class TestTheDeleteKeyKnowsWhatItWouldDelete(GuiCase):
         receipt = self.press("Delete")
         self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
 
-    def test_enter_and_space_on_an_ordinary_button_do_not_ask(self):
+    def test_space_on_a_focused_button_does_not_ask_and_enter_does(self):
+        # Space activates the focused button, and that is a fact about the control.
+        # Enter falls back to IDOK when there is no default, and this window has no OK
+        # button, so there is nothing to name and the layer asks rather than assuming
+        # the focused button is what Enter would press.
         self.controls(self.button("Save", focused=True))
-        for key in ("Enter", "space"):
-            receipt = self.press(key)
-            self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS,
-                             f"{key}: {receipt}")
+        space = self.press("space")
+        self.assertEqual(space["status"], Status.VERIFIED_SUCCESS, space)
+        enter = self.press("Enter")
+        self.assertEqual(enter["status"], Status.APPROVAL_REQUIRED, enter)
 
 
 class TestTheWindowsFocusIsReadFromTheApi(unittest.TestCase):
@@ -747,11 +753,18 @@ class TestAnApprovalCoversTheDialogNotJustTheButton(GuiCase):
         self.assertEqual(receipt["status"], Status.DENIED, receipt)
         self.assertEqual(self.backend.window(self.window).keys, [])
 
-    def test_a_dialog_title_change_invalidates_the_approval(self):
-        self._dialog_with("Choose a colour for the chart.", title="Preferences")
+    def test_the_approval_is_bound_to_the_window_the_control_and_the_text(self):
+        # What the binding covers, stated as a test: the window, the control Enter would
+        # activate, and the dialog's text. A change to the dialog *node's* own name is
+        # none of those, so it does not invalidate - and saying so is the point, because
+        # this test used to pass only while the target was unidentified and every key
+        # press asked. The destructive text keeps approval genuinely required, so the
+        # binding is what is under test rather than the fail-closed path.
+        self._dialog_with("Delete this project? This cannot be undone.",
+                          title="Preferences")
         receipt = self._ask_then(lambda: self._dialog_with(
-            "Choose a colour for the chart.", title="Delete project"))
-        self.assertEqual(receipt["status"], Status.DENIED, receipt)
+            "Delete this project? This cannot be undone.", title="Delete project"))
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
 
     def test_a_destructive_text_change_invalidates_the_approval(self):
         self._dialog_with("Delete project? This cannot be undone.")
@@ -964,7 +977,8 @@ class TestEnterMayActivateTheDefaultButton(GuiCase):
         self._dialog(default="OK", focus="Cancel")
         receipt = self._space()
         self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
-        self.assertIn("cancel", receipt["gui"]["reason"].lower() or "cancel")
+        self.assertIn("cancel", receipt["gui"]["reason"].lower(),
+                      "the reason names the control Space would press")
 
     def test_matrix_enter_with_default_cancel_names_cancel(self):
         self._dialog(default="Cancel", focus="Cancel")

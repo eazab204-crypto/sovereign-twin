@@ -50,7 +50,7 @@ ambiguous and asks.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 #: Where the answer came from. Recorded in the receipt, because "Enter pressed the
 #: focused button" and "Enter pressed the dialog's default" are different claims.
@@ -72,6 +72,14 @@ TEXT_ENTRY_ROLES: Tuple[str, ...] = ("edit", "document", "text")
 #: The keys this module answers for. Space activates the focused control only, and
 #: never a dialog default, so it is judged from the focus and does not come here.
 ENTER_KEYS: Tuple[str, ...] = ("enter", "return")
+
+
+def _int(value: Any) -> int:
+    """An integer from a node, or 0 when it is not one."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _text(value: Any) -> str:
@@ -203,25 +211,60 @@ def _unknown(focused: Optional[Mapping[str, Any]],
                             reason=reason)
 
 
+#: The control id Windows gives the OK button, and the fallback Enter uses when the
+#: dialog has no default: Microsoft's dialog default-processing table says Enter sends
+#: WM_COMMAND with IDOK or the identifier of the default push button.
+IDOK = 1
+IDOK_NAMES = ("ok", "&ok", "o&k")
+
+
+def _idok_button(buttons: Optional[Sequence[Mapping[str, Any]]]) -> Optional[Dict[str, Any]]:
+    """The dialog's OK button, when it has one.
+
+    ``IDOK`` is what Enter sends when there is no default button, so a dialog with an OK
+    button has a real Enter target even when nothing calls it the default. Identified by
+    its control id first - the number Windows uses - and by its caption only when no node
+    carries an id.
+    """
+    found: List[Dict[str, Any]] = []
+    for node in buttons or ():
+        if not isinstance(node, Mapping):
+            continue
+        if str(node.get("role") or "").casefold() not in PUSH_BUTTON_ROLES:
+            continue
+        if not node.get("enabled", True):
+            continue
+        identifier = _int(node.get("control_id"))
+        name = str(node.get("name") or "").strip().casefold()
+        if identifier == IDOK or (identifier == 0 and name in IDOK_NAMES):
+            found.append(dict(node))
+    return found[0] if len(found) == 1 else None
+
+
 def resolve(key: Any, modifiers: Tuple[str, ...] = (), *,
             focused: Optional[Mapping[str, Any]] = None,
             observation: Optional[EnterObservation] = None,
-            window_title: str = "") -> Optional[ActivationTarget]:
+            window_title: str = "",
+            buttons: Optional[Sequence[Mapping[str, Any]]] = None
+            ) -> Optional[ActivationTarget]:
     """Which control this keystroke would activate, or None when it activates none.
 
     Only Enter is answered here; every other key is judged by the caller. The order
     is the platform's order, and it matters:
 
-    1. a focused push button takes Enter itself - Windows presses the button the
-       keyboard is on, whether or not another button carries the default - and so does
-       a focused multiline text control, which inserts a newline instead;
+    1. a focused multiline text control that wants Enter inserts a newline, so no
+       button is pressed;
     2. otherwise the dialog's default push button is what Enter presses, when the
-       dialog manager (or, failing that, the provider's MSAA state) named one;
-    3. otherwise nothing named a default: a window that is not a dialog has none, a
-       dialog with no buttons has none, and a dialog with buttons but no default is
-       ambiguous - the dialog manager does not say what Enter does there, and this
-       layer does not guess;
-    4. when nothing could be asked at all, buttons in the window make it a question,
+       dialog manager (or, failing that, the provider's MSAA state) named one - a push
+       button with the focus does **not** change that, because Space is what presses a
+       focused button;
+    3. otherwise Microsoft's default-processing table applies: Enter sends WM_COMMAND
+       with IDOK, so a dialog with an OK button has a real target even though nothing
+       calls it the default;
+    4. otherwise nothing can be named - a window that is not a dialog has no default, a
+       dialog with no buttons has nothing to press, and a dialog whose buttons include
+       no OK is a question rather than a guess;
+    5. when nothing could be asked at all, buttons in the window make it a question,
        and a window with no buttons makes it nothing.
     """
     pressed = _text(key)
@@ -249,13 +292,18 @@ def resolve(key: Any, modifiers: Tuple[str, ...] = (), *,
                 reason=(f"the focus is the push button {_name(focused)!r}, and Enter "
                         f"presses the dialog's default button "
                         f"{_name(seen.default)!r}; Space is what presses the focused one"))
-        return ActivationTarget(
-            kind=FROM_FOCUS, control=focused, focused=focused,
-            default=seen.default, dialog=seen.dialog, dialog_title=dialog_title,
-            source="focused",
-            reason=(f"the focus is the push button {_name(focused)!r} and the dialog "
-                    "reports no default button, so the focused button is the only "
-                    "control Enter could reach"))
+        ok_button = _idok_button(buttons)
+        if ok_button is not None:
+            return ActivationTarget(
+                kind=FROM_DIALOG_DEFAULT, control=ok_button, focused=focused,
+                default=ok_button, dialog=seen.dialog, dialog_title=dialog_title,
+                source="idok",
+                reason=(f"the focus is the push button {_name(focused)!r}, the dialog "
+                        "reports no default button, and Enter sends WM_COMMAND IDOK - "
+                        f"so it presses {_name(ok_button)!r}, not the focused button"))
+        return _unknown(focused, seen, reason=(
+            f"the focus is the push button {_name(focused)!r}, the dialog reports no "
+            "default button, and it has no OK button for Enter to fall back to"))
 
     if seen.focused_takes_enter and role in TEXT_ENTRY_ROLES:
         # A multiline edit inserts a newline: Windows does not give that Enter to a
@@ -302,9 +350,17 @@ def resolve(key: Any, modifiers: Tuple[str, ...] = (), *,
                 dialog_title=dialog_title, source=seen.dialog_source or "dialog",
                 reason="the dialog has no buttons, so Enter has no button to activate")
         if seen.dialog is True:
+            ok_button = _idok_button(buttons)
+            if ok_button is not None:
+                return ActivationTarget(
+                    kind=FROM_DIALOG_DEFAULT, control=ok_button, focused=focused,
+                    default=ok_button, dialog=True, dialog_title=dialog_title,
+                    source="idok",
+                    reason=("the dialog reports no default button, and Enter sends "
+                            f"WM_COMMAND IDOK, so it presses {_name(ok_button)!r}"))
             return _unknown(focused, seen, reason=(
-                "the window is a dialog with buttons but reports no default button, "
-                "and the dialog manager does not say what Enter does there"))
+                "the window is a dialog with buttons, reports no default button, and "
+                "has no OK button for Enter to fall back to"))
         return _unknown(focused, seen, reason=(
             "the window could not be classified as a dialog, so which control Enter "
             "would activate cannot be told"))

@@ -557,10 +557,11 @@ class TestRealUiAutomation(unittest.TestCase):
         self.assertEqual(target.kind, activation.FROM_DIALOG_DEFAULT)
         self.assertEqual((target.control or {}).get("name"), "OK")
 
-    def test_a_focused_push_button_takes_enter_itself(self):
-        # The claim this round rests on: Windows gives Enter to the focused push
-        # button, not to the default. Proved by focusing the non-default button and
-        # asking Windows what it would activate, rather than by asserting the rule.
+    def test_a_focused_push_button_does_not_take_enter_from_the_default(self):
+        # The rule this replaced said Windows gives Enter to the focused push button.
+        # The eighth run showed it does not: with Cancel focused and OK the default, a
+        # real Enter activated OK. This asks the platform the same question and requires
+        # the corrected answer.
         from core.host import activation, uia
         from core.host.win32 import WindowsBackend
 
@@ -575,12 +576,16 @@ class TestRealUiAutomation(unittest.TestCase):
         reported = backend.enter_target(self.dialog.handle, buttons_present=True)
         target = activation.resolve("Enter", (), focused=element,
                                     observation=activation.EnterObservation.from_dict(reported))
-        self._report("Enter with Cancel focused resolves to Cancel, not the default",
-                     target is not None and target.kind == activation.FROM_FOCUS
-                     and (target.control or {}).get("name") == "Cancel",
-                     f"{target.kind if target else None}")
-        self.assertEqual(target.kind, activation.FROM_FOCUS)
-        self.assertEqual((target.control or {}).get("name"), "Cancel")
+        self._report("Enter with Cancel focused resolves to the dialog's default, not "
+                     "to the focused button",
+                     target is not None and target.kind == activation.FROM_DIALOG_DEFAULT
+                     and (target.control or {}).get("name") == "OK",
+                     f"{target.kind if target else None} "
+                     f"{(target.control or {}).get('name') if target else None}")
+        self.assertEqual(target.kind, activation.FROM_DIALOG_DEFAULT)
+        self.assertEqual((target.control or {}).get("name"), "OK")
+        self.assertEqual((target.focused or {}).get("name"), "Cancel",
+                         "the focused button is still recorded, it is just not the target")
         self.assertEqual((reported.get("default") or {}).get("name"), "OK",
                          "the dialog manager's default changed when the focus moved")
 
@@ -1138,7 +1143,7 @@ class TestRealEnterActivation(unittest.TestCase):
         if not dialog.control_previous:
             # Recorded rather than hidden: a trace with no chain is a trace of a control
             # that will not behave as it did before, and the scenario has to know.
-            self.last_delivery.setdefault("control_trace", "no previous procedure")
+            self.control_trace_note = "no previous procedure"
         dialog.control_hwnd = focused
         return focused
 
@@ -1303,12 +1308,40 @@ class TestRealEnterActivation(unittest.TestCase):
             self._deliver_enter(dialog)
             self._print_trace(dialog, "B", sent_at)
             observed = [identifier for identifier, _ in dialog.activations]
-            self._report("B: Cancel focused, Enter activates the predicted control",
-                         observed == [predicted] and predicted == IDCANCEL,
+            self._report("B (Enter): Cancel focused, the default is what Enter activates",
+                         observed == [predicted] and predicted == IDOK,
                          f"predicted id {predicted} ({caption!r}), observed {observed}, "
-                         f"kind {target.kind}, delivery {self.last_delivery}")
-            self.assertEqual(predicted, IDCANCEL)
+                         f"kind {target.kind}, manager default {dialog.default_id()}, "
+                         f"delivery {self.last_delivery}")
+            self.assertEqual(predicted, IDOK)
             self.assertEqual(observed, [predicted])
+        finally:
+            dialog.close()
+
+    def test_b2_space_activates_the_focused_cancel(self):
+        """The other half of the matrix: Space presses the control that has the focus."""
+        dialog = ActivationDialog(default="OK")
+        try:
+            self.assertTrue(dialog.focus(IDCANCEL), "Cancel could not be focused")
+            dialog.activations.clear()
+            dialog.trace.clear()
+            sent_at = time.monotonic()
+            from core.host import winapi
+
+            dialog.bring_forward()
+            self._trace_focused_control(dialog)
+            sent = winapi.press_key("space", ())
+            try:
+                dialog.pump(0.6)
+            finally:
+                self._stop_tracing_control(dialog)
+            self._print_trace(dialog, "B2", sent_at)
+            observed = [identifier for identifier, _ in dialog.activations]
+            self._report("B2 (Space): Cancel focused, Space activates Cancel",
+                         observed == [IDCANCEL] and sent == 2,
+                         f"observed {observed}, sent {sent}, "
+                         f"manager default {dialog.default_id()}")
+            self.assertEqual(observed, [IDCANCEL])
         finally:
             dialog.close()
 

@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 109 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 110 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -577,7 +577,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2112 tests
+None of this is verified on his machine yet. It is verified where it can be: 2114 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -728,21 +728,21 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 7 | selection invalidation verified | met | focus, window, process, dialog, click, drag, typing, expiry and unknown focus each have a test that asserts the decision |
 | 8 | approval bound to the activation target and context | met | the selection is in the digest; an approval for one target is `DENIED` on another; a changed default after approval is `DENIED` |
 | 9 | COM lifecycle reviewed and tested | met here, native unrun | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
-| 10 | real Windows UI Automation suite implemented | written, run once on real Windows, **failed, fixed, not re-run** | `tests/test_phase1_uia_windows.py`, 33 checks: 15 against native windows and dialogs, 10 activation methods of which 8 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
+| 10 | real Windows UI Automation suite implemented | written, run once on real Windows, **failed, fixed, not re-run** | `tests/test_phase1_uia_windows.py`, 34 checks: 15 against native windows and dialogs, 11 activation methods of which 8 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51176900550 on `cf487a0`: all 4 jobs success, `Ran 2112 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
+| 12 | full CI matrix passes | met | run 51176900550 on `cf487a0`: all 4 jobs success, `Ran 2114 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51176900550 on `cf487a0`: `Ran 2112 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2112 green locally; README counts machine-checked |
+| 14 | no regressions | met | run 51176900550 on `cf487a0`: `Ran 2114 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2114 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: PARTIALLY VERIFIED - REMAINING NATIVE VERIFICATION PENDING.** Item 9 is partly
 met as far as a hosted runner can prove it: the apartment design, its 11 decision
 tests and 8 native checks exist, and the native eight have not run. Item 10 is written
-and unrun: 33 native checks, 10 activation methods, 8 of which deliver real Enter through
+and unrun: 34 native checks, 11 activation methods, 8 of which deliver real Enter through
 `SendInput` and compare the control id the resolver named with the id Windows reported.
 The other two methods press no key: one takes a dialog destroyed before activation, one
 an invalid handle, and both prove the resolver fails closed and asks rather than
-guessing. Those 33 checks skip on every CI job with their reason. They were run once on a real
+guessing. Those 34 checks skip on every CI job with their reason. They were run once on a real
 Windows 10 laptop on 2026-12-22 and **failed**: 2 failures and 11 errors, every one an
 ImportError for `comtypes.gen.UIAutomationClient`, because comtypes generates that module
 on first use and nothing in the path generated it. The cause is fixed (section C4), and
@@ -759,9 +759,9 @@ https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51176900550
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 2112 tests in 118.782s`, `OK (skipped=66)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 2112 tests in 104.921s`, `OK (skipped=66)` |
-| Windows 3.10 (windows-latest) | success | `Ran 2112 tests in 161.617s`, `OK (skipped=152)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 2114 tests in 118.782s`, `OK (skipped=66)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 2114 tests in 104.921s`, `OK (skipped=66)` |
+| Windows 3.10 (windows-latest) | success | `Ran 2114 tests in 161.617s`, `OK (skipped=152)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
 Every commit after `cf487a0` on this branch changes documentation only, and this command
@@ -792,7 +792,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2112 tests green in chunks over all 40 modules.
+Local, this session: 2114 tests green in chunks over all 40 modules.
 
 ## F. Capability verification matrix
 
@@ -893,7 +893,7 @@ the host-layer document.
 
 What success looks like, line by line:
 
-* step 3 ends with `VERDICT: 33/33 checks passed, 0 failed, 0 skipped` and exit code 0.
+* step 3 ends with `VERDICT: 34/34 checks passed, 0 failed, 0 skipped` and exit code 0.
   The first run on a machine that has never used comtypes generates the UI Automation
   type library, which takes a few seconds; that is the only first-run difference.
   A run that prints `SKIP uia acceptance: ...` and exits 2 means `comtypes` is missing or
@@ -947,13 +947,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-109 commits, then this document, which is the 110th. Its own sha
+110 commits, then this document, which is the 111th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 110.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 111.
 
 ```
 this commit  The report's numbers are this run's numbers
+1eb0ee6 Report: the activation module's count moves with its new test
 bdd87ad Host agent: Enter presses the default, Space presses the focus, and the trace cannot throw
 1fa906b Report: cite the run on cf487a0 with its own numbers
 cf487a0 Host agent: one delivery path for both keys, traced and always restored

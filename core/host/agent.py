@@ -485,7 +485,12 @@ class WindowsHostAgent:
                 key, modifiers, focused=element,
                 observation=self._enter_observation(int(handle),
                                                     buttons_present=buttons_present),
-                window_title=window_title)
+                window_title=window_title,
+                # The buttons, so the fallback Enter uses with no default - IDOK - can
+                # be named instead of guessed at from the focused control.
+                buttons=[node for node in gui_module._walk_nodes(nodes)
+                         if str(node.get("role") or "").casefold() in
+                         ("button", "splitbutton")])
         if element is None and not tree.get("available"):
             judged = gui_module.classify_key(
                 key, modifiers,
