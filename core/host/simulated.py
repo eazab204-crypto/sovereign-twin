@@ -306,6 +306,20 @@ class SimulatedBackend(HostBackend):
         self._call("pointer_position")
         return self._pointer
 
+    def control_text(self, handle: int) -> str:
+        try:
+            return "".join(self.typed_in(int(handle)))
+        except (KeyError, TargetNotFound):
+            return ""
+
+    def window_at(self, x: int, y: int) -> Optional[WindowInfo]:
+        # Topmost is last added, so the search runs backwards.
+        for handle in reversed(list(self._windows)):
+            window = self._windows[handle]
+            if window.info(self._process_name(window.process_id)).rect.contains(x, y):
+                return window.info(self._process_name(window.process_id))
+        return None
+
     def move_mouse(self, x: int, y: int) -> None:
         self._call("move_mouse", x=x, y=y)
         self._pointer = self._require_point(x, y)

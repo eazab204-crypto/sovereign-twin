@@ -30,6 +30,11 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+try:  # pragma: no cover - the fallback is for a Python without zoneinfo data
+    from zoneinfo import ZoneInfo
+except ImportError:  # pragma: no cover
+    ZoneInfo = None  # type: ignore[assignment]
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
@@ -50,6 +55,26 @@ class Status:
     SUCCESS = (VERIFIED_SUCCESS, EXECUTED_UNVERIFIED)
     #: The ones that mean "nothing happened".
     NOTHING_RAN = (DENIED, APPROVAL_REQUIRED, FAILED)
+
+
+def _local_zone_name() -> str:
+    """The process's own timezone name, or UTC when it cannot be named."""
+    import os
+
+    name = os.environ.get("TZ", "")
+    if name:
+        return name
+    try:
+        from pathlib import Path
+
+        link = Path("/etc/localtime")
+        if link.is_symlink():
+            target = str(link.resolve())
+            if "zoneinfo/" in target:
+                return target.split("zoneinfo/", 1)[1]
+    except OSError:
+        pass
+    return "UTC"
 
 
 @dataclass(frozen=True)
@@ -83,6 +108,31 @@ class ActionReceipt:
     started_at: float = 0.0
     finished_at: float = 0.0
     host: str = ""
+    # --- the durable event metadata a memory service will read -----------------
+    # These sit alongside the epoch fields, never in place of them: a receipt
+    # written before this existed still parses, and one written after it says when
+    # it happened in a form a reader does not have to guess a timezone for.
+    timestamp_utc: str = ""
+    timestamp_local: str = ""
+    timezone: str = ""
+    project_id: str = ""
+    session_id: str = ""
+    agent_id: str = ""
+
+    def stamp(self, *, clock: Callable[[], float] = time.time,
+              timezone_name: str = "") -> None:
+        """Fill the wall-clock fields from ``started_at`` and one timezone."""
+        started = float(self.started_at or clock())
+        moment = datetime.fromtimestamp(started, tz=timezone.utc)
+        self.timestamp_utc = moment.isoformat(timespec="seconds").replace("+00:00", "Z")
+        name = timezone_name or _local_zone_name()
+        try:
+            zone = ZoneInfo(name) if name else timezone.utc
+        except Exception:  # noqa: BLE001 - an unknown zone falls back to UTC, and says so
+            zone = timezone.utc
+            name = "UTC"
+        self.timezone = name
+        self.timestamp_local = moment.astimezone(zone).isoformat(timespec="seconds")
 
     # ------------------------------------------------------------ helpers
     @property
@@ -129,6 +179,13 @@ class ActionReceipt:
             "finished_at": self.finished_at,
             "duration_ms": self.duration_ms,
             "host": self.host,
+            # The durable event metadata, additive: nothing above changed shape.
+            "timestamp_utc": self.timestamp_utc,
+            "timestamp_local": self.timestamp_local,
+            "timezone": self.timezone,
+            "project_id": self.project_id,
+            "session_id": self.session_id,
+            "agent_id": self.agent_id,
         }
 
 

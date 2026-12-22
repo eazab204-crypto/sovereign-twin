@@ -60,6 +60,48 @@ from core.host.risk import Operation
 _MINT = object()
 
 
+#: Windows whose input reaches a command interpreter. A click or a keystroke in one
+#: of these is a way to run something, so input aimed at them is authorised as a
+#: command would be rather than as a click would be. Matched against the process
+#: name, the window class and the title, case-folded.
+TERMINAL_PROCESSES: Tuple[str, ...] = (
+    "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "wt.exe",
+    "conhost.exe", "bash.exe", "wsl.exe", "ubuntu.exe", "mintty.exe", "putty.exe",
+    "kitty.exe", "alacritty.exe", "wezterm-gui.exe", "hyper.exe", "terminus.exe",
+    "python.exe", "python3.exe", "node.exe",
+)
+TERMINAL_CLASSES: Tuple[str, ...] = (
+    "consolewindowclass", "cascadia_hosting_window_class", "mintty",
+    "putty", "windowsterminal", "virtualconsoleclass",
+)
+TERMINAL_TITLE_WORDS: Tuple[str, ...] = (
+    "command prompt", "powershell", "terminal", "bash", "wsl", "cmd.exe",
+)
+
+
+def input_target_risk(target: Optional[Mapping[str, Any]]) -> Tuple[bool, str]:
+    """Is this window a way to run a command, and why.
+
+    The answer decides whether input aimed at it is treated as an ordinary GUI
+    action or as a command. An unknown target is treated as the dangerous case: a
+    policy that guesses "probably harmless" about a window it could not identify is
+    the one that gets someone's machine changed without a question.
+    """
+    if not target:
+        return True, "the target window could not be identified"
+    process = str(target.get("process_name") or "").strip().casefold()
+    window_class = str(target.get("class_name") or "").strip().casefold()
+    title = str(target.get("title") or "").strip().casefold()
+    if process in TERMINAL_PROCESSES:
+        return True, f"the target runs {process}, which is a command interpreter"
+    if window_class in TERMINAL_CLASSES:
+        return True, f"the target is a {window_class} window, which is a terminal"
+    for word in TERMINAL_TITLE_WORDS:
+        if word in title:
+            return True, f"the target's title names a shell ({word})"
+    return False, f"the target is {process or window_class or 'an ordinary window'}"
+
+
 def canonical(payload: Mapping[str, Any]) -> str:
     """One text form for a payload, so a digest does not depend on key order."""
     import json
@@ -324,10 +366,17 @@ class HostPolicy:
     # ------------------------------------------------------------ writing
     def authorize(self, operation_name: str, parameters: Mapping[str, Any], *,
                   requester: str = "agent",
-                  approval_token: Optional[str] = None) -> Authorization:
-        """Decide, spend an approval if one is needed, and mint the grant."""
+                  approval_token: Optional[str] = None,
+                  input_target: Optional[Mapping[str, Any]] = None) -> Authorization:
+        """Decide, spend an approval if one is needed, and mint the grant.
+
+        ``input_target`` is what the pointer or the keyboard would land on: the
+        window's process, class and title. Input into a window that can run a
+        command is authorised as a command is, not as a click is.
+        """
         decision = self._decide(operation_name, dict(parameters or {}),
-                               approval_token=approval_token, dry_run=False)
+                               approval_token=approval_token, dry_run=False,
+                               input_target=input_target)
         if decision.grant is None:
             raise PolicyDenied(f"{operation_name}: allowed with no grant, which is a bug")
         self._record("host.authorize", decision="allow", subject=decision.operation,
@@ -395,7 +444,8 @@ class HostPolicy:
 
     # ------------------------------------------------------------ internals
     def _decide(self, operation_name: str, parameters: Dict[str, Any], *,
-                approval_token: Optional[str], dry_run: bool) -> Authorization:
+                approval_token: Optional[str], dry_run: bool,
+                input_target: Optional[Mapping[str, Any]] = None) -> Authorization:
         operation = risk_module.get(operation_name)
         if not operation.implemented:
             raise PolicyDenied(
@@ -414,6 +464,10 @@ class HostPolicy:
                 "credential access turned off, and Phase 1 has no path that turns it on")
 
         needs_approval, reason = self._needs_approval(operation, parameters)
+        if _is_input(operation.name):
+            into_shell, why = input_target_risk(input_target)
+            if into_shell:
+                needs_approval, reason = True, f"input aimed at a shell: {why}"
         if not needs_approval:
             grant = None if dry_run else Grant(
                 mint=_MINT, operation=operation.name,
@@ -428,7 +482,7 @@ class HostPolicy:
             if isinstance(self.gate, DurableApprovalGate):
                 pending = self.gate.pending_token(binding) or ""
             raise ApprovalRequired(
-                f"{operation.name} is {operation.risk} and needs the owner's approval"
+                f"{operation.name} is {operation.risk} and needs the owner's approval ({reason})"
                 + ("; a request for it is pending" if pending else ""),
                 binding=binding,
                 detail={"pending_token": pending, "risk": operation.risk,

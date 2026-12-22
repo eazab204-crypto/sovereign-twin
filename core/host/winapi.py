@@ -334,6 +334,36 @@ def cursor_position() -> Tuple[int, int]:
     return int(point.x), int(point.y)
 
 
+def control_text(handle: int, limit: int = 8192) -> str:
+    """The text a window or control holds, through WM_GETTEXT.
+
+    Read-only and synchronous: it asks the control what it contains rather than
+    trusting anything that was sent to it.
+    """
+    user32 = _libs()["user32"]
+    buffer = ctypes.create_unicode_buffer(int(limit))
+    copied = int(user32.SendMessageW(int(handle), 0x000D, int(limit), buffer) or 0)
+    if copied <= 0:
+        return ""
+    return buffer.value[:copied]
+
+
+def window_from_point(x: int, y: int) -> int:
+    """The top-level window under a screen point, or 0.
+
+    ``WindowFromPoint`` answers with the child window under the point, which for a
+    terminal is the console's client area rather than the frame; the root ancestor
+    is what an input target means.
+    """
+    user32 = _libs()["user32"]
+    point = POINT(int(x), int(y))
+    handle = int(user32.WindowFromPoint(point) or 0)
+    if not handle:
+        return 0
+    root = int(user32.GetAncestor(handle, 2) or 0)  # GA_ROOT
+    return root or handle
+
+
 def set_cursor_position(x: int, y: int) -> bool:
     return bool(_libs()["user32"].SetCursorPos(int(x), int(y)))
 

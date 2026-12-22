@@ -92,6 +92,28 @@ class TestTheAcceptanceChecksOnASimulatedDesktop(unittest.TestCase):
         self.assertIn("the window was not there", summary["first_failure"])
         self.assertEqual(summary["first_failure"].count("\n"), 0)
 
+    def test_the_input_group_opens_its_own_window_and_proves_the_text_arrived(self):
+        # The rule from the brief: never type into a window this run did not open,
+        # and never accept "characters sent" as proof that they arrived.
+        results = acceptance.run(self.agent, self.root / "input", allow_destructive=True,
+                                 only=["2"])
+        lines = [item.line() for item in results]
+        failed = [item for item in results if item.status == acceptance.FAILED]
+        self.assertEqual(failed, [], "\n".join(lines))
+        names = [item.name for item in results]
+        self.assertIn("a test window is opened and owned by this run", names)
+        self.assertIn("the application reports the text it received", names)
+        self.assertIn("the test window is closed", names)
+        receipt = [item for item in results if item.name == "the application reports the text it received"]
+        self.assertEqual(receipt[0].status, acceptance.PASSED, receipt[0].line())
+
+    def test_the_input_group_does_not_claim_a_pass_when_it_cannot_approve(self):
+        results = acceptance.run(self.agent, self.root / "input-no", allow_destructive=False,
+                                 only=["2"])
+        typed = [item for item in results if "typing" in item.name]
+        self.assertTrue(typed, [item.name for item in results])
+        self.assertEqual(typed[0].status, acceptance.SKIPPED, typed[0].line())
+
     def test_two_runs_in_a_row_both_pass(self):
         # The first version of the script failed its second run on the file its
         # first run left behind, and printed a false FIRST FAILURE. Each run gets

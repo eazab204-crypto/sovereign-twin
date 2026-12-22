@@ -201,6 +201,64 @@ class TestFilesystemReads(OperationsCase):
         self.assertEqual(stat["result"]["size"], 5)
 
 
+class TestInputIntoAShellNeedsAYes(OperationsCase):
+    """A click into a terminal is a command path, and it is authorised as one."""
+
+    def _terminal(self) -> int:
+        pid = self.backend.add_process("powershell.exe", executable=r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+        handle = self.backend.add_window("Windows PowerShell", process_id=pid)
+        window = self.backend.window(handle)
+        self.backend.move_window(handle, 0, 0, 640, 480)
+        return handle
+
+    def test_a_click_into_a_terminal_asks_before_it_lands(self):
+        handle = self._terminal()
+        receipt = self.agent.execute("mouse.click", {"x": 40, "y": 40})
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertIn("shell", receipt["approval"]["reason"].lower())
+
+    def test_a_click_into_an_ordinary_window_does_not_ask(self):
+        # The other half of the rule: gating every click would make the layer
+        # useless for the work it exists to do.
+        handle = self.backend.list_windows()[0].handle
+        self.backend.move_window(handle, 0, 0, 800, 600)
+        receipt = self.agent.execute("mouse.click", {"x": 40, "y": 40})
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+
+    def test_typing_into_a_terminal_asks_before_it_lands(self):
+        handle = self._terminal()
+        receipt = self.agent.execute("text.type", {"text": "format c:", "window": handle})
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+
+    def test_a_key_press_with_no_identifiable_target_asks(self):
+        # Fail closed: a keystroke whose window cannot be named could land anywhere.
+        agent = WindowsHostAgent(
+            self.backend, HostPolicy(path_policy=PathPolicy(roots=[str(self.root)])),
+            evidence_dir=self.root / "evidence")
+        for window in list(self.backend.list_windows()):
+            self.backend.close_window(window.handle)
+        receipt = agent.execute("key.press", {"key": "a"})
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertIn("identified", receipt["approval"]["reason"].lower())
+
+    def test_the_tool_cannot_dodge_the_question_by_calling_the_action_directly(self):
+        from tools.host_tool import HostTool
+        import asyncio
+
+        handle = self._terminal()
+
+        class _Settings:
+            def __getattr__(self, name):
+                return ""
+
+        tool = HostTool(_Settings(), agent=self.agent)
+        answer = asyncio.run(tool.execute(action="text.type",
+                                          parameters={"text": "x", "window": handle}))
+        self.assertEqual(answer["status"], Status.APPROVAL_REQUIRED, answer)
+        self.assertTrue(answer.get("approval_required"), answer)
+        self.assertNotIn("grant", answer, "the tool handed out a grant")
+
+
 class TestTheMatrixHasATestBehindEveryLine(unittest.TestCase):
     """The claim in the report, checked against the test suite itself."""
 

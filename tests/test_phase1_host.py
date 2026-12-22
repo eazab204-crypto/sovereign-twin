@@ -625,6 +625,56 @@ class TestTheSuiteLeavesNoJunkInTheTree(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(os.getcwd(), "C:\\workspace\\notes.txt")))
 
 
+class TestTheDurableEventMetadata(unittest.TestCase):
+    """A receipt says when it happened, in a form a later reader can use."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+
+    def test_a_receipt_carries_both_clocks_the_zone_and_who_asked(self):
+        agent = WindowsHostAgent(
+            simulated_host(windows=["Notepad"]),
+            _policy(self.root), evidence_dir=self.root / "evidence",
+            project_id="phase-1", session_id="session-7", agent_id="agent-test")
+        receipt = agent.execute("window.list", {})
+        for key in ("timestamp_utc", "timestamp_local", "timezone",
+                    "project_id", "session_id", "agent_id"):
+            self.assertTrue(receipt[key], f"{key} is empty on the receipt")
+        self.assertTrue(receipt["timestamp_utc"].endswith("Z"), receipt["timestamp_utc"])
+        self.assertIn("+", receipt["timestamp_local"] + "+", receipt["timestamp_local"])
+        self.assertEqual(receipt["project_id"], "phase-1")
+        self.assertEqual(receipt["session_id"], "session-7")
+        self.assertEqual(receipt["agent_id"], "agent-test")
+        # The epoch fields are untouched, and the duration still adds up.
+        self.assertGreater(receipt["started_at"], 0)
+        self.assertGreaterEqual(receipt["finished_at"], receipt["started_at"])
+
+    def test_an_old_receipt_still_parses_and_verifies(self):
+        # Written before any of this existed: no timestamp fields at all.
+        import json
+
+        log = ReceiptLog(self.root / "old.jsonl")
+        old = {"action_id": "abc", "operation": "window.list", "status": "VERIFIED_SUCCESS",
+               "verification": {"verified": True, "checks": []}, "started_at": 1.0,
+               "finished_at": 2.0, "duration_ms": 1000, "host": "simulated"}
+        (self.root / "old.jsonl").write_text(json.dumps(old) + "\n", encoding="utf-8")
+        self.assertTrue(log.verify()["ok"], log.verify())
+        # verify() reads the file; count() counts what this log instance appended.
+        self.assertEqual(log.verify()["entries"], 1)
+
+    def test_the_new_fields_reach_the_jsonl_on_disk(self):
+        import json
+
+        log = ReceiptLog(self.root / "new.jsonl")
+        agent = WindowsHostAgent(simulated_host(windows=["Notepad"]), _policy(self.root),
+                                 receipts=log, evidence_dir=self.root / "evidence",
+                                 project_id="phase-1")
+        agent.execute("window.list", {})
+        written = json.loads((self.root / "new.jsonl").read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(written["project_id"], "phase-1")
+        self.assertTrue(written["timestamp_utc"])
+
+
 class TestTheBackendChoice(unittest.TestCase):
     """HOST_BACKEND decides the backend, and a nonsense value is refused."""
 

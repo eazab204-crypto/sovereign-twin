@@ -251,6 +251,22 @@ class HostBackend(abc.ABC):
     def pointer_position(self) -> Tuple[int, int]:
         """Where the pointer is, for verifying a move."""
 
+    def control_text(self, handle: int) -> str:
+        """What a control holds right now, or "" when it cannot be read.
+
+        Used to prove that typing arrived: the API reporting that it sent
+        characters is not evidence that the application received them.
+        """
+        return ""
+
+    @abc.abstractmethod
+    def window_at(self, x: int, y: int) -> Optional["WindowInfo"]:
+        """The top-level window under a screen point, or None when there is none.
+
+        Input aimed at a coordinate is input aimed at whatever is there, so the
+        policy needs to know what that is before it decides.
+        """
+
     @abc.abstractmethod
     def move_mouse(self, x: int, y: int) -> None:
         """Move the pointer."""

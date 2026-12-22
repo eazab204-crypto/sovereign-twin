@@ -69,6 +69,10 @@ class WindowsHostAgent:
         redactor: Optional[SecretRedactor] = None,
         clock: Callable[[], float] = time.time,
         retries: int = 1,
+        project_id: str = "",
+        session_id: str = "",
+        agent_id: str = "",
+        timezone_name: str = "",
     ) -> None:
         self.backend = backend
         self.policy = policy
@@ -77,6 +81,12 @@ class WindowsHostAgent:
         self.procs = processes or ProcessManager(backend, clock=clock)
         self.redactor = redactor
         self.clock = clock
+        # Who and where this run is, stamped on every receipt it writes. Empty
+        # values are honest: a caller that did not say has no project.
+        self.project_id = str(project_id or "")
+        self.session_id = str(session_id or "")
+        self.agent_id = str(agent_id or "")
+        self.timezone_name = str(timezone_name or "")
         self.retries = max(0, int(retries))
         self.evidence_dir = Path(evidence_dir) if evidence_dir else None
         if self.evidence_dir is None:
@@ -118,7 +128,10 @@ class WindowsHostAgent:
         params = dict(parameters or {})
         receipt = ActionReceipt(operation=str(operation), parameters=params,
                                 requester=requester, host=self.backend.name,
-                                started_at=self.clock())
+                                started_at=self.clock(),
+                                project_id=self.project_id, session_id=self.session_id,
+                                agent_id=self.agent_id or requester)
+        receipt.stamp(clock=self.clock, timezone_name=self.timezone_name)
         try:
             spec = self.policy.classify(operation)
             receipt.risk = spec.risk
@@ -126,7 +139,8 @@ class WindowsHostAgent:
             return self._finish(receipt, Status.FAILED, error=exc)
         try:
             authorization = self.policy.authorize(operation, params, requester=requester,
-                                                  approval_token=approval_token)
+                                                  approval_token=approval_token,
+                                                  input_target=self._input_target(operation, params))
         except ApprovalRequired as exc:
             receipt.approval = {"required": True, "granted": False,
                                 "pending_token": exc.detail.get("pending_token", ""),
@@ -258,6 +272,32 @@ class WindowsHostAgent:
         return box.get("value")
 
     # ------------------------------------------------------------- drivers
+    def _input_target(self, operation: str, params: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        """Which window an input action would land on, as far as it can be told.
+
+        A click or a scroll names a coordinate, not a window, so the window under
+        that point is what matters and the backend is asked. A key press or typing
+        names a window, or lands on whatever is in front. When the answer is not
+        certain the policy is told nothing, which it treats as the dangerous case.
+        """
+        if not operation.split(".", 1)[0] in ("mouse", "key", "text"):
+            return None
+        handle = params.get("window")
+        try:
+            if handle is None and operation.startswith("mouse."):
+                point = self.backend.window_at(int(params.get("x", 0)), int(params.get("y", 0)))
+                handle = point.handle if point is not None else None
+            if handle is None:
+                current = self.backend.active_window()
+                handle = current.handle if current is not None else None
+            if handle is None:
+                return None
+            info = self.backend.window_info(int(handle))
+        except (TargetNotFound, HostError, TypeError, ValueError):
+            return None
+        return {"handle": int(handle), "process_name": info.process_name,
+                "class_name": info.class_name, "title": info.title}
+
     def _perform(self, operation: str, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
         """Run one operation. Every branch begins by spending the grant."""
         self._require_grant(grant, operation, params)
@@ -600,4 +640,7 @@ def agent_from_settings(settings: Any, *, backend: Optional[HostBackend] = None,
         evidence_dir=evidence,
         redactor=redactor,
         retries=int(getattr(settings, "host_retries", 1) or 0),
+        project_id=str(getattr(settings, "project_id", "") or ""),
+        session_id=str(getattr(settings, "session_id", "") or ""),
+        timezone_name=str(getattr(settings, "timezone", "") or ""),
     )

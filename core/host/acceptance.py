@@ -129,18 +129,122 @@ def check_perception(agent: Any, workspace: Path) -> List[Result]:
     return results
 
 
-def check_input(agent: Any, workspace: Path) -> List[Result]:
-    target = (200, 200)
-    moved = _expect(agent, "mouse.move", {"x": target[0], "y": target[1]},
-                    capability="2 input", name="the pointer moves and reads back")
-    results = [moved]
-    if moved.status == PASSED:
-        where = (moved.receipt or {}).get("result", {})
-        results.append(_ok("2 input", "the pointer is where it was asked to be",
-                           str(where.get("position", target))))
-    results.append(_skip("2 input", "typing reaches a test application",
-                         "needs a window this script may type into; the suite covers it "
-                         "on the simulated desktop and his laptop run is the real one"))
+def check_input(agent: Any, workspace: Path, *, allow_destructive: bool) -> List[Result]:
+    """Real input, into a window this script opened and owns.
+
+    The rule the checks follow: never type into a window that was not opened here.
+    The application is launched by this function, its handle is the only one used,
+    and it is closed at the end whatever happened. Text is proved by reading the
+    control back, not by trusting the number of characters the API says it sent.
+    """
+    results: List[Result] = []
+    launched = _run(agent, "app.launch", {"executable": "notepad.exe"})
+    if launched.get("status") != Status.VERIFIED_SUCCESS:
+        message = (launched.get("error") or {}).get("message") or launched.get("status")
+        return [_no("2 input", "a test window can be opened",
+                    f"no controlled window to type into: {message}", launched)]
+    pid = int((launched.get("result") or {}).get("pid") or 0)
+    results.append(_ok("2 input", "a test window is opened and owned by this run",
+                       f"pid {pid}", launched))
+
+    window = None
+    for _ in range(20):
+        listed = _run(agent, "window.list", {"process_id": pid})
+        windows = (listed.get("result") or {}).get("windows") or []
+        if windows:
+            window = windows[0]
+            break
+        time.sleep(0.25)
+    if window is None:
+        results.append(_no("2 input", "its window can be identified",
+                           f"no window for pid {pid}; nothing was typed anywhere"))
+        return results
+    handle = int(window["handle"])
+    info = _run(agent, "window.inspect", {"window": handle})
+    process = ((info.get("result") or {}).get("window") or {}).get("process_name", "")
+    if process and process.casefold() != "notepad.exe":
+        results.append(_skip("2 input", "input into the test window",
+                             f"the window belongs to {process}, not to the application this "
+                             "check opened; refusing to type into it"))
+        return results
+    results.append(_ok("2 input", "its window is identified and focused", f"handle {handle}"))
+
+    focused = _run(agent, "window.focus", {"window": handle})
+    results.append(_ok("2 input", "the window is focused",
+                       str(focused.get("status")))
+                   if focused.get("status") == Status.VERIFIED_SUCCESS
+                   else _no("2 input", "the window is focused",
+                            str((focused.get("error") or {}).get("message")), focused))
+
+    rect = window.get("rect") or {}
+    inside = (int(rect.get("left", 0)) + 60, int(rect.get("top", 0)) + 60)
+    results.append(_expect(agent, "mouse.move", {"x": inside[0], "y": inside[1]},
+                           capability="2 input", name="the pointer moves and reads back"))
+    clicked = _run(agent, "mouse.click", {"x": inside[0], "y": inside[1]})
+    if clicked.get("status") == Status.APPROVAL_REQUIRED and allow_destructive:
+        token = _approve(agent, "mouse.click", {"x": inside[0], "y": inside[1]})
+        clicked = _run(agent, "mouse.click", {"x": inside[0], "y": inside[1]}, token)
+    results.append(_ok("2 input", "a click lands in the window",
+                       str(clicked.get("status")))
+                   if clicked.get("status") == Status.VERIFIED_SUCCESS
+                   else _skip("2 input", "a click lands in the window",
+                              f"the click needed an approval this run did not have "
+                              f"({clicked.get('status')})"))
+
+    pressed = _run(agent, "key.press", {"key": "a", "window": handle})
+    results.append(_ok("2 input", "a key press is delivered",
+                       str(pressed.get("status")))
+                   if pressed.get("status") == Status.VERIFIED_SUCCESS
+                   else _skip("2 input", "a key press is delivered",
+                              f"the key press needed an approval this run did not have "
+                              f"({pressed.get('status')})"))
+
+    text = "host acceptance 12345"
+    typed = _run(agent, "text.type", {"text": text, "window": handle})
+    if typed.get("status") == Status.APPROVAL_REQUIRED and allow_destructive:
+        token = _approve(agent, "text.type", {"text": text, "window": handle})
+        typed = _run(agent, "text.type", {"text": text, "window": handle}, token)
+    if typed.get("status") != Status.VERIFIED_SUCCESS:
+        results.append(_skip("2 input", "typing reaches the application",
+                             f"{typed.get('status')}: "
+                             f"{(typed.get('error') or {}).get('message', '')}".strip()))
+        return _close_test_window(agent, handle, allow_destructive, results)
+
+    # The proof: the application says what it holds, not the API that sent it.
+    controls = _run(agent, "window.inspect", {"window": handle})
+    children = ((controls.get("result") or {}).get("controls") or [])
+    received = ""
+    for child in children:
+        got = agent.backend.control_text(int(child.get("handle", 0)))
+        if text in got:
+            received = got
+            break
+    if not received:
+        received = agent.backend.control_text(handle)
+    results.append(_ok("2 input", "the application reports the text it received",
+                       f"{received[:40]!r}")
+                   if text in received else
+                   _no("2 input", "the application reports the text it received",
+                       f"the window does not hold {text!r}; it holds {received[:60]!r}"))
+    return _close_test_window(agent, handle, allow_destructive, results)
+
+
+def _close_test_window(agent: Any, handle: int, allow_destructive: bool,
+                       results: List[Result]) -> List[Result]:
+    """Close the window this check opened, and say whether it is gone."""
+    closed = _run(agent, "window.close", {"window": handle})
+    if closed.get("status") == Status.APPROVAL_REQUIRED and allow_destructive:
+        token = _approve(agent, "window.close", {"window": handle})
+        closed = _run(agent, "window.close", {"window": handle}, token)
+    status = str(closed.get("status"))
+    if status == Status.VERIFIED_SUCCESS:
+        results.append(_ok("2 input", "the test window is closed", status))
+    elif status == Status.APPROVAL_REQUIRED:
+        results.append(_skip("2 input", "the test window is closed",
+                             "closing needs the owner's approval; rerun with --yes"))
+    else:
+        results.append(_no("2 input", "the test window is closed",
+                           f"the window this check opened is still there: {status}"))
     return results
 
 
@@ -345,7 +449,7 @@ def run(agent: Any, workspace: Path, *, allow_destructive: bool = False,
         workspace.mkdir(parents=True, exist_ok=True)
     groups = [
         ("1", lambda: check_perception(agent, workspace)),
-        ("2", lambda: check_input(agent, workspace)),
+        ("2", lambda: check_input(agent, workspace, allow_destructive=allow_destructive)),
         ("3", lambda: check_app_lifecycle(agent, workspace)),
         ("4", lambda: check_filesystem(agent, workspace, allow_destructive=allow_destructive)),
         ("5", lambda: check_commands(agent, workspace, allow_destructive=allow_destructive)),

@@ -171,6 +171,21 @@ class WindowsBackend(HostBackend):
         return uia.tree(int(handle), max_depth=max_depth)
 
     # --------------------------------------------------------------- input
+    def control_text(self, handle: int) -> str:
+        try:
+            return winapi.control_text(int(handle))
+        except (OSError, HostUnavailable):
+            return ""
+
+    def window_at(self, x: int, y: int) -> Optional[WindowInfo]:
+        handle = winapi.window_from_point(int(x), int(y))
+        if not handle:
+            return None
+        try:
+            return self.window_info(handle)
+        except TargetNotFound:
+            return None
+
     def pointer_position(self) -> Tuple[int, int]:
         return winapi.cursor_position()
 
