@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 79 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 80 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -395,9 +395,9 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | met here, native unrun | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 32 checks: 15 against native windows and dialogs, 9 activation methods of which 7 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51132692351 on `6bf1380`: all 4 jobs success, `Ran 2080 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
+| 12 | full CI matrix passes | met | run 51138580665 on `820ee36`: all 4 jobs success, `Ran 2080 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51132692351 on `6bf1380`: `Ran 2080 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2080 green locally; README counts machine-checked |
+| 14 | no regressions | met | run 51138580665 on `820ee36`: `Ran 2080 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2080 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: TECHNICALLY VERIFIED - READY FOR OWNER LOCAL ACCEPTANCE.** Item 9 is partly
@@ -415,19 +415,19 @@ by `scripts/phase1_numbers.py` rather than typed here.
 
 ## E. CI
 
-Run 51132692351 on `6bf1380`, the commit that carries the code, the tests and the check
+Run 51138580665 on `820ee36`, the commit that carries the code, the tests and the check
 this report describes:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51132692351
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51138580665
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 2080 tests in 106.583s`, `OK (skipped=65)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 2080 tests in 114.959s`, `OK (skipped=65)` |
-| Windows 3.10 (windows-latest) | success | `Ran 2080 tests in 161.611s`, `OK (skipped=151)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 2080 tests in 117.658s`, `OK (skipped=65)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 2080 tests in 116.572s`, `OK (skipped=65)` |
+| Windows 3.10 (windows-latest) | success | `Ran 2080 tests in 137.283s`, `OK (skipped=151)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
-Every commit after `6bf1380` on this branch changes documentation only, and this command
-is the proof: `git diff --stat 6bf1380..HEAD` lists `sovereign-twin-phase1-report.md`
+Every commit after `820ee36` on this branch changes documentation only, and this command
+is the proof: `git diff --stat 820ee36..HEAD` lists `sovereign-twin-phase1-report.md`
 and nothing else. A document cannot contain the id of the run that builds the commit
 carrying it, so the run cited is the one on the last commit that changes code, and the
 diff above is what makes that citation honest.
@@ -511,62 +511,77 @@ says where its result can be believed.
 ## G. Owner acceptance on Windows, exactly
 
 One procedure, run in PowerShell on the Windows 10 machine. Nothing else is needed: no
-Docker, no WSL, no service. Replace nothing; the commands are copy-paste.
+Docker, no WSL, no service. Nothing in it needs editing, and the virtual environment's
+own `python.exe` is called directly so no execution-policy change is needed.
 
 ```powershell
-# 1. Get the exact build this report describes.
+# 1. Get the build this report describes.
 cd $env:USERPROFILE
 git clone https://github.com/eazab204-crypto/sovereign-twin.git sovereign-twin
 cd sovereign-twin
 git checkout phase-1-windows-host-agent
-git rev-parse HEAD          # must print the HEAD sha named in section E
+git rev-parse HEAD          # at or after the code commit named in section E
+git log --oneline -3        # the commits after it change only documents
 
 # 2. A private Python for this project, and its dependencies.
 py -3 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python -m pip install comtypes
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install comtypes
 
 # 3. The native acceptance suite: real UI Automation, real Enter, real COM apartment.
-python -m tests.test_phase1_uia_windows *> native-acceptance.txt
+.\.venv\Scripts\python.exe -m tests.test_phase1_uia_windows *> native-acceptance.txt
 "native exit code: $LASTEXITCODE"
 
 # 4. The product's own acceptance script, twice: without and with approvals.
-python scripts/host_acceptance.py --workspace $env:USERPROFILE\host-acceptance *> host-acceptance-1.txt
-python scripts/host_acceptance.py --workspace $env:USERPROFILE\host-acceptance --yes *> host-acceptance-2.txt
+.\.venv\Scripts\python.exe scripts\host_acceptance.py --workspace $env:USERPROFILE\host-acceptance *> host-acceptance-1.txt
+.\.venv\Scripts\python.exe scripts\host_acceptance.py --workspace $env:USERPROFILE\host-acceptance --yes *> host-acceptance-2.txt
 "host exit code: $LASTEXITCODE"
 
 # 5. The regression suite, to prove nothing else moved.
-python -m unittest discover -s tests -t . *> regression.txt
+.\.venv\Scripts\python.exe -m unittest discover -s tests -t . *> regression.txt
 "regression exit code: $LASTEXITCODE"
 
 # 6. Everything a failure needs, in one file to send back.
-Get-Content native-acceptance.txt, host-acceptance-2.txt, regression.txt | Set-Content acceptance.txt
+Get-Content native-acceptance.txt, host-acceptance-1.txt, host-acceptance-2.txt, regression.txt | Set-Content acceptance.txt
 ```
+
+Step 1 is only a check, not a gate: HEAD is the tip of the branch, and the code commit
+named in section E is earlier. `git rev-parse HEAD` prints the tip, `git log --oneline -3`
+shows the tip's commits, and the ones after the code commit change only the report and
+the host-layer document.
 
 What success looks like, line by line:
 
 * step 3 ends with `VERDICT: 32/32 checks passed, 0 failed, 0 skipped` and exit code 0.
-  A run that prints `SKIP uia acceptance: ...` and exit code 2 means comtypes is not
-  installed or the session is not an interactive desktop - the suite did not run, and
-  that is not a pass.
-* step 4's second run ends with `RESULT: 35 passed, 0 failed, 1 skipped`, of 36 checks;
-  the one skip is the check this machine cannot make. The first run ends with
-  `RESULT: 33 passed, 2 failed, 1 skipped` on a machine without PowerShell 7, and those
-  two failures are expected there.
+  A run that prints `SKIP uia acceptance: ...` and exits 2 means `comtypes` is missing or
+  the session is not an interactive desktop: the suite did not run, which is not a pass.
+* step 4's first run ends with `RESULT: 28 passed, 0 failed, 8 skipped`, of 36 checks.
+  The 8 skips are the destructive and approval checks: without `--yes` nothing approves
+  them, so they are skipped by design and that is not a failure.
+* step 4's second run ends with `RESULT: 35 passed, 0 failed, 1 skipped`. `--yes` is you
+  answering the script's own prompts through the real approval store, so the 8 checks now
+  run; the 1 remaining skip is the check this machine cannot make. On a machine without
+  PowerShell the same run reads `RESULT: 33 passed, 2 failed, 1 skipped`, and those two
+  failures are the PowerShell checks - the reason the expected line here is 35.
 * step 5 ends with `OK (skipped=...)`; the skips are the POSIX-only and no-browser
   checks, each printed with its reason.
 
-What to send back if anything fails: `acceptance.txt`. Every failure prints one line -
-`FIRST FAILURE: <capability>: <check>: <reason>` for the acceptance script, a
-`FAIL <check> - <detail>` line for the native suite, or the unittest traceback for the
+One known non-Phase-1 failure in step 5: if Node.js is installed but its `jsdom` package
+is not, `tests/test_phase4c_02_js.py` fails with `jsdom does not load: NOJSDOM`. CI
+installs it with `npm install --no-save jsdom@25`; the owner does not need to. If that is
+the only failure, say so and send the line back - it is a Phase 4 check, not a Phase 1
+one.
+
+What to send back if anything else fails: `acceptance.txt`. Every failure prints one line
+- `FIRST FAILURE: <capability>: <check>: <reason>` from the acceptance script, a
+`FAIL <check> - <detail>` line from the native suite, or a unittest traceback from the
 regression suite - and that line is the whole report needed.
 
 What it touches: the native suite opens its own dialogs and windows and closes them; the
 acceptance script opens its own Notepad and closes it, writes only inside the workspace
-it was given in one `run` directory that is cleared at the start of each run, and takes
-a PNG of the screen into that workspace, which is the owner's screen and they should know
+it was given in one `run` directory that is cleared at the start of each run, and takes a
+PNG of the screen into that workspace, which is the owner's screen and they should know
 it is there.
 
 ## H. Readiness for Phase 2
@@ -589,13 +604,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-79 commits, then this document, which is the 80th. Its own sha
+80 commits, then this document, which is the 81st. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 80.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 81.
 
 ```
 this commit  The report's numbers are this run's numbers
+820ee36 The isolation check asserts the worker held an apartment at all
 3fc2482 The two COM acceptance tests assert every claim they print
 189a57e Section E cites the run on the commit that carries the code, and the guard says what it misses
 6bf1380 Three Enter counts instead of one, and a Tab scenario that records what Windows did
