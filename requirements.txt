@@ -47,3 +47,11 @@ google-re2==1.1.20251105
 # Win32 control tree instead and the receipt says which source answered.
 #   pip install comtypes
 # comtypes>=1.4,<2
+
+# --- Phase 1: time zones on Windows --------------------------------------
+# Windows ships no IANA time-zone database, so zoneinfo has nothing to read
+# there and ZoneInfo("Africa/Cairo") raises. tzdata is the database as a
+# package: without it a receipt written on Windows could only say "the zone is
+# unknown", and a deployment that sets HOST_TIMEZONE would get nothing back.
+# On Linux the system database is used and this package is simply not needed.
+tzdata>=2024.1; sys_platform == "win32"

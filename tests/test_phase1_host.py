@@ -691,9 +691,11 @@ class TestTheDurableEventMetadata(unittest.TestCase):
 
         name, local = receipts_module.local_zone()
         if ON_WINDOWS:
+            # The runner may genuinely be in UTC, so identity is what is checked,
+            # not the absence of the string "UTC".
             self.assertTrue(name, "no zone name on Windows")
-            self.assertNotEqual(name, "UTC",
-                                "the Windows zone was not asked for; UTC is a fallback")
+            self.assertEqual(name, receipts_module.windows_zone_name(),
+                             "the zone name is not the one Windows reports")
             expected = _dt.datetime.now(_dt.timezone.utc).astimezone()
             self.assertEqual(local, expected.isoformat(timespec="seconds"),
                              "the local time is not the machine's local time")
@@ -717,7 +719,16 @@ class TestTheDurableEventMetadata(unittest.TestCase):
 
         from_api = receipts_module.windows_zone_name()
         self.assertTrue(from_api, "GetDynamicTimeZoneInformation returned no key")
-        self.assertNotEqual(from_api, "UTC", "the Windows runner is not in UTC; check the API")
+        # A POSIX answer is available and wrong here. If the code preferred it, the
+        # name below would be this one instead of the API's.
+        original = receipts_module._posix_zone_name
+        receipts_module._posix_zone_name = lambda: "Asia/Tokyo"
+        try:
+            name, _local = receipts_module.local_zone()
+        finally:
+            receipts_module._posix_zone_name = original
+        self.assertEqual(name, from_api,
+                         "the POSIX zone was used on Windows instead of the API")
         # A process can set TZ to anything. On Windows it must not decide what the
         # receipt calls local time.
         previous = _os.environ.get("TZ")
