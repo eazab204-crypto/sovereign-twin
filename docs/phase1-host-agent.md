@@ -182,6 +182,48 @@ when it cannot be activated at all: a disabled Delete button does nothing, and a
 box named "Delete reason" is a place to type, not an action. Typing text is not an
 activation and is not judged here; moving the pointer is not a click.
 
+The six answers, and why they are six. A program that draws its own interface
+presents a root window and no controls. Treating that window as a place where nothing
+activates would make a custom-drawn application the safest place on the desktop, so the
+answer is one of these, and the receipt says which:
+
+| Kind | What is known | Does it ask |
+| --- | --- | --- |
+| `identified_safe` | a control was read, and it does not destroy | no |
+| `identified_destructive` | a control was read, and it does | yes |
+| `non_interactive` | a positively identified area - a document, an edit, a disabled control - where a click focuses rather than activates | no |
+| `unidentified` | the point is inside something no node accounts for | yes |
+| `root_only` | the tree is a window and nothing else | yes |
+| `no_accessibility` | nothing could be inspected, or the tree came back empty | yes |
+
+The keyboard has the same shape. Enter and Space take the focused control's judgement.
+The Delete key is judged by what has the focus, because it is two keys: in a text field
+it removes the character after the caret, and in a list it removes the selection. An
+edit is editing and does not ask; a list item, a data item or a selected row is
+destructive and asks; a focused control that says neither - a custom widget, an empty
+role - asks, because nothing in what it reports says which of the two it is. Shift+
+Delete, Ctrl+Delete and their variants delete without a recycle bin and are destructive
+on their own.
+
+Where the focus comes from. `GetFocusedElement`, not the tree: a tree can be walked
+without any node saying it has the keyboard, and a caller that reads "no node is
+focused" as "nothing is focused" would judge Enter against nothing. The API is asked
+for the real element, its metadata is read, and it is only attached to a window's tree
+when it belongs to that window - an element belonging to another window is not this
+window's focus. Three states are kept apart: an element, no element at all (the desktop
+has the focus), and a provider that failed, hung or returned a stale element. None of
+them is the root window substituted for an answer.
+
+An approval covers the dialog, not only the button. A button keeps its name, its role,
+its automation id and its box while the dialog around it changes from "Choose a colour"
+to "Delete this project?". The context digest folds in the window title, the dialog's
+title and its text, the kind, the grade and the operation, and it is part of the
+identity the approval is bound to. Before the input the target is resolved again, the
+control under the point or the focused control is read again, the dialog context is
+re-read, the classification is recomputed and the binding is recomputed; any difference
+refuses. The dialog's text is hashed, never stored: the receipt keeps the digest and the
+one sentence that decided the grade.
+
 What it reads, exactly, and what it does not. It reads the control's role, its name,
 its automation id, its box, whether it is enabled, and the text and title of the dialog
 it sits in. It does **not** read the dialog's automation id, the control's help text or
@@ -461,8 +503,27 @@ the receipt records what ran, what it printed and what the check observed.
   provider lies about its role is believed. What is protected is the small, honest set
   of signals above; what is not is semantics.
 - **A custom-drawn interface asks on every click.** UI Automation and the Win32 child
-  tree both see nothing there, so the target is unidentified and unidentified is
-  dangerous. Over-asking on a canvas is the deliberate side of that trade.
+  tree both see nothing there, so the tree is a root window and nothing else, the answer
+  is `root_only`, and `root_only` asks. Over-asking on a canvas is the deliberate side
+  of that trade. Applications with no accessibility provider at all - some games, some
+  Electron builds, some Java and Qt applications - are the same case, and they ask every
+  time.
+- **The fallback is only used where it can identify something.** When UI Automation is
+  unavailable, the Win32 child windows are read, and they can positively identify a
+  standard control: a `Button` class with a caption is a button, and its caption is its
+  name. When they show nothing, that is `no_accessibility`, not a clean window. There is
+  no third fallback, and no screenshot guessing.
+- **A change between the re-read and the injection is recorded, not prevented.** The
+  window, the control, the focus and the dialog context are all read immediately before
+  the input and again after it; a change between those two reads leaves a receipt marked
+  `EXECUTED_UNVERIFIED` with both identities, because the input has already happened.
+  Binding is not atomic: Win32 offers no "click inside this window" call, so the honest
+  statement is that the target is checked as close to the input as this layer can get.
+- **The focus is read through `GetFocusedElement`, and that call is Windows evidence.**
+  The tests for it use a stand-in for the automation API and prove the wiring, the
+  three-state handling and the decisions around it. They do not prove what real UI
+  Automation returns; that is the Windows runner's result and the owner's laptop, and
+  neither this document nor the report claims more.
 - **The keyboard is judged at the focused control, not at the dialog's default
   button.** Enter on a dialog whose *default* button is destructive but whose focus is
   elsewhere is judged by the focus. The dialog's own text still decides for an

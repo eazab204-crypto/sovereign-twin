@@ -330,6 +330,8 @@ a sha that would be wrong the moment the file is committed. A reader who runs
 
 ```
 this commit  The report's numbers are this run's numbers
+24b2e0b Six answers instead of a chain of ifs, and the focus read from the API
+37f4fb9 The report's numbers are this run's numbers, at 44 commits
 3b0bd9f A click on a button's caption is a click on the button
 34a93e3 The document says how a click is judged, and the report has the numbers
 84e393e The Windows backend lost its methods, and a Linux test now says so
