@@ -1,150 +1,245 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 15 commits on top of the Phase 0 tip
-(`3fc4ab6`). Nothing merged. Every number here was produced by a command or a CI
-run in this session; where something could not be verified here, this says so
-instead of guessing.
+Branch `phase-1-windows-host-agent`, 21 commits on top of the Phase 0 tip
+(`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
+comes from a command or a CI log in this session; where something cannot be proved
+here, this says so.
 
-**Ready for review, not for him yet.**
+**Status: remediation complete on the engineering side; real-desktop acceptance is
+his to run.** Phase 1 is not claimed as finally accepted until that run is green on
+his machine.
 
 ## A. Engineering summary
 
-The host layer is built and green: 45 operations, a single door that mints a
-permission for one action, an approval before anything changes, a receipt for
-every action, and a verifier that reads the world back rather than trusting what a
-driver returned. 1857 tests pass on Linux 3.10, Linux 3.11 and Windows 3.10; the
-Docker image builds.
+The host layer lets the twin act on a Windows machine: perceive it, drive it, start
+and stop things on it, read and write inside a workspace it is allowed to touch, run
+commands, and prove what happened. 45 operations, 39 implemented and 6 classified and
+refused; one door that mints a permission for a single action; an approval before
+anything that changes the machine; a receipt for every action; a verifier that reads
+the world back.
 
-The honest summary of what is proved and what is not:
+What is proved where:
 
-- **Proved by CI on both platforms:** the filesystem engine, every policy
-  refusal, approvals against the real gate, the tool adapter, and the acceptance
-  groups that do not need a desktop (4, 6, 7, 8).
-- **Proved by CI on Windows only:** the PowerShell and CMD paths (group 5).
-- **Not proved anywhere but his laptop:** screen capture, input injection, window
-  focus/minimise/restore/close against a real window, and the UI Automation tree
-  (groups 1, 2, and most of 3). A hosted Windows runner has no interactive
-  session. `scripts/host_acceptance.py` is the command that closes that gap.
+- **CI on Linux 3.10, Linux 3.11 and Windows 3.10, all green:** the filesystem
+  engine, every policy refusal, approvals against the real gate, the tool adapter,
+  the receipt format, the input-target rules, and every implemented operation driven
+  once against the simulated desktop.
+- **CI on Windows only:** the PowerShell and CMD paths.
+- **His laptop only:** capture, monitors, input injection, window focus and state
+  changes, application launch and close against a real window, and the UI Automation
+  tree. A hosted Windows runner has no interactive session; a green tick there is not
+  evidence of a desktop.
 
 ## B. Architecture
 
-The document `docs/phase1-host-agent.md` is the architecture report and is part of
-this branch. In one paragraph: a tool (`host`) is the only thing a model reaches;
-the facade (`core/host/agent.py`) runs one lifecycle for every action - validate,
-classify, check paths, check the command policy, decide permission, spend an
-approval if one is needed, execute, observe, verify, record, return; the policy
-(`policy.py`) is the only thing that can mint a grant; drivers take a grant and
-refuse anything else; the backend (`win32.py` over `winapi.py`, or `simulated.py`)
-is the seam to the machine; verification (`verify.py`) re-reads the world.
+`docs/phase1-host-agent.md` is the technical document and part of this branch:
+architecture, dependencies and why each was chosen or refused, configuration, the
+permission model, the input-target rule, the command boundaries, the receipt shape,
+the capability matrix, testing and limitations.
 
-## C. Capability matrix
+In one paragraph: the `host` tool is the only thing a model reaches; the facade runs
+one lifecycle for every action (validate, classify, check paths, check the command
+policy, decide permission, spend an approval if one is needed, execute, observe,
+verify, record, return); `policy.py` is the only thing that mints a grant; drivers
+take a grant and refuse anything else; the backend (`win32.py` over `winapi.py`, or
+`simulated.py`) is the seam to the machine; `verify.py` re-reads the world.
 
-Generated from `core/host/risk.py`, so it cannot drift from the code: see section
-8 of `docs/phase1-host-agent.md`. Summary: **39 operations implemented, 6 classified
-and refused on purpose** (`cmd.elevated`, `registry.write`, `system.config`,
-`service.control`, `disk.operate`, `credential.read`).
+## C. Remediation summary
 
-Every one of the 39 is exercised by a test in `tests/test_phase1_operations.py`,
-and a test in that file pins the list of implemented operations against
-`risk.py`, so a new operation cannot be added to the table without joining the
-list and being given a test. A verification rule is not a test; this is the
-test. What the tests run against is the simulated desktop - the real Win32
-behaviour is the acceptance script on his laptop.
+The specialist's seven items, and what was done for each.
+
+**1. Complete real-desktop acceptance coverage.** `check_input` no longer skips
+typing. It launches its own Notepad, refuses to type if the window does not belong to
+that process, moves the pointer, clicks inside the window, presses a key, types, then
+reads the control back with `WM_GETTEXT` and asserts the application holds the text.
+It closes the window at the end, and closing without `--yes` is a SKIP with a reason,
+never a pass. Simulated results say `host=simulated` and real ones `host=windows`;
+the acceptance table in the document says which group a runner can prove.
+
+**2. Input security, target-aware.** A click, key press or typing is authorised
+against the window it would land on. The facade resolves the target (the window
+named, the window under the point for a click via `WindowFromPoint` and the root
+ancestor, or the foreground window); the policy asks whether that window can run a
+command. A terminal (cmd, PowerShell, Windows Terminal, conhost, WSL, the common
+third-party terminals, or a title naming a shell) means the input is authorised as a
+command: approval required. An unidentifiable target also asks. Ordinary windows are
+untouched. Tests include a direct tool call with a terminal target coming back
+`APPROVAL_REQUIRED` rather than a grant.
+
+**3. Temporal and project context on receipts.** `timestamp_utc` (ISO 8601, Z),
+`timestamp_local` with offset, `timezone`, `project_id`, `session_id`, `agent_id` sit
+alongside `started_at`/`finished_at`/`duration_ms`, which are unchanged. A receipt
+written in the old shape parses and verifies; a test says so. The new fields reach
+the JSONL on disk, and another test says that.
+
+**4. Command execution boundaries.** Refused outright: elevation, registry, boot
+configuration, disk and partition operations, format and wipe, security and network
+configuration, account creation, privilege grants, ownership and ACL changes,
+scheduled-task creation, service control, WMI deletion, software installation, power
+state, shadow-copy deletion, event-log clearing, and the execution proxies whose only
+purpose is to run something else (`mshta`, `regsvr32` with a remote scriptlet,
+`installutil`, `bitsadmin /transfer`). Asked about: deletion, process termination,
+`git push`, `Start-Process`, a nested `cmd /c`, `wscript`/`cscript`, `rundll32`,
+`msbuild`, `dotnet run`, and an interpreter with inline code. Every shell command is
+destructive, so every one goes to the owner, and a refused verb is `DENIED` at the
+door rather than after the question.
+
+**5. Report reconciled** with the branch as it stands: 21 commits relative to
+`3fc4ab6`, 1869 tests, 117 Windows skips, CI run 50989361349, the capability matrix
+regenerated from `risk.py`, and local acceptance coverage stated per capability in
+section F.
+
+**6. Regression and CI.** Phase 1 tests, the full Phase 0 suite, Linux 3.10, Linux
+3.11, Windows 3.10 and the Docker build, all in the run named in section E. Security
+regression tests for the new input restrictions are in
+`tests/test_phase1_operations.py::TestInputIntoAShellNeedsAYes`.
+
+**7. This document.** A to H below.
 
 ## D. Security assessment
 
-**The four sentences that matter, in plain words:**
+**Four sentences that must be quoted exactly:**
 
 1. **The grant is a guard against a mistake in the product's own call path, not a
-   boundary against a determined in-process attacker.** Anything that can run
-   Python in that process can forge a grant (`object.__new__`, or shadowing
-   `core.host.policy`), and no in-process design prevents that. The in-product
-   caller is the `host` tool, where a model passes arguments and never objects.
+   boundary against a determined in-process attacker.** Anything that can run Python
+   in that process can forge a grant. The in-product caller is the `host` tool, where
+   a model passes arguments and never objects.
 2. **The command layer is a policy, not a sandbox.** Any .NET call, alias or
-   parameter abbreviation outside the listed families can get through. The
-   families it knows it does not cover: `[IO.File]::Delete(...)` and other .NET
-   file APIs, `Register-ScheduledTask`, `wmic process call create`,
-   `certutil -urlcache`, registry writes through
-   `Set-ItemProperty -Path Registry::HKEY_LOCAL_MACHINE\...`, and any program it
-   does not know that does the same thing.
-3. **`mouse.click` is low risk by decision.** A click on its own cannot start a
-   program - it needs a hotkey (now gated) or an already-running window - but a
-   click into a terminal window is a path to running a command that did not go
-   through the shell gate. That is a known limit, stated rather than hidden.
+   parameter abbreviation outside the listed families can get through, and so can any
+   program that does the same thing under another name.
+3. **Input into a shell window is a command path**, and it is authorised as one. A
+   click into an ordinary window is not, and that is a deliberate trade: gating every
+   click would make the layer useless for the work it exists to do.
 4. **Nothing of his should be behind this layer that he would not run by hand.**
 
-What is enforced, and tested: normalisation before every path decision, containment
-compared as a path (`C:\workspace-evil` is not inside `C:\workspace`), protected
-system prefixes, credential names refused for read and write including alternate
-data streams (`.env:$DATA`, `.env::$DATA`, `.env:s:$DATA`, `.git\config:$DATA`),
-traversal in both separators, UNC and `\\?\` and drive-relative forms, symlinks
-resolved out of the workspace, a delete depth floor, a risk ceiling, every
-destructive action through the approval store, every shell command through the
-refusal list including the encoded-command family with quoted payloads, secrets
-redacted out of receipts.
+Enforced and tested: normalisation before every path decision; containment compared
+as a path; protected system prefixes; credential names refused for read and write
+including alternate data streams; traversal in both separators, UNC, `\\?\` and
+drive-relative forms; symlinks resolved out of the workspace; a delete depth floor; a
+risk ceiling; every destructive action through the approval store; every shell command
+through the refusal list including the encoded-command family with quoted payloads;
+secrets redacted out of receipts; input target-aware.
 
-Known gaps, named: the command families above; a click into a terminal; a Windows
-tree kill that is a tree walk rather than a job object; a hung driver call
-abandoned on a daemon thread.
+Remaining risks, stated: the command families above; a grant forged in-process; a
+Windows tree kill that is a tree walk rather than a job object; a hung driver call
+abandoned on a daemon thread; a window title that names a shell only by coincidence
+would be over-gated rather than under-gated.
 
-## E. Test report
+## E. CI
+
+Run 50989361349 on `8839fee`:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/50989361349
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu) | success | `Ran 1858 tests`, `OK (skipped=28)` |
-| Python 3.11 (ubuntu) | success | `Ran 1858 tests`, `OK (skipped=28)` |
-| Windows 3.10 | success | `Ran 1858 tests in 156.856s`, `OK (skipped=117)` |
-| Docker image builds | success | builds only |
+| Python 3.10 (ubuntu-latest) | success | `Ran 1869 tests`, `OK (skipped=28)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 1869 tests`, `OK (skipped=28)` |
+| Windows 3.10 (windows-latest) | success | `Ran 1869 tests in 171.510s`, `OK (skipped=117)` |
+| Docker image builds (ubuntu-latest) | success | builds only |
 
-Run: https://github.com/eazab204-crypto/sovereign-twin/actions/runs/50986278542
+Skips on the Windows runner: 117, every one with a written reason. The printed reason
+lines are 40 POSIX permission bits, 40 POSIX shell-script fake engines, 27 missing
+real browser, 6 `setrlimit`, 2 `killpg`, 1 `flock`, 1 fake Blender and 1 Playwright -
+118 lines for 117 skips, because `test_the_posix_group_kill_is_the_one_used` prints a
+skip line in two places under one count.
 
-Skips on the Windows runner: **117**, every one with a written reason. Counted from
-that run's log, the printed reason lines are 40 POSIX permission bits, 40 POSIX
-shell-script fake engines, 27 missing real browser, 6 `setrlimit`, 2 `killpg`, 1
-`flock`, 1 fake Blender and 1 Playwright - 118 lines for 117 skips, because
-`test_the_posix_group_kill_is_the_one_used` prints a skip line in two places under
-one count.
+Local, this session: 1869 tests green in four chunks covering all 34 modules.
 
-Phase 1's own tests: 56 for the host layer, 19 for the operations, and 7 for the
-acceptance checks, 82 in total. The acceptance script on the simulated desktop
-reports **25 passed, 0 failed, 6 skipped** without `--yes` and **27 passed, 2
-failed, 2 skipped** with it, where the two failures are the PowerShell checks on
-Linux - the honest answer rather than a pass.
+## F. Capability verification matrix
 
-## F. Evidence
+Generated from `core/host/risk.py`; a test parses the document's matrix and fails if
+it drifts. "Tested" means a test in this repository drives the operation; "proved"
+says where its result can be believed.
 
-- Branch: `phase-1-windows-host-agent`
-- The numbers in section E are CI run 50986278542 on `da1e8ef`, and every one of
-  them was read from that run's own log
-- CI: the run above; every earlier run's failures are in the commit messages that fixed them.
-- The acceptance script: `scripts/host_acceptance.py`, one line per capability.
-- Receipts: written by every action to `HOST_EVIDENCE_DIR` as redacted JSONL.
+| Operation | Risk | Implemented | Tested | Proved |
+| --- | --- | --- | --- | --- |
+| `app.close` | destructive | yes | yes | local acceptance (his laptop) |
+| `app.launch` | low_risk | yes | yes | local acceptance (his laptop) |
+| `app.list` | read_only | yes | yes | local acceptance (his laptop) |
+| `cmd.cmd` | destructive | yes | yes | CI, both platforms |
+| `cmd.elevated` | privileged | refused | - | - |
+| `cmd.powershell` | destructive | yes | yes | CI, both platforms |
+| `credential.read` | sensitive | refused | - | - |
+| `desktop.state` | read_only | yes | yes | local acceptance (his laptop) |
+| `disk.operate` | privileged | refused | - | - |
+| `fs.append` | moderate_risk | yes | yes | CI, both platforms |
+| `fs.copy` | moderate_risk | yes | yes | CI, both platforms |
+| `fs.delete` | destructive | yes | yes | CI, both platforms |
+| `fs.exists` | read_only | yes | yes | CI, both platforms |
+| `fs.list` | read_only | yes | yes | CI, both platforms |
+| `fs.mkdir` | low_risk | yes | yes | CI, both platforms |
+| `fs.move` | moderate_risk | yes | yes | CI, both platforms |
+| `fs.read` | read_only | yes | yes | CI, both platforms |
+| `fs.rename` | moderate_risk | yes | yes | CI, both platforms |
+| `fs.stat` | read_only | yes | yes | CI, both platforms |
+| `fs.write` | moderate_risk | yes | yes | CI, both platforms |
+| `key.hotkey` | destructive | yes | yes | local acceptance (his laptop) |
+| `key.press` | low_risk | yes | yes | local acceptance (his laptop) |
+| `mouse.click` | low_risk | yes | yes | local acceptance (his laptop) |
+| `mouse.drag` | low_risk | yes | yes | local acceptance (his laptop) |
+| `mouse.move` | low_risk | yes | yes | local acceptance (his laptop) |
+| `mouse.scroll` | low_risk | yes | yes | local acceptance (his laptop) |
+| `proc.inspect` | read_only | yes | yes | CI, both platforms |
+| `proc.list` | read_only | yes | yes | CI, both platforms |
+| `proc.terminate` | destructive | yes | yes | CI, both platforms |
+| `registry.write` | privileged | refused | - | - |
+| `screen.capture` | read_only | yes | yes | local acceptance (his laptop) |
+| `screen.monitors` | read_only | yes | yes | local acceptance (his laptop) |
+| `service.control` | privileged | refused | - | - |
+| `system.config` | privileged | refused | - | - |
+| `text.type` | destructive | yes | yes | local acceptance (his laptop) |
+| `window.active` | read_only | yes | yes | local acceptance (his laptop) |
+| `window.close` | destructive | yes | yes | local acceptance (his laptop) |
+| `window.focus` | moderate_risk | yes | yes | local acceptance (his laptop) |
+| `window.inspect` | read_only | yes | yes | local acceptance (his laptop) |
+| `window.list` | read_only | yes | yes | local acceptance (his laptop) |
+| `window.maximize` | low_risk | yes | yes | local acceptance (his laptop) |
+| `window.minimize` | low_risk | yes | yes | local acceptance (his laptop) |
+| `window.move` | moderate_risk | yes | yes | local acceptance (his laptop) |
+| `window.resize` | moderate_risk | yes | yes | local acceptance (his laptop) |
+| `window.restore` | low_risk | yes | yes | local acceptance (his laptop) |
 
-## G. Limitations, split the way he asked
+## G. Local acceptance, exactly
 
-- **Real Windows integration, proved:** filesystem, commands, processes, the tool,
-  every refusal. Proved on the Windows runner.
-- **Simulated only in CI:** capture, monitors, input, window state changes, UI
-  Automation. The simulated backend is deterministic and its receipts say
-  `host=simulated`.
-- **Unavailable in hosted CI at all:** an interactive desktop session. This is the
-  one thing no runner can give.
-- **Local acceptance, his laptop:** `python scripts/host_acceptance.py --workspace
-  C:\host-acceptance`. Groups 1, 2 and most of 3 are his to confirm; the script
-  prints one line per capability and one sentence naming the first failure.
+```powershell
+python scripts/host_acceptance.py --workspace C:\Users\<you>\host-acceptance
+python scripts/host_acceptance.py --workspace C:\Users\<you>\host-acceptance --yes
+```
+
+The first run proves everything that needs no approval; the second also proves the
+destructive checks, because `--yes` is you answering the script's own prompts through
+the real approval store. Expected on a healthy Windows 10 22H2 machine: `RESULT: 33
+passed, 0 failed, 1 skipped` on the second, where the skip is a check this machine
+cannot make. On the simulated desktop the same command reports `33 passed, 2 failed,
+1 skipped`, and the two failures are the PowerShell checks on a machine with no
+PowerShell.
+
+Each line names one capability and its outcome. A failure prints one sentence:
+`FIRST FAILURE: <capability>: <check>: <reason>` - that line is the whole report he
+needs to send.
+
+What it touches: it opens its own Notepad and closes it; it writes only inside the
+workspace it was given; it takes a PNG of the screen into that workspace, which is
+his screen and he should know it is there.
 
 ## H. Readiness for Phase 2
 
-**Not yet, and here is the exact gap:** Phase 2 can start on the interfaces, but
-nothing that depends on a real desktop should be called done until his laptop run
-is green. What is ready: the operation table, the permission model, the receipts,
-the filesystem and command layers, the tool, and the verification lifecycle. What
-is unproven: whether the Win32 bindings actually capture, click and focus on a real
-machine - the code has never run against one.
+**Ready to start on the interfaces; not ready to be called complete.** What is ready:
+the operation table, the permission model including target-aware input, the receipts
+with durable metadata, the filesystem and command layers, the tool, the verification
+lifecycle, and the acceptance harness. What is unproven: whether the Win32 bindings
+actually capture, click, focus and type on a real machine - that code has never run
+against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
 ```
+8839fee The proxies that run something else, and what a command policy is not
+168d507 Input aimed at a shell is authorised as a command, and receipts say when
+8faaed4 The report's numbers are the run's numbers
+da1e8ef The receipt log does not belong in the working directory
+8a34e72 A quote does not hide a payload, and every implemented operation has a test
+ec44a3e The Phase 1 report, and the Phase 0 report at the commit it sits on
 f03037f The host layer's document: what it does, what proves it, and what it is not
 11c0ec7 One command that says what the host can do on this machine, and 5 tests that it says it
 ce4273e One spelling for the folder, and one claim for the grant
