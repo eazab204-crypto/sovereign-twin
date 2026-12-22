@@ -456,6 +456,28 @@ class PathPolicy:
         }
 
 
+def system_executable(*parts: str) -> str:
+    """The absolute path of a Windows tool that lives under SystemRoot.
+
+    ``notepad.exe`` and ``powershell.exe`` are on every Windows machine and in
+    ``%SystemRoot%\\System32``, but they are not necessarily on PATH - the owner's
+    machine is one where neither resolves by name. Asking the filesystem instead of the
+    environment is the difference between a check that fails for the machine's
+    configuration and one that fails for the product.
+
+    Returns the absolute path when the file exists, and the bare name otherwise, so a
+    caller that insists on an absolute path still gets a clear "not found" rather than a
+    silent launch by name.
+    """
+    root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or ""
+    name = os.path.join(*[str(part) for part in parts]) if parts else ""
+    if root and name:
+        candidate = Path(root) / "System32" / name
+        if candidate.is_file():
+            return str(candidate)
+    return os.path.basename(name) if name else ""
+
+
 def _glob_match(name: str, pattern: str) -> bool:
     """A tiny case-insensitive glob, so a rule does not need ``fnmatch``'s rules."""
     if pattern == name:

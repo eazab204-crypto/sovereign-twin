@@ -396,6 +396,44 @@ def _element(element: Any, *, focused: bool = True) -> Dict[str, Any]:
     }
 
 
+def _uiautomation_client():
+    """The generated ``comtypes.gen.UIAutomationClient`` module, generated if needed.
+
+    ``comtypes`` writes its type-library wrappers into ``comtypes.gen`` the first time it
+    is asked for one, so on a machine where it has never been asked - a fresh Windows
+    install with comtypes just installed - the module does not exist yet and a plain
+    ``from comtypes.gen import UIAutomationClient`` raises ImportError before any COM
+    call is made. That is what the first real Windows run of the native suite hit: 11
+    errors and 2 failures, all ImportError.
+
+    ``GetModule`` generates the wrapper from the registered type library and returns it,
+    and is a no-op once the file is there. The failure, if it happens, is a sentence
+    about the type library rather than a traceback about a missing module.
+    """
+    import comtypes.client
+
+    try:
+        from comtypes.gen import UIAutomationClient as UIA  # type: ignore[import-not-found]
+        return UIA
+    except ImportError:
+        pass
+    try:
+        comtypes.client.GetModule("UIAutomationCore.dll")
+    except OSError as exc:
+        raise HostUnavailable(
+            "the UI Automation type library could not be loaded from "
+            f"UIAutomationCore.dll: {exc}") from exc
+    try:
+        from comtypes.gen import UIAutomationClient as UIA  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise HostUnavailable(
+            "comtypes could not generate the UI Automation type library; run "
+            "`python -c \"import comtypes.client; "
+            "comtypes.client.GetModule('UIAutomationCore.dll')\"` once on this machine "
+            f"and try again ({exc})") from exc
+    return UIA
+
+
 def _automation() -> Any:
     """A CUIAutomation object for this thread, in an apartment this module can name.
 
@@ -425,8 +463,8 @@ def _automation() -> Any:
     state = _state()
     if state.automation is not None:
         return state.automation
+    UIA = _uiautomation_client()
     import comtypes.client
-    from comtypes.gen import UIAutomationClient as UIA  # type: ignore[import-not-found]
 
     created = comtypes.client.CreateObject(UIA.CUIAutomation,
                                            interface=UIA.IUIAutomation)

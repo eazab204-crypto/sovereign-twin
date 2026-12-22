@@ -8,6 +8,7 @@ line. It is not evidence about a real desktop, and the skips say so.
 from __future__ import annotations
 
 import sys
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -115,6 +116,53 @@ class TestTheAcceptanceChecksOnASimulatedDesktop(unittest.TestCase):
         self.assertTrue(summary["ok"], summary)
         self.assertGreaterEqual(summary["passed"], 20, summary)
 
+        # The total must not depend on what the machine could do. The owner's first real
+        # Windows run printed 20 checks where the document said 36, because a group that
+        # could not open a window returned after one result and the rest vanished.
+        planned = sum(len(names) for names in acceptance.PLANNED.values())
+        self.assertEqual(len(self._run()), planned,
+                         "a full run has to report every planned check")
+
+        with self.subTest(machine="a window that cannot be opened"):
+            real = acceptance._run
+
+            def refusing(agent, operation, parameters, token=None):
+                if operation == "app.launch":
+                    return {"status": "DENIED",
+                            "error": {"message": "notepad.exe is not an absolute path"}}
+                return real(agent, operation, parameters, token)
+
+            acceptance._run = refusing
+            try:
+                broken = self._run()
+            finally:
+                acceptance._run = real
+            self.assertEqual(len(broken), planned,
+                             "a group that ends early must still report the checks it "
+                             "did not reach")
+            self.assertTrue([item for item in broken if item.status == acceptance.SKIPPED],
+                            "the checks that were not reached are not reported as skipped")
+
+        with self.subTest(machine="a PATH that cannot resolve notepad or powershell"):
+            from core.host.paths import system_executable
+
+            fake_root = Path(tempfile.mkdtemp())
+            (fake_root / "System32").mkdir()
+            (fake_root / "System32" / "notepad.exe").write_bytes(b"")
+            saved = os.environ.get("SystemRoot")
+            os.environ["SystemRoot"] = str(fake_root)
+            try:
+                self.assertEqual(system_executable("notepad.exe"),
+                                 str(fake_root / "System32" / "notepad.exe"),
+                                 "a tool under System32 has to be found without PATH")
+                self.assertEqual(system_executable("absent.exe"), "absent.exe",
+                                 "a tool that is not there is reported by name, not invented")
+            finally:
+                if saved is None:
+                    os.environ.pop("SystemRoot", None)
+                else:
+                    os.environ["SystemRoot"] = saved
+
     def test_the_security_group_is_all_refusals_and_every_one_holds(self):
         results = acceptance.run(self.agent, self.root / "workspace",
                                  allow_destructive=False, only=["6"])
@@ -170,9 +218,16 @@ class TestTheAcceptanceChecksOnASimulatedDesktop(unittest.TestCase):
     def test_the_input_group_does_not_claim_a_pass_when_it_cannot_approve(self):
         results = acceptance.run(self.agent, self.root / "input-no", allow_destructive=False,
                                  only=["2"])
-        typed = [item for item in results if "typing" in item.name]
+        # The check that proves typing is the one that reads the text back; without an
+        # approval it is a skip that says typing did not reach the application, not a
+        # pass and not a second check that only exists on the failing path.
+        typed = [item for item in results
+                 if item.name == "the application reports the text it received"]
         self.assertTrue(typed, [item.name for item in results])
         self.assertEqual(typed[0].status, acceptance.SKIPPED, typed[0].line())
+        self.assertIn("typing did not reach the application", typed[0].detail)
+        self.assertEqual(len(results), len(acceptance.INPUT_CHECKS),
+                         "the input group reports the same checks with or without --yes")
 
     def test_two_runs_in_a_row_both_pass(self):
         # The first version of the script failed its second run on the file its

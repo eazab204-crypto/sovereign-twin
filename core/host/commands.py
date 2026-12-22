@@ -387,7 +387,17 @@ class CommandRunner:
                     "PowerShell is not installed on this machine; the host agent's "
                     "PowerShell path is a Windows capability")
             return found
-        return "powershell.exe"
+        # The absolute path first: powershell.exe is in System32 and is not
+        # necessarily on PATH, and a machine whose PATH cannot resolve it is a machine
+        # where every PowerShell check would fail for the environment rather than for
+        # the product.
+        from core.host.paths import system_executable
+
+        resolved = system_executable("WindowsPowerShell", "v1.0", "powershell.exe")
+        if os.path.isabs(resolved) and os.path.isfile(resolved):
+            return resolved
+        found = shutil.which("powershell")
+        return found or "powershell.exe"
 
     def _argv(self, kind: str, command: str) -> List[str]:
         if kind == "cmd":

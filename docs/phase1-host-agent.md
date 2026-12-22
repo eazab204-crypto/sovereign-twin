@@ -620,6 +620,13 @@ python -m tests.test_phase1_uia_windows        # PASS/FAIL/SKIP per check, then 
 "exit code: $LASTEXITCODE"
 ```
 
+The first run on a machine that has never used comtypes generates the UI Automation type
+library, because comtypes writes its wrapper into `comtypes.gen` the first time it is
+asked for one; `core/host/uia.py` asks, so the suite runs on a fresh machine with no
+manual generation step. Notepad and PowerShell are found under `%SystemRoot%\System32`
+rather than through PATH, so a machine whose PATH cannot resolve them still runs those
+checks.
+
 The COM checks assert each claim they print rather than asserting only that the call
 succeeded: an apartment that already exists is used and not owned, a worker thread holds
 an apartment of its own while it runs, and neither the worker nor its cleanup changes
@@ -634,7 +641,7 @@ looking like a normal safe answer.
 
 ```bash
 python -m unittest discover -s tests -t .          # 2080 tests, no network
-python scripts/host_acceptance.py --workspace C:\host-acceptance
+python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --simulated      # no desktop needed
 ```
 

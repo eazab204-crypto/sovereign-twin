@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 80 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 81 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -377,6 +377,51 @@ shown for the ownership assertion, for the worker-held-an-apartment assertion, a
 the ownership comparison in the isolation helper. These run on Linux, so the
 proof is part of every CI job rather than waiting for the owner's machine.
 
+## C4. The first run on real Windows, and what it found
+
+The native suite and the acceptance script were run for the first time on a real Windows
+10 laptop on 2026-12-22, against `834ea22`. Three defects came back, none of which a
+hosted runner could have found, because a hosted runner has no interactive desktop, no
+comtypes and a working PATH.
+
+**1. The native suite could not import its own type library.** 17 checks ran: 2 failures
+and 11 errors, all `ImportError: cannot import name 'UIAutomationClient' from
+'comtypes.gen'`. comtypes writes that module into `comtypes.gen` the first time it is
+asked for a type library, and the code imported it directly, so on a machine where it had
+never been generated the import failed before any COM call. Fixed in
+`core/host/uia.py`: `_uiautomation_client()` imports the generated module, and when it is
+absent asks `comtypes.client.GetModule("UIAutomationCore.dll")` to generate it from the
+registered type library, then imports it again. If generation fails the failure is a
+sentence about the type library - `HostUnavailable` - not a traceback about a missing
+module. A fresh machine with comtypes installed now runs the suite with no manual step.
+
+**2. 2 checks failed on a machine whose PATH cannot resolve its own tools.** Notepad
+and PowerShell are in `%SystemRoot%\System32`, and neither resolved by name on that
+machine, so the input check refused to launch a program by name (correctly - that rule
+stays) and the PowerShell check reported WinError 2. Fixed by resolving the absolute path
+from `SystemRoot` instead of asking PATH: `core/host/paths.py` gained
+`system_executable()`, `core/host/acceptance.py` launches `System32\notepad.exe`, and
+`core/host/commands.py` runs `System32\WindowsPowerShell\v1.0\powershell.exe`. A
+machine whose PATH is broken is now tested for what the product does, not for what its
+environment resolves.
+
+**3. The total number of checks changed with the machine.** That run printed
+`RESULT: 20 passed, 0 failed, 0 skipped` where this document says 36 checks, because a
+group that could not open a window returned after one result and the other seven
+vanished. Fixed in `core/host/acceptance.py`: every group has a planned list of checks,
+and `_complete()` reports every planned check the group did not reach as skipped, with
+the reason. A run now prints 36 checks on any machine - 28 passed and 8 skipped without
+`--yes`, and the destructive checks running with it - and the numbers in section G are
+what a machine prints rather than what a good day prints.
+
+What could not be executed here: none of the three fixes can be proved on Linux, because
+the code paths need Windows, comtypes and a broken PATH. What is proved here is that a
+full acceptance run reports 36 checks whether or not its groups finish (a test drives a
+launch failure and asserts the total), that `system_executable()` finds a tool under a
+fake `SystemRoot` and does not invent one that is absent, and that the type-library
+helper raises a sentence rather than an ImportError. The suite has not been re-run on
+Windows since the fix.
+
 ## D2. The security acceptance gate
 
 Filled in with evidence, not asserted. "Met" means a named check proves it here;
@@ -400,16 +445,19 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 14 | no regressions | met | run 51138580665 on `820ee36`: `Ran 2080 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2080 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
-**Verdict: TECHNICALLY VERIFIED - READY FOR OWNER LOCAL ACCEPTANCE.** Item 9 is partly
+**Verdict: PARTIALLY VERIFIED - REMAINING NATIVE VERIFICATION PENDING.** Item 9 is partly
 met as far as a hosted runner can prove it: the apartment design, its 11 decision
 tests and 8 native checks exist, and the native eight have not run. Item 10 is written
 and unrun: 32 native checks, 9 activation methods, 7 of which deliver real Enter through
 `SendInput` and compare the control id the resolver named with the id Windows reported.
 The other two methods press no key: one takes a dialog destroyed before activation, one
 an invalid handle, and both prove the resolver fails closed and asks rather than
-guessing. Those 32 checks skip on every CI job with their reason, and the owner's
-Windows 10 run is the step that turns them into evidence. Nothing in this report claims
-they passed. Everything a
+guessing. Those 32 checks skip on every CI job with their reason. They were run once on a real
+Windows 10 laptop on 2026-12-22 and **failed**: 2 failures and 11 errors, every one an
+ImportError for `comtypes.gen.UIAutomationClient`, because comtypes generates that module
+on first use and nothing in the path generated it. The cause is fixed (section C4), and
+the suite has not been run again since - so this report does not claim the native checks
+pass, and the owner's next run is what decides it. Everything a
 hosted runner can prove is green; the numbers are in section E, and they are generated
 by `scripts/phase1_numbers.py` rather than typed here.
 
@@ -554,11 +602,14 @@ the host-layer document.
 What success looks like, line by line:
 
 * step 3 ends with `VERDICT: 32/32 checks passed, 0 failed, 0 skipped` and exit code 0.
+  The first run on a machine that has never used comtypes generates the UI Automation
+  type library, which takes a few seconds; that is the only first-run difference.
   A run that prints `SKIP uia acceptance: ...` and exits 2 means `comtypes` is missing or
   the session is not an interactive desktop: the suite did not run, which is not a pass.
-* step 4's first run ends with `RESULT: 28 passed, 0 failed, 8 skipped`, of 36 checks.
-  The 8 skips are the destructive and approval checks: without `--yes` nothing approves
-  them, so they are skipped by design and that is not a failure.
+* step 4's first run ends with `RESULT: 28 passed, 0 failed, 8 skipped`. Every run
+  reports 36 checks whatever the machine can do: a check the machine cannot reach is
+  printed as `SKIP` with its reason, never dropped. The 8 skips here are the destructive
+  and approval checks, because without `--yes` nothing approves them.
 * step 4's second run ends with `RESULT: 35 passed, 0 failed, 1 skipped`. `--yes` is you
   answering the script's own prompts through the real approval store, so the 8 checks now
   run; the 1 remaining skip is the check this machine cannot make. On a machine without
@@ -604,13 +655,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-80 commits, then this document, which is the 81st. Its own sha
+81 commits, then this document, which is the 82nd. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 81.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 82.
 
 ```
 this commit  The report's numbers are this run's numbers
+834ea22 Section E cites the run on the code commit, and the handoff is runnable as written
 820ee36 The isolation check asserts the worker held an apartment at all
 3fc2482 The two COM acceptance tests assert every claim they print
 189a57e Section E cites the run on the commit that carries the code, and the guard says what it misses

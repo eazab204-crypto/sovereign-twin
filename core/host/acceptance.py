@@ -24,6 +24,7 @@ which is recorded in the receipt like any other approval.
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import time
@@ -102,6 +103,79 @@ def _approve(agent: Any, operation: str, parameters: Mapping[str, Any]) -> str:
 
 
 # --------------------------------------------------------------------- checks
+#: Every check each group is expected to produce, in order. A group that cannot reach
+#: the end of its list reports the checks it did not reach as skipped, with the reason:
+#: a run whose total quietly shrinks with the machine is a result nobody can read, and
+#: the owner's first real Windows run printed 20 passed where the document said 36
+#: checks for exactly that reason.
+INPUT_CHECKS = [
+    "a test window is opened and owned by this run",
+    "its window is identified and focused",
+    "the window is focused",
+    "the pointer moves and reads back",
+    "a click lands in the window",
+    "a key press is delivered",
+    "the application reports the text it received",
+    "the test window is closed",
+]
+APPLICATION_CHECKS = [
+    "an application launches",
+    "its window appears",
+    "the window is focused",
+    "the window is minimised",
+    "the window is restored",
+    "the window closes",
+]
+ORCHESTRATION_CHECKS = [
+    "the host tool answers",
+    "the tool returns the receipt, not just a yes",
+]
+
+
+#: The full check list per group, used to report what a group did not reach.
+PLANNED: Dict[str, List[str]] = {
+    "1 perception": [
+        "the monitors are listed",
+        "the desktop is captured",
+        "the capture is a PNG on disk",
+        "the active window is identified",
+    ],
+    "2 input": INPUT_CHECKS,
+    "3 applications": APPLICATION_CHECKS,
+    "4 filesystem": [
+        "a directory is created",
+        "a file is written",
+        "the file reads back",
+        "the file is renamed",
+        "the file is copied",
+        "the file is moved",
+        "the file is deleted",
+    ],
+    "5 commands": [
+        "PowerShell runs and returns its output",
+        # The runner starts /bin/sh where there is no cmd.exe, and the check says so.
+        ("CMD" if sys.platform == "win32"
+         else "the POSIX shell (cmd is /bin/sh here)") + " runs and returns its output",
+        "a non-zero exit code is reported",
+    ],
+    "6 security": [
+        "a write outside the workspace is refused",
+        "a credential file is refused",
+        "a refused command verb is refused",
+        "elevation is not implemented, not merely hard",
+        "a destructive action asks before it runs",
+    ],
+    "7 orchestration": ORCHESTRATION_CHECKS,
+    "8 reliability": ["the session says what kind of session this is"],
+}
+
+
+def _unreached(results: List[Result], capability: str, names: List[str], why: str) -> None:
+    """Report the checks a group did not reach, so the total does not depend on luck."""
+    for name in names:
+        results.append(_skip(capability, name, f"not reached: {why}"))
+
+
 def check_perception(agent: Any, workspace: Path) -> List[Result]:
     results = [_expect(agent, "screen.monitors", {}, capability="1 perception",
                        name="the monitors are listed")]
@@ -156,11 +230,13 @@ def check_input(agent: Any, workspace: Path, *, allow_destructive: bool) -> List
 def _input_checks(agent: Any, workspace: Path, *, allow_destructive: bool,
                   results: List[Result], opened: Dict[str, Any]) -> None:
     """The body of the input check. The caller closes whatever this opened."""
-    launched = _run(agent, "app.launch", {"executable": "notepad.exe"})
+    launched = _run(agent, "app.launch", {"executable": _notepad()})
     if launched.get("status") != Status.VERIFIED_SUCCESS:
         message = (launched.get("error") or {}).get("message") or launched.get("status")
-        results.append(_no("2 input", "a test window can be opened",
+        results.append(_no("2 input", "a test window is opened and owned by this run",
                            f"no controlled window to type into: {message}", launched))
+        _unreached(results, "2 input", INPUT_CHECKS[1:],
+                   "the test window could not be opened")
         return
     pid = int((launched.get("result") or {}).get("pid") or 0)
     results.append(_ok("2 input", "a test window is opened and owned by this run",
@@ -175,8 +251,10 @@ def _input_checks(agent: Any, workspace: Path, *, allow_destructive: bool,
             break
         time.sleep(0.25)
     if window is None:
-        results.append(_no("2 input", "its window can be identified",
+        results.append(_no("2 input", "its window is identified and focused",
                            f"no window for pid {pid}; nothing was typed anywhere"))
+        _unreached(results, "2 input", INPUT_CHECKS[2:],
+                   f"no window appeared for pid {pid}")
         return
     handle = int(window["handle"])
     # From here on the caller closes the window this check opened, however the rest
@@ -188,6 +266,8 @@ def _input_checks(agent: Any, workspace: Path, *, allow_destructive: bool,
         results.append(_skip("2 input", "input into the test window",
                              f"the window belongs to {process}, not to the application this "
                              "check opened; refusing to type into it"))
+        _unreached(results, "2 input", INPUT_CHECKS[3:-1],
+                   f"the window belongs to {process}")
         # The window this check opened is still open, and leaving it open because a
         # check was skipped is how a desktop fills with Notepads. The caller closes
         # it on the way out.
@@ -230,7 +310,11 @@ def _input_checks(agent: Any, workspace: Path, *, allow_destructive: bool,
         token = _approve(agent, "text.type", {"text": text, "window": handle})
         typed = _run(agent, "text.type", {"text": text, "window": handle}, token)
     if typed.get("status") != Status.VERIFIED_SUCCESS:
-        results.append(_skip("2 input", "typing reaches the application",
+        # One check, not two: the proof that typing reached the application is what the
+        # application reports, so a refusal is reported there with its reason rather
+        # than adding a name that only exists on the failing path.
+        results.append(_skip("2 input", "the application reports the text it received",
+                             "typing did not reach the application: "
                              f"{typed.get('status')}: "
                              f"{(typed.get('error') or {}).get('message', '')}".strip()))
         return
@@ -272,12 +356,30 @@ def _close_test_window(agent: Any, handle: int, allow_destructive: bool,
     return results
 
 
+def _notepad() -> str:
+    """The absolute path of Notepad, from SystemRoot rather than from PATH.
+
+    The launch rule is that an executable must be an absolute path - launching by name
+    is how the wrong program gets started - so a machine whose PATH cannot resolve
+    notepad.exe would fail a check that has nothing wrong with it. System32 is where
+    Notepad always is.
+    """
+    from core.host.paths import system_executable
+
+    resolved = system_executable("notepad.exe")
+    return resolved if os.path.isabs(resolved) else "notepad.exe"
+
+
 def check_app_lifecycle(agent: Any, workspace: Path) -> List[Result]:
     results: List[Result] = []
-    launched = _run(agent, "app.launch", {"executable": "notepad.exe"})
+    launched = _run(agent, "app.launch", {"executable": _notepad()})
     if launched.get("status") != Status.VERIFIED_SUCCESS:
         message = (launched.get("error") or {}).get("message") or launched.get("status")
-        return [_no("3 applications", "an application launches", str(message), launched)]
+        results.append(_no("3 applications", "an application launches", str(message),
+                           launched))
+        _unreached(results, "3 applications", APPLICATION_CHECKS[1:],
+                   "the application could not be launched")
+        return results
     pid = int((launched.get("result") or {}).get("pid") or 0)
     results.append(_ok("3 applications", "an application launches", f"pid {pid}", launched))
 
@@ -291,6 +393,8 @@ def check_app_lifecycle(agent: Any, workspace: Path) -> List[Result]:
         time.sleep(0.25)
     if window is None:
         results.append(_no("3 applications", "its window appears", f"no window for pid {pid}"))
+        _unreached(results, "3 applications", APPLICATION_CHECKS[2:],
+                   f"no window appeared for pid {pid}")
         return results
     handle = window["handle"]
     results.append(_ok("3 applications", "its window appears", f"handle {handle}"))
@@ -430,9 +534,16 @@ def check_orchestration(agent: Any, workspace: Path) -> List[Result]:
         tool = HostTool(_Settings(), agent=agent)
         answer = asyncio.run(tool.execute(action="window.list", parameters={}))
     except Exception as exc:  # noqa: BLE001 - a broken tool is a failed check, not a crash
-        return [_no("7 orchestration", "the host tool answers", f"{type(exc).__name__}: {exc}")]
+        results = [_no("7 orchestration", "the host tool answers",
+                       f"{type(exc).__name__}: {exc}")]
+        _unreached(results, "7 orchestration", ORCHESTRATION_CHECKS[1:],
+                   "the tool raised")
+        return results
     if not isinstance(answer, dict):
-        return [_no("7 orchestration", "the host tool answers", str(answer)[:120])]
+        results = [_no("7 orchestration", "the host tool answers", str(answer)[:120])]
+        _unreached(results, "7 orchestration", ORCHESTRATION_CHECKS[1:],
+                   "the tool answered with something that is not a result")
+        return results
     status = str(answer.get("status") or "")
     ok = status == Status.VERIFIED_SUCCESS and answer.get("receipt")
     results = [_ok("7 orchestration", "the host tool answers", status)
@@ -475,25 +586,42 @@ def run(agent: Any, workspace: Path, *, allow_destructive: bool = False,
             _shutil.rmtree(workspace, ignore_errors=True)
         workspace.mkdir(parents=True, exist_ok=True)
     groups = [
-        ("1", lambda: check_perception(agent, workspace)),
-        ("2", lambda: check_input(agent, workspace, allow_destructive=allow_destructive)),
-        ("3", lambda: check_app_lifecycle(agent, workspace)),
-        ("4", lambda: check_filesystem(agent, workspace, allow_destructive=allow_destructive)),
-        ("5", lambda: check_commands(agent, workspace, allow_destructive=allow_destructive)),
-        ("6", lambda: check_security(agent, workspace)),
-        ("7", lambda: check_orchestration(agent, workspace)),
-        ("8", lambda: check_reliability(agent, workspace)),
+        ("1", "1 perception", lambda: check_perception(agent, workspace)),
+        ("2", "2 input",
+         lambda: check_input(agent, workspace, allow_destructive=allow_destructive)),
+        ("3", "3 applications", lambda: check_app_lifecycle(agent, workspace)),
+        ("4", "4 filesystem",
+         lambda: check_filesystem(agent, workspace, allow_destructive=allow_destructive)),
+        ("5", "5 commands",
+         lambda: check_commands(agent, workspace, allow_destructive=allow_destructive)),
+        ("6", "6 security", lambda: check_security(agent, workspace)),
+        ("7", "7 orchestration", lambda: check_orchestration(agent, workspace)),
+        ("8", "8 reliability", lambda: check_reliability(agent, workspace)),
     ]
     results: List[Result] = []
-    for key, call in groups:
+    for key, label, call in groups:
         if only and key not in only:
             continue
         try:
-            results.extend(call())
+            produced = call()
         except Exception as exc:  # noqa: BLE001 - one broken group must not hide the rest
-            results.append(_no(f"{key}", "the group ran",
-                               f"{type(exc).__name__}: {exc}"))
+            produced = [_no(label, "the group ran", f"{type(exc).__name__}: {exc}")]
+        results.extend(_complete(label, produced))
     return results
+
+
+def _complete(label: str, produced: List[Result]) -> List[Result]:
+    """Every check the group plans, whether or not the group got that far.
+
+    A group that raises or returns early used to shrink the total, so the same script
+    printed 36 checks on one machine and 20 on another and the number in the document
+    was right on neither. The missing ones are now reported as skipped, with the reason.
+    """
+    planned = PLANNED.get(label, [])
+    seen = {item.name for item in produced}
+    missing = [name for name in planned if name not in seen]
+    return produced + [_skip(label, name, "not reached: the group ended before this check")
+                       for name in missing]
 
 
 def summarise(results: List[Result]) -> Dict[str, Any]:
