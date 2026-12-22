@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 121 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 122 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -167,7 +167,7 @@ from the moment of stamping while `timestamp_utc` came from the action's start, 
 receipt carried two instants apart by the action's duration. `local_zone` now takes
 the moment to show and the receipt passes its own start; on Windows the conversion
 goes through `astimezone()`, so that date's daylight saving applies rather than
-today's. 2 tests assert the fields are the same instant on a receipt whose action
+today's. `tests/test_phase1_host.py` asserts the fields are the same instant on a receipt whose action
 was two hours ago.
 
 **3. Temporal and project context on receipts.** `timestamp_utc` (ISO 8601, Z),
@@ -202,7 +202,19 @@ numbers are the ones in section E of this document, read out of that run's log, 
 `scripts/phase1_numbers.py` regenerates the commit list and fails the build when a
 document disagrees with the code. The capability matrix is regenerated from `risk.py`.
 
-**6. Regression and CI.** Phase 1 tests, the full Phase 0 suite, Linux 3.10, Linux
+What that check covers, and what it does not: it compares every integer followed by
+`tests`, `native checks`, `activation methods` or `commits` with the number the code and
+git produce, whatever the sentence around it: a total written as "unit tests green", as
+"in total run offline", or as "Ran N tests" is compared the same way, and editing a count
+without the suite moving fails the check. It skips four kinds of line, deliberately, and
+this is the list: git's generated commit list (git's text, not a claim here); a line that
+names a test file (that file's own count is checked against the file); a line that breaks
+the total down, such as "66 for the core" (prose cannot be read for a breakdown); and a
+sentence about a past run, a commit or a quoted past claim. So the check is a checker of
+totals, not of every number in this document, and the four skips are named rather than
+left to be discovered.
+
+**6. Regression and CI.** The Phase 1 suite, the full Phase 0 suite, Linux 3.10, Linux
 3.11, Windows 3.10 and the Docker build, all in the run named in section E. Security
 regression tests for the new input restrictions are in
 `tests/test_phase1_operations.py::TestInputIntoAShellNeedsAYes`.
@@ -827,7 +839,8 @@ this report does not call the boundary complete while they stand:
 | `importlib.import_module("core.host.winapi")` | the import sweep reads string arguments too, so this one is caught; `__import__` with a computed name is not | a process boundary |
 | `command_id` on the grant | it is carried and checked when a caller passes one; the two dispatch sites do not pass one, so it is a record, not an enforcement | compute the command id at dispatch time in `agent.py` and pass it |
 | the target digest at the two dispatch sites | the digest is bound at approval and re-checked by `_revalidate_target`, but the grant does not carry it into `_send` | pass the digest into `grants.mint` at both sites and check it in the lease |
-| the native harness's decision | the harness asks the policy to record a decision for its own presses, through `tests/decisions.py`, which is in the test tree | nothing; it is a test helper, and production code has none |
+| the native harness's decision | the harness asks the policy to record a decision for its own presses, through `tests/decisions.py` | nothing. The wrapper is in the test tree; the function it calls is not. `policy._register_test_decision`, `policy._seal_decision` and a write into `policy._DECISIONS` are ordinary production code, and the reviewer reached one of them and minted a key press. The underscore says what they are for, not who can call them |
+| a decision recorded from production code | nothing in the process stops it: a caller who names `policy._register_test_decision` or `_seal_decision` is asking the policy for a decision nobody made, and gets one | a process boundary, or a decision store the dispatcher cannot write to |
 | the simulated backend's own key lists | they are ordinary Python attributes | not a production path; the real backend has no such lists |
 
 The honest statement is narrower than "the boundary holds". Every route this tree
@@ -1032,13 +1045,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-121 commits, then this document, which is the 122nd. Its own sha
+122 commits, then this document, which is the 123rd. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 122.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 123.
 
 ```
 this commit  The report's numbers are this run's numbers
+2ff3276 The decision is recorded, not just sealed; the harness works off Windows again
 506f734 Numbers at the tip: the boundary round's own counts
 aa24982 The boundary drawn against the code, with what is still open marked not approved
 ad196de Four properties, each with a test that fails when it breaks, and seven holes closed

@@ -196,6 +196,66 @@ def numbers() -> dict:
             "commits": commits()}
 
 
+def _without_commit_list(text: str) -> str:
+    """The document with git's generated commit list removed.
+
+    The list is git's own text, not a claim this document makes: a commit subject may say
+    "5 tests" without stating a count of the suite.
+    """
+    start = text.find("```\nthis commit")
+    if start == -1:
+        return text
+    end = text.find("```", start + 3)
+    return text[:start] + (text[end:] if end != -1 else "")
+
+
+def _sentence_around(text: str, position: int) -> str:
+    start = max(text.rfind(". ", 0, position), text.rfind("\n", 0, position)) + 1
+    end = text.find(". ", position)
+    return text[start:end if end != -1 else position + 200]
+
+
+def _historical(sentence: str) -> bool:
+    """Is this sentence about a past run or an earlier state, not about the tree now?
+
+    A number attached to a commit, a run id, or a quoted past claim is a record, and the
+    check cannot compare it with today's tree. It says so rather than guessing: these are
+    skipped, and the report states which sentences the check covers.
+    """
+    return bool(re.search(r"run \d{4,}|`[0-9a-f]{7,40}`|\bcommit\b|came to claim|"
+                          r"claim in the header|at the time", sentence))
+
+
+def _expected_for(noun: str, data: dict, line: str, value: int, files_named: list):
+    """What this number has to be, or None when the line is about a part.
+
+    The check is deliberately blunt: a number followed by one of the four nouns is a
+    claim about the tree, and it has to equal the tree's number. Two kinds of line are
+    not claims about the whole and are skipped - a line naming a test file, whose count
+    is checked against that file, and a line that breaks the total down ("66 for the
+    core"), which this check cannot verify from prose. Both are stated in the report.
+    """
+    if noun == "tests":
+        total = data["tests"]
+    elif noun == "native checks":
+        total = data["native"]
+    elif noun == "activation methods":
+        total = data["activation_methods"]
+    else:
+        total = data["commits"]
+        if total is None:
+            return None
+        # The documentation commit cannot count itself, so N and N-1 are both honest.
+        return None if value in (total, total - 1) else total
+    if files_named:
+        if len(files_named) == 1 and value == data["per_module"][files_named[0]]:
+            return None
+        return total
+    if " for the " in line:
+        return None
+    return total
+
+
 def check(report_text=None, document_text=None, readme_text=None) -> int:
     """Do the documents agree with the code and with git?
 
@@ -213,34 +273,28 @@ def check(report_text=None, document_text=None, readme_text=None) -> int:
         ROOT / "README.md").read_text(encoding="utf-8")
 
     for name, text in (("report", report), ("document", document), ("README", readme)):
-        for stated in re.findall(r"Ran (\d+) tests", text):
-            if int(stated) != data["tests"]:
-                problems.append(f"{name}: 'Ran {stated} tests' but the suite has "
-                                f"{data['tests']}")
-        for stated in re.findall(r"(\d+) tests, no network", text):
-            if int(stated) != data["tests"]:
-                problems.append(f"{name}: '{stated} tests, no network' but the suite has "
-                                f"{data['tests']}")
-        # The headline claims, wherever they sit. A count that is edited without the
-        # suite moving - "2154" to "2150" - used to pass, because only the two phrases
-        # above were compared. These catch the numbers a reader actually trusts.
-        for stated in re.findall(r"(\d+) native checks", text):
-            if int(stated) != data["native"]:
-                problems.append(f"{name}: '{stated} native checks' but there are "
-                                f"{data['native']}")
-        for stated in re.findall(r"(\d+) tests (?:green|run offline)", text):
-            if int(stated) != data["tests"]:
-                problems.append(f"{name}: '{stated} tests' but the suite has "
-                                f"{data['tests']}")
-        for stated in re.findall(r"verified where it can be: (\d+) tests", text):
-            if int(stated) != data["tests"]:
-                problems.append(f"{name}: 'verified where it can be: {stated} tests' but "
-                                f"the suite has {data['tests']}")
-        for stated in re.findall(r"over all (\d+) modules", text):
-            modules = len(list((ROOT / "tests").glob("test_*.py")))
-            if int(stated) != modules:
-                problems.append(f"{name}: 'over all {stated} modules' but there are "
-                                f"{modules}")
+        # Every count in the document, whatever the sentence around it. A phrase matcher
+        # is a machine for passing: "2156 unit tests green" and "All 2156 tests in total
+        # run offline" both read as claims, and neither matched the two phrases the old
+        # check knew. This walks each integer followed by one of the four nouns and
+        # compares it with the number the code and git actually produce.
+        body = _without_commit_list(text)
+        for line_number, line in enumerate(body.splitlines(), 1):
+            if _historical(line):
+                continue
+            files_named = [path for path in data["per_module"] if path in line]
+            for match in re.finditer(
+                    r"(\d[\d,]*)[ \t]+(?:unit[ \t]+|native[ \t]+|total[ \t]+|"
+                    r"apartment[ \t]+|whole[ \t]+)*"
+                    r"(tests|native checks|activation methods|commits)\b", line):
+                stated, noun = match.group(1), match.group(2)
+                value = int(stated.replace(",", ""))
+                expected = _expected_for(noun, data, line, value, files_named)
+                if expected is None:
+                    continue
+                if value != expected:
+                    problems.append(f"{name}:{line_number}: '{stated} {noun}' but the "
+                                    f"tree has {expected}")
 
     for stated in re.findall(r"rev-list --count 3fc4ab6..HEAD\S* on this branch gets (\d+)",
                              report):

@@ -156,13 +156,15 @@ class TestEverySendingFunctionDemandsAGrant(unittest.TestCase):
         for path in sorted(HOST.glob("*.py")):
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):
-                if not isinstance(node, ast.FunctionDef) or node.name == "_send":
+                # `_libs` binds the prototype (`argtypes`), it does not call it.
+                if not isinstance(node, ast.FunctionDef) or node.name in {"_send", "_libs"}:
                     continue
                 for child in ast.walk(node):
                     if isinstance(child, ast.Constant) and child.value == "SendInput":
                         offenders.append(f"{path.name}:{node.name} names SendInput")
-                    if (isinstance(child, ast.Attribute) and child.attr == "SendInput"
-                            and not isinstance(getattr(child, "ctx", None), ast.Load)):
+                    if isinstance(child, ast.Attribute) and child.attr == "SendInput":
+                        # Any read of the name, including an alias taken here and called
+                        # later: `f = user32.SendInput` is the same door.
                         offenders.append(f"{path.name}:{node.name} reads SendInput")
         self.assertEqual(offenders, [],
                          "SendInput is reached outside the boundary function: "
