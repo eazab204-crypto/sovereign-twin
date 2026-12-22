@@ -421,17 +421,21 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-Sixty-three commits, then this document, which is the sixty-fourth. Its own sha
+Sixty-six commits, then this document, which is the sixty-seventh. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 66.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 67.
 
 ```
 this commit  The report's numbers are this run's numbers
+d622bf9 The report carries the run on this commit
 6c12792 S_FALSE owes an uninitialise, and Enter has two more shapes Windows can show
+7df37c3 The report carries the run on the commit, and the verdict the evidence supports
 b02413d The apartment has one owner per thread, and Enter is proved by SendInput
 d51417a The report cites the run on the commit the branch is at
 fdf4d0d The three nits, and the one constant a published table could not check
+08b870b The report carries the run on the tip, and the cancelled one it replaced
+a4a637e The report fills the security gate in, including the three items that are not met
 e493b10 The document says what Enter does, and keeps five kinds of proof apart
 d5919d2 Enter is resolved to the control it would press, from identifiers read rather than recalled
 76a5f06 The report's numbers are this run's numbers, at 56 commits
