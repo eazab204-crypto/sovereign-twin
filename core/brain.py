@@ -45,7 +45,7 @@ MAX_HANDOFFS = 6
 #: `code_sandbox` here: the brain offered `code_sandbox` to the planner and then
 #: refused it as "not a worker tool", which is a worker the model could see and
 #: the brain would not hand anything to.
-WORKER_TOOLS = ("browser", "code_sandbox", "files", "memory")
+WORKER_TOOLS = ("browser", "code_sandbox", "files", "memory", "host")
 
 
 @dataclass(frozen=True)

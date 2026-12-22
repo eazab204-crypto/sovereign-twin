@@ -35,6 +35,7 @@ from tools.browser_actions_tool import BrowserActionsTool
 from tools.code_map_tool import CodeMapTool
 from tools.dispatch_team_tool import DispatchTeamTool
 from tools.research_tutor import ResearchTutorTool
+from tools.host_tool import HostTool
 
 DEFAULT_MAX_STEPS = 8
 
@@ -141,6 +142,13 @@ class SovereignOrchestrator:
                 lambda: ResearchTutorTool(
                     self.settings, router=self.router, director=self.director
                 ),
+            ),
+            (
+                # The Windows host agent. It builds its own backend on first use,
+                # so a machine without one offers the tool and refuses the call
+                # with a reason rather than failing at boot.
+                "host",
+                lambda: HostTool(self.settings),
             ),
         )
         # Stage 3 connectors only appear when they are configured, so an

@@ -46,7 +46,11 @@ DISTRIBUTION_MODULES: Dict[str, str] = {
 #: ships separately: the worker image, Blender's own interpreter, or an optional
 #: extra the code already explains in a comment.
 LAZY_OR_OPTIONAL = {"playwright", "bpy", "torch", "diffusers", "fastapi", "uvicorn",
-                    "imageio", "requests"}
+                    "imageio", "requests",
+                    # Phase 1: the host agent's UI Automation reader. Windows only,
+                    # imported inside the function, and the Win32 control tree is
+                    # what answers when it is absent.
+                    "comtypes"}
 
 LOCAL_PACKAGES = {"core", "config", "tools", "integrations", "main", "scripts", "tests"}
 

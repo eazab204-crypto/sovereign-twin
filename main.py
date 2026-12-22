@@ -1142,6 +1142,11 @@ def wire_teams(system: dict, args: Any = None, *, channel: Any = None,
         # teams ask - and remembers the question on disk so a resumed run can
         # collect the answer instead of asking again.
         browser.set_approval_channel(channel, gate=gate)
+    # The host agent's destructive actions answer to the same gate: a deletion or
+    # a forced close is one approval away, in the same audit chain as the rest.
+    host_tool = orchestrator._resolve_tool("host")
+    if host_tool is not None and hasattr(host_tool, "set_approval_channel"):
+        host_tool.set_approval_channel(channel, gate=gate)
     orchestrator.configure_teams(registry=registry, roots=roots, channel=channel, gate=gate,
                                  adapters=workflow_adapters(system, stage_root=roots["stage"]))
     tool = orchestrator._resolve_tool("dispatch_team")

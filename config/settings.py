@@ -108,6 +108,31 @@ class Settings(BaseModel):
     # never ride into git history on the next `git add -A`. It lives beside
     # the checkout, in a folder of its own, and `memory/` is ignored.
     memory_dir: Path = Path.home() / ".sovereign-twin" / "memory"
+
+    # --- Phase 1: the Windows host agent ---------------------------------
+    # Where the host agent may work. Empty means the workspace, which is the
+    # allowlist; an entry here is a second folder he has decided the agent may
+    # touch, and a protected system directory is refused even here.
+    host_workspace_roots: List[str] = Field(default_factory=list)
+    host_allow_read_outside: bool = False
+    host_allow_network_paths: bool = False
+    host_min_delete_depth: int = 2
+    #: Every moderate action asks the owner. Off by default: editing a project
+    #: file inside the workspace is the agent's ordinary job.
+    host_require_approval_for_moderate: bool = False
+    #: Elevation, registry, services, disks and credential reads. Phase 1 has no
+    #: implementation behind any of them; this switch is the second lock.
+    host_allow_privileged: bool = False
+    host_allow_input: bool = True
+    host_allowed_executables: List[str] = Field(default_factory=list)
+    host_max_risk: str = "sensitive"
+    host_backend: str = "auto"
+    host_retries: int = 1
+    host_evidence_dir: Path = PROJECT_ROOT / "workspace" / "outputs" / "host-evidence"
+    host_command_max_timeout_s: float = 600.0
+    host_command_output_bytes: int = 1048576
+    host_allow_encoded_commands: bool = False
+    host_command_ask_for_deletion: bool = True
     #: Written procedures - when they apply, the steps, the traps, how it ends.
     procedures_dir: Path = PROJECT_ROOT / "procedures"
 
@@ -347,6 +372,21 @@ class Settings(BaseModel):
             "sandbox_memory_mb": _env_int("SANDBOX_MEMORY_MB", 512),
             "sandbox_cpu_seconds": _env_int("SANDBOX_CPU_SECONDS", 60),
             "sandbox_max_output_bytes": _env_int("SANDBOX_MAX_OUTPUT_BYTES", 65536),
+            "host_workspace_roots": _env_list("HOST_WORKSPACE_ROOTS"),
+            "host_allow_read_outside": _env_bool("HOST_ALLOW_READ_OUTSIDE", False),
+            "host_allow_network_paths": _env_bool("HOST_ALLOW_NETWORK_PATHS", False),
+            "host_min_delete_depth": _env_int("HOST_MIN_DELETE_DEPTH", 2),
+            "host_require_approval_for_moderate": _env_bool("HOST_REQUIRE_APPROVAL_FOR_MODERATE", False),
+            "host_allow_privileged": _env_bool("HOST_ALLOW_PRIVILEGED", False),
+            "host_allow_input": _env_bool("HOST_ALLOW_INPUT", True),
+            "host_allowed_executables": _env_list("HOST_ALLOWED_EXECUTABLES"),
+            "host_max_risk": _env_str("HOST_MAX_RISK", "sensitive") or "sensitive",
+            "host_backend": _env_str("HOST_BACKEND", "auto") or "auto",
+            "host_retries": _env_int("HOST_RETRIES", 1),
+            "host_command_max_timeout_s": _env_float("HOST_COMMAND_MAX_TIMEOUT_S", 600.0),
+            "host_command_output_bytes": _env_int("HOST_COMMAND_OUTPUT_BYTES", 1048576),
+            "host_allow_encoded_commands": _env_bool("HOST_ALLOW_ENCODED_COMMANDS", False),
+            "host_command_ask_for_deletion": _env_bool("HOST_COMMAND_ASK_FOR_DELETION", True),
             "request_timeout": _env_float("REQUEST_TIMEOUT_SECONDS", 60.0),
             "model_misfire_retries": _env_int("MODEL_MISFIRE_RETRIES", 2),
             "gemini_api_key": _env_str("GEMINI_API_KEY"),

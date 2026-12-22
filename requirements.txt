@@ -39,3 +39,11 @@ python-bidi>=0.5,<1
 # 2026-10-01, and the runtime upgrade to 3.12 or 3.13 belongs before the Phase 7
 # packaging, tracked on its own.
 google-re2==1.1.20251105
+
+# --- Phase 1: the Windows host agent (optional) --------------------------
+# The host agent's structured UI Automation tree needs comtypes: a Windows-only
+# package with a type-library generation step, so it cannot be a hard dependency
+# of a project that installs on Linux. Without it the agent inspects a window's
+# Win32 control tree instead and the receipt says which source answered.
+#   pip install comtypes
+# comtypes>=1.4,<2
