@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 27 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 32 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -106,11 +106,12 @@ purpose is to run something else (`mshta`, `regsvr32` with a remote scriptlet,
 destructive, so every one goes to the owner, and a refused verb is `DENIED` at the
 door rather than after the question.
 
-**5. Report reconciled** with the branch as it stands: 27 commits relative to
-`3fc4ab6`, 1874 tests, 117 Windows skips and 30 Linux skips, CI run 50992867152 on
-`43eb068`, the capability matrix regenerated from `risk.py`, and local acceptance
-coverage stated per capability in section F. Every number in this document was read
-out of that run's log, not written before it.
+**5. Report reconciled** with the branch as it stands: 32 commits relative to
+`3fc4ab6` (`git rev-list --count 3fc4ab6..HEAD` at the tip of this branch, this
+document included), 1880 tests, 117 Windows skips and 30 on each Linux job, CI run
+50996175010 on `02e92a1`, the capability matrix regenerated from `risk.py`, and local
+acceptance coverage stated per capability in section F. Every number in this document
+was read out of that run's log, not written before it.
 
 **6. Regression and CI.** Phase 1 tests, the full Phase 0 suite, Linux 3.10, Linux
 3.11, Windows 3.10 and the Docker build, all in the run named in section E. Security
@@ -150,19 +151,15 @@ would be over-gated rather than under-gated.
 
 ## E. CI
 
-Run 50992867152 on `43eb068`:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/50992867152
+Run 50996175010 on `02e92a1`:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/50996175010
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 1874 tests in 106.921s`, `OK (skipped=30)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 1874 tests in 93.902s`, `OK (skipped=30)` |
-| Windows 3.10 (windows-latest) | success | `Ran 1874 tests in 140.977s`, `OK (skipped=117)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 1880 tests in 107.766s`, `OK (skipped=30)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 1880 tests in 107.371s`, `OK (skipped=30)` |
+| Windows 3.10 (windows-latest) | success | `Ran 1880 tests in 178.315s`, `OK (skipped=117)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
-
-The commits after `43eb068` change this document only. Run 50993867507 on `480051f`
-repeats the result with the same numbers: `Ran 1874 tests`, `OK (skipped=30)` on both
-Linux jobs and `OK (skipped=117)` on Windows, Docker green.
 
 Skips on the Windows runner: 117, every one with a written reason. The printed reason
 lines are 40 POSIX permission bits, 40 POSIX shell-script fake engines, 27 missing
@@ -170,7 +167,7 @@ real browser, 6 `setrlimit`, 2 `killpg`, 1 `flock`, 1 fake Blender and 1 Playwri
 118 lines for 117 skips, because `test_the_posix_group_kill_is_the_one_used` prints a
 skip line in two places under one count.
 
-Local, this session: 1874 tests green in five chunks covering all 34 modules.
+Local, this session: 1880 tests green in five chunks covering all 34 modules.
 
 ## F. Capability verification matrix
 
@@ -261,12 +258,18 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-Twenty-six commits, then this document, which is the twenty-seventh. Its own sha
-cannot appear in its own text, so the first line below names it rather than
-carrying a sha that would be wrong the moment the file is committed.
+Thirty-one commits, then this document, which is the thirty-second. Its own sha
+cannot appear in its own text, so the first line below names it rather than carrying
+a sha that would be wrong the moment the file is committed. A reader who runs
+`git rev-list --count 3fc4ab6..HEAD` on this branch gets 32.
 
 ```
 this commit  The report's numbers are this run's numbers
+02e92a1 An exception on the way no longer leaves the window open
+ba98cf1 The prompt names the window, and the terminal list covers ConEmu and cmder
+bca167b The window is judged by what it is, not by its handle number
+08a0449 The report cites the run on the commit the branch is at
+480051f The report's numbers are this run's numbers
 43eb068 The acceptance run leaves one directory, and closes the window it opened
 105172f A receipt says which session it came from, and the document says what it does not
 9713fb3 Input goes to the window it was authorised against
