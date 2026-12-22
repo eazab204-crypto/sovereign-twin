@@ -149,6 +149,52 @@ row for the *same* digest, and every issue, grant, deny and spend is in the same
 hash-chained audit log as everything else the twin does. The `host` tool can ask
 for an approval and has no way to grant one.
 
+### Input is authorised against the control it lands on
+
+A window is not the last question. An ordinary application can hold a button that
+deletes a project, and the keyboard is one keystroke from the same place: Enter
+activates whatever has the focus. So a click, and a key that activates something, are
+judged by the *control* they would reach.
+
+The control is resolved before the decision: for a click, the smallest element whose
+box contains the point; for Enter or Space, the element that has the focus. The
+resolution goes through `HostBackend.gui_tree`, which is UI Automation where an
+automation client exists (`ElementFromPoint`, `GetFocusedElement`, the element's role,
+name, automation id and the patterns it supports), the Win32 child windows otherwise,
+and an honest "nothing can see inside this window" when neither answers.
+
+`core/host/gui.py` makes the judgement and does nothing else. It says destructive when:
+
+* the control's name or automation id says so - delete, remove, erase, wipe, format,
+  reset, overwrite, revoke, disable, discard, uninstall, "clear all", "empty trash",
+  "move to trash", "don't save", "permanently delete";
+* the control is an affirmative one - OK, Yes, Confirm, Continue, Apply - **and** the
+  dialog it sits in is about destroying something. "OK" is harmless in a colour
+  picker and destructive in "Delete this project? This cannot be undone", and what
+  separates them is the dialog's own text and title, not the word on the button;
+* the keystroke is Shift+Delete, Ctrl+Shift+Delete, Ctrl+Delete or Shift+Backspace,
+  which delete without a recycle bin or a dialog;
+* the control cannot be identified at all, which is treated as dangerous rather than
+  safe.
+
+It says not destructive when the control is an ordinary button, menu item or link, or
+when it cannot be activated at all: a disabled Delete button does nothing, and an edit
+box named "Delete reason" is a place to type, not an action. Typing text is not an
+activation and is not judged here; moving the pointer is not a click.
+
+The control's identity - role, name, automation id, box - goes into the approval
+digest next to the window's, so an approval given for "Keep" cannot be spent on the
+"Delete" that replaced it, and an approval for one window cannot be spent on another.
+The control is read again immediately before the input and any change refuses. The
+receipt records the window, the control, whether the inspection succeeded, and the
+sentence that decided the grade.
+
+What this cannot see, stated plainly: an interface a program draws itself - a game, a
+canvas, a toolkit with no automation provider - presents one window and no controls.
+Nothing can say what is under the point there, so a click in one asks. That is the
+cost of not guessing, and it is the honest boundary of this protection: it knows the
+signals a control carries, and it does not know what a program means by them.
+
 ### Input is authorised against the window it lands on
 
 A click, a key press or typing is not treated as harmless. The facade resolves the
@@ -260,7 +306,7 @@ refused, and has no code path.
 | `fs.stat` | read_only | yes | the size and digest are read from the file itself |
 | `fs.write` | moderate_risk | yes | the file exists and its digest equals the digest of the bytes sent |
 | `key.hotkey` | destructive | yes | the combination was delivered with every modifier held |
-| `key.press` | low_risk | yes | the window that was asked for is still the foreground window and the key was delivered to it |
+| `key.press` | low_risk | yes | the window that was asked for is still the foreground window, the control with the focus was re-read, and the key was delivered |
 | `mouse.click` | low_risk | yes | the pointer is at the coordinate, and the window under it before the click is the window under it after |
 | `mouse.drag` | low_risk | yes | the window under the start point and the window under the end point were both re-read and both are the authorised window, and the pointer ends at the destination |
 | `mouse.move` | low_risk | yes | the pointer reads back at the requested coordinate |
@@ -273,7 +319,7 @@ refused, and has no code path.
 | `screen.monitors` | read_only | yes | the list is non-empty and every rectangle has a positive area |
 | `service.control` | privileged | **no** | the service's state reads back as the state that was requested |
 | `system.config` | privileged | **no** | the setting reads back with the value that was requested |
-| `text.type` | destructive | yes | the typed text is reported as delivered, and the count of characters sent matches the string |
+| `text.type` | destructive | yes | the typed text is reported as delivered, the count of characters sent matches the string, and the window was re-read before the typing |
 | `window.active` | read_only | yes | the handle matches a second read of the foreground window |
 | `window.close` | destructive | yes | the window is gone, or the receipt says it refused to close |
 | `window.focus` | moderate_risk | yes | the foreground window reads back as the requested handle |
@@ -394,6 +440,17 @@ the receipt records what ran, what it printed and what the check observed.
 - **8.3 short names and trailing spaces** in a path are normalised where this
   process can see the disk; a path that does not exist yet is compared through
   its nearest existing ancestor.
+- **GUI risk is judged from what a control says about itself.** A button named "Go"
+  that deletes every row is invisible to the classification, and a control whose
+  provider lies about its role is believed. What is protected is the small, honest set
+  of signals above; what is not is semantics.
+- **A custom-drawn interface asks on every click.** UI Automation and the Win32 child
+  tree both see nothing there, so the target is unidentified and unidentified is
+  dangerous. Over-asking on a canvas is the deliberate side of that trade.
+- **The keyboard is judged at the focused control, not at the dialog's default
+  button.** Enter on a dialog whose *default* button is destructive but whose focus is
+  elsewhere is judged by the focus. The dialog's own text still decides for an
+  affirmative control, which covers the common confirmation.
 - **The grant is a mistake guard, not an in-process boundary** (section 5).
 - **A window that changes between the re-read and the injection is recorded, not
   prevented.** The window under a click is read again immediately before it lands and

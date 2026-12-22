@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 39 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 42 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -84,6 +84,20 @@ action refuses) and after it (the receipt is `EXECUTED_UNVERIFIED`, never
 back `APPROVAL_REQUIRED` rather than a grant, and an approval prompt that names the
 window by its title and process, with the handle kept.
 
+**1b. A click or a keystroke is judged by the control it would land on.** The
+layer asked which window an input was aimed at and never what was inside it, so a
+Delete button in an ordinary application was a low-risk click and Enter activated
+whatever had the focus. `core/host/gui.py` classifies the target control from its
+role, name, automation id and the text of the dialog it sits in, with UI Automation
+first (`ElementFromPoint`, `GetFocusedElement`), the Win32 child tree second, and an
+honest "cannot see inside" that the policy treats as dangerous. The control's identity
+is in the approval digest, so an approval for one control cannot be spent on another;
+it is re-read immediately before the input; the receipt records the window, the
+control, whether inspection succeeded and the sentence that decided the grade.
+Twenty-eight tests, nineteen of which drive the facade and fail against the commit
+before it. What it cannot do is stated in the document: a custom-drawn interface
+presents no controls, so a click there asks.
+
 **2a. A drag is bound at both ends.** A drag was authorised against the window
 under its start point and released anywhere, so a drag from Notepad that ended in a
 terminal pasted into it and passed every check. The end point is now read and judged
@@ -137,10 +151,10 @@ purpose is to run something else (`mshta`, `regsvr32` with a remote scriptlet,
 destructive, so every one goes to the owner, and a refused verb is `DENIED` at the
 door rather than after the question.
 
-**5. Report reconciled** with the branch as it stands: 39 commits relative to
+**5. Report reconciled** with the branch as it stands: 42 commits relative to
 `3fc4ab6` (`git rev-list --count 3fc4ab6..HEAD` at the tip of this branch, this
-document included), 1887 tests, 117 Windows skips and 31 on each Linux job, CI run
-51002763919 on `4e7f307`, the capability matrix regenerated from `risk.py`, and local
+document included), 1917 tests, 117 Windows skips and 31 on each Linux job, CI run
+51011239910 on `84e393e`, the capability matrix regenerated from `risk.py`, and local
 acceptance coverage stated per capability in section F. Every number in this document
 was read out of that run's log, not written before it.
 
@@ -175,7 +189,9 @@ risk ceiling; every destructive action through the approval store; every shell c
 through the refusal list including the encoded-command family with quoted payloads;
 secrets redacted out of receipts; input target-aware.
 
-Remaining risks, stated: a window that changes between the re-read and the injection
+Remaining risks, stated: GUI risk is judged from what a control says about itself,
+so a button named "Go" that deletes every row is invisible to it and a provider that
+lies about a role is believed; a window that changes between the re-read and the injection
 of the input - the receipt shows it as `EXECUTED_UNVERIFIED` with both window ids
 rather than preventing it, which is the honest limit of a re-read; the command
 families above; a grant forged in-process; a
@@ -185,14 +201,14 @@ would be over-gated rather than under-gated.
 
 ## E. CI
 
-Run 51002763919 on `4e7f307`:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51002763919
+Run 51011239910 on `84e393e`:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51011239910
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 1887 tests in 98.892s`, `OK (skipped=31)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 1887 tests in 96.420s`, `OK (skipped=31)` |
-| Windows 3.10 (windows-latest) | success | `Ran 1887 tests in 200.859s`, `OK (skipped=117)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 1917 tests in 114.645s`, `OK (skipped=31)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 1917 tests in 115.506s`, `OK (skipped=31)` |
+| Windows 3.10 (windows-latest) | success | `Ran 1917 tests in 143.481s`, `OK (skipped=117)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
 The new security and timezone tests were read out of the Windows log, not assumed:
@@ -212,7 +228,7 @@ real browser, 6 `setrlimit`, 2 `killpg`, 1 `flock`, 1 fake Blender and 1 Playwri
 118 lines for 117 skips, because `test_the_posix_group_kill_is_the_one_used` prints a
 skip line in two places under one count.
 
-Local, this session: 1887 tests green in five chunks covering all 34 modules.
+Local, this session: 1917 tests green in five chunks covering all 35 modules.
 
 ## F. Capability verification matrix
 
@@ -303,13 +319,16 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-Thirty-eight commits, then this document, which is the thirty-ninth. Its own sha
+Forty-one commits, then this document, which is the forty-second. Its own sha
 cannot appear in its own text, so the first line below names it rather than carrying
 a sha that would be wrong the moment the file is committed. A reader who runs
-`git rev-list --count 3fc4ab6..HEAD` on this branch gets 39.
+`git rev-list --count 3fc4ab6..HEAD` on this branch gets 42.
 
 ```
 this commit  The report's numbers are this run's numbers
+84e393e The Windows backend lost its methods, and a Linux test now says so
+9a7790a A click or a keystroke is judged by the control it would land on
+9de0acf The report's numbers are this run's numbers, at 39 commits
 4e7f307 A drag's drop is authorised too
 dc2a415 Both clocks on a receipt are the same instant
 4c011a2 The report's numbers are this run's numbers, at 36 commits
