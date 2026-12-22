@@ -70,6 +70,16 @@ class TestTheDocumentsAgreeWithTheCode(unittest.TestCase):
             refuse(report.replace("32 native checks", "thirty-two native checks", 1),
                    "count in words")
 
+        with self.subTest(mutation="a number word with the noun separated"):
+            refuse(report.replace("32 checks:", "thirty-two checks:", 1), "count in words")
+
+        with self.subTest(mutation="a quantity word: a dozen"):
+            refuse(report.replace("32 checks:", "a dozen checks:", 1), "count in words")
+
+        with self.subTest(mutation="a quantity word: half"):
+            refuse(report.replace("32 native checks", "half the native checks", 1),
+                   "count in words")
+
         with self.subTest(mutation="header count that disagrees with git"):
             refuse(re.sub(r"\d+ commits on top of the Phase 0 tip",
                           "56 commits on top of the Phase 0 tip", report, count=1),

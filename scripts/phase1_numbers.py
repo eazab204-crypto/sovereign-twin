@@ -230,8 +230,13 @@ def check(report_text=None, document_text=None, readme_text=None) -> int:
         r"(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?"
         r"|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen"
         r"|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)")
-    for match in re.finditer(rf"(?<![\w-])({number_word})\b[^.\n]{{0,40}}?"
-                             r"\b(native checks|commits|tests)\b", report, flags=re.I):
+    # A count in words is invisible to every numeric comparison, so the check refuses
+    # one wherever it sits: a number word, or a vague quantity, within a sentence of
+    # "checks", "commits" or "tests".
+    vague = r"dozen|dozens|couple|half|several|handful|majority|scores"
+    quantity = rf"{number_word}|{vague}"
+    for match in re.finditer(rf"(?<![\w-])({quantity})\b[^.\n]{{0,40}}?"
+                             r"\b(checks|commits|tests)\b", report, flags=re.I):
         problems.append(f"report: '{match.group(1)} ... {match.group(2)}' is a count in "
                         "words, which no check can compare; write it as digits")
 

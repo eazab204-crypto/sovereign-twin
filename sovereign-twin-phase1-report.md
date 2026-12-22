@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 72 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 73 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -316,9 +316,12 @@ failure it missed:
 * **Counts written in words were invisible.** A count spelled out before "native
   checks" could be edited with every numeric check still green. The report now writes
   counts as digits, and `--check` fails on a spelled-out count instead of skipping it:
-  each word in its small list (`thirty-one` through `thirty-four`, `eight` through
-  `twelve`) is searched for up to 40 characters before "native checks", and the
-  "N of them" forms are checked the same way.
+  a number word (`thirty-two`) or a vague quantity (`a dozen`, `half`, `several`)
+  within a sentence of "checks", "commits" or "tests" is a failure. The guard reads
+  this report; the other documents' prose counts are not policed by it, and a count
+  written as a digit that is simply wrong is caught only by the comparisons above,
+  which cover the suite total, the native and Enter counts, the commit count, the
+  generated list and the run ids.
 * **A "56 commits" claim in the header survived** because only one sentence was
   matched. Any `N commits` claim in the header is now compared with `git rev-list
   --count`, allowing the one extra commit that carries the document.
@@ -442,7 +445,7 @@ python scripts/host_acceptance.py --workspace C:\Users\<you>\host-acceptance --y
 
 The first run proves everything that needs no approval; the second also proves the
 destructive checks, because `--yes` is you answering the script's own prompts through
-the real approval store. The script has thirty-six checks. On the simulated desktop it
+the real approval store. The script has 36 checks. On the simulated desktop it
 reports `RESULT: 33 passed, 2 failed, 1 skipped`, and the two failures are the PowerShell
 checks on a machine with no PowerShell. On a healthy Windows 10 22H2 machine those two
 pass, so the line to expect from the second command is
@@ -469,13 +472,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-72 commits, then this document, which is the 73rd. Its own sha
+73 commits, then this document, which is the 74th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 73.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 74.
 
 ```
 this commit  The report's numbers are this run's numbers
+2065f59 The drift check passes on a full clone at the tip, and sees counts in words
 fbe7c4b The report carries the run on this commit, with the list and count generated
 3d2acc9 The predicted id comes from the control the resolver named
 4bf2d7f The report carries the run on this commit, and the one that failed before it
