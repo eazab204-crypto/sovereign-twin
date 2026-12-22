@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 97 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 98 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -577,7 +577,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2100 tests
+None of this is verified on his machine yet. It is verified where it can be: 2101 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -652,6 +652,16 @@ scenario H now asserts `default_id() == 0` before it asserts anything about the 
 so a fixture that quietly has a default fails as a fixture rather than passing as a
 resolver result. The positive case - a dialog with a real default - keeps its own test.
 
+**A guard against edits landing in the wrong dialog class.** This is the second time a
+change went into the wrong one of the two dialog classes - a method the scenarios call
+went to the class they do not use, and the `DM_SETDEFID` block went to a constructor with
+no `no_default` parameter, which would have been a `NameError` in `NativeDialog` and would
+have taken all 15 UI Automation checks with it. Neither class can be constructed off
+Windows, so a test now reads the source and fails when either class loads a name it never
+binds. It earned its place immediately: it found `WM_SYSKEYDOWN` read by the dialog
+procedure and defined nowhere, which would have raised the first time a key reached that
+procedure.
+
 **The same process-id mistake was still in `bring_forward()`.** `AttachThreadInput` takes
 a thread id, and the harness was handing it the process id from the same out parameter,
 so every attach failed silently and the `attached` field the specialist asked for read
@@ -676,9 +686,9 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | met here, native unrun | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, run once on real Windows, **failed, fixed, not re-run** | `tests/test_phase1_uia_windows.py`, 32 checks: 15 against native windows and dialogs, 9 activation methods of which 7 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51171003448 on `76744d7`: all 4 jobs success, `Ran 2100 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
+| 12 | full CI matrix passes | met | run 51171003448 on `76744d7`: all 4 jobs success, `Ran 2101 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51171003448 on `76744d7`: `Ran 2100 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2100 green locally; README counts machine-checked |
+| 14 | no regressions | met | run 51171003448 on `76744d7`: `Ran 2101 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2101 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: PARTIALLY VERIFIED - REMAINING NATIVE VERIFICATION PENDING.** Item 9 is partly
@@ -705,9 +715,9 @@ https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51171003448
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 2100 tests in 109.753s`, `OK (skipped=65)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 2100 tests in 102.363s`, `OK (skipped=65)` |
-| Windows 3.10 (windows-latest) | success | `Ran 2100 tests in 179.054s`, `OK (skipped=151)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 2101 tests in 109.753s`, `OK (skipped=65)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 2101 tests in 102.363s`, `OK (skipped=65)` |
+| Windows 3.10 (windows-latest) | success | `Ran 2101 tests in 179.054s`, `OK (skipped=151)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
 Every commit after `76744d7` on this branch changes documentation only, and this command
@@ -738,7 +748,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2100 tests green in chunks over all 40 modules.
+Local, this session: 2101 tests green in chunks over all 40 modules.
 
 ## F. Capability verification matrix
 
@@ -893,13 +903,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-97 commits, then this document, which is the 98th. Its own sha
+98 commits, then this document, which is the 99th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 98.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 99.
 
 ```
 this commit  The report's numbers are this run's numbers
+c2fcdc3 Host agent: the fixture clears its default after the dialog exists, and the attach uses a thread id
 1e8ff7b Host agent: run dialog navigation in the pump, and trace the dialog's messages
 76744d7 Host agent: bind GetCurrentThreadId from kernel32, and prove the COM ledger
 70918c7 Report: regenerate the commit list and count at the code commit

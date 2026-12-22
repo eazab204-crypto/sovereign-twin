@@ -18,6 +18,7 @@ what it actually saw rather than what it assumed.
 
 from __future__ import annotations
 
+import ast
 import queue
 import threading
 import unittest
@@ -1009,3 +1010,83 @@ def uia_changed_mode():
     from core.host import uia
 
     return uia.RPC_E_CHANGED_MODE
+
+
+class TestTheDialogFixturesDefineWhatTheyUse(unittest.TestCase):
+    """A name a dialog class reads but never binds is a NameError on Windows only.
+
+    Twice now an edit has landed in the wrong one of the two dialog classes: a method
+    added to the class the scenarios do not use, and a block reading ``no_default``
+    inside a constructor that has no such parameter. Both are invisible here, because
+    neither class can be constructed off Windows. This reads the source instead and
+    fails when a method loads a name it never binds, which is what a NameError is.
+    """
+
+    CLASSES = ("NativeDialog", "ActivationDialog")
+
+    def _module_names(self, tree):
+        """What the module itself defines: imports, top-level names, defs, classes.
+
+        Deliberately not every argument name in the file: a parameter of one function is
+        not a name another function can read, and treating it as one is how a NameError
+        slips through a check like this.
+        """
+        import ast
+        import builtins
+
+        names = set(dir(builtins))
+
+        def collect(statements):
+            for node in statements:
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    for alias in node.names:
+                        names.add((alias.asname or alias.name).split(".")[0])
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    # The name is module-level; its body is not.
+                    names.add(node.name)
+                elif isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        for inner in ast.walk(target):
+                            if isinstance(inner, ast.Name):
+                                names.add(inner.id)
+                elif isinstance(node, (ast.Try, ast.If, ast.With)):
+                    for field in ("body", "orelse", "finalbody"):
+                        collect(getattr(node, field, []) or [])
+                    for handler in getattr(node, "handlers", []) or []:
+                        if handler.name:
+                            names.add(handler.name)
+                        collect(handler.body)
+
+        collect(tree.body)
+        return names
+
+    def test_neither_dialog_class_reads_a_name_it_never_binds(self):
+        from pathlib import Path
+
+        source = Path(__file__).with_name("test_phase1_uia_windows.py").read_text()
+        tree = ast.parse(source)
+        known = self._module_names(tree)
+        classes = [node for node in tree.body
+                   if isinstance(node, ast.ClassDef) and node.name in self.CLASSES]
+        self.assertEqual(sorted(node.name for node in classes), sorted(self.CLASSES),
+                         "the dialog classes were not found; this test proves nothing")
+        problems = []
+        for klass in classes:
+            for function in [n for n in klass.body
+                             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
+                bound = set(known)
+                for node in ast.walk(function):
+                    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                        bound.add(node.id)
+                    elif isinstance(node, ast.arg):
+                        bound.add(node.arg)
+                    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                           ast.ClassDef)):
+                        # A nested function binds its own name in this scope.
+                        bound.add(node.name)
+                for node in ast.walk(function):
+                    if (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+                            and node.id not in bound):
+                        problems.append(f"{klass.name}.{function.name} reads "
+                                        f"{node.id!r}, which it never binds")
+        self.assertEqual(problems, [], "; ".join(problems))

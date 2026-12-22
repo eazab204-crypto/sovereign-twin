@@ -119,7 +119,10 @@ IDCANCEL = 2
 ID_DELETE = 200
 WM_COMMAND = 0x0111
 WM_KEYDOWN = 0x0100
+WM_KEYUP = 0x0101
 WM_CHAR = 0x0102
+WM_SYSKEYDOWN = 0x0104
+WM_SYSKEYUP = 0x0105
 WM_SETFOCUS = 0x0007
 BN_CLICKED = 0
 
@@ -227,15 +230,6 @@ class NativeDialog:
             ctypes.cast(self.template, ctypes.c_void_p), None, self.proc, 0) or 0)
         if not self.handle:
             raise OSError(f"the dialog could not be created: {ctypes.get_last_error()}")
-        self.kernel32.GetCurrentThreadId.restype = wintypes.DWORD
-        self.creation_thread = int(self.kernel32.GetCurrentThreadId())
-        if no_default:
-            # Windows gives a fresh dialog a default button whether or not one carries
-            # BS_DEFPUSHBUTTON, so a fixture that only omits the style still answers
-            # DM_GETDEFID with the first push button. Clearing it is what makes the
-            # dialog genuinely have none - and it has to be cleared after the dialog
-            # exists, which is why it is here and not beside the styles.
-            self.user32.SendMessageW(wintypes.HWND(self.handle), 0x0401, 0, 0)
         self.user32.ShowWindow(wintypes.HWND(self.handle), SW_SHOW)
         self._settle()
 
@@ -769,11 +763,20 @@ class ActivationDialog:
             ID_DELETE if destructive else IDOK)
         raw = _template(title, items)
         self.template = ctypes.create_string_buffer(raw, len(raw))
+        self.kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+        self.creation_thread = int(self.kernel32.GetCurrentThreadId())
         self.handle = int(self.user32.CreateDialogIndirectParamW(
             self.kernel32.GetModuleHandleW(None),
             ctypes.cast(self.template, ctypes.c_void_p), None, self.proc, 0) or 0)
         if not self.handle:
             raise OSError(f"the dialog could not be created: {ctypes.get_last_error()}")
+        if no_default:
+            # Windows gives a fresh dialog a default button whether or not one carries
+            # BS_DEFPUSHBUTTON, so a fixture that only omits the style still answers
+            # DM_GETDEFID with the first push button. Clearing it is what makes the
+            # dialog genuinely have none - and it has to be cleared after the dialog
+            # exists, which is why it is here and not beside the styles.
+            self.user32.SendMessageW(wintypes.HWND(self.handle), 0x0401, 0, 0)
         self.user32.ShowWindow(wintypes.HWND(self.handle), SW_SHOW)
         time.sleep(0.3)
         self.pump(0.3)
