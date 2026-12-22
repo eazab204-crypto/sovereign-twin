@@ -281,12 +281,12 @@ class CommandRunner:
     def run_powershell(self, grant: Any, command: str, *, timeout_s: float = DEFAULT_TIMEOUT_S,
                        cwd: str = "") -> CommandResult:
         require_grant(grant, "cmd.powershell")
-        return self.run("powershell", command, timeout_s=timeout_s, cwd=cwd)
+        return self.run(grant, "powershell", command, timeout_s=timeout_s, cwd=cwd)
 
     def run_cmd(self, grant: Any, command: str, *, timeout_s: float = DEFAULT_TIMEOUT_S,
                 cwd: str = "") -> CommandResult:
         require_grant(grant, "cmd.cmd")
-        return self.run("cmd", command, timeout_s=timeout_s, cwd=cwd)
+        return self.run(grant, "cmd", command, timeout_s=timeout_s, cwd=cwd)
 
     def run(self, grant: Any, kind: str, command: str, *, timeout_s: float = DEFAULT_TIMEOUT_S,
             cwd: str = "") -> CommandResult:

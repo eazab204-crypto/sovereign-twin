@@ -139,6 +139,22 @@ class TestThePathRules(unittest.TestCase):
         # Two levels below the workspace is inside the floor and allowed.
         self.assertTrue(self.policy.check_delete(str(self.root / "a" / "b" / "c.txt")))
 
+    def test_a_root_spelled_differently_from_its_resolved_path_still_contains_it(self):
+        # The Windows shape of this: a temp folder comes back as RUNNER~1 and every
+        # path under it resolves to runneradmin, so a policy holding the short form
+        # said "outside the workspace" about its own files. A symlink is the same
+        # problem on any platform, and this runs on both.
+        real = Path(tempfile.mkdtemp()) / "real"
+        real.mkdir()
+        link = Path(tempfile.mkdtemp()) / "link"
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("this filesystem cannot make a symlink")
+        policy = PathPolicy(roots=[str(link)])
+        self.assertTrue(policy.check_write(str(real / "inside.txt")))
+        self.assertTrue(policy.check_read(str(real / "inside.txt")))
+
     def test_normalisation_does_not_touch_the_disk(self):
         missing = self.root / "not-here" / "still-not-here.txt"
         self.assertTrue(self.policy.normalize(str(missing)))
@@ -418,6 +434,40 @@ class TestTheCommandPolicy(unittest.TestCase):
         decision = self.policy.check("Remove-Item C:\\workspace\\old.txt")
         self.assertTrue(decision.allowed)
         self.assertTrue(decision.requires_approval)
+
+    def test_the_wrappers_hand_the_grant_to_the_one_that_checks_it(self):
+        # A wrapper that forgets the grant is a TypeError at the bottom of the call
+        # stack and a broken command path in production; this catches the wiring
+        # without needing a shell on the runner.
+        seen = {}
+
+        class Watcher(CommandRunner):
+            def run(self, grant, kind, command, **kwargs):
+                seen["grant"] = grant
+                seen["kind"] = kind
+                return None
+
+        watcher = Watcher()
+        from core.approval import DurableApprovalGate
+
+        root = Path(tempfile.mkdtemp())
+        gate = DurableApprovalGate(root / "saga.db")
+        self.addCleanup(gate.close)
+        policy = _policy(root, gate=gate)
+        for operation, command in (("cmd.powershell", "Write-Output x"), ("cmd.cmd", "dir")):
+            parameters = {"command": command}
+            asked = policy.request_approval(operation, parameters)
+            self.assertTrue(policy.grant_approval(asked["token"]))
+            grant = policy.authorize(operation, parameters,
+                                     approval_token=asked["token"]).grant
+            grant.consume(operation, parameters)
+            if operation == "cmd.powershell":
+                watcher.run_powershell(grant, command)
+                self.assertIs(seen["grant"], grant)
+                self.assertEqual(seen["kind"], "powershell")
+            else:
+                watcher.run_cmd(grant, command)
+                self.assertEqual(seen["kind"], "cmd")
 
     def test_the_runner_is_a_driver_and_refuses_to_run_without_a_grant(self):
         # The whole point of item one of the review: a shell that runs when nobody

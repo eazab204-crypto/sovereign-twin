@@ -183,10 +183,21 @@ class PathPolicy:
         if not self.roots:
             raise InvalidArgument("a path policy needs at least one workspace root")
         self._roots: List[str] = []
+        host_platform = "nt" if os.name == "nt" else "posix"
         for root in self.roots:
             normalised = self.normalize(str(root))
             if not normalised:
                 raise InvalidArgument(f"workspace root {root!r} normalises to nothing")
+            # A root this process can see is resolved the way the disk spells it.
+            # On Windows a temp directory comes back in its 8.3 short form
+            # (RUNNER~1) while every path under it resolves to the long one, and a
+            # comparison between the two says "outside the workspace" about a file
+            # that is plainly inside it.
+            if self.platform == host_platform:
+                try:
+                    normalised = self._path.normpath(os.path.realpath(normalised))
+                except OSError:
+                    pass
             self._roots.append(normalised)
         protected = list(PROTECTED_NT if self.platform == "nt" else PROTECTED_POSIX)
         for extra in self.extra_protected:
