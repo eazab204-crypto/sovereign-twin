@@ -135,6 +135,26 @@ def _pointer_at(params: Mapping[str, Any], result: Mapping[str, Any], *,
                    f"pointer ({have_x}, {have_y}), asked ({want_x}, {want_y})")]
 
 
+def _click_landed_in_the_same_window(params: Mapping[str, Any], result: Mapping[str, Any],
+                                    *, backend: HostBackend, **_: Any) -> List[Check]:
+    """The click went to the window it was authorised against, proved by identity.
+
+    Pointer position says where the pointer is, not what is under it. The facade
+    reads the window under the point before and after the click; this check is the
+    receipt's own statement that both are the same window.
+    """
+    checks = _pointer_at(params, result, backend=backend)
+    before = result.get("window")
+    after = result.get("window_after")
+    if before is None:
+        checks.append(_check("click_target_was_authorised", False,
+                             "the click carried no authorised window"))
+    else:
+        checks.append(_check("click_target_is_the_same_window", before == after,
+                             f"before {before}, after {after}"))
+    return checks
+
+
 def _delivered_to_window(params: Mapping[str, Any], result: Mapping[str, Any], *,
                          backend: HostBackend, **_: Any) -> List[Check]:
     checks: List[Check] = []
@@ -387,7 +407,7 @@ _HANDLERS: Dict[str, Callable[..., List[Check]]] = {
     "window.active": _active_window,
     "window.inspect": _window_inspect,
     "mouse.move": _pointer_at,
-    "mouse.click": _pointer_at,
+    "mouse.click": _click_landed_in_the_same_window,
     "mouse.scroll": _pointer_at,
     "mouse.drag": _pointer_at,
     "key.press": _delivered_to_window,

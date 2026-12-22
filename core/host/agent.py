@@ -119,11 +119,12 @@ class WindowsHostAgent:
     def request_approval(self, operation: str, parameters: Optional[Mapping[str, Any]] = None,
                          *, requester: str = "agent", ttl_s: Optional[float] = None) -> Dict[str, Any]:
         params = dict(parameters or {})
-        asked = self.policy.request_approval(operation, params, requester=requester, ttl_s=ttl_s)
-        # The owner is the one deciding, and "window 132456" tells him nothing. The
-        # window is resolved and named in words, with the handle kept so the same
-        # action can still be matched to the receipt.
+        # The window is resolved once and used for two things: it is bound into the
+        # approval digest, so a yes for one window cannot be spent on another, and
+        # it is named in words, because "window 132456" tells the owner nothing.
         target = self._input_target(operation, params)
+        asked = self.policy.request_approval(operation, params, requester=requester,
+                                             ttl_s=ttl_s, input_target=target)
         if target:
             title = str(target.get("title") or "").strip()
             process = str(target.get("process_name") or "").strip()
@@ -212,7 +213,8 @@ class WindowsHostAgent:
 
     # ---------------------------------------------------------- internals
     def _reauthorize(self, operation: str, params: Mapping[str, Any], requester: str) -> Grant:
-        authorization = self.policy.authorize(operation, dict(params), requester=requester)
+        authorization = self.policy.authorize(operation, dict(params), requester=requester,
+                                              input_target=self._input_target(operation, params))
         if authorization.grant is None:
             raise PolicyDenied(f"{operation}: no grant on a retry")
         return authorization.grant
@@ -298,7 +300,9 @@ class WindowsHostAgent:
         handle = params.get("window")
         try:
             if handle is None and operation.startswith("mouse."):
-                point = self.backend.window_at(int(params.get("x", 0)), int(params.get("y", 0)))
+                x = params.get("from_x", params.get("x", 0))
+                y = params.get("from_y", params.get("y", 0))
+                point = self.backend.window_at(int(x), int(y))
                 handle = point.handle if point is not None else None
             if handle is None:
                 current = self.backend.active_window()
@@ -403,7 +407,7 @@ class WindowsHostAgent:
                 "control_count": len(controls)}
 
     # -- input
-    def _focus_for_input(self, handle: int) -> None:
+    def _focus_for_input(self, handle: int, grant: Any = None) -> None:
         """Make the named window the foreground one, and refuse if it did not work.
 
         Input is authorised against a window, so it has to be delivered to that
@@ -434,31 +438,104 @@ class WindowsHostAgent:
             raise VerificationFailed(
                 f"the window {handle} could not be read back after focusing ({exc}), "
                 "so nothing was sent")
-        into_shell, why = input_target_risk(
-            {"handle": int(handle), "process_name": now.process_name,
-             "class_name": now.class_name, "title": now.title})
+        current = {"handle": int(handle), "process_name": now.process_name,
+                   "class_name": now.class_name, "title": now.title}
+        authorised = getattr(grant, "target", None) or {}
+        if authorised and int(authorised.get("handle") or -1) == int(handle) and (
+                str(authorised.get("process_name") or "").casefold(),
+                str(authorised.get("class_name") or "").casefold()) != (
+                now.process_name.casefold(), now.class_name.casefold()):
+            raise VerificationFailed(
+                f"the window {handle} is a different window now ({now.process_name}, "
+                f"{now.class_name}), not the one the action was authorised against; "
+                "nothing was sent")
+        into_shell, why = input_target_risk(current)
         if into_shell:
             raise VerificationFailed(
                 f"the window {handle} is a shell now ({why}), not the window the "
                 "action was authorised against; nothing was sent")
+
+    def _target_now(self, x: Any, y: Any) -> Optional[Dict[str, Any]]:
+        """The window under a point right now, or None when it cannot be told."""
+        try:
+            window = self.backend.window_at(int(x), int(y))
+        except (HostError, TypeError, ValueError):
+            window = None
+        if window is None:
+            # The same fallback the authorisation used: a point with no window
+            # under it is aimed at whatever is in front.
+            try:
+                window = self.backend.active_window()
+            except (HostError, TypeError, ValueError):
+                window = None
+        if window is None:
+            return None
+        return {"handle": int(window.handle), "process_name": window.process_name,
+                "class_name": window.class_name, "title": window.title}
+
+    def _revalidate_target(self, operation: str, grant: Any,
+                           now: Optional[Mapping[str, Any]]) -> None:
+        """Refuse unless the window under the point is the one authorised.
+
+        Authorisation decides about a window. A click is delivered to a point, and
+        what is under that point can change between the decision and the click: the
+        window closes, another takes its place, a terminal is given its handle. So
+        the window is read again here, immediately before the input, and any
+        difference refuses. The alternative is a click the owner never approved,
+        described afterwards as success.
+        """
+        authorised = getattr(grant, "target", None) or {}
+        if not authorised:
+            raise VerificationFailed(
+                f"{operation}: the action carries no authorised window, so nothing was sent")
+        if not now:
+            raise VerificationFailed(
+                f"{operation}: the window under the point cannot be identified now, "
+                "so nothing was sent")
+        if int(now.get("handle") or -1) != int(authorised.get("handle") or -2):
+            raise VerificationFailed(
+                f"{operation}: the window under the point changed from "
+                f"{authorised.get('handle')} to {now.get('handle')}; nothing was sent")
+        if (str(now.get("process_name") or "").casefold(),
+                str(now.get("class_name") or "").casefold()) != (
+                str(authorised.get("process_name") or "").casefold(),
+                str(authorised.get("class_name") or "").casefold()):
+            raise VerificationFailed(
+                f"{operation}: window {now.get('handle')} is a different window now "
+                f"({now.get('process_name')}, {now.get('class_name')}); nothing was sent")
+        was_shell, _ = input_target_risk(authorised)
+        now_shell, why = input_target_risk(dict(now))
+        if now_shell and not was_shell:
+            raise VerificationFailed(
+                f"{operation}: the window under the point became a shell ({why}), "
+                "which is not what was authorised; nothing was sent")
 
     def _mouse_move(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         self.backend.move_mouse(int(params["x"]), int(params["y"]))
         return {"x": int(params["x"]), "y": int(params["y"])}
 
     def _mouse_click(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
+        self._revalidate_target("mouse.click", grant,
+                                self._target_now(params["x"], params["y"]))
         self.backend.click(int(params["x"]), int(params["y"]),
                            button=str(params.get("button") or "left"),
                            double=bool(params.get("double", False)))
+        after = self._target_now(params["x"], params["y"])
         return {"x": int(params["x"]), "y": int(params["y"]),
                 "button": str(params.get("button") or "left"),
-                "double": bool(params.get("double", False))}
+                "double": bool(params.get("double", False)),
+                "window": (getattr(grant, "target", None) or {}).get("handle"),
+                "window_after": (after or {}).get("handle")}
 
     def _mouse_scroll(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
+        self._revalidate_target("mouse.scroll", grant,
+                                self._target_now(params["x"], params["y"]))
         self.backend.scroll(int(params["x"]), int(params["y"]), int(params["clicks"]))
         return {"x": int(params["x"]), "y": int(params["y"]), "clicks": int(params["clicks"])}
 
     def _mouse_drag(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
+        self._revalidate_target("mouse.drag", grant,
+                                self._target_now(params["from_x"], params["from_y"]))
         self.backend.drag(int(params["from_x"]), int(params["from_y"]),
                           int(params["to_x"]), int(params["to_y"]))
         return {"from_x": int(params["from_x"]), "from_y": int(params["from_y"]),
@@ -467,14 +544,14 @@ class WindowsHostAgent:
     def _key_press(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         modifiers = [str(item) for item in (params.get("modifiers") or [])]
         if params.get("window") is not None:
-            self._focus_for_input(int(params["window"]))
+            self._focus_for_input(int(params["window"]), grant)
         self.backend.press_key(str(params["key"]), modifiers)
         return {"key": str(params["key"]), "modifiers": modifiers, "keys_sent": 1}
 
     def _key_hotkey(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         keys = [str(item) for item in (params.get("keys") or [])]
         if params.get("window") is not None:
-            self._focus_for_input(int(params["window"]))
+            self._focus_for_input(int(params["window"]), grant)
         if not keys:
             raise InvalidArgument("a hotkey needs at least one key")
         self.backend.press_key(keys[-1], keys[:-1])
@@ -483,7 +560,7 @@ class WindowsHostAgent:
     def _text_type(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         text = str(params["text"])
         if params.get("window") is not None:
-            self._focus_for_input(int(params["window"]))
+            self._focus_for_input(int(params["window"]), grant)
         sent = int(self.backend.type_text(text, interval_ms=int(params.get("interval_ms", 0) or 0)))
         return {"text": text, "characters_sent": sent, "characters": len(text)}
 
@@ -702,5 +779,6 @@ def agent_from_settings(settings: Any, *, backend: Optional[HostBackend] = None,
         retries=int(getattr(settings, "host_retries", 1) or 0),
         project_id=str(project_id or getattr(settings, "project_id", "") or ""),
         session_id=str(session_id or getattr(settings, "session_id", "") or ""),
-        timezone_name=str(getattr(settings, "timezone", "") or ""),
+        timezone_name=str(getattr(settings, "host_timezone", "")
+                          or getattr(settings, "timezone", "") or ""),
     )

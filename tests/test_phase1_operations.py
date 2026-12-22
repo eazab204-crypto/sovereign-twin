@@ -265,7 +265,11 @@ class TestTheWindowIsCheckedByWhatItIsNotByItsNumber(OperationsCase):
         receipt = agent.execute("key.press", {"key": "a", "window": handle})
         self.assertTrue(proxy.recycled)
         self.assertEqual(receipt["status"], Status.FAILED, receipt)
-        self.assertIn("shell", (receipt["error"] or {}).get("message", "").lower(), receipt)
+        message = (receipt["error"] or {}).get("message", "")
+        # The refusal names the change: a different window, a shell, or both.
+        self.assertTrue("shell" in message.lower() or "different window" in message.lower(),
+                        message)
+        self.assertIn("conemu64.exe", message)
         self.assertEqual(self.backend.keys_in(handle), [],
                          "a key press landed in a window that had become a shell")
 
@@ -286,6 +290,74 @@ class TestTheWindowIsCheckedByWhatItIsNotByItsNumber(OperationsCase):
         names = {check["name"]: check["ok"] for check in receipt["verification"]["checks"]}
         self.assertIn("target_is_still_the_authorised_window", names)
         self.assertFalse(names["target_is_still_the_authorised_window"])
+
+
+class TestAClickIsBoundToTheWindowItWasAuthorisedAgainst(OperationsCase):
+    """A click is authorised against a window, so it has to land in that window.
+
+    The click path had the same shape of defect the keys had: the target was
+    resolved and then forgotten. These are the hostile tests - the window changes
+    under the point, and an approval for one window is replayed against another.
+    """
+
+    def _window_at(self, title: str, process: str, *, x: int = 0, y: int = 0):
+        pid = self.backend.add_process(process, executable=process)
+        handle = self.backend.add_window(title, process_id=pid)
+        self.backend.move_window(handle, x, y, 600, 400)
+        return handle
+
+    class _Swapping:
+        """Answers the first window_at with the authorised window, the second with
+        a terminal: the window under the point changes between the decision and
+        the click, which is the race this has to survive."""
+
+        def __init__(self, backend, first, second):
+            self._backend = backend
+            self._first = int(first)
+            self._second = int(second)
+            self._calls = 0
+
+        def window_at(self, x, y):
+            self._calls += 1
+            return self._backend.window(self._first if self._calls == 1 else self._second).info(
+                self._backend._process_name(self._backend.window(
+                    self._first if self._calls == 1 else self._second).process_id))
+
+        def __getattr__(self, name):
+            return getattr(self._backend, name)
+
+    def test_a_terminal_that_appears_under_the_point_does_not_receive_the_click(self):
+        ordinary = self._window_at("Untitled - Notepad", "notepad.exe")
+        terminal = self._window_at("C:\\src", "conemu64.exe")
+        self.backend.move_window(terminal, 0, 0, 600, 400)
+        proxy = self._Swapping(self.backend, ordinary, terminal)
+        agent = WindowsHostAgent(
+            proxy, HostPolicy(path_policy=PathPolicy(roots=[str(self.root)]), gate=self.gate),
+            evidence_dir=self.root / "evidence")
+        receipt = agent.execute("mouse.click", {"x": 40, "y": 40})
+        self.assertEqual(receipt["status"], Status.FAILED, receipt)
+        message = (receipt["error"] or {}).get("message", "")
+        self.assertIn("changed", message.lower(), message)
+        self.assertFalse([call for call in self.backend.calls if call[0] == "click"],
+                         "the click was delivered although the window under it changed")
+
+    def test_an_approval_for_one_window_cannot_be_spent_on_another(self):
+        first = self._window_at("C:\\src", "conemu64.exe")
+        asked = self.agent.request_approval("mouse.click", {"x": 40, "y": 40})
+        self.assertTrue(asked["token"])
+        self.assertIn(str(first), asked["summary"])
+        # The window the owner approved closes, and another terminal takes its place
+        # under the same point.
+        self.backend.close_window(first)
+        second = self._window_at("C:\\work", "conemu64.exe")
+        self.backend.move_window(second, 0, 0, 600, 400)
+        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
+        receipt = self.agent.execute("mouse.click", {"x": 40, "y": 40},
+                                     approval_token=asked["token"])
+        self.assertEqual(receipt["status"], Status.DENIED, receipt)
+        self.assertIn("does not cover this action", (receipt["error"] or {}).get("message", ""))
+        self.assertFalse([call for call in self.backend.calls if call[0] == "click"],
+                         "a click was delivered on an approval given for another window")
 
 
 class TestTheOwnerIsToldWhichWindowHeIsApproving(OperationsCase):

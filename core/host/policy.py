@@ -150,10 +150,11 @@ class Grant:
     """
 
     __slots__ = ("_grant_id", "operation", "digest", "risk", "approved_by",
-                 "issued_at", "_spent", "_claimed_by", "_lock", "_mint")
+                 "issued_at", "_spent", "_claimed_by", "_lock", "_mint", "target")
 
     def __init__(self, *, mint: Any, operation: str, digest: str, risk: str,
-                 approved_by: str, issued_at: float) -> None:
+                 approved_by: str, issued_at: float,
+                 target: Optional[Mapping[str, Any]] = None) -> None:
         # Two locks on the same door. The sentinel stops a caller that builds a
         # grant by name; the frame check stops the caller that imports the
         # sentinel and passes it, which is what a determined bypass would do
@@ -179,6 +180,9 @@ class Grant:
         self._spent = False
         self._claimed_by = ""
         self._lock = threading.Lock()
+        # What the input was authorised against, so the driver can read the window
+        # again just before it acts and refuse if it is not the same window.
+        self.target = dict(target) if target else {}
 
     @property
     def grant_id(self) -> str:
@@ -197,7 +201,8 @@ class Grant:
             if str(operation) != self.operation:
                 raise PolicyDenied(
                     f"grant {self._grant_id} is for {self.operation}, not {operation}")
-            expected = binding_for(str(operation), dict(parameters or {})).digest()
+            expected = binding_for(str(operation), dict(parameters or {}),
+                                   target=self.target or None).digest()
             if expected != self.digest:
                 raise PolicyDenied(
                     f"grant {self._grant_id} was issued for a different action "
@@ -212,6 +217,7 @@ class Grant:
             "approved_by": self.approved_by,
             "issued_at": self.issued_at,
             "spent": self._spent,
+            "target": dict(self.target),
         }
 
 
@@ -285,7 +291,27 @@ def _target_text(operation: Operation, parameters: Mapping[str, Any]) -> str:
     return " ".join(parts)
 
 
-def binding_for(operation_name: str, parameters: Mapping[str, Any]) -> ActionBinding:
+def target_identity(target: Optional[Mapping[str, Any]]) -> str:
+    """The identity of a window, as text that goes into the approval digest.
+
+    The handle alone is not the window: Windows recycles it. The process and the
+    window class travel with it, so an approval for one window cannot be spent on
+    whatever holds that number next. The title is left out on purpose - a document
+    title changes while the owner is deciding, and a digest that moves under him
+    would ask twice for the same click.
+    """
+    if not target:
+        return ""
+    handle = target.get("handle")
+    process = str(target.get("process_name") or "").strip().casefold()
+    window_class = str(target.get("class_name") or "").strip().casefold()
+    if handle is None and not process and not window_class:
+        return ""
+    return f"window={handle} process={process} class={window_class}"
+
+
+def binding_for(operation_name: str, parameters: Mapping[str, Any],
+                target: Optional[Mapping[str, Any]] = None) -> ActionBinding:
     """The binding one action's approval is tied to.
 
     Public because the caller that asks the owner for a yes needs the same digest
@@ -297,9 +323,13 @@ def binding_for(operation_name: str, parameters: Mapping[str, Any]) -> ActionBin
     for key in operation.paths:
         if key in parameters and parameters.get(key) is not None:
             path = str(parameters.get(key))
+    text = _target_text(operation, parameters)
+    identity = target_identity(target) if _is_input(operation.name) else ""
+    if identity:
+        text = f"{text} {identity}".strip()
     return ActionBinding(
         operation=operation.name,
-        target=_target_text(operation, parameters),
+        target=text,
         path=path,
     )
 
@@ -409,7 +439,8 @@ class HostPolicy:
         return decision
 
     def request_approval(self, operation_name: str, parameters: Mapping[str, Any], *,
-                         requester: str = "agent", ttl_s: Optional[float] = None) -> Dict[str, Any]:
+                         requester: str = "agent", ttl_s: Optional[float] = None,
+                         input_target: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
         """Ask for the owner's yes for exactly this action.
 
         Only a durable store can do this: a boolean gate answers inside one
@@ -420,7 +451,8 @@ class HostPolicy:
         if not operation.implemented:
             raise PolicyDenied(
                 f"{operation_name} is not implemented in Phase 1, so there is nothing to approve")
-        binding = binding_for(operation.name, dict(parameters or {}))
+        binding = binding_for(operation.name, dict(parameters or {}),
+                              target=input_target if _is_input(operation.name) else None)
         gate = self.gate
         if gate is None:
             raise PolicyDenied(
@@ -500,12 +532,16 @@ class HostPolicy:
         if not needs_approval:
             grant = None if dry_run else Grant(
                 mint=_MINT, operation=operation.name,
-                digest=binding_for(operation.name, parameters).digest(),
-                risk=operation.risk, approved_by="policy", issued_at=self.clock())
+                digest=binding_for(operation.name, parameters,
+                                   target=input_target if _is_input(operation.name)
+                                   else None).digest(),
+                risk=operation.risk, approved_by="policy", issued_at=self.clock(),
+                target=input_target if _is_input(operation.name) else None)
             return Authorization(operation=operation.name, risk=operation.risk,
                                  allowed=True, reason=reason, grant=grant)
 
-        binding = binding_for(operation.name, parameters)
+        binding = binding_for(operation.name, parameters,
+                              target=input_target if _is_input(operation.name) else None)
         if approval_token is None:
             pending = ""
             if isinstance(self.gate, DurableApprovalGate):
@@ -525,7 +561,8 @@ class HostPolicy:
                 "already spent")
         grant = None if dry_run else Grant(
             mint=_MINT, operation=operation.name, digest=binding.digest(),
-            risk=operation.risk, approved_by="owner", issued_at=self.clock())
+            risk=operation.risk, approved_by="owner", issued_at=self.clock(),
+            target=input_target if _is_input(operation.name) else None)
         return Authorization(operation=operation.name, risk=operation.risk, allowed=True,
                              reason=f"approved by the owner ({reason})", grant=grant,
                              approval_required=True)

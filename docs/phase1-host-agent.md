@@ -213,6 +213,17 @@ Alongside the epoch fields (`started_at`, `finished_at`, `duration_ms`, unchange
 parameters, the risk grade, the approval, the result, the checks, the evidence paths,
 any error and any warning.
 
+`timestamp_utc` is UTC, always, and never depends on the machine. The local fields
+are the machine's own zone, and where that zone comes from is fixed: a configured
+`HOST_TIMEZONE` wins; otherwise Windows is asked through
+`GetDynamicTimeZoneInformation` (`TimeZoneKeyName`, for example "Egypt Standard
+Time"), and the wall clock comes from the operating system, so daylight saving is its
+business; on POSIX the zone comes from `TZ` or `/etc/localtime`. **If the zone cannot
+be determined, `timezone` and `timestamp_local` are empty and the receipt carries a
+warning saying so.** It is never UTC wearing a local label: a receipt from a machine
+in Cairo that says `timezone: UTC` is a wrong fact that looks right, and a reader has
+no way to tell.
+
 `session_id` is the runtime's own session, passed down from the orchestrator.
 `agent_id` is the requester. **`project_id` has no source in the product yet**: the
 field exists so the Phase 5 memory service has somewhere to put it, and it is empty
@@ -248,8 +259,8 @@ refused, and has no code path.
 | `fs.write` | moderate_risk | yes | the file exists and its digest equals the digest of the bytes sent |
 | `key.hotkey` | destructive | yes | the combination was delivered with every modifier held |
 | `key.press` | low_risk | yes | the window that was asked for is still the foreground window and the key was delivered to it |
-| `mouse.click` | low_risk | yes | the pointer is at the coordinate and the click was delivered to the window under it |
-| `mouse.drag` | low_risk | yes | the pointer ends at the destination |
+| `mouse.click` | low_risk | yes | the pointer is at the coordinate, and the window under it before the click is the window under it after |
+| `mouse.drag` | low_risk | yes | the window under the start point was re-read before the drag, and the pointer ends at the destination |
 | `mouse.move` | low_risk | yes | the pointer reads back at the requested coordinate |
 | `mouse.scroll` | low_risk | yes | the pointer is at the coordinate before the wheel turns |
 | `proc.inspect` | read_only | yes | the process is still running and its start time matches |
@@ -275,7 +286,7 @@ refused, and has no code path.
 ## 9. Testing
 
 ```bash
-python -m unittest discover -s tests -t .          # 1880 tests, no network
+python -m unittest discover -s tests -t .          # 1885 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance
 python scripts/host_acceptance.py --simulated      # no desktop needed
 ```
@@ -362,10 +373,16 @@ the receipt records what ran, what it printed and what the check observed.
   `wmic process call create`, `certutil -urlcache`, registry writes through
   `Set-ItemProperty -Path Registry::...`, parameter abbreviations other than the
   encoded-command family, or a program it does not know that does the same thing.
-- **A click is low risk, and a click into a terminal is a way to run a command
-  that never went through the shell gate.** Requiring the owner's yes for every
-  click would make the layer useless for the work it exists to do, so it is
-  documented instead of gated.
+- **A click is low risk, and a click into a terminal is not.** A click is
+  authorised against the window under the point, the same way a key press is
+  authorised against the window it names: if that window is a terminal, the click
+  needs the owner's yes, and the approval is bound to that window's identity. The
+  click re-reads the window under the point immediately before it lands and refuses
+  if it changed, became unidentified, or became a shell, and the receipt records
+  whether the window before the click is the window after it. Requiring a yes for
+  every click would make the layer useless for the work it exists to do; requiring
+  it for a click that can run a command does not, so an ordinary application window
+  is clicked without asking.
 - **The Windows tree kill is a tree walk**, not a job object: a grandchild that
   re-parents first can survive.
 - **UI Automation needs `comtypes`**; without it the Win32 control tree is read

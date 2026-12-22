@@ -84,9 +84,25 @@ action refuses) and after it (the receipt is `EXECUTED_UNVERIFIED`, never
 back `APPROVAL_REQUIRED` rather than a grant, and an approval prompt that names the
 window by its title and process, with the handle kept.
 
+**2b. The click is bound to its window.** The click path had the key path's defect
+one operation over: the target was resolved for the decision and then forgotten.
+Now the resolved window's identity - handle, process, window class - is part of the
+approval digest, so an approval given for one window cannot be spent on another; the
+window under the point is read again immediately before the click and any change
+refuses; the receipt carries a check that the window before the click is the window
+after it. An ordinary application window is still clicked without asking. Two hostile
+tests fail against the commit before the fix: a terminal appearing under the point
+between the decision and the click receives nothing, and an approval granted for one
+terminal cannot be spent on another.
+
 **3. Temporal and project context on receipts.** `timestamp_utc` (ISO 8601, Z),
 `timestamp_local` with offset, `timezone`, `project_id`, `session_id`, `agent_id` sit
-alongside `started_at`/`finished_at`/`duration_ms`, which are unchanged. `session_id`
+alongside `started_at`/`finished_at`/`duration_ms`, which are unchanged. The local
+fields are the machine's real zone: `HOST_TIMEZONE` when a deployment states it, the
+Windows API (`GetDynamicTimeZoneInformation`) on Windows, `TZ` or `/etc/localtime` on
+POSIX. When the zone cannot be determined both fields are empty and the receipt
+carries a warning; the earlier fallback wrote UTC into a field called local, which is
+a wrong fact that looks right. `timestamp_utc` is UTC in every case. `session_id`
 is the orchestrator's session, passed down to the host agent, and a test says a
 receipt carries it. **`project_id` has no source in the product yet**: the field is
 there for the memory service, it is empty, and the document says so rather than
