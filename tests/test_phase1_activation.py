@@ -172,16 +172,32 @@ class TestWhichControlEnterWouldActivate(unittest.TestCase):
         return activation.resolve(key, (), focused=focused,
                                   observation=observation, window_title="Confirm")
 
-    def test_a_focused_push_button_takes_enter_itself(self):
+    def test_a_focused_push_button_does_not_take_enter_from_the_default(self):
+        # The rule this replaces said a focused push button is what Enter presses. The
+        # native suite showed otherwise on a real desktop: with Cancel focused and OK the
+        # default, a real Enter activated OK. Enter presses the default; Space presses the
+        # focused button. Windows is the arbiter of what Windows does.
         target = self._resolve(focused=button("Cancel", focused=True),
                                observation=activation.EnterObservation(
                                    available=True, dialog=True,
                                    default=button("Delete"), default_source="dm_getdefid",
                                    buttons_present=True))
+        self.assertEqual(target.kind, activation.FROM_DIALOG_DEFAULT)
+        self.assertEqual(target.control["name"], "Delete")
+        self.assertFalse(target.asks)
+        self.assertEqual(target.focused["name"], "Cancel",
+                         "the focused button is still recorded, it is just not the target")
+        self.assertIn("Space", target.reason)
+
+    def test_a_focused_push_button_with_no_default_is_the_only_candidate(self):
+        # Nothing else could take Enter here, so the focused button is the answer - and
+        # it is recorded as such rather than as a default the dialog does not have.
+        target = self._resolve(focused=button("Cancel", focused=True),
+                               observation=activation.EnterObservation(
+                                   available=True, dialog=True, default=None,
+                                   buttons_present=True))
         self.assertEqual(target.kind, activation.FROM_FOCUS)
         self.assertEqual(target.control["name"], "Cancel")
-        self.assertFalse(target.asks)
-        self.assertEqual(target.default["name"], "Delete")
 
     def test_a_focused_disabled_button_does_not_take_enter(self):
         target = self._resolve(focused=button("Cancel", enabled=False),
@@ -273,7 +289,7 @@ class TestWhichControlEnterWouldActivate(unittest.TestCase):
                                    available=True, dialog=True, default=button("Delete"),
                                    default_source="dm_getdefid", buttons_present=True,
                                    focused_takes_enter=True))
-        self.assertEqual(target.kind, activation.FROM_FOCUS)
+        self.assertEqual(target.kind, activation.FROM_DIALOG_DEFAULT)
 
     def test_the_multiline_fact_survives_the_report_shape(self):
         parsed = activation.EnterObservation.from_dict(

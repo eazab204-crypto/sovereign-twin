@@ -236,12 +236,26 @@ def resolve(key: Any, modifiers: Tuple[str, ...] = (), *,
     dialog_title = str(window_title or "")
 
     if focused is not None and role in PUSH_BUTTON_ROLES and _enabled(focused):
+        # A push button with the focus does not take Enter. In a dialog Enter presses the
+        # default button and Space presses the focused one; that is the platform's
+        # keyboard interface, and the native suite recorded it: with Cancel focused and
+        # OK the default, a real Enter activated OK. Naming the focused button here would
+        # be a confident answer to a question Enter does not ask.
+        if seen.default is not None and not seen.conflict:
+            return ActivationTarget(
+                kind=FROM_DIALOG_DEFAULT, control=seen.default, focused=focused,
+                default=seen.default, dialog=seen.dialog, dialog_title=dialog_title,
+                source=seen.default_source or "dialog",
+                reason=(f"the focus is the push button {_name(focused)!r}, and Enter "
+                        f"presses the dialog's default button "
+                        f"{_name(seen.default)!r}; Space is what presses the focused one"))
         return ActivationTarget(
             kind=FROM_FOCUS, control=focused, focused=focused,
             default=seen.default, dialog=seen.dialog, dialog_title=dialog_title,
             source="focused",
-            reason=(f"the focus is the push button {_name(focused)!r}, and Enter presses "
-                    "the button the keyboard is on"))
+            reason=(f"the focus is the push button {_name(focused)!r} and the dialog "
+                    "reports no default button, so the focused button is the only "
+                    "control Enter could reach"))
 
     if seen.focused_takes_enter and role in TEXT_ENTRY_ROLES:
         # A multiline edit inserts a newline: Windows does not give that Enter to a

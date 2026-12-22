@@ -729,6 +729,12 @@ class ActivationDialog:
         self.keys = []
 
         def proc(hwnd, message, wparam, lparam):
+            try:
+                return _dialog_proc(self, hwnd, message, wparam, lparam)
+            except BaseException:  # noqa: BLE001 - a window procedure always answers
+                return 0
+
+        def _dialog_proc(self, hwnd, message, wparam, lparam):
             thread = int(self.kernel32.GetCurrentThreadId())
             if not self.proc_thread:
                 self.proc_thread = thread
@@ -1101,25 +1107,45 @@ class TestRealEnterActivation(unittest.TestCase):
         setter.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
 
         def control_proc(hwnd, message, wparam, lparam):
-            if len(dialog.trace) < 400:
-                dialog.trace.append({"at": round(time.monotonic(), 4),
-                                     "thread": int(dialog.kernel32.GetCurrentThreadId()),
-                                     "hwnd": int(hwnd or 0),
-                                     "msg": int(message),
-                                     "wparam": int(wparam or 0),
-                                     "lparam": int(lparam or 0),
-                                     "window": "control"})
-            return user32.CallWindowProcW(dialog.control_previous, hwnd, message,
-                                          wparam, lparam)
+            # A Python exception must never escape a window procedure: ctypes turns it
+            # into "Exception ignored on converting result", the window gets a garbage
+            # return value, and the instrumentation changes the behaviour it measures.
+            # Everything is inside the guard and every path returns an integer.
+            try:
+                if len(dialog.trace) < 400:
+                    dialog.trace.append({"at": round(time.monotonic(), 4),
+                                         "thread": int(dialog.kernel32.GetCurrentThreadId()),
+                                         "hwnd": int(hwnd or 0),
+                                         "msg": int(message),
+                                         "wparam": int(wparam or 0),
+                                         "lparam": int(lparam or 0),
+                                         "window": "control"})
+                previous = dialog.control_previous
+                if previous:
+                    return int(user32.CallWindowProcW(previous, hwnd, message,
+                                                      wparam, lparam) or 0)
+                # No previous procedure to chain to: the control is on its own, and
+                # letting Windows handle it is better than calling through a null
+                # pointer, which is what raised TypeError inside this callback before.
+                return int(user32.DefWindowProcW(hwnd, message, wparam, lparam) or 0)
+            except BaseException:  # noqa: BLE001 - a callback must always answer
+                return 0
 
         dialog.control_proc = _WNDPROC(control_proc)
-        dialog.control_previous = setter(wintypes.HWND(focused), -4,   # GWLP_WNDPROC
-                                         ctypes.cast(dialog.control_proc, ctypes.c_void_p))
+        previous = setter(wintypes.HWND(focused), -4,   # GWLP_WNDPROC
+                          ctypes.cast(dialog.control_proc, ctypes.c_void_p))
+        dialog.control_previous = int(previous or 0)
+        if not dialog.control_previous:
+            # Recorded rather than hidden: a trace with no chain is a trace of a control
+            # that will not behave as it did before, and the scenario has to know.
+            self.last_delivery.setdefault("control_trace", "no previous procedure")
         dialog.control_hwnd = focused
         return focused
 
     def _stop_tracing_control(self, dialog) -> None:
-        if not getattr(dialog, "control_hwnd", 0):
+        if not getattr(dialog, "control_hwnd", 0) or not getattr(dialog,
+                                                                 "control_previous", 0):
+            dialog.control_hwnd = 0
             return
         setter = getattr(dialog.user32, "SetWindowLongPtrW", None) or dialog.user32.SetWindowLongW
         setter.restype = ctypes.c_void_p

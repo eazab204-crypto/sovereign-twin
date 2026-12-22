@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 107 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 108 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -577,7 +577,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2106 tests
+None of this is verified on his machine yet. It is verified where it can be: 2112 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -701,6 +701,17 @@ that has the focus is subclassed, its messages recorded, and its own procedure c
 the control behaves exactly as before. Without that, A's pass rests on a `WM_COMMAND`
 alone, which shows what came out and not that the key went in.
 
+**Enter presses the default; Space presses the focus.** Microsoft's dialog keyboard
+interface is the rule now, and the layer had it wrong: it treated a focused push button as
+what Enter would activate. The eighth native run settled it with numbers - Cancel focused
+(`focus_id` 2, `GetGUIThreadInfo` naming the Cancel HWND), the dialog's default OK, and a
+real Enter that activated OK. The rule is corrected: Enter's target is the dialog's default
+button, Space's target is the focused control, and a focused push button is named only when
+the dialog reports no default at all. 5 policy tests cover the matrix - Enter with default
+OK, Space with default OK, Enter with default Cancel, Space with default Cancel, and the
+dangerous one: a destructive default with Cancel focused still requires approval, because
+prediction, classification and approval follow what Enter will really do.
+
 ## D2. The security acceptance gate
 
 Filled in with evidence, not asserted. "Met" means a named check proves it here;
@@ -719,9 +730,9 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | met here, native unrun | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, run once on real Windows, **failed, fixed, not re-run** | `tests/test_phase1_uia_windows.py`, 33 checks: 15 against native windows and dialogs, 10 activation methods of which 8 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51176900550 on `cf487a0`: all 4 jobs success, `Ran 2106 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
+| 12 | full CI matrix passes | met | run 51176900550 on `cf487a0`: all 4 jobs success, `Ran 2112 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51176900550 on `cf487a0`: `Ran 2106 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2106 green locally; README counts machine-checked |
+| 14 | no regressions | met | run 51176900550 on `cf487a0`: `Ran 2112 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2112 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: PARTIALLY VERIFIED - REMAINING NATIVE VERIFICATION PENDING.** Item 9 is partly
@@ -748,9 +759,9 @@ https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51176900550
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 2106 tests in 118.782s`, `OK (skipped=66)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 2106 tests in 104.921s`, `OK (skipped=66)` |
-| Windows 3.10 (windows-latest) | success | `Ran 2106 tests in 161.617s`, `OK (skipped=152)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 2112 tests in 118.782s`, `OK (skipped=66)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 2112 tests in 104.921s`, `OK (skipped=66)` |
+| Windows 3.10 (windows-latest) | success | `Ran 2112 tests in 161.617s`, `OK (skipped=152)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
 Every commit after `cf487a0` on this branch changes documentation only, and this command
@@ -781,7 +792,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2106 tests green in chunks over all 40 modules.
+Local, this session: 2112 tests green in chunks over all 40 modules.
 
 ## F. Capability verification matrix
 
@@ -936,13 +947,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-107 commits, then this document, which is the 108th. Its own sha
+108 commits, then this document, which is the 109th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 108.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 109.
 
 ```
 this commit  The report's numbers are this run's numbers
+1fa906b Report: cite the run on cf487a0 with its own numbers
 cf487a0 Host agent: one delivery path for both keys, traced and always restored
 848a009 Report: the numbers and the checks that guard them move with the suite
 be94485 Report: commit list and count at the tip

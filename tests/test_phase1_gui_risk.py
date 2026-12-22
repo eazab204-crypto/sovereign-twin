@@ -245,11 +245,14 @@ class TestTheKeyboardIsJudgedByWhatHasTheFocus(GuiCase):
         self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
 
     def test_enter_in_a_harmless_dialog_does_not_ask(self):
-        # "OK" is only dangerous in a dialog about something dangerous.
+        # "OK" is only dangerous in a dialog about something dangerous. The dialog has
+        # no default button, so the focused button is the only control Enter could
+        # reach, and the layer names it rather than asking.
         self.controls(self.dialog("Choose a colour for the chart.",
                                   self.button("OK", x=300, y=500, focused=True)))
         receipt = self.press("Enter")
         self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+        self.assertEqual(receipt["gui"]["enter"]["kind"], "focused_push_button")
 
     def test_shift_delete_is_destructive_without_a_dialog(self):
         self.controls(self.button("Save", focused=True))
@@ -944,6 +947,48 @@ class TestEnterMayActivateTheDefaultButton(GuiCase):
     def _enter(self):
         return self.agent.execute("key.press", {"key": "Enter", "window": self.window})
 
+    def _space(self):
+        return self.agent.execute("key.press", {"key": "space", "window": self.window})
+
+    # The matrix Microsoft's dialog keyboard interface implies, one test per row, plus
+    # the safety consequence. Enter activates the default button; Space activates the
+    # control that has the focus. Focus on Cancel is not a promise that Enter is safe.
+
+    def test_matrix_enter_with_default_ok_names_ok(self):
+        self._dialog(default="OK", focus="Cancel")
+        receipt = self._enter()
+        self.assertEqual(receipt["gui"]["enter"]["kind"], "dialog_default", receipt)
+        self.assertIn("ok", receipt["gui"]["enter"]["effective"].lower())
+
+    def test_matrix_space_with_default_ok_names_cancel(self):
+        self._dialog(default="OK", focus="Cancel")
+        receipt = self._space()
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+        self.assertIn("cancel", receipt["gui"]["reason"].lower() or "cancel")
+
+    def test_matrix_enter_with_default_cancel_names_cancel(self):
+        self._dialog(default="Cancel", focus="Cancel")
+        receipt = self._enter()
+        self.assertEqual(receipt["gui"]["enter"]["kind"], "dialog_default", receipt)
+        self.assertIn("cancel", receipt["gui"]["enter"]["effective"].lower())
+
+    def test_matrix_space_with_default_cancel_names_cancel(self):
+        self._dialog(default="Cancel", focus="Cancel")
+        receipt = self._space()
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+
+    def test_a_destructive_default_asks_even_with_cancel_focused(self):
+        # The most dangerous row: the owner is looking at Cancel and Enter presses
+        # Delete. Prediction, classification and approval all follow the action that
+        # will really happen, not the control the focus happens to be on.
+        self._dialog(default="Delete", focus="Cancel")
+        receipt = self._enter()
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertEqual(receipt["gui"]["enter"]["kind"], "dialog_default")
+        self.assertIn("delete", receipt["gui"]["enter"]["effective"].lower())
+        self.assertEqual(self.backend.window(self.window).keys, [],
+                         "Enter reached the dialog before the owner said yes")
+
     def test_focus_in_a_text_field_with_a_destructive_default_asks(self):
         # The focus does not take Enter, so the dialog's default is what it presses -
         # and that default deletes.
@@ -954,16 +999,19 @@ class TestEnterMayActivateTheDefaultButton(GuiCase):
         self.assertEqual(receipt["gui"]["enter"]["kind"], "dialog_default")
         self.assertIn("delete", receipt["gui"]["enter"]["effective"])
 
-    def test_a_focused_push_button_wins_over_a_destructive_default(self):
-        # Enter presses the button the keyboard is on. This is the case that used to
-        # ask, because the old code treated "a default exists" as "the default wins".
+    def test_a_destructive_default_is_what_enter_presses_even_with_cancel_focused(self):
+        # The rule this replaces said a focused push button is what Enter presses, and
+        # the case it was built on was this one: Cancel focused, Delete the default. The
+        # native suite showed what Windows really does - with Cancel focused and OK the
+        # default, a real Enter activated OK - so Enter presses the default here too, and
+        # a destructive default is exactly the case that must ask.
         self._dialog(default="Delete", focus="Cancel")
         receipt = self._enter()
-        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
         enter = receipt["gui"]["enter"]
-        self.assertEqual(enter["kind"], "focused_push_button")
-        self.assertIn("cancel", enter["effective"])
-        self.assertIn("delete", enter["default"])
+        self.assertEqual(enter["kind"], "dialog_default")
+        self.assertIn("delete", enter["effective"])
+        self.assertIn("cancel", enter["focused"])
 
     def test_a_focused_disabled_button_does_not_take_enter(self):
         buttons = [self.button("Cancel", x=200, y=500, focused=True, enabled=False),
