@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 49 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 51 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -167,7 +167,7 @@ purpose is to run something else (`mshta`, `regsvr32` with a remote scriptlet,
 destructive, so every one goes to the owner, and a refused verb is `DENIED` at the
 door rather than after the question.
 
-**5. Report reconciled** with the branch as it stands: 49 commits relative to
+**5. Report reconciled** with the branch as it stands: 51 commits relative to
 `3fc4ab6` (`git rev-list --count 3fc4ab6..HEAD` at the tip of this branch, this
 document included), 1954 tests, 117 Windows skips and 31 on each Linux job, CI run
 51023418899 on `ed2843a`, the capability matrix regenerated from `risk.py`, and local
@@ -339,13 +339,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-Forty-eight commits, then this document, which is the forty-ninth. Its own sha
-cannot appear in its own text, so the first line below names it rather than carrying
-a sha that would be wrong the moment the file is committed. A reader who runs
-`git rev-list --count 3fc4ab6..HEAD` on this branch gets 49.
+Fifty commits, then this document, which is the fifty-first. Its own sha
+cannot appear in its own text, so the first line below names it rather than
+carrying a sha that would be wrong the moment the file is committed. A reader
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 51.
 
 ```
 this commit  The report's numbers are this run's numbers
+4c8b79c The report's numbers are this run's numbers, at 49 commits
 a54af97 The report's numbers are this run's numbers, at 49 commits
 ed2843a A key is recorded as the control it would activate
 4b393a5 The document covers the six answers, and the report has the run
