@@ -395,8 +395,9 @@ class WindowsBackend(HostBackend):
     def drag(self, from_x: int, from_y: int, to_x: int, to_y: int) -> None:
         winapi.drag(int(from_x), int(from_y), int(to_x), int(to_y))
 
-    def press_key(self, key: str, modifiers: Sequence[str] = ()) -> None:
-        winapi.press_key(str(key), [str(item) for item in modifiers])
+    def press_key(self, key: str, modifiers: Sequence[str] = (), *,
+                  grant: Any = None) -> None:
+        winapi.press_key(str(key), [str(item) for item in modifiers], grant=grant)
 
     def type_text(self, text: str, *, interval_ms: int = 0) -> int:
         return int(winapi.type_text(str(text), interval_ms=int(interval_ms)))

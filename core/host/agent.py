@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core.host import activation as activation_module
+from core.host import grants
 from core.host import gui as gui_module
 from core.host import risk as risk_module
 from core.host import verify as verify_module
@@ -823,7 +824,11 @@ class WindowsHostAgent:
         handle = int(params["window"]) if params.get("window") is not None else None
         if handle is not None:
             self._focus_for_input(handle, grant, operation="key.press", params=params)
-        self.backend.press_key(str(params["key"]), modifiers)
+        # The dispatch demands a grant, and the only thing that mints one is the
+        # authorisation this call already holds. A caller that reaches the backend
+        # without passing through here has nothing to present.
+        self.backend.press_key(str(params["key"]), modifiers,
+                               grant=grants.mint(grant, operation="key.press"))
         if handle is not None:
             self._note_key("key.press", params, handle)
         return {"key": str(params["key"]), "modifiers": modifiers, "keys_sent": 1}
@@ -835,7 +840,8 @@ class WindowsHostAgent:
             self._focus_for_input(handle, grant, operation="key.hotkey", params=params)
         if not keys:
             raise InvalidArgument("a hotkey needs at least one key")
-        self.backend.press_key(keys[-1], keys[:-1])
+        self.backend.press_key(keys[-1], keys[:-1],
+                               grant=grants.mint(grant, operation="key.press"))
         if handle is not None:
             self._note_key("key.hotkey", params, handle)
         return {"keys": keys, "keys_sent": 1}

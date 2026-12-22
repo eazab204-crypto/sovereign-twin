@@ -483,7 +483,7 @@ class TestRealUiAutomation(unittest.TestCase):
                      f"{flag}")
 
     def test_the_dialog_manager_names_the_default_button(self):
-        from core.host import winapi
+        from core.host import grants, winapi
 
         named = self.dialog.default_id()
         self._report("DM_GETDEFID answers with the default button's id",
@@ -1233,7 +1233,11 @@ class TestRealEnterActivation(unittest.TestCase):
             if dialog is not None:
                 dialog.bring_forward()
                 self._trace_focused_control(dialog)
-            sent = winapi.press_key(key, ())
+            # The harness is the approval path here: it says out loud that this press
+            # is the one it means to make, instead of inheriting the right by holding
+            # the module. A dispatch that cannot name its own grant is refused.
+            sent = winapi.press_key(key, (),
+                                    grant=grants.mint(object(), operation="key.press"))
             after = self._foreground_handle(dialog) if dialog is not None else 0
             self.last_send_count = sent
             # Read from the module that made the call: the error code belongs to

@@ -33,6 +33,7 @@ import os
 from ctypes import wintypes
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from core.host import grants
 from core.host.errors import HostUnavailable, TargetNotFound
 
 #: Win32 constants, named as the SDK names them.
@@ -507,14 +508,18 @@ def vk_for(name: str) -> int:
     raise HostUnavailable(f"{name!r} is not a key this layer knows")
 
 
-def press_key(name: str, modifiers: Sequence[str] = ()) -> int:
+def press_key(name: str, modifiers: Sequence[str] = (), *, grant: Any = None) -> int:
     """Press and release a key, and say how many events were actually sent.
+
+    The grant check lives here, at the call that inserts the events, so that reaching
+    this function by another route does not reach the keyboard without one.
 
     ``SendInput`` returns the number of events it inserted into the input queue, and
     zero means nothing was sent at all - a blocked queue, a higher-integrity foreground
     window, a session that is not interactive. Discarding that number is how a test ends
     up asserting "the key did not arrive" when the truth is "the key was never sent".
     """
+    grants.require(grant, operation="key.press")
     modifier_vks = [vk_for(item) for item in modifiers]
     key_vk = vk_for(name)
     sequence: List[INPUT] = [_key_input(vk) for vk in modifier_vks]

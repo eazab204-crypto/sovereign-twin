@@ -311,8 +311,14 @@ class HostBackend(abc.ABC):
         """Press at the start, move to the end, release."""
 
     @abc.abstractmethod
-    def press_key(self, key: str, modifiers: Sequence[str] = ()) -> None:
-        """Press and release one key with modifiers held."""
+    def press_key(self, key: str, modifiers: Sequence[str] = (), *,
+                  grant: Any = None) -> None:
+        """Send one key press.
+
+        ``grant`` is not advisory: an implementation must refuse without one it accepts.
+        Holding this backend is not permission to send input, and the only thing that
+        mints a grant is the approval path in :mod:`core.host.grants`.
+        """
 
     @abc.abstractmethod
     def type_text(self, text: str, *, interval_ms: int = 0) -> int:

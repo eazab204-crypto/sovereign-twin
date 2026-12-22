@@ -577,7 +577,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2120 tests
+None of this is verified on his machine yet. It is verified where it can be: 2128 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -730,9 +730,9 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | met here, native unrun | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, run once on real Windows, **failed, fixed, not re-run** | `tests/test_phase1_uia_windows.py`, 34 checks: 15 against native windows and dialogs, 11 activation methods of which 8 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51176900550 on `cf487a0`: all 4 jobs success, `Ran 2120 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
+| 12 | full CI matrix passes | met | run 51176900550 on `cf487a0`: all 4 jobs success, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green. The test total that run printed is in its own log; it is not repeated here as today's count, because the suite has grown since |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51176900550 on `cf487a0`: `Ran 2120 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2120 green locally; README counts machine-checked |
+| 14 | no regressions | met | run 51176900550 on `cf487a0`: all 4 jobs success on both Linux versions, Windows and the Docker build; the suite green locally in chunks; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: PARTIALLY VERIFIED - REMAINING NATIVE VERIFICATION PENDING.** Item 9 is partly
@@ -790,7 +790,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2120 tests green in chunks over all 40 modules.
+Local, this session: 2128 tests green in chunks over all 41 modules.
 
 ## F. Capability verification matrix
 

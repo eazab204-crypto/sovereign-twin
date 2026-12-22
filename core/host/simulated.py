@@ -22,6 +22,8 @@ he runs it on his laptop.
 
 from __future__ import annotations
 
+from core.host import grants
+
 import struct
 import zlib
 from dataclasses import dataclass, field
@@ -427,7 +429,9 @@ class SimulatedBackend(HostBackend):
         if target is not None:
             target.clicks.append((end[0], end[1], "drag"))
 
-    def press_key(self, key: str, modifiers: Sequence[str] = ()) -> None:
+    def press_key(self, key: str, modifiers: Sequence[str] = (), *,
+                  grant: Any = None) -> None:
+        grants.require(grant, operation="key.press")
         self._call("press_key", key=key, modifiers=tuple(modifiers))
         if not str(key or "").strip():
             raise InvalidArgument("a key name is required")
