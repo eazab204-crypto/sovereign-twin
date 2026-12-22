@@ -91,6 +91,10 @@ class TestInput(OperationsCase):
         self.assertVerified(receipt)
 
     def test_mouse_drag_runs_from_one_point_to_another(self):
+        # Both points inside one ordinary window: a drag is authorised against the
+        # window it starts in and has to end in it.
+        handle = self.backend.list_windows()[0].handle
+        self.backend.move_window(handle, 0, 0, 600, 400)
         receipt = self.run_operation("mouse.drag", {"from_x": 10, "from_y": 10,
                                                    "to_x": 90, "to_y": 120})
         self.assertVerified(receipt)
@@ -290,6 +294,25 @@ class TestTheWindowIsCheckedByWhatItIsNotByItsNumber(OperationsCase):
         names = {check["name"]: check["ok"] for check in receipt["verification"]["checks"]}
         self.assertIn("target_is_still_the_authorised_window", names)
         self.assertFalse(names["target_is_still_the_authorised_window"])
+
+
+class TestADragIsBoundAtBothEnds(OperationsCase):
+    """The drop is where a drag has its effect, so the end point is judged too."""
+
+    def test_a_drop_into_a_terminal_is_refused_and_nothing_is_dragged(self):
+        ordinary = self.backend.list_windows()[0].handle
+        self.backend.move_window(ordinary, 0, 0, 300, 300)
+        pid = self.backend.add_process("conemu64.exe", executable="conemu64.exe")
+        terminal = self.backend.add_window("C:\\\\src", class_name="VirtualConsole",
+                                          process_id=pid)
+        self.backend.move_window(terminal, 320, 0, 400, 400)
+        receipt = self.run_operation("mouse.drag", {"from_x": 20, "from_y": 20,
+                                                    "to_x": 400, "to_y": 40})
+        self.assertEqual(receipt["status"], Status.FAILED, receipt)
+        message = (receipt["error"] or {}).get("message", "")
+        self.assertTrue("different window" in message or "changed from" in message, message)
+        self.assertFalse([call for call in self.backend.calls if call[0] == "drag"],
+                         "a drag was delivered whose drop landed in a terminal")
 
 
 class TestAClickIsBoundToTheWindowItWasAuthorisedAgainst(OperationsCase):

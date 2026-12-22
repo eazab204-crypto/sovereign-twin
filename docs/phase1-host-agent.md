@@ -115,7 +115,9 @@ All through the existing settings object and `.env`:
 Every operation has one of six grades: `read_only`, `low_risk`, `moderate_risk`,
 `destructive`, `privileged`, `sensitive`.
 
-- `read_only` and `low_risk` run without asking.
+- `read_only` and `low_risk` run without asking, with one exception: low-risk input
+  aimed at a window that can run a command is authorised as a command, so it asks.
+  Section 7 is the detail.
 - `moderate_risk` runs without asking **inside** the workspace, and asks when it
   leaves it (or always, if `HOST_REQUIRE_APPROVAL_FOR_MODERATE` is set).
 - `destructive` always asks: deleting, closing a window, terminating a process,
@@ -260,7 +262,7 @@ refused, and has no code path.
 | `key.hotkey` | destructive | yes | the combination was delivered with every modifier held |
 | `key.press` | low_risk | yes | the window that was asked for is still the foreground window and the key was delivered to it |
 | `mouse.click` | low_risk | yes | the pointer is at the coordinate, and the window under it before the click is the window under it after |
-| `mouse.drag` | low_risk | yes | the window under the start point was re-read before the drag, and the pointer ends at the destination |
+| `mouse.drag` | low_risk | yes | the window under the start point and the window under the end point were both re-read and both are the authorised window, and the pointer ends at the destination |
 | `mouse.move` | low_risk | yes | the pointer reads back at the requested coordinate |
 | `mouse.scroll` | low_risk | yes | the pointer is at the coordinate before the wheel turns |
 | `proc.inspect` | read_only | yes | the process is still running and its start time matches |
@@ -286,7 +288,7 @@ refused, and has no code path.
 ## 9. Testing
 
 ```bash
-python -m unittest discover -s tests -t .          # 1885 tests, no network
+python -m unittest discover -s tests -t .          # 1887 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance
 python scripts/host_acceptance.py --simulated      # no desktop needed
 ```
@@ -393,3 +395,14 @@ the receipt records what ran, what it printed and what the check observed.
   process can see the disk; a path that does not exist yet is compared through
   its nearest existing ancestor.
 - **The grant is a mistake guard, not an in-process boundary** (section 5).
+- **A window that changes between the re-read and the injection is recorded, not
+  prevented.** The window under a click is read again immediately before it lands and
+  again immediately after, and the receipt carries both handles: a change between
+  those two reads is `EXECUTED_UNVERIFIED` with the two ids, not a refusal, because
+  the click has already happened by then. Closing that gap needs an atomic
+  "click in this window" call, which Win32 does not offer; the honest statement is
+  that the window is checked as close to the input as this layer can get.
+- **A drag that starts in one window and ends in another is refused.** The drag is
+  authorised against the window under its start point, and the drop is required to
+  land in that same window. Dragging between two applications is therefore not
+  available through this layer yet.

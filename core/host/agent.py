@@ -536,6 +536,12 @@ class WindowsHostAgent:
     def _mouse_drag(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         self._revalidate_target("mouse.drag", grant,
                                 self._target_now(params["from_x"], params["from_y"]))
+        # The release is where a drag has its effect, and a drop into a console
+        # pastes what was dragged, newlines and all. The end point is read and
+        # judged too: the drop has to land in the window the drag was authorised
+        # against, and that window cannot be a shell.
+        self._revalidate_target("mouse.drag", grant,
+                                self._target_now(params["to_x"], params["to_y"]))
         self.backend.drag(int(params["from_x"]), int(params["from_y"]),
                           int(params["to_x"]), int(params["to_y"]))
         return {"from_x": int(params["from_x"]), "from_y": int(params["from_y"]),
