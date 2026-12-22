@@ -4,11 +4,18 @@ The branch shipped stale figures three times, always the same way: a number was 
 into prose, the suite changed, and the disagreement was found by a reviewer instead of
 by the build. `scripts/phase1_numbers.py` derives every figure from the tests and from
 git; this test runs its check, so a document that contradicts the code fails CI.
+
+The check itself was reviewed and had three holes, each proved closed by a mutation
+below: a count spelled in words was invisible, only one sentence's commit count was
+compared with git, and the commit list had to contain the sha of the commit carrying
+it - so it passed in a shallow clone and failed on a full one.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -24,21 +31,73 @@ def _numbers_module():
     return module
 
 
+def _check(numbers, report_text=None):
+    """Run the check with its complaints collected instead of printed."""
+    problems = []
+    original = print
+    try:
+        numbers.print = problems.append  # type: ignore[attr-defined]
+        code = numbers.check(report_text=report_text)
+    finally:
+        numbers.print = original  # type: ignore[attr-defined]
+    return code, "\n".join(problems)
+
+
 class TestTheDocumentsAgreeWithTheCode(unittest.TestCase):
     def test_every_stated_number_matches_the_suite_and_git(self):
+        """The documents agree - and a mutated copy of them does not.
+
+        The mutations are the three defects review found in this check. Each one was
+        live: the report could say "thirty-two native checks" beside a suite of 33, the
+        header could claim a commit count nothing compared, and the generated list
+        could be accepted only in a clone that could not see the branch.
+        """
         numbers = _numbers_module()
-        problems = []
+        code, output = _check(numbers)
+        self.assertEqual(code, 0, output)
 
-        def collect(problem: str) -> None:
-            problems.append(problem)
+        report = (ROOT / "sovereign-twin-phase1-report.md").read_text(encoding="utf-8")
 
-        original = print
-        try:
-            numbers.print = collect  # type: ignore[attr-defined]
-            code = numbers.check()
-        finally:
-            numbers.print = original  # type: ignore[attr-defined]
-        self.assertEqual(code, 0, "\n".join(problems))
+        def refuse(mutated: str, expected: str) -> None:
+            self.assertNotEqual(mutated, report)
+            code, output = _check(numbers, report_text=mutated)
+            self.assertEqual(code, 1, f"the check accepted a document it should refuse: "
+                                      f"{expected}")
+            self.assertIn(expected, output)
+
+        with self.subTest(mutation="native count spelled in words"):
+            self.assertIn("32 native checks", report)
+            refuse(report.replace("32 native checks", "thirty-two native checks", 1),
+                   "count in words")
+
+        with self.subTest(mutation="header count that disagrees with git"):
+            refuse(re.sub(r"\d+ commits on top of the Phase 0 tip",
+                          "56 commits on top of the Phase 0 tip", report, count=1),
+                   "56 commits")
+
+        with self.subTest(mutation="commit count spelled in words"):
+            refuse(re.sub(r"\d+ commits, then this document",
+                          "Seventy-one commits, then this document", report, count=1),
+                   "count in words")
+
+        with self.subTest(mutation="commit count that disagrees with git"):
+            refuse(re.sub(
+                r"\d+ commits, then this document, which is the \d+(?:st|nd|rd|th)",
+                "5 commits, then this document, which is the 6th", report, count=1),
+                "but git says")
+
+        with self.subTest(mutation="a commit list that is not the branch log"):
+            listing = numbers.commit_list()
+            if listing is None:
+                self.skipTest("this checkout cannot see the branch's base commit")
+            self.assertGreater(len(listing), 1)
+            head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
+                                  capture_output=True, text=True).stdout.strip()
+            self.assertNotIn(head, [line.split(" ")[0] for line in listing],
+                             "the generated list must not contain the commit that adds it")
+            dropped = listing[0].split(" ")[0]
+            refuse(report.replace(dropped + " ", "0000000 ", 1),
+                   "commit list is not the branch's log")
 
     def test_the_script_counts_what_it_claims(self):
         numbers = _numbers_module()

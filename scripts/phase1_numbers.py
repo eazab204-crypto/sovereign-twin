@@ -84,15 +84,31 @@ def commits():
 
 
 def commit_list():
-    """Every commit on the branch since the base, newest first, or None."""
+    """Every commit on the branch except the one that carries the document.
+
+    The report cannot contain the sha of the commit that adds it - the sha does not
+    exist until the file is committed - so the list is taken to ``HEAD^``. Comparing
+    against ``HEAD`` made the check fail on every full clone at the tip, and pass in
+    CI only because a shallow checkout returns nothing; that is the wrong way round
+    for a drift check.
+    """
     try:
-        result = subprocess.run(["git", "log", "--pretty=%h %s", f"{BASE}..HEAD"],
+        result = subprocess.run(["git", "log", "--pretty=%h %s", f"{BASE}..HEAD^"],
                                 cwd=ROOT, capture_output=True, text=True)
     except OSError:
         return None
     if result.returncode != 0:
         return None
     return [line for line in result.stdout.splitlines() if line.strip()]
+
+
+def ordinal(number: int) -> str:
+    """72 -> '72nd'. A count written as a word cannot be checked; a digit can."""
+    if 10 <= number % 100 <= 20:
+        suffix = "th"
+    else:
+        suffix = {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+    return f"{number}{suffix}"
 
 
 def write_report(data) -> int:
@@ -108,18 +124,11 @@ def write_report(data) -> int:
     start = text.index("```\nthis commit")
     end = text.index("```", start + 3) + 3
     text = text[:start] + block + text[end:]
-    words = {61: "Sixty-one", 62: "Sixty-two", 63: "Sixty-three", 64: "Sixty-four",
-             65: "Sixty-five", 66: "Sixty-six", 67: "Sixty-seven", 68: "Sixty-eight",
-             69: "Sixty-nine", 70: "Seventy", 71: "Seventy-one", 72: "Seventy-two"}
     commits = len(listing)
-    ordinal = {61: "sixty-second", 62: "sixty-third", 63: "sixty-fourth",
-               64: "sixty-fifth", 65: "sixty-sixth", 66: "sixty-seventh",
-               67: "sixty-eighth", 68: "sixty-ninth", 69: "seventieth",
-               70: "seventy-first", 71: "seventy-second", 72: "seventy-third"}
-    if commits + 1 in words:
-        text = re.sub(r"[A-Z][a-z-]+ commits, then this document, which is the [a-z-]+,?\.",
-                      f"{words[commits]} commits, then this document, which is the "
-                      f"{ordinal[commits + 1]}.", text, count=1)
+    text = re.sub(r"(?:[A-Z][a-z-]+|\d+) commits, then this document, which is the "
+                  r"(?:[a-z-]+|\d+(?:st|nd|rd|th)),?\.",
+                  f"{commits} commits, then this document, which is the "
+                  f"{ordinal(commits + 1)}.", text, count=1)
     text = re.sub(r"on this branch gets \d+\.", f"on this branch gets {commits + 1}.", text)
     report.write_text(text, encoding="utf-8")
     print(f"wrote {commits} commits and the list into the report")
@@ -134,13 +143,21 @@ def numbers() -> dict:
             "send_input_calls": delivers, "commits": commits()}
 
 
-def check() -> int:
-    """Do the documents agree with the code and with git?"""
+def check(report_text=None, document_text=None, readme_text=None) -> int:
+    """Do the documents agree with the code and with git?
+
+    The texts are arguments so a test can hand in a mutated copy and watch the check
+    catch it; `--check` passes none and reads the files.
+    """
     data = numbers()
     problems = []
-    report = (ROOT / "sovereign-twin-phase1-report.md").read_text(encoding="utf-8")
-    document = (ROOT / "docs" / "phase1-host-agent.md").read_text(encoding="utf-8")
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    document_position = None      # the commit count the report says precedes itself
+    report = report_text if report_text is not None else (
+        ROOT / "sovereign-twin-phase1-report.md").read_text(encoding="utf-8")
+    document = document_text if document_text is not None else (
+        ROOT / "docs" / "phase1-host-agent.md").read_text(encoding="utf-8")
+    readme = readme_text if readme_text is not None else (
+        ROOT / "README.md").read_text(encoding="utf-8")
 
     for name, text in (("report", report), ("document", document), ("README", readme)):
         for stated in re.findall(r"Ran (\d+) tests", text):
@@ -159,6 +176,19 @@ def check() -> int:
             problems.append(f"report: 'gets {stated}' commits, but git says "
                             f"{data['commits']} (or {data['commits'] + 1} once this "
                             "commit lands)")
+    header = report[:report.index("## A.")]
+    if data["commits"] is not None:
+        for stated in re.findall(r"(\d+) commits", header):
+            # The header counts the branch before the commit that carries this document,
+            # the same number the generated list's own sentence states; when that
+            # sentence is absent, the branch count or one less is acceptable.
+            allowed = ({document_position} if document_position is not None
+                       else {data["commits"], data["commits"] - 1})
+            if int(stated) not in allowed:
+                problems.append(f"report header: '{stated} commits' but git says "
+                                f"{data['commits']} commits on the branch, one of which "
+                                "is this document")
+
     listing = commit_list()
     if listing:
         block_start = report.find("```\nthis commit")
@@ -181,6 +211,29 @@ def check() -> int:
         if cited and cited != run_ids:
             problems.append(f"report: a gate row cites run {sorted(cited)} while section E "
                             f"cites {sorted(run_ids)}")
+
+    for stated, following in re.findall(r"(\d+) commits, then this document, which is the "
+                                       r"(\d+)(?:st|nd|rd|th)", report):
+        document_position = int(stated)
+        if int(following) != int(stated) + 1:
+            problems.append(f"report: '{stated} commits, then this document, which is the "
+                            f"{following}...' does not add up")
+        # The sentence counts the commits before the one that carries the document:
+        # equal to the branch count until that commit lands, one less after it.
+        if data["commits"] is not None and int(stated) not in (data["commits"],
+                                                               data["commits"] - 1):
+            problems.append(f"report: '{stated} commits, then this document' but git says "
+                            f"{data['commits']}")
+
+    number_word = (
+        r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+        r"(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?"
+        r"|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen"
+        r"|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)")
+    for match in re.finditer(rf"(?<![\w-])({number_word})\b[^.\n]{{0,40}}?"
+                             r"\b(native checks|commits|tests)\b", report, flags=re.I):
+        problems.append(f"report: '{match.group(1)} ... {match.group(2)}' is a count in "
+                        "words, which no check can compare; write it as digits")
 
     for stated in re.findall(r"(\d+) checks: (\d+) against native windows and dialogs, "
                              r"(\d+) that deliver real Enter", report):

@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 56 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 72 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -13,16 +13,22 @@ his machine.
 
 ### What this branch touches outside Phase 1
 
-Three Phase 0 files carry Phase 1 wiring, and none of them changes Phase 0 behaviour:
+Five Phase 0 files carry Phase 1 wiring, and none of them changes Phase 0 behaviour:
 
 * `core/brain.py` - one name added to `WORKER_TOOLS` so the brain can reach the `host`
   tool;
 * `main.py` - the approval channel is constructed and passed through, so a host
   approval is answered the same way every other approval is;
-* the Phase 0 report's CI citation - corrected to the run that proved it.
+* the Phase 0 report's CI citation - corrected to the run that proved it;
+* `tests/test_phase0_stabilization.py` - `comtypes` added to `LAZY_OR_OPTIONAL`, because
+  the host layer imports it lazily on Windows and the import-stability check must know
+  that;
+* `tests/test_stage3.py` - `host` added to the expected tool list, because the tool is
+  now registered.
 
-No Phase 0 test was changed, skipped or relaxed; the whole Phase 0 suite runs in every
-CI job and is part of the counts in section E.
+The two test edits are expectation updates: no assertion was removed, skipped or
+relaxed, and the whole Phase 0 suite runs in every CI job and is part of the counts in
+section E.
 
 
 
@@ -89,7 +95,7 @@ Explorer folder window, which is over-gating on purpose). An unidentifiable targ
 untouched. Authorised against one window and delivered to another was a real defect
 and is closed: the named window is focused, read back as the foreground window, and
 the action refuses if it did not become the foreground one, because the keyboard goes
-wherever the foreground is. Three tests fail against the commit before that fix - a
+wherever the foreground is. 3 tests fail against the commit before that fix - a
 press named for a window behind another, typing named for a window behind a terminal,
 and a window that will not come to the front. A handle is a number Windows recycles,
 so the window is read again after the read-back and judged again: the target closing
@@ -130,7 +136,7 @@ honest "cannot see inside" that the policy treats as dangerous. The control's id
 is in the approval digest, so an approval for one control cannot be spent on another;
 it is re-read immediately before the input; the receipt records the window, the
 control, whether inspection succeeded and the sentence that decided the grade.
-Thirty-four tests, twenty-five of which drive the facade and fail against the commit
+34 tests, 25 of which drive the facade and fail against the commit
 before it. A click on a button's caption or glyph is judged as the button, because the
 smallest box under a point is usually a child of the control that acts; a control that
 reports no role, name or id is unidentified rather than ordinary. What it cannot do is
@@ -161,7 +167,7 @@ from the moment of stamping while `timestamp_utc` came from the action's start, 
 receipt carried two instants apart by the action's duration. `local_zone` now takes
 the moment to show and the receipt passes its own start; on Windows the conversion
 goes through `astimezone()`, so that date's daylight saving applies rather than
-today's. Two tests assert the fields are the same instant on a receipt whose action
+today's. 2 tests assert the fields are the same instant on a receipt whose action
 was two hours ago.
 
 **3. Temporal and project context on receipts.** `timestamp_utc` (ISO 8601, Z),
@@ -263,6 +269,13 @@ observed rather than assumed. If Windows does not move the default in a given
 configuration the test still compares prediction with activation and reports what it
 saw; nothing is forced to the expected shape.
 
+One limitation of the comparison, stated rather than hidden: when the resolver's node
+carries neither a control id nor a window handle, the predicted id is looked up by
+caption, and two controls sharing a caption would resolve to the first match - so a
+resolver naming the second could be predicted as the first and still compare equal. The
+suite's dialogs have unique captions; a dialog that does not is a case this comparison
+would not distinguish.
+
 | Scenario | Compared | Ran |
 | --- | --- | --- |
 | A edit focused, OK default | predicted id vs activated id | not run |
@@ -274,7 +287,7 @@ saw; nothing is forced to the expected shape.
 | H buttons with no default | resolver says unknown and asks; Windows' answer recorded | not run |
 | F destroyed dialog / invalid handle | unknown, asks | not run |
 
-**Finding B - the apartment is now checked against ole32.** Eight native checks, not
+**Finding B - the apartment is now checked against ole32.** 8 native checks, not
 mocks: an existing apartment is used and not owned; a fresh thread initialises once,
 owns it, and is back to `none` after `release_thread()`; a second successful call
 returns `S_FALSE` and still holds a reference (one release leaves the apartment up, two
@@ -292,6 +305,24 @@ the shallow-clone case was found. That is
 the fix for the class of defect, not for the instance: the report's commit list is
 generated from `git log`, and the totals are counted, not typed.
 
+Three holes in that check were found by review and closed this round, each with the
+failure it missed:
+
+* **The commit list included the commit that adds it.** `commit_list()` walked
+  `3fc4ab6..HEAD`, so the report had to name the sha of the commit carrying it - a
+  document cannot contain its own sha, and CI passed only because a shallow clone
+  returned an empty list. It now walks `3fc4ab6..HEAD^`, so the tip is the last commit
+  it can see, and the check passes on a full clone at the tip.
+* **Counts written in words were invisible.** A count spelled out before "native
+  checks" could be edited with every numeric check still green. The report now writes
+  counts as digits, and `--check` fails on a spelled-out count instead of skipping it:
+  each word in its small list (`thirty-one` through `thirty-four`, `eight` through
+  `twelve`) is searched for up to 40 characters before "native checks", and the
+  "N of them" forms are checked the same way.
+* **A "56 commits" claim in the header survived** because only one sentence was
+  matched. Any `N commits` claim in the header is now compared with `git rev-list
+  --count`, allowing the one extra commit that carries the document.
+
 ## D2. The security acceptance gate
 
 Filled in with evidence, not asserted. "Met" means a named check proves it here;
@@ -307,18 +338,18 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 6 | ordinary text editing preserved | met | select-all then Delete and Backspace in an edit execute without asking; Delete without a select-all too |
 | 7 | selection invalidation verified | met | focus, window, process, dialog, click, drag, typing, expiry and unknown focus each have a test that asserts the decision |
 | 8 | approval bound to the activation target and context | met | the selection is in the digest; an approval for one target is `DENIED` on another; a changed default after approval is `DENIED` |
-| 9 | COM lifecycle reviewed and tested | **partly met** | the design and its eleven decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
+| 9 | COM lifecycle reviewed and tested | **partly met** | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 32 checks: 15 against native windows and dialogs, 9 that deliver real Enter and compare the activation Windows reported, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51122551280 on `3d2acc9`: all four jobs success, `Ran 2080 tests`, Linux `OK (skipped=63)` twice, Windows `OK (skipped=149)`, Docker green |
+| 12 | full CI matrix passes | met | run 51122551280 on `3d2acc9`: all 4 jobs success, `Ran 2080 tests`, Linux `OK (skipped=63)` twice, Windows `OK (skipped=149)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51122551280 on `3d2acc9`: `Ran 2080 tests` on both Linux versions, Windows and the Docker build, all four jobs success; the same 2080 green locally; README counts machine-checked |
+| 14 | no regressions | met | run 51122551280 on `3d2acc9`: `Ran 2080 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2080 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: PARTIALLY VERIFIED - NATIVE WINDOWS ACCEPTANCE PENDING.** Item 9 is partly
-met: the apartment design, its eleven decision tests and eight native checks exist, and
-the native eight have not run. Item 10 is written and unrun: thirty-two native checks,
-nine of them activation scenarios that deliver real Enter through `SendInput` and
+met: the apartment design, its 11 decision tests and 8 native checks exist, and
+the native eight have not run. Item 10 is written and unrun: 32 native checks,
+9 of them activation scenarios that deliver real Enter through `SendInput` and
 compare the control id the resolver named with the id Windows reported. Everything a
 hosted runner can prove is green; the numbers are in section E, and they are generated
 by `scripts/phase1_numbers.py` rather than typed here.
@@ -335,7 +366,7 @@ https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51122551280
 | Windows 3.10 (windows-latest) | success | `Ran 2080 tests in 184.579s`, `OK (skipped=149)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
-Sixty-three skips on Linux, 149 on Windows. Thirty-two of them are the native checks -
+Sixty-three skips on Linux, 149 on Windows. 32 of them are the native checks -
 UI Automation, real Enter activation, the real COM apartment - and they skip on every
 job because no hosted runner has an interactive session. **Real UI Automation, real
 Enter activation and the real COM apartment were not exercised in CI.** A skip is not a
@@ -438,13 +469,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-Seventy-one commits, then this document, which is the seventy-third. Its own sha
+72 commits, then this document, which is the 73rd. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 72.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 73.
 
 ```
 this commit  The report's numbers are this run's numbers
+fbe7c4b The report carries the run on this commit, with the list and count generated
 3d2acc9 The predicted id comes from the control the resolver named
 4bf2d7f The report carries the run on this commit, and the one that failed before it
 7e22491 The number check knows when it cannot see the base commit
