@@ -152,9 +152,11 @@ class WindowsHostAgent:
             receipt.risk = spec.risk
         except HostError as exc:
             return self._finish(receipt, Status.FAILED, error=exc)
-        if operation.split(".", 1)[0] in ("mouse", "text"):
+        if operation in ("mouse.click", "mouse.drag", "text.type"):
             # A click, a drag or typing changes what is selected, so whatever the keys
-            # had built no longer describes the world.
+            # had built no longer describes the world. Moving the pointer and turning
+            # the wheel change nothing about a selection, and "select all, scroll to
+            # look at it, delete" is an ordinary thing to do.
             self._forget_sequence()
         input_target = self._input_target(operation, params)
         if input_target and input_target.get("gui"):

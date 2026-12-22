@@ -957,3 +957,66 @@ class TestEnterMayActivateTheDefaultButton(GuiCase):
         receipt = self._enter()
         self.assertIn("delete", receipt["gui"]["reason"].lower())
         self.assertIn("ctx=", receipt["gui"]["control"])
+
+
+class TestWhatClearsTheSelectionState(GuiCase):
+    """Every path that clears it, and the two that must not."""
+
+    def _canvas(self, text: str = "canvas"):
+        self.controls({"role": "document", "name": text, "automation_id": "",
+                       "rect": {"left": 0, "top": 0, "width": 800, "height": 600},
+                       "enabled": True, "visible": True, "patterns": [],
+                       "focused": True, "children": []})
+
+    def _press(self, key: str, modifiers=()):
+        return self.agent.execute("key.press", {"key": key, "modifiers": list(modifiers),
+                                                "window": self.window})
+
+    def test_scrolling_does_not_disarm_the_sequence(self):
+        self._canvas()
+        self._press("a", ["ctrl"])
+        self.agent.execute("mouse.scroll", {"x": 400, "y": 300, "clicks": 2})
+        receipt = self._press("Delete")
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+
+    def test_moving_the_pointer_does_not_disarm_the_sequence(self):
+        self._canvas()
+        self._press("a", ["ctrl"])
+        self.agent.execute("mouse.move", {"x": 100, "y": 100})
+        receipt = self._press("Delete")
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+
+    def test_a_drag_clears_the_sequence(self):
+        self._canvas()
+        self._press("a", ["ctrl"])
+        self.agent.execute("mouse.drag", {"from_x": 10, "from_y": 10,
+                                          "to_x": 60, "to_y": 60})
+        receipt = self._press("Delete")
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+
+    def test_typing_clears_the_sequence(self):
+        self._canvas()
+        self._press("a", ["ctrl"])
+        params = {"text": "x", "window": self.window}
+        asked = self.agent.request_approval("text.type", params)
+        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
+        self.agent.execute("text.type", params, approval_token=asked["token"])
+        receipt = self._press("Delete")
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+
+    def test_a_changed_dialog_clears_the_sequence(self):
+        self._canvas()
+        self._press("a", ["ctrl"])
+        # The same control in a dialog whose text changed: the context digest moves,
+        # so the select-all no longer describes the same place.
+        self.controls(self.dialog("Delete this project? This cannot be undone.",
+                                  self.button("OK", x=300, y=500),
+                                  {"role": "document", "name": "canvas",
+                                   "automation_id": "",
+                                   "rect": {"left": 0, "top": 0, "width": 800,
+                                            "height": 600},
+                                   "enabled": True, "visible": True, "patterns": [],
+                                   "focused": True, "children": []}))
+        receipt = self._press("Delete")
+        self.assertNotIn("select-all", receipt["approval"].get("reason", "").lower()
+                         if receipt["status"] == Status.APPROVAL_REQUIRED else "")

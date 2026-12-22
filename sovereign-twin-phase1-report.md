@@ -258,9 +258,9 @@ was not exercised in CI**. The same five skip on both Linux jobs, which is why t
 read 36. A skip is not a pass: the real-automation checks are the owner's to run, with
 `python -m unittest tests.test_phase1_uia_windows -v` on the machine with the desktop. The printed reason
 lines are 40 POSIX permission bits, 40 POSIX shell-script fake engines, 27 missing
-real browser, 6 `setrlimit`, 2 `killpg`, 1 `flock`, 1 fake Blender and 1 Playwright -
-118 lines for 117 skips, because `test_the_posix_group_kill_is_the_one_used` prints a
-skip line in two places under one count.
+real browser, 6 `setrlimit`, 5 comtypes, 2 `killpg`, 1 `flock`, 1 fake Blender and 1
+Playwright - 123 lines for 122 skips, because `test_the_posix_group_kill_is_the_one_used`
+prints a skip line in two places under one count.
 
 Local, this session: 1974 tests green in five chunks covering all 35 modules.
 
