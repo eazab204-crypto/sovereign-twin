@@ -598,9 +598,24 @@ class TestTheSuiteLeavesNoJunkInTheTree(unittest.TestCase):
         # A file at the root with no extension and no owner is junk the suite left;
         # the tracked ones are all in directories or named in .gitignore.
         offenders = sorted(name for name in os.listdir(root)
-                           if "\\" in name or ":" in name)
+                           if "\\" in name or ":" in name or name.endswith(".jsonl"))
         self.assertEqual(offenders, [],
                          f"the working tree has Windows-shaped names in it: {offenders}")
+
+    def test_a_receipt_log_never_lands_in_the_working_directory(self):
+        # The receipt log used to default to Path.cwd(), and one got committed at
+        # the root of this repository. A host with no evidence directory now writes
+        # into a private temporary one.
+        import os as _os
+
+        root = Path(tempfile.mkdtemp())
+        agent = WindowsHostAgent(simulated_host(windows=["Notepad"]),
+                                 _policy(root))
+        agent.execute("window.list", {})
+        self.assertFalse((root / "host-receipts.jsonl").exists(),
+                         "the receipt log was written where the process was")
+        self.assertTrue(str(agent.evidence_dir).startswith(tempfile.gettempdir()))
+        self.assertTrue((agent.evidence_dir / "host-receipts.jsonl").exists())
 
     def test_a_windows_path_given_to_a_posix_policy_is_not_written_here(self):
         # The policy that normalises Windows paths is for the rules, not for the

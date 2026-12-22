@@ -45,8 +45,9 @@ and refused on purpose** (`cmd.elevated`, `registry.write`, `system.config`,
 `service.control`, `disk.operate`, `credential.read`).
 
 Every one of the 39 is exercised by a test in `tests/test_phase1_operations.py`,
-and a test in that file parses the implemented set out of `risk.py` and fails if an
-operation has no test behind it. A verification rule is not a test; this is the
+and a test in that file pins the list of implemented operations against
+`risk.py`, so a new operation cannot be added to the table without joining the
+list and being given a test. A verification rule is not a test; this is the
 test. What the tests run against is the simulated desktop - the real Win32
 behaviour is the acceptance script on his laptop.
 
@@ -79,7 +80,8 @@ data streams (`.env:$DATA`, `.env::$DATA`, `.env:s:$DATA`, `.git\config:$DATA`),
 traversal in both separators, UNC and `\\?\` and drive-relative forms, symlinks
 resolved out of the workspace, a delete depth floor, a risk ceiling, every
 destructive action through the approval store, every shell command through the
-refusal list with every encoded spelling caught, secrets redacted out of receipts.
+refusal list including the encoded-command family with quoted payloads, secrets
+redacted out of receipts.
 
 Known gaps, named: the command families above; a click into a terminal; a Windows
 tree kill that is a tree walk rather than a job object; a hung driver call
@@ -89,31 +91,33 @@ abandoned on a daemon thread.
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu) | success | `Ran 1857 tests`, `OK (skipped=28)` |
-| Python 3.11 (ubuntu) | success | `Ran 1857 tests`, `OK (skipped=28)` |
-| Windows 3.10 | success | `Ran 1836 tests in 137.486s`, `OK (skipped=117)` on `11c0ec7`; this round adds 21 tests |
-| Docker image builds | success | builds only |
+| Local, Linux 3.10 | success, four chunks covering all 34 modules | `Ran 1858 tests`, `OK (skipped=2)` |
+| Local, clean virtualenv | success | `pip install -r requirements.txt` exit 0, imports clean |
 
-Run: https://github.com/eazab204-crypto/sovereign-twin/actions/runs/50982994874
+**CI on this tip is pending.** The rows above are what this session ran. The last
+completed CI run is 50982994874 on `11c0ec7`: Python 3.10, Python 3.11, Windows
+3.10 and the Docker build all succeeded, with `Ran 1836 tests` and `OK
+(skipped=117)` on Windows. This round's run is the one to read for its own
+numbers, and it is not written here until it has them.
 
 Skips on the Windows runner: **117**, every one with a written reason. The reason
 lines printed per test are 40 POSIX permission bits, 40 POSIX shell-script fake
-engines, 27 missing real browser, 6 `setrlimit`, 2 `killpg`, 1 `flock`, 1 fake
-Blender and 1 Playwright - 118 lines for 117 skips, because
-`test_the_posix_group_kill_is_the_one_used` prints a skip line in two places under
-one count.
+engines, 25 missing real browser, 6 `setrlimit`, 2 `killpg`, 1 `flock`, 1 fake
+Blender and 1 Playwright, which comes to more lines than skips because one test
+prints a skip line in two places under one count.
 
-Phase 1's own tests: 55 for the host layer, 19 for the operations, 7 for the
-acceptance checks - 81. The
-acceptance script on the simulated desktop reports **25 passed, 0 failed, 6
-skipped** without `--yes` and **27 passed, 2 failed, 2 skipped** with it, where the
-two failures are the PowerShell checks on Linux - the honest answer.
+Phase 1's own tests: 56 for the host layer, 19 for the operations, and 7 for the
+acceptance checks, 82 in total. The acceptance script on the simulated desktop
+reports **25 passed, 0 failed, 6 skipped** without `--yes` and **27 passed, 2
+failed, 2 skipped** with it, where the two failures are the PowerShell checks on
+Linux - the honest answer rather than a pass.
 
 ## F. Evidence
 
-- Branch: `phase-1-windows-host-agent`, tip `ec44a3e` (this commit)
-- The numbers in section E come from CI run 50982994874 on `11c0ec7`; this round
-  adds tests and documentation, and its own run is the one to read next
+- Branch: `phase-1-windows-host-agent`
+- The local numbers in section E are from this session; the last completed CI run
+  is 50982994874 on `11c0ec7`, and this round's own run is named here once it has
+  finished
 - CI: the run above; every earlier run's failures are in the commit messages that fixed them.
 - The acceptance script: `scripts/host_acceptance.py`, one line per capability.
 - Receipts: written by every action to `HOST_EVIDENCE_DIR` as redacted JSONL.

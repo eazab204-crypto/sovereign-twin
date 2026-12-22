@@ -151,9 +151,10 @@ class TestApplicationsAndProcesses(OperationsCase):
 
     def test_app_close_closes_the_window_it_names(self):
         handle = self.handle()
-        receipt = self.run_operation("app.close", {"process_id": self.backend.window(handle).process_id})
-        self.assertIn(receipt["status"], (Status.VERIFIED_SUCCESS, Status.EXECUTED_UNVERIFIED),
-                      receipt)
+        pid = self.backend.window(handle).process_id
+        receipt = self.run_operation("app.close", {"process_id": pid})
+        self.assertVerified(receipt)
+        self.assertTrue(receipt["result"]["gone"], receipt)
 
     def test_proc_list_and_inspect_answer_for_a_real_pid(self):
         listed = self.run_operation("proc.list", {})

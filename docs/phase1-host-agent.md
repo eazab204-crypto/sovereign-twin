@@ -230,7 +230,7 @@ refused, and has no code path.
 ## 9. Testing
 
 ```bash
-python -m unittest discover -s tests -t .          # 1857 tests, no network
+python -m unittest discover -s tests -t .          # 1858 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance
 python scripts/host_acceptance.py --simulated      # no desktop needed
 ```
@@ -241,7 +241,8 @@ covers: the operation table, the path rules (traversal, sibling
 prefixes, UNC, protected prefixes, credential names, alternate data streams,
 symlinks out of the workspace), the single door and its refusals, approvals
 against a real `DurableApprovalGate`, the facade on a simulated desktop, the
-command policy (every encoded spelling, the refusal list, the approval verbs),
+command policy (the encoded-command family including quoted payloads, the
+refusal list, the approval verbs),
 receipts and redaction, the tool adapter, and the acceptance groups.
 
 What the suite cannot cover: **a real desktop.** A hosted Windows runner has no

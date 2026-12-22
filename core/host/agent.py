@@ -79,10 +79,15 @@ class WindowsHostAgent:
         self.clock = clock
         self.retries = max(0, int(retries))
         self.evidence_dir = Path(evidence_dir) if evidence_dir else None
-        if self.evidence_dir is not None:
-            self.evidence_dir.mkdir(parents=True, exist_ok=True)
+        if self.evidence_dir is None:
+            # Never the working directory: a caller that did not say where its
+            # receipts go is a caller that would have written them into whatever
+            # directory the process happened to be in - which is how a receipt log
+            # ended up committed at the root of this repository.
+            self.evidence_dir = Path(tempfile.mkdtemp(prefix="sovereign-host-evidence-"))
+        self.evidence_dir.mkdir(parents=True, exist_ok=True)
         self.receipts = receipts or ReceiptLog(
-            (self.evidence_dir or Path.cwd()) / "host-receipts.jsonl", redactor=redactor, clock=clock)
+            self.evidence_dir / "host-receipts.jsonl", redactor=redactor, clock=clock)
 
     # ------------------------------------------------------------- reading
     def capabilities(self) -> Dict[str, Any]:
