@@ -346,6 +346,8 @@ a sha that would be wrong the moment the file is committed. A reader who runs
 
 ```
 this commit  The report's numbers are this run's numbers
+ed2843a A key is recorded as the control it would activate
+4b393a5 The document covers the six answers, and the report has the run
 5be0427 The document covers the six answers, and the report has the run
 24b2e0b Six answers instead of a chain of ifs, and the focus read from the API
 37f4fb9 The report's numbers are this run's numbers, at 44 commits
