@@ -170,6 +170,60 @@ class WindowsBackend(HostBackend):
     def uia_tree(self, handle: int, max_depth: int = 4) -> Dict[str, Any]:
         return uia.tree(int(handle), max_depth=max_depth)
 
+    def gui_tree(self, handle: int) -> Dict[str, Any]:
+        """Controls of one window: UI Automation first, the Win32 children second.
+
+        The two answer different questions. UIA names a control's role, its
+        automation id and the patterns it supports, and it is the only one that can
+        say a button is a button. The Win32 child list is always there and says a
+        child window exists with a class name and a caption, which is enough to
+        recognise "Button" and "Delete". When UIA answers, its tree is used; when it
+        does not, the Win32 children are; when neither sees anything, the answer is
+        that nothing can see inside this window, which the caller treats as
+        dangerous rather than empty.
+        """
+        tree = uia.tree(int(handle))
+        if tree.get("available") and tree.get("nodes"):
+            tree["source"] = "uia"
+            return tree
+        try:
+            controls = self.children(int(handle))
+        except HostError as exc:
+            return {"available": False,
+                    "reason": (f"UI Automation: {tree.get('reason') or 'no tree'}; "
+                               f"the Win32 children could not be read: {exc}"),
+                    "nodes": [], "source": "none"}
+        if not controls:
+            return {"available": False,
+                    "reason": (f"UI Automation: {tree.get('reason') or 'no tree'}; the "
+                               "window has no child controls, so it draws its own "
+                               "interface and nothing can say what is under a point"),
+                    "nodes": [], "source": "none"}
+        nodes = [_control_node(control) for control in controls]
+        return {"available": True, "reason": "", "nodes": nodes, "source": "win32"}
+
+
+def _control_node(control: Any) -> Dict[str, Any]:
+    """One Win32 child window, shaped like a UI Automation node.
+
+    The class name is the only role information Win32 gives: a "Button" class is a
+    button and a "SysTreeView32" is a tree. Anything else keeps its class name as
+    its role, which is honest - the caller compares roles it knows and treats the
+    rest as unclassified.
+    """
+    class_name = str(getattr(control, "class_name", "") or "")
+    role = {
+        "button": "button", "edit": "edit", "static": "text", "combobox": "combobox",
+        "listbox": "list", "systreeview32": "tree", "syslistview32": "list",
+        "sysheader32": "text", "systabcontrol32": "tab",
+    }.get(class_name.casefold(), class_name.casefold() or "unknown")
+    return {"role": role, "name": str(getattr(control, "text", "") or ""),
+            "automation_id": "", "rect": getattr(control, "rect", None).as_dict()
+            if getattr(control, "rect", None) is not None else {},
+            "enabled": bool(getattr(control, "enabled", True)),
+            "visible": bool(getattr(control, "visible", True)),
+            "patterns": [], "children": []}
+
     # --------------------------------------------------------------- input
     def control_text(self, handle: int) -> str:
         try:

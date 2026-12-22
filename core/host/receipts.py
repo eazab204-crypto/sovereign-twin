@@ -211,6 +211,9 @@ class ActionReceipt:
     project_id: str = ""
     session_id: str = ""
     agent_id: str = ""
+    #: What the input was aimed at, when the action was input: the window, the
+    #: control, whether the inspection succeeded, and why it was graded as it was.
+    gui: Dict[str, Any] = field(default_factory=dict)
 
     def stamp(self, *, clock: Callable[[], float] = time.time,
               timezone_name: str = "") -> None:
@@ -280,6 +283,9 @@ class ActionReceipt:
             "project_id": self.project_id,
             "session_id": self.session_id,
             "agent_id": self.agent_id,
+            # What an input action was aimed at, when it was input. Empty on every
+            # other action, and on an input whose target could not be resolved.
+            "gui": dict(self.gui),
         }
 
 

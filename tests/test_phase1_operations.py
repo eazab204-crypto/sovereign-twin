@@ -351,6 +351,10 @@ class TestAClickIsBoundToTheWindowItWasAuthorisedAgainst(OperationsCase):
 
     def test_a_terminal_that_appears_under_the_point_does_not_receive_the_click(self):
         ordinary = self._window_at("Untitled - Notepad", "notepad.exe")
+        self.backend.add_gui(ordinary, [{
+            "role": "document", "name": "page", "automation_id": "Page",
+            "rect": {"left": 0, "top": 0, "width": 600, "height": 400},
+            "enabled": True, "visible": True, "patterns": [], "children": []}])
         terminal = self._window_at("C:\\src", "conemu64.exe")
         self.backend.move_window(terminal, 0, 0, 600, 400)
         proxy = self._Swapping(self.backend, ordinary, terminal)

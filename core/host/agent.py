@@ -31,6 +31,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
+from core.host import gui as gui_module
 from core.host import risk as risk_module
 from core.host import verify as verify_module
 from core.host.backend import HostBackend, Rect
@@ -151,10 +152,17 @@ class WindowsHostAgent:
             receipt.risk = spec.risk
         except HostError as exc:
             return self._finish(receipt, Status.FAILED, error=exc)
+        input_target = self._input_target(operation, params)
+        if input_target and input_target.get("gui"):
+            # What the input would land on, in the receipt: which window, which
+            # control, whether the inspection succeeded, and why it was graded as it
+            # was. The control's name is kept because the owner has to recognise it;
+            # nothing else about the control's content is stored.
+            receipt.gui = dict(input_target["gui"])
         try:
             authorization = self.policy.authorize(operation, params, requester=requester,
                                                   approval_token=approval_token,
-                                                  input_target=self._input_target(operation, params))
+                                                  input_target=input_target)
         except ApprovalRequired as exc:
             receipt.approval = {"required": True, "granted": False,
                                 "pending_token": exc.detail.get("pending_token", ""),
@@ -312,8 +320,70 @@ class WindowsHostAgent:
             info = self.backend.window_info(int(handle))
         except (TargetNotFound, HostError, TypeError, ValueError):
             return None
-        return {"handle": int(handle), "process_name": info.process_name,
-                "class_name": info.class_name, "title": info.title}
+        payload: Dict[str, Any] = {"handle": int(handle), "process_name": info.process_name,
+                                   "class_name": info.class_name, "title": info.title}
+        target = self._gui_target(operation, params, int(handle), window_title=info.title)
+        if target is not None:
+            payload["gui"] = target
+            payload["control"] = target.get("control", "")
+            payload["destructive"] = bool(target.get("destructive"))
+            payload["identified"] = bool(target.get("identified"))
+            payload["gui_reason"] = target.get("reason", "")
+            payload["gui_source"] = target.get("source", "")
+        return payload
+
+    def _gui_target(self, operation: str, params: Mapping[str, Any], handle: int,
+                    *, window_title: str = "") -> Optional[Dict[str, Any]]:
+        """What inside that window the input would land on, and whether that destroys.
+
+        A click lands on the control under the point; Enter and Space land on the
+        control with the focus. When the control tree cannot be read - a window that
+        draws its own interface, a program with no automation provider - the answer
+        is "not identified", and the policy treats that as dangerous rather than
+        safe. Typing text is not an activation, so it is not classified here.
+        """
+        if not operation.split(".", 1)[0] in ("mouse", "key", "text"):
+            return None
+        if operation in ("text.type", "mouse.move"):
+            # Typing is not an activation, and moving the pointer is not a click.
+            return None
+        try:
+            tree = self.backend.gui_tree(int(handle))
+        except (HostError, TypeError, ValueError) as exc:
+            tree = {"available": False, "reason": str(exc), "nodes": [], "source": "none"}
+        nodes = tree.get("nodes") or []
+        source = str(tree.get("source") or "none")
+        dialog = gui_module.dialog_text_of(nodes) if nodes else ""
+        if not tree.get("available"):
+            reason = str(tree.get("reason") or "the control tree could not be read")
+            if operation.startswith("mouse."):
+                judged = gui_module.classify_click(None, window_title=window_title,
+                                                   source="none")
+            else:
+                judged = gui_module.classify_key(self._key_of(operation, params), (),
+                                                 focused=None, window_title=window_title,
+                                                 source="none")
+            payload = judged.as_dict()
+            payload["reason"] = f"{payload['reason']} ({reason})"
+            return payload
+        if operation.startswith("mouse."):
+            x = params.get("from_x", params.get("x", 0))
+            y = params.get("from_y", params.get("y", 0))
+            element = gui_module.element_under_point(nodes, int(x), int(y))
+            return gui_module.classify_click(element, window_title=window_title,
+                                             dialog_text=dialog, source=source).as_dict()
+        element = gui_module.focused_element(nodes)
+        return gui_module.classify_key(self._key_of(operation, params),
+                                       tuple(params.get("modifiers") or ()),
+                                       focused=element, window_title=window_title,
+                                       dialog_text=dialog, source=source).as_dict()
+
+    @staticmethod
+    def _key_of(operation: str, params: Mapping[str, Any]) -> str:
+        if operation == "key.hotkey":
+            keys = [str(item) for item in (params.get("keys") or [])]
+            return keys[-1] if keys else ""
+        return str(params.get("key") or "")
 
     def _perform(self, operation: str, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
         """Run one operation. Every branch begins by spending the grant."""
@@ -407,7 +477,8 @@ class WindowsHostAgent:
                 "control_count": len(controls)}
 
     # -- input
-    def _focus_for_input(self, handle: int, grant: Any = None) -> None:
+    def _focus_for_input(self, handle: int, grant: Any = None, *,
+                         key: str = "", modifiers: Sequence[Any] = ()) -> None:
         """Make the named window the foreground one, and refuse if it did not work.
 
         Input is authorised against a window, so it has to be delivered to that
@@ -441,6 +512,15 @@ class WindowsHostAgent:
         current = {"handle": int(handle), "process_name": now.process_name,
                    "class_name": now.class_name, "title": now.title}
         authorised = getattr(grant, "target", None) or {}
+        if authorised.get("control"):
+            focused_now = self._gui_target("key.press",
+                                           {"key": key, "modifiers": list(modifiers)},
+                                           int(handle), window_title=now.title) or {}
+            if str(focused_now.get("control") or "") != str(authorised.get("control") or ""):
+                raise VerificationFailed(
+                    "the control with the focus changed since the action was "
+                    f"authorised ({authorised.get('control')} became "
+                    f"{focused_now.get('control') or 'unidentified'}); nothing was sent")
         if authorised and int(authorised.get("handle") or -1) == int(handle) and (
                 str(authorised.get("process_name") or "").casefold(),
                 str(authorised.get("class_name") or "").casefold()) != (
@@ -470,8 +550,24 @@ class WindowsHostAgent:
                 window = None
         if window is None:
             return None
-        return {"handle": int(window.handle), "process_name": window.process_name,
-                "class_name": window.class_name, "title": window.title}
+        payload: Dict[str, Any] = {"handle": int(window.handle),
+                                   "process_name": window.process_name,
+                                   "class_name": window.class_name,
+                                   "title": window.title}
+        try:
+            tree = self.backend.gui_tree(int(window.handle))
+        except (HostError, TypeError, ValueError):
+            tree = {"available": False, "nodes": [], "source": "none"}
+        nodes = tree.get("nodes") or []
+        element = gui_module.element_under_point(nodes, int(x), int(y)) if nodes else None
+        judged = gui_module.classify_click(element, window_title=window.title,
+                                           dialog_text=gui_module.dialog_text_of(nodes),
+                                           source=str(tree.get("source") or "none"))
+        payload["control"] = judged.control
+        payload["destructive"] = judged.destructive
+        payload["identified"] = judged.identified
+        payload["gui_reason"] = judged.reason
+        return payload
 
     def _revalidate_target(self, operation: str, grant: Any,
                            now: Optional[Mapping[str, Any]]) -> None:
@@ -503,6 +599,11 @@ class WindowsHostAgent:
             raise VerificationFailed(
                 f"{operation}: window {now.get('handle')} is a different window now "
                 f"({now.get('process_name')}, {now.get('class_name')}); nothing was sent")
+        if str(authorised.get("control") or "") != str(now.get("control") or ""):
+            raise VerificationFailed(
+                f"{operation}: the control under the point changed "
+                f"({authorised.get('control') or 'unidentified'} became "
+                f"{now.get('control') or 'unidentified'}); nothing was sent")
         was_shell, _ = input_target_risk(authorised)
         now_shell, why = input_target_risk(dict(now))
         if now_shell and not was_shell:
@@ -549,15 +650,17 @@ class WindowsHostAgent:
 
     def _key_press(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         modifiers = [str(item) for item in (params.get("modifiers") or [])]
+        key = str(params["key"])
         if params.get("window") is not None:
-            self._focus_for_input(int(params["window"]), grant)
+            self._focus_for_input(int(params["window"]), grant, key=key, modifiers=modifiers)
         self.backend.press_key(str(params["key"]), modifiers)
         return {"key": str(params["key"]), "modifiers": modifiers, "keys_sent": 1}
 
     def _key_hotkey(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         keys = [str(item) for item in (params.get("keys") or [])]
         if params.get("window") is not None:
-            self._focus_for_input(int(params["window"]), grant)
+            self._focus_for_input(int(params["window"]), grant,
+                                  key=keys[-1] if keys else "", modifiers=keys[:-1])
         if not keys:
             raise InvalidArgument("a hotkey needs at least one key")
         self.backend.press_key(keys[-1], keys[:-1])

@@ -305,9 +305,15 @@ def target_identity(target: Optional[Mapping[str, Any]]) -> str:
     handle = target.get("handle")
     process = str(target.get("process_name") or "").strip().casefold()
     window_class = str(target.get("class_name") or "").strip().casefold()
+    control = str(target.get("control") or "").strip()
     if handle is None and not process and not window_class:
         return ""
-    return f"window={handle} process={process} class={window_class}"
+    identity = f"window={handle} process={process} class={window_class}"
+    # The control is in the digest when it could be identified. An approval given
+    # for "Delete" is not an approval for the "Keep" button that replaced it.
+    if control:
+        identity = f"{identity} control={control}"
+    return identity
 
 
 def binding_for(operation_name: str, parameters: Mapping[str, Any],
@@ -522,6 +528,12 @@ class HostPolicy:
             into_shell, why = input_target_risk(input_target)
             if into_shell:
                 needs_approval, reason = True, f"input aimed at a shell: {why}"
+            elif input_target and input_target.get("destructive"):
+                # The window is ordinary and the control is not: a Delete button, an
+                # OK in a dialog about deleting, a shortcut that skips the bin.
+                needs_approval = True
+                reason = (f"input aimed at a control that destroys something: "
+                          f"{input_target.get('gui_reason') or 'the control is destructive'}")
             elif input_target:
                 # The owner approves a window, not a number. Name what it is.
                 title = str(input_target.get("title") or "").strip()

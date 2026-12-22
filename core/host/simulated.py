@@ -84,6 +84,9 @@ class _SimWindow:
     scrolls: List[Tuple[int, int, int]] = field(default_factory=list)
     refuses_to_close: bool = False
     children: List[Control] = field(default_factory=list)
+    #: A control tree for the GUI classification: role, name, automation id, rect,
+    #: enabled, patterns, children, and whether a node has the focus.
+    gui: List[Dict[str, Any]] = field(default_factory=list)
 
     def info(self, process_name: str = "") -> WindowInfo:
         return WindowInfo(handle=self.handle, title=self.title, class_name=self.class_name,
@@ -168,6 +171,36 @@ class SimulatedBackend(HostBackend):
         if not self._focus:
             self._focus = handle
         return handle
+
+    def add_gui(self, handle: int, nodes: Sequence[Mapping[str, Any]]) -> None:
+        """Give a simulated window a control tree, as a real one would have."""
+        self.window(handle).gui = [dict(node) for node in nodes]
+
+    def add_gui_control(self, handle: int, *, role: str, name: str, x: int, y: int,
+                        width: int, height: int, automation_id: str = "",
+                        enabled: bool = True, focused: bool = False,
+                        parent: int = -1) -> Dict[str, Any]:
+        """One control in a window's tree, at a screen position, and its dict."""
+        node = {"role": role, "name": name, "automation_id": automation_id,
+                "rect": {"left": x, "top": y, "width": width, "height": height},
+                "enabled": enabled, "visible": True, "patterns": [], "focused": focused,
+                "children": []}
+        window = self.window(handle)
+        if 0 <= parent < len(window.gui):
+            window.gui[parent].setdefault("children", []).append(node)
+        else:
+            window.gui.append(node)
+        return node
+
+    def gui_tree(self, handle: int) -> Dict[str, Any]:
+        window = self.window(handle)
+        if not window.gui:
+            return {"available": False,
+                    "reason": ("this simulated window has no control tree, so nothing "
+                               "can say what is under a point"),
+                    "nodes": [], "source": "none"}
+        return {"available": True, "reason": "", "source": "simulated",
+                "nodes": [dict(node) for node in window.gui]}
 
     def add_process(self, name: str, *, executable: str = "", parent_pid: int = 0) -> int:
         pid = self._next_pid
@@ -406,7 +439,22 @@ class SimulatedBackend(HostBackend):
         window = self.window(handle)
         if int(width) <= 0 or int(height) <= 0:
             raise InvalidArgument("a window has to have a positive width and height")
+        old = window.rect
         window.rect = Rect(int(x), int(y), int(x) + int(width), int(y) + int(height))
+        # Controls move with their window, as they do on a real desktop; a tree that
+        # stayed behind would put a button where the window used to be.
+        dx, dy = window.rect.left - old.left, window.rect.top - old.top
+
+        def shift(nodes: List[Dict[str, Any]]) -> None:
+            for node in nodes:
+                box = node.get("rect") or {}
+                node["rect"] = {"left": int(box.get("left", 0)) + dx,
+                                "top": int(box.get("top", 0)) + dy,
+                                "width": int(box.get("width", 0)),
+                                "height": int(box.get("height", 0))}
+                shift(node.get("children") or [])
+
+        shift(window.gui)
 
     def close_window(self, handle: int, *, force: bool = False, timeout_s: float = 5.0) -> bool:
         self._call("close_window", handle=handle, force=force, timeout_s=timeout_s)
@@ -478,5 +526,15 @@ def simulated_host(*, windows: Sequence[str] = (), monitors: Optional[Sequence[T
     backend = SimulatedBackend(monitors=monitors)
     backend.add_process("explorer.exe", executable=r"C:\Windows\explorer.exe")
     for title in windows:
-        backend.add_window(title, process_id=backend.add_process("app.exe"))
+        handle = backend.add_window(title, process_id=backend.add_process("app.exe"))
+        # A window on a real desktop has controls inside it, and a click lands on one
+        # of them. The default is a document area filling the window, which is what an
+        # editor or a browser shows: an ordinary control, so an ordinary click stays
+        # ordinary. A test that wants a window nothing can see inside empties this.
+        box = backend.window(handle).rect
+        backend.add_gui(handle, [{
+            "role": "document", "name": "page", "automation_id": "Page",
+            "rect": {"left": box.left, "top": box.top, "width": box.width,
+                     "height": box.height},
+            "enabled": True, "visible": True, "patterns": [], "children": []}])
     return backend

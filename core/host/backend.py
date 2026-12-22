@@ -234,6 +234,19 @@ class HostBackend(abc.ABC):
     def children(self, handle: int) -> List[Control]:
         """The Win32 child controls of one window."""
 
+    def gui_tree(self, handle: int) -> Dict[str, Any]:
+        """The control tree of one window, and which source answered.
+
+        UI Automation where an automation client exists, the Win32 child windows
+        otherwise, and an honest "not available" when neither can see inside. A
+        caller that needs to know what a click would land on must be able to tell
+        "there are no controls here" from "nothing can see them", because the first
+        is an empty window and the second is a custom-drawn interface where every
+        point is a guess.
+        """
+        return {"available": False, "reason": f"{self.name} cannot inspect controls",
+                "nodes": [], "source": "none"}
+
     def uia_tree(self, handle: int, max_depth: int = 4) -> Dict[str, Any]:
         """The UI Automation tree of one window, when an automation client exists.
 
