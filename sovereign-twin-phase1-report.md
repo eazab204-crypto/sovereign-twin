@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 75 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 76 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -263,11 +263,15 @@ not Windows' behaviour. Each one now:
 5. reads the id the dialog's own window procedure recorded from `WM_COMMAND`;
 6. compares the two ids, and fails when they differ even if the category was right.
 
-Scenario C now uses **real Tab** through `SendInput`, and records the focus and
-`DM_GETDEFID` before and after, so the claim "the default follows the focus" is
-observed rather than assumed. If Windows does not move the default in a given
-configuration the test still compares prediction with activation and reports what it
-saw; nothing is forced to the expected shape.
+Scenario C now uses **real Tab** through `SendInput` and records one full state before
+it and one after: the focused window handle, that window's dialog control id,
+`DM_GETDEFID`, and the resolver's predicted control with its id and caption. The test
+reports which of three things Windows did - the default changed, stayed, or moved with
+the focus - and asserts the relation only when it changed (a default that moved must be
+the control Tab focused). The prediction is compared with the real activation whatever
+the default did, so nothing is forced to an expected shape. A Tab that moves no focus
+fails the test, because then the input never reached the dialog and the scenario would
+prove nothing.
 
 One limitation of the comparison, stated rather than hidden: when the resolver's node
 carries neither a control id nor a window handle, the predicted id is looked up by
@@ -280,7 +284,7 @@ would not distinguish.
 | --- | --- | --- |
 | A edit focused, OK default | predicted id vs activated id | not run |
 | B Cancel focused | predicted id vs activated id | not run |
-| C real Tab, default before/after | predicted id vs activated id, focus and default recorded | not run |
+| C real Tab, default before/after | predicted id vs activated id; focus handle, control id, default and prediction recorded before and after | not run |
 | D destructive default | predicted id vs activated id, classification asks | not run |
 | E harmless default | predicted id vs activated id, does not ask | not run |
 | G multiline edit | resolver says the edit keeps Enter; no `WM_COMMAND` | not run |
@@ -342,18 +346,20 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 7 | selection invalidation verified | met | focus, window, process, dialog, click, drag, typing, expiry and unknown focus each have a test that asserts the decision |
 | 8 | approval bound to the activation target and context | met | the selection is in the digest; an approval for one target is `DENIED` on another; a changed default after approval is `DENIED` |
 | 9 | COM lifecycle reviewed and tested | **partly met** | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
-| 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 32 checks: 15 against native windows and dialogs, 9 that deliver real Enter and compare the activation Windows reported, 8 for the COM apartment against ole32; skips on every CI job with its reason |
+| 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 32 checks: 15 against native windows and dialogs, 9 activation methods of which 7 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
 | 12 | full CI matrix passes | met | run 51128084145 on `8df696f`: all 4 jobs success, `Ran 2080 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
 | 14 | no regressions | met | run 51128084145 on `8df696f`: `Ran 2080 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2080 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
-**Verdict: PARTIALLY VERIFIED - NATIVE WINDOWS ACCEPTANCE PENDING.** Item 9 is partly
+**Verdict: PARTIALLY VERIFIED - REMAINING NATIVE VERIFICATION PENDING.** Item 9 is partly
 met: the apartment design, its 11 decision tests and 8 native checks exist, and
-the native eight have not run. Item 10 is written and unrun: 32 native checks,
-9 of them activation scenarios that deliver real Enter through `SendInput` and
-compare the control id the resolver named with the id Windows reported. Everything a
+the native eight have not run. Item 10 is written and unrun: 32 native checks, 9
+activation methods, 7 of which deliver real Enter through `SendInput` and compare the
+control id the resolver named with the id Windows reported. The other two methods press
+no key: one takes a dialog destroyed before activation, one an invalid handle, and both
+prove the resolver fails closed and asks rather than guessing. Everything a
 hosted runner can prove is green; the numbers are in section E, and they are generated
 by `scripts/phase1_numbers.py` rather than typed here.
 
@@ -486,15 +492,25 @@ lifecycle, and the acceptance harness. What is unproven: whether the Win32 bindi
 actually capture, click, focus and type on a real machine - that code has never run
 against one, and the acceptance command above is how it will be proved.
 
+## Final state
+
+* Branch `phase-1-windows-host-agent`. `main` is at `d5978f4` and has not moved since
+  Phase 0; nothing from this branch has been merged into it, and no pull request exists.
+* No merge and no pull request: the branch is pushed and stays a branch.
+* Phase 2 has not started. Every file on the branch is Phase 1, the Phase 0 wiring
+  listed in section A, or the documents themselves.
+* The whole change against the Phase 0 tip is `git diff --stat 3fc4ab6..HEAD`.
+
 ## The commits
 
-75 commits, then this document, which is the 76th. Its own sha
+76 commits, then this document, which is the 77th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 76.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 77.
 
 ```
 this commit  The report's numbers are this run's numbers
+8c4d2ad Section E cites the run on the last commit that changes code
 8df696f The commit count is checked without git, so a shallow checkout cannot pass it
 0f8d108 The word guard sees the noun apart from the number, and vague quantities
 2065f59 The drift check passes on a full clone at the tip, and sees counts in words

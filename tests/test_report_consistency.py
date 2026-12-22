@@ -70,6 +70,21 @@ class TestTheDocumentsAgreeWithTheCode(unittest.TestCase):
             refuse(report.replace("32 native checks", "thirty-two native checks", 1),
                    "count in words")
 
+        with self.subTest(mutation="every activation method called a real-Enter scenario"):
+            refuse(report.replace("9 activation methods of which 7 deliver Enter",
+                                  "9 activation methods of which 9 deliver Enter", 1),
+                   "deliver Enter")
+
+        with self.subTest(mutation="one activation method fewer"):
+            refuse(report.replace("9 activation methods of which 7 deliver Enter",
+                                  "8 activation methods of which 7 deliver Enter", 1),
+                   "activation methods")
+
+        with self.subTest(mutation="a window check dropped from the breakdown"):
+            refuse(report.replace("15 against native windows and dialogs",
+                                  "14 against native windows and dialogs", 1),
+                   "against native windows")
+
         with self.subTest(mutation="a number word with the noun separated"):
             refuse(report.replace("32 checks:", "thirty-two checks:", 1), "count in words")
 
@@ -139,7 +154,19 @@ class TestTheDocumentsAgreeWithTheCode(unittest.TestCase):
         self.assertEqual(data["native"], 32)
         self.assertLessEqual(data["native"],
                              data["per_module"]["test_phase1_uia_windows.py"])
-        self.assertGreaterEqual(data["enter_scenarios"], 8)
+        # Three figures that used to be one: the activation class has methods, some of
+        # them deliver Enter, and a method that presses no key is not a real-Enter
+        # scenario. Asserting the relations keeps the meanings apart.
+        self.assertEqual(data["activation_methods"],
+                         data["per_class"]["TestRealEnterActivation"])
+        self.assertLess(data["enter_scenarios"], data["activation_methods"],
+                        "some activation methods press no key; that is the distinction "
+                        "the documents have to keep")
+        self.assertEqual(data["enter_scenarios"], data["enter_deliveries"],
+                         "each real-Enter scenario should deliver exactly once")
+        self.assertGreaterEqual(data["enter_scenarios"], 7)
+        self.assertEqual(data["tab_scenarios"], 1)
+        self.assertEqual(data["tab_deliveries"], 1)
         # None means this checkout cannot see the base commit (a shallow CI clone);
         # the check reports that rather than pretending the branch is empty.
         if data["commits"] is not None:

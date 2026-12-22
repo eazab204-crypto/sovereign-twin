@@ -3,6 +3,7 @@
 
     python scripts/phase1_numbers.py            # print the block
     python scripts/phase1_numbers.py --check    # exit 1 if a document disagrees
+    python scripts/phase1_numbers.py --write    # regenerate the commit list
 
 The branch has shipped stale numbers more than once, always the same way: a figure
 was typed into prose, the suite changed, and nobody noticed until a reviewer did.
@@ -12,15 +13,19 @@ from git, and `--check` fails when a document says something else.
 What is counted, and where each count comes from:
 
 * tests per module and in total - the `def test_` lines in `tests/test_*.py`;
-* the native suite's size - the tests in `tests/test_phase1_uia_windows.py`;
-* the scenarios that deliver real Enter - the tests in that module's activation class
-  that call `_deliver_enter`;
+* the native suite's size - the test methods in the three desktop classes of
+  `tests/test_phase1_uia_windows.py`, read with `ast`, split by class;
+* the activation class's three separate figures: how many test methods it has, how many
+  of them call `_deliver_enter()`, and how many `_deliver_enter()` calls they make. A
+  method that never presses Enter is not a real-Enter scenario, and the documents must
+  not say it is;
 * commits on this branch - `git rev-list --count 3fc4ab6..HEAD`.
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
 import re
 import subprocess
 import sys
@@ -29,7 +34,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BASE = "3fc4ab6"
 NATIVE = "test_phase1_uia_windows.py"
-ACTIVATION_CLASS = "class TestRealEnterActivation"
+ACTIVATION_CLASS = "TestRealEnterActivation"
+NATIVE_CLASSES = ("TestRealUiAutomation", "TestRealComApartment", ACTIVATION_CLASS)
+ENTER_HELPER = "_deliver_enter"
+TAB_HELPER = "_deliver_tab"
 
 
 def test_counts() -> dict:
@@ -39,29 +47,68 @@ def test_counts() -> dict:
             for path in sorted((ROOT / "tests").glob("test_*.py"))}
 
 
-NATIVE_CLASSES = ("class TestRealUiAutomation", "class TestRealComApartment",
-                  ACTIVATION_CLASS)
+def _class(tree, name: str):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name == name:
+            return node
+    return None
 
 
-def _class_body(source: str, header: str) -> str:
-    start = source.index(header)
-    ends = [source.find("\n@unittest", start), source.find("\nclass ", start + 10),
-            source.find("\ndef ", start + 10)]
-    ends = [end for end in ends if end != -1]
-    return source[start:min(ends)] if ends else source[start:]
+def _methods(klass) -> list:
+    return [node for node in klass.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name.startswith("test_")]
 
 
-def enter_scenarios() -> int:
-    source = (ROOT / "tests" / NATIVE).read_text(encoding="utf-8")
-    body = _class_body(source, ACTIVATION_CLASS)
-    return len(re.findall(r"^\s+def test_", body, flags=re.M)), body.count("self._deliver_enter()")
+def _calls(node, helper: str) -> int:
+    """How many times this node calls `self.<helper>(...)`."""
+    return sum(1 for sub in ast.walk(node)
+               if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute)
+               and sub.func.attr == helper)
+
+
+def native_source() -> str:
+    return (ROOT / "tests" / NATIVE).read_text(encoding="utf-8")
+
+
+def native_breakdown() -> dict:
+    """Test methods per desktop class, and the activation class's own three figures.
+
+    Read with `ast` rather than a line pattern, so a method that moves, gains a
+    decorator or is renamed is still counted, and so "calls `_deliver_enter()`" is a
+    question about the syntax tree rather than about the text.
+    """
+    tree = ast.parse(native_source())
+    breakdown = {}
+    for name in NATIVE_CLASSES:
+        klass = _class(tree, name)
+        if klass is None:
+            raise SystemExit(f"{NATIVE} has no class {name}")
+        breakdown[name] = len(_methods(klass))
+
+    activation = _class(tree, ACTIVATION_CLASS)
+    defined = {node.name for node in activation.body
+               if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    for helper in (ENTER_HELPER, TAB_HELPER):
+        if helper not in defined:
+            raise SystemExit(f"{ACTIVATION_CLASS} has no {helper}(); the count of "
+                             "real-Enter scenarios cannot be derived")
+    methods = _methods(activation)
+    entering = [method for method in methods if _calls(method, ENTER_HELPER)]
+    tabbing = [method for method in methods if _calls(method, TAB_HELPER)]
+    return {
+        "per_class": breakdown,
+        "activation_methods": len(methods),
+        "enter_scenarios": len(entering),
+        "enter_deliveries": sum(_calls(method, ENTER_HELPER) for method in methods),
+        "tab_scenarios": len(tabbing),
+        "tab_deliveries": sum(_calls(method, TAB_HELPER) for method in methods),
+    }
 
 
 def native_checks() -> int:
     """The checks that need a Windows desktop - not every test in the file."""
-    source = (ROOT / "tests" / NATIVE).read_text(encoding="utf-8")
-    return sum(len(re.findall(r"^\s+def test_", _class_body(source, header), flags=re.M))
-               for header in NATIVE_CLASSES)
+    return sum(native_breakdown()["per_class"].values())
 
 
 def commits():
@@ -137,10 +184,16 @@ def write_report(data) -> int:
 
 def numbers() -> dict:
     counts = test_counts()
-    scenarios, delivers = enter_scenarios()
+    breakdown = native_breakdown()
     return {"tests": sum(counts.values()), "per_module": counts,
-            "native": native_checks(), "enter_scenarios": scenarios,
-            "send_input_calls": delivers, "commits": commits()}
+            "native": sum(breakdown["per_class"].values()),
+            "per_class": breakdown["per_class"],
+            "activation_methods": breakdown["activation_methods"],
+            "enter_scenarios": breakdown["enter_scenarios"],
+            "enter_deliveries": breakdown["enter_deliveries"],
+            "tab_scenarios": breakdown["tab_scenarios"],
+            "tab_deliveries": breakdown["tab_deliveries"],
+            "commits": commits()}
 
 
 def check(report_text=None, document_text=None, readme_text=None) -> int:
@@ -168,6 +221,7 @@ def check(report_text=None, document_text=None, readme_text=None) -> int:
             if int(stated) != data["tests"]:
                 problems.append(f"{name}: '{stated} tests, no network' but the suite has "
                                 f"{data['tests']}")
+
     for stated in re.findall(r"rev-list --count 3fc4ab6..HEAD\S* on this branch gets (\d+)",
                              report):
         if data["commits"] is None:
@@ -176,10 +230,11 @@ def check(report_text=None, document_text=None, readme_text=None) -> int:
             problems.append(f"report: 'gets {stated}' commits, but git says "
                             f"{data['commits']} (or {data['commits'] + 1} once this "
                             "commit lands)")
+
     # The report states how many commits precede the one that carries it, twice: in the
     # header and in the sentence above the generated list. Those two must agree with no
     # git at all, because a shallow CI checkout cannot count the branch and a check that
-    # goes quiet there is the defect this round is fixing.
+    # goes quiet there is a defect this branch already had once.
     sentence = re.search(r"(\d+) commits, then this document, which is the (\d+)"
                          r"(?:st|nd|rd|th)", report)
     if sentence is None:
@@ -224,14 +279,50 @@ def check(report_text=None, document_text=None, readme_text=None) -> int:
             problems.append(f"report: a gate row cites run {sorted(cited)} while section E "
                             f"cites {sorted(run_ids)}")
 
+    # The native suite, described in row 10 with four figures that must each mean what
+    # the source says: total, window checks, activation methods, and how many of those
+    # methods really deliver Enter.
+    row = re.search(r"(\d+) checks: (\d+) against native windows and dialogs, "
+                    r"(\d+) activation methods of which (\d+) deliver Enter through "
+                    r"SendInput, (\d+) for the COM apartment", report)
+    if row is None:
+        problems.append("report: row 10 no longer states the native suite's four figures "
+                        "in the form this check reads")
+    else:
+        total, windows_checks, methods, delivering, com_checks = (
+            int(part) for part in row.groups())
+        if total != data["native"]:
+            problems.append(f"report: '{total} checks' but the native classes have "
+                            f"{data['native']}")
+        if methods != data["activation_methods"]:
+            problems.append(f"report: '{methods} activation methods' but the class has "
+                            f"{data['activation_methods']}")
+        if delivering != data["enter_scenarios"]:
+            problems.append(f"report: '{delivering} deliver Enter' but {data['enter_scenarios']} "
+                            f"of the {data['activation_methods']} methods call "
+                            f"{ENTER_HELPER}()")
+        if delivering > methods:
+            problems.append(f"report: '{delivering} deliver Enter' out of '{methods} "
+                            "activation methods' cannot be more than the methods")
+        if com_checks != data["per_class"][NATIVE_CLASSES[1]]:
+            problems.append(f"report: '{com_checks} for the COM apartment' but the class "
+                            f"has {data['per_class'][NATIVE_CLASSES[1]]}")
+        if windows_checks != data["per_class"][NATIVE_CLASSES[0]]:
+            problems.append(f"report: '{windows_checks} against native windows and "
+                            f"dialogs' but the class has "
+                            f"{data['per_class'][NATIVE_CLASSES[0]]}")
+        if windows_checks + methods + com_checks != total:
+            problems.append(f"report: {windows_checks} + {methods} + {com_checks} does not "
+                            f"add up to '{total} checks'")
+
+    # A count in words is invisible to every numeric comparison, so the check refuses
+    # one wherever it sits: a number word, or a vague quantity, within a sentence of
+    # "checks", "commits" or "tests".
     number_word = (
         r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
         r"(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?"
         r"|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen"
         r"|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)")
-    # A count in words is invisible to every numeric comparison, so the check refuses
-    # one wherever it sits: a number word, or a vague quantity, within a sentence of
-    # "checks", "commits" or "tests".
     vague = r"dozen|dozens|couple|half|several|handful|majority|scores"
     quantity = rf"{number_word}|{vague}"
     for match in re.finditer(rf"(?<![\w-])({quantity})\b[^.\n]{{0,40}}?"
@@ -239,17 +330,9 @@ def check(report_text=None, document_text=None, readme_text=None) -> int:
         problems.append(f"report: '{match.group(1)} ... {match.group(2)}' is a count in "
                         "words, which no check can compare; write it as digits")
 
-    for stated in re.findall(r"(\d+) checks: (\d+) against native windows and dialogs, "
-                             r"(\d+) that deliver real Enter", report):
-        total, native_checks, enter_checks = (int(part) for part in stated)
-        if total != data["native"] or enter_checks != data["enter_scenarios"]:
-            problems.append(f"report: '{total} checks ... {enter_checks} that deliver real "
-                            f"Enter', but the module has {data['native']} tests and "
-                            f"{data['enter_scenarios']} in the activation class")
-
-    verdicts = {"PARTIALLY VERIFIED - NATIVE WINDOWS ACCEPTANCE PENDING",
-                "TECHNICALLY VERIFIED - READY FOR OWNER LOCAL ACCEPTANCE",
-                "NOT ACCEPTED - REMAINING TECHNICAL FINDINGS"}
+    verdicts = {"TECHNICALLY VERIFIED - READY FOR OWNER LOCAL ACCEPTANCE",
+                "PARTIALLY VERIFIED - REMAINING NATIVE VERIFICATION PENDING",
+                "NOT ACCEPTED - TECHNICAL FINDINGS REMAIN"}
     stated = {word for word in verdicts for text in (report, document) if word in text}
     if len(stated) != 1:
         problems.append(f"the documents state {len(stated)} different verdicts: {stated}")
@@ -261,8 +344,8 @@ def check(report_text=None, document_text=None, readme_text=None) -> int:
     commit_note = ("commits not verifiable in this checkout" if data["commits"] is None
                    else f"{data['commits']} commits on this branch")
     print(f"OK: {data['tests']} tests, {data['native']} native checks, "
-          f"{data['enter_scenarios']} of them deliver Enter through SendInput, "
-          f"{commit_note}")
+          f"{data['activation_methods']} activation methods of which "
+          f"{data['enter_scenarios']} deliver Enter through SendInput, {commit_note}")
     return 0
 
 
@@ -278,8 +361,11 @@ def main(argv=None) -> int:
     if args.check:
         return check()
     data = numbers()
-    for key in ("tests", "native", "enter_scenarios", "send_input_calls", "commits"):
+    for key in ("tests", "native", "activation_methods", "enter_scenarios",
+                "enter_deliveries", "tab_scenarios", "tab_deliveries", "commits"):
         print(f"{key}: {data[key]}")
+    print("per class: " + ", ".join(f"{name} {count}"
+                                    for name, count in data["per_class"].items()))
     return 0
 
 

@@ -213,10 +213,14 @@ class NativeDialog:
                 return identifier
         return 0
 
-    def focused_control_id(self) -> int:
-        """The control Windows itself says has the keyboard focus."""
+    def focused_handle(self) -> int:
+        """The window handle Windows itself says has the keyboard focus."""
         self.user32.GetFocus.restype = wintypes.HWND
-        focused = int(self.user32.GetFocus() or 0)
+        return int(self.user32.GetFocus() or 0)
+
+    def focused_control_id(self) -> int:
+        """The control id of the focused window, as the dialog manager numbers it."""
+        focused = self.focused_handle()
         return self.control_id_of(focused) if focused else 0
 
     def default_id(self) -> int:
@@ -718,6 +722,24 @@ class TestRealEnterActivation(unittest.TestCase):
     def _predicted_control(self, dialog, target, reported, focused_handle):
         return predicted_control(target, dialog, reported)
 
+    def _state(self, dialog) -> dict:
+        """One instant of the dialog, observed rather than assumed.
+
+        The focused window handle, its dialog control id, the default the dialog
+        manager reports, and the control the production resolver predicts - recorded
+        the same way before and after a navigation, so the test can say what Windows
+        did instead of what it is expected to do.
+        """
+        target, reported, focused_handle = self._observe(dialog)
+        predicted, caption = self._predicted_control(dialog, target, reported,
+                                                     focused_handle)
+        return {"focus_handle": dialog.focused_handle(),
+                "focus": dialog.focused_control_id(),
+                "default": dialog.default_id(),
+                "predicted": predicted,
+                "caption": caption,
+                "kind": getattr(target, "kind", "")}
+
     def _deliver_enter(self) -> None:
         from core.host import winapi
 
@@ -768,32 +790,47 @@ class TestRealEnterActivation(unittest.TestCase):
         finally:
             dialog.close()
 
-    def test_c_real_tab_navigation_moves_the_default_and_the_prediction(self):
+    def test_c_real_tab_navigation_and_the_prediction_after_it(self):
         # Real Tab through SendInput, not SetFocus: the claim is about what a person
-        # tabbing to another button causes. The default is read from the dialog manager
-        # before and after, and the prediction is compared with the real activation
-        # whatever the default did.
+        # tabbing to another control causes. The focused window handle, its control id,
+        # DM_GETDEFID and the resolver's predicted control are recorded before and
+        # after the Tab, and the test reports whether the default changed, stayed or
+        # moved with the focus. Nothing here assumes which of those Windows does - the
+        # assertion is that the control the resolver predicted is the control Windows
+        # activated, which fails whatever the default did if the prediction was wrong.
         dialog = ActivationDialog(default="OK")
         try:
             self.assertTrue(dialog.focus(100), "the edit could not be focused")
-            before_default = dialog.default_id()
-            before_focus = dialog.focused_control_id()
+            before = self._state(dialog)
             self._deliver_tab()
-            after_default = dialog.default_id()
-            after_focus = dialog.focused_control_id()
-            target, reported, focused_handle = self._observe(dialog)
-            predicted, caption = self._predicted_control(dialog, target, reported,
-                                                         focused_handle)
+            after = self._state(dialog)
             dialog.activations.clear()
             self._deliver_enter()
             observed = [identifier for identifier, _ in dialog.activations]
+            focus_moved = before["focus"] != after["focus"]
+            default_changed = before["default"] != after["default"]
             self._report(
-                "C: real Tab moves focus, the default follows, the prediction holds",
-                observed == [predicted] and predicted == after_focus,
-                f"focus {before_focus} -> {after_focus}, DM_GETDEFID "
-                f"{before_default} -> {after_default}, predicted id {predicted} "
-                f"({caption!r}), observed {observed}, kind {target.kind}")
-            self.assertEqual(observed, [predicted])
+                "C: real Tab moves the focus; the default and the prediction after it",
+                observed == [after["predicted"]],
+                f"focus {before['focus']} (hwnd {before['focus_handle']:#x}) -> "
+                f"{after['focus']} (hwnd {after['focus_handle']:#x}), moved "
+                f"{focus_moved}; DM_GETDEFID {before['default']} -> {after['default']}, "
+                f"changed {default_changed}; predicted {before['predicted']} -> "
+                f"{after['predicted']} ({after['caption']!r}, kind {after['kind']}); "
+                f"Windows activated {observed}")
+            # A Tab that moves nothing means the input never reached the dialog, and the
+            # scenario would prove nothing.
+            self.assertTrue(focus_moved,
+                            "real Tab did not move the focus: the input did not arrive")
+            self.assertEqual(observed, [after["predicted"]])
+            if default_changed:
+                # A default that moved can only have moved to the control Tab focused;
+                # this asserts the relation only when Windows actually changed it.
+                self.assertEqual(after["default"], after["focus"],
+                                 "the default changed, so it must be the focused control")
+            else:
+                self.assertEqual(after["default"], before["default"],
+                                 "the default did not change, so it must be the same id")
         finally:
             dialog.close()
 

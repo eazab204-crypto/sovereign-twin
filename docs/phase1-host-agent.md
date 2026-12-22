@@ -585,9 +585,15 @@ the dialog recorded** - not the category. A category assertion proves the resolv
 opinion; the id comparison proves the claim. Nothing in that path calls the resolver or
 invokes a button's callback.
 
+Nine activation methods, and the counts mean different things: seven deliver Enter
+through `SendInput`, one delivers a real Tab, and two press no key at all - they take a
+dialog destroyed before activation and an invalid handle, and prove the resolver fails
+closed and asks instead of guessing.
+
 Scenarios: edit focused with a default button; Cancel focused; **real Tab** navigation,
-with the focus and `DM_GETDEFID` recorded before and after, so "the default follows the
-focus" is observed rather than assumed; a destructive default with the focus elsewhere;
+with the focused handle, its control id, `DM_GETDEFID` and the predicted control
+recorded before and after, so whether the default follows the focus is reported rather
+than assumed; a destructive default with the focus elsewhere;
 a harmless default; a multiline edit, where Windows keeps Enter and no button is
 pressed; a dialog whose buttons carry no default, where the resolver asks and Windows'
 answer is recorded rather than predicted; and the failure cases - a dialog destroyed
