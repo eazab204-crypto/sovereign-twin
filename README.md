@@ -325,7 +325,7 @@ sovereign-twin/
 │   ├── test_phase1_gui_risk.py what a click or a keystroke would land on: 97 unit tests
 │   ├── test_phase1_activation.py which control Enter would activate, and the identifiers it reads: 56 unit tests
 │   ├── test_phase1_sequence.py Ctrl+A then Delete, as one action, across the fourteen cases: 24 unit tests
-│   ├── test_phase1_uia_windows.py real UI Automation on a real desktop: 37 unit tests (local only: skipped unless Windows with comtypes)
+│   ├── test_phase1_uia_windows.py real UI Automation on a real desktop: 38 unit tests (local only: skipped unless Windows with comtypes)
 │   ├── test_phase4d.py    the three canonical workflows: 28 unit tests
 │   ├── test_phase4d_cli.py the workflow CLI: 28 unit tests
 │   ├── test_phase4e_01.py pinned connector transport, pinned download fetch, pinned browser launch, state lock, approval rehydration, 49 unit tests

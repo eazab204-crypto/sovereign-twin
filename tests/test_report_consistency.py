@@ -66,18 +66,18 @@ class TestTheDocumentsAgreeWithTheCode(unittest.TestCase):
             self.assertIn(expected, output)
 
         with self.subTest(mutation="native count spelled in words"):
-            self.assertIn("32 native checks", report)
-            refuse(report.replace("32 native checks", "thirty-two native checks", 1),
+            self.assertIn("33 native checks", report)
+            refuse(report.replace("33 native checks", "thirty-three native checks", 1),
                    "count in words")
 
         with self.subTest(mutation="every activation method called a real-Enter scenario"):
-            refuse(report.replace("9 activation methods of which 7 deliver Enter",
-                                  "9 activation methods of which 9 deliver Enter", 1),
+            refuse(report.replace("10 activation methods of which 8 deliver Enter",
+                                  "10 activation methods of which 10 deliver Enter", 1),
                    "deliver Enter")
 
         with self.subTest(mutation="one activation method fewer"):
-            refuse(report.replace("9 activation methods of which 7 deliver Enter",
-                                  "8 activation methods of which 7 deliver Enter", 1),
+            refuse(report.replace("10 activation methods of which 8 deliver Enter",
+                                  "9 activation methods of which 8 deliver Enter", 1),
                    "activation methods")
 
         with self.subTest(mutation="a window check dropped from the breakdown"):
@@ -86,13 +86,13 @@ class TestTheDocumentsAgreeWithTheCode(unittest.TestCase):
                    "against native windows")
 
         with self.subTest(mutation="a number word with the noun separated"):
-            refuse(report.replace("32 checks:", "thirty-two checks:", 1), "count in words")
+            refuse(report.replace("33 checks:", "thirty-three checks:", 1), "count in words")
 
         with self.subTest(mutation="a quantity word: a dozen"):
-            refuse(report.replace("32 checks:", "a dozen checks:", 1), "count in words")
+            refuse(report.replace("33 checks:", "a dozen checks:", 1), "count in words")
 
         with self.subTest(mutation="a quantity word: half"):
-            refuse(report.replace("32 native checks", "half the native checks", 1),
+            refuse(report.replace("33 native checks", "half the native checks", 1),
                    "count in words")
 
         with self.subTest(mutation="header count that disagrees with git"):
@@ -151,7 +151,7 @@ class TestTheDocumentsAgreeWithTheCode(unittest.TestCase):
         self.assertGreater(data["tests"], 2000)
         # The native count is the three classes that need a desktop, not every test
         # in the module: the comparison tests in that file run everywhere.
-        self.assertEqual(data["native"], 32)
+        self.assertEqual(data["native"], 33)
         self.assertLessEqual(data["native"],
                              data["per_module"]["test_phase1_uia_windows.py"])
         # Three figures that used to be one: the activation class has methods, some of
