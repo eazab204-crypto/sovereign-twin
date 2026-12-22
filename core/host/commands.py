@@ -280,12 +280,13 @@ class CommandRunner:
     # -------------------------------------------------------------- public
     def run_powershell(self, grant: Any, command: str, *, timeout_s: float = DEFAULT_TIMEOUT_S,
                        cwd: str = "") -> CommandResult:
-        require_grant(grant, "cmd.powershell")
+        # The check and the claim live in run(), which both wrappers go through:
+        # claiming here and again there would make every wrapper call refuse its
+        # own inner call as a second use of one approval.
         return self.run(grant, "powershell", command, timeout_s=timeout_s, cwd=cwd)
 
     def run_cmd(self, grant: Any, command: str, *, timeout_s: float = DEFAULT_TIMEOUT_S,
                 cwd: str = "") -> CommandResult:
-        require_grant(grant, "cmd.cmd")
         return self.run(grant, "cmd", command, timeout_s=timeout_s, cwd=cwd)
 
     def run(self, grant: Any, kind: str, command: str, *, timeout_s: float = DEFAULT_TIMEOUT_S,

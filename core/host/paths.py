@@ -194,10 +194,7 @@ class PathPolicy:
             # comparison between the two says "outside the workspace" about a file
             # that is plainly inside it.
             if self.platform == host_platform:
-                try:
-                    normalised = self._path.normpath(os.path.realpath(normalised))
-                except OSError:
-                    pass
+                normalised = self.canonical(normalised)
             self._roots.append(normalised)
         protected = list(PROTECTED_NT if self.platform == "nt" else PROTECTED_POSIX)
         for extra in self.extra_protected:
@@ -334,6 +331,35 @@ class PathPolicy:
                 return True
         return False
 
+    def canonical(self, path: str) -> str:
+        r"""The disk's own spelling of a path, whether or not the path exists yet.
+
+        Windows has two names for one directory: ``C:\Users\RUNNER~1`` and
+        ``C:\Users\runneradmin``. A file that does not exist yet keeps
+        whichever spelling the caller used, so resolving only the root, or only
+        the path, compares two spellings of the same folder and reports "outside
+        the workspace" about a file that is plainly inside it. The nearest existing
+        ancestor is resolved and the rest is rejoined, so both sides are the same.
+        """
+        if self.platform != ("nt" if os.name == "nt" else "posix"):
+            return path
+        current = Path(path)
+        missing: List[str] = []
+        while True:
+            try:
+                if current.exists() or current == current.parent:
+                    break
+            except OSError:
+                break
+            missing.append(current.name)
+            current = current.parent
+        try:
+            base = os.path.realpath(str(current))
+        except OSError:
+            base = str(current)
+        joined = os.path.join(base, *reversed(missing)) if missing else base
+        return self._path.normpath(joined)
+
     def _resolve_links(self, path: str) -> Tuple[str, bool]:
         """Follow symlinks when this platform can, and say whether it did.
 
@@ -359,6 +385,8 @@ class PathPolicy:
         resolved, followed = self._resolve_links(path)
         if followed and resolved != path:
             resolved = self.normalize(resolved)
+        # One spelling on both sides of the containment comparison.
+        resolved = self.canonical(resolved)
         root = self._matching_root(resolved)
         return Resolved(
             path=resolved,
