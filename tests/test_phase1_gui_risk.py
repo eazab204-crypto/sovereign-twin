@@ -991,6 +991,24 @@ class TestEnterMayActivateTheDefaultButton(GuiCase):
         receipt = self._space()
         self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
 
+    def test_a_default_that_moves_after_the_approval_is_refused(self):
+        # Time of check against time of use: the owner approved Enter on a dialog whose
+        # default was OK. The default moves to Delete before the key is sent, so the
+        # WM_COMMAND Enter would send is no longer the one that was analysed, and the
+        # action is refused rather than executed on the stale decision.
+        self._dialog(default="OK", focus="Cancel")
+        asked = self.agent.request_approval("key.press", {"key": "Enter",
+                                                          "window": self.window})
+        self._dialog(default="Delete", focus="Cancel")
+        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window},
+                                     approval_token=asked["token"])
+        self.assertEqual(receipt["status"], Status.DENIED, receipt)
+        message = str(receipt["error"]["message"]).lower()
+        self.assertTrue("approval" in message or "command" in message, message)
+        self.assertEqual(self.backend.window(self.window).keys, [],
+                         "the key was sent after the default moved")
+
     def test_a_destructive_dialog_with_no_default_still_asks(self):
         # No default button, so Enter falls back to IDOK. The action behind IDOK is
         # "confirm this destructive dialog", which is what the classification and the

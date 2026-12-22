@@ -183,6 +183,26 @@ class ActivationTarget:
                              NO_ACTIVATION)
 
     @property
+    def command_id(self) -> int:
+        """The WM_COMMAND identifier Enter would send, as far as the evidence says.
+
+        This is the second link in the chain the layer has to keep apart: a button's
+        label, the command identifier Windows sends, the handler behind that identifier,
+        and the action the handler performs. The first two are observable here; the third
+        and fourth are the application's, and where they cannot be established the answer
+        is unknown rather than inferred from the caption.
+        """
+        if self.kind == NO_ACTIVATION:
+            return 0
+        if self.kind == FROM_DIALOG_DEFAULT and self.source == "idok":
+            return IDOK
+        if self.control is not None:
+            identifier = _int(self.control.get("control_id"))
+            if identifier:
+                return identifier
+        return 0
+
+    @property
     def asks(self) -> bool:
         """Too weak to act on without the owner's yes.
 
@@ -195,7 +215,7 @@ class ActivationTarget:
     def as_dict(self) -> Dict[str, Any]:
         """The receipt's view: identities, never the dialog's contents."""
         return {"kind": self.kind, "source": self.source, "reliable": self.reliable,
-                "asks": self.asks, "dialog": self.dialog,
+                "asks": self.asks, "command_id": self.command_id, "dialog": self.dialog,
                 "dialog_title": self.dialog_title,
                 "focused": _identity(self.focused),
                 "default": _identity(self.default),

@@ -681,6 +681,17 @@ class WindowsHostAgent:
                     f"authorised (window {handle}, {now.process_name}: "
                     f"{authorised.get('control')} became "
                     f"{focused_now.get('control') or 'unidentified'}); nothing was sent")
+            # The action, not just the control: a dialog whose default moved between the
+            # decision and the key press sends a different WM_COMMAND, and the owner
+            # approved the one that was analysed. This is the check that makes the
+            # approval enforcement rather than advice.
+            was = (authorised.get("enter") or {}).get("command_id")
+            is_now = (focused_now.get("enter") or {}).get("command_id")
+            if was is not None and is_now is not None and int(was) != int(is_now):
+                raise VerificationFailed(
+                    "the command Enter would send changed since the action was "
+                    f"authorised (window {handle}: WM_COMMAND {was} became {is_now}); "
+                    "nothing was sent")
         if authorised and int(authorised.get("handle") or -1) == int(handle) and (
                 str(authorised.get("process_name") or "").casefold(),
                 str(authorised.get("class_name") or "").casefold()) != (
