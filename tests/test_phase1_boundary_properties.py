@@ -1,0 +1,219 @@
+"""Four properties, one test each, and each one can fail on its own.
+
+A boundary that is only described is not a boundary. Each property here is checked by
+something that breaks when the property breaks, and the four are kept apart so a failure
+says which property gave way rather than "the security tests are red":
+
+1. no bypass - every route to the input queue goes through the check;
+2. capability, not position - holding a backend object is not a right to send;
+3. atomic enforcement - a refusal happens before any part of the action has happened;
+4. audit evidence - a refusal is recorded, with what was asked and why it stopped.
+"""
+
+import ast
+import tempfile
+import unittest
+from pathlib import Path
+
+from core.host import grants, winapi
+from core.host import policy as policy_module
+from core.host.simulated import SimulatedBackend
+
+HOST = Path(__file__).resolve().parent.parent / "core" / "host"
+
+
+def decision(operation="key.press", *, allowed=True):
+    return policy_module.decision_for_tests(operation, allowed=allowed)
+
+
+class TestNoBypass(unittest.TestCase):
+    """Property 1: there is one function that sends, and it is the one that checks."""
+
+    def test_the_only_function_that_inserts_events_is_the_one_that_checks(self):
+        senders = []
+        for path in sorted(HOST.glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.FunctionDef):
+                    continue
+                for child in ast.walk(node):
+                    if (isinstance(child, ast.Call)
+                            and isinstance(child.func, ast.Attribute)
+                            and child.func.attr == "SendInput"):
+                        senders.append((path.name, node.name))
+        self.assertEqual(senders, [("winapi.py", "_send")],
+                         f"SendInput is reached from more than one place: {senders}")
+        source = (HOST / "winapi.py").read_text(encoding="utf-8")
+        body = source[source.index("def _send("):source.index("def _mouse_input(")]
+        self.assertIn("grants.require_open(grant)", body,
+                      "_send reaches SendInput without checking a grant")
+        # And the check comes before the array is built, not after the events are queued.
+        self.assertLess(body.index("require_open"), body.index("SendInput"),
+                        "the grant is checked after the events are already queued")
+
+
+class TestCapabilityNotPosition(unittest.TestCase):
+    """Property 2: a backend object is a capability to act only with a grant."""
+
+    def setUp(self):
+        grants.reset()
+
+    def tearDown(self):
+        grants.reset()
+
+    def test_holding_the_backend_sends_nothing(self):
+        backend = SimulatedBackend()
+        for call in (lambda: backend.press_key("enter"),
+                     lambda: backend.type_text("text"),
+                     lambda: backend.click(1, 1),
+                     lambda: backend.drag(1, 1, 2, 2),
+                     lambda: backend.scroll(1, 1, 1),
+                     lambda: backend.move_mouse(1, 1)):
+            with self.assertRaises(grants.GrantRefused):
+                call()
+        self.assertEqual(backend.calls, [], "a backend object sent input on its own")
+
+    def test_a_grant_is_bound_to_its_operation_and_cannot_be_reused(self):
+        backend = SimulatedBackend()
+        grant = grants.mint(decision("key.press"), operation="key.press")
+        with self.assertRaises(grants.GrantRefused):
+            backend.type_text("text", grant=grant)
+        # The refusal spent it, so the operation it was actually for is refused too.
+        with self.assertRaises(grants.GrantRefused):
+            backend.press_key("enter", grant=grant)
+
+    def test_a_hand_built_decision_mints_nothing(self):
+        # The exact forgery the reviewer recorded: a dataclass written by hand, with no
+        # gate, no policy and no approval, used to mint a grant and press a key.
+        from core.host.policy import Authorization
+        forged = Authorization(operation="key.press", risk="low_risk", allowed=True,
+                               reason="")
+        with self.assertRaises(grants.GrantRefused):
+            grants.mint(forged, operation="key.press")
+        self.assertEqual(SimulatedBackend().calls, [])
+
+    def test_the_same_act_pairs_cannot_be_widened_at_runtime(self):
+        with self.assertRaises(AttributeError):
+            grants.SAME_ACT.add(("fs.write", "key.press"))
+
+    def test_a_decision_the_policy_refused_mints_nothing(self):
+        with self.assertRaises(grants.GrantRefused):
+            grants.mint(decision(allowed=False), operation="key.press")
+
+
+class TestAtomicEnforcement(unittest.TestCase):
+    """Property 3: nothing of the action happens before the check."""
+
+    def setUp(self):
+        grants.reset()
+
+    def tearDown(self):
+        grants.reset()
+
+    def test_a_refused_click_does_not_move_the_pointer_first(self):
+        backend = SimulatedBackend()
+        with self.assertRaises(grants.GrantRefused):
+            backend.click(120, 240)
+        self.assertEqual(backend.calls, [],
+                         "the pointer moved before the grant was checked")
+
+    def test_the_win32_dispatch_opens_before_anything_is_touched(self):
+        # The pointer is moved inside the dispatch, so a caller with no grant is refused
+        # before SetCursorPos is called - which on a machine without a desktop would
+        # otherwise raise a platform error instead of a refusal.
+        source = (HOST / "winapi.py").read_text(encoding="utf-8")
+        for name in ("def click(", "def scroll(", "def drag("):
+            body = source[source.index(name):]
+            body = body[:body.index("\n\ndef ")]
+            self.assertLess(body.index("grants.dispatch("), body.index("set_cursor_position("),
+                            f"{name.strip('def (')} moves the pointer outside its dispatch")
+
+    def test_a_refused_typing_sends_no_character(self):
+        backend = SimulatedBackend()
+        with self.assertRaises(grants.GrantRefused):
+            backend.type_text("rm -rf /")
+        self.assertEqual(backend.calls, [], "characters were sent without a grant")
+
+
+class TestTheLeaseItself(unittest.TestCase):
+    """Property 3, at the lease: it holds for a whole dispatch and then it is gone."""
+
+    def setUp(self):
+        grants.reset()
+
+    def tearDown(self):
+        grants.reset()
+
+    def test_a_typed_string_holds_one_lease_across_many_sends(self):
+        # Typing is one SendInput per character; the lease has to survive all of them.
+        sent = []
+        grant = grants.mint(decision("text.type"), operation="text.type")
+        with grants.dispatch(grant, operation="text.type") as live:
+            for _ in range(5):
+                sent.append(grants.require_open(grant).token)
+        self.assertEqual(len(set(sent)), 1, "the lease changed under the dispatch")
+        self.assertEqual(sent[0], live.token)
+
+    def test_a_lease_closes_when_the_dispatch_raises(self):
+        grant = grants.mint(decision(), operation="key.press")
+        with self.assertRaises(RuntimeError):
+            with grants.dispatch(grant, operation="key.press"):
+                raise RuntimeError("the driver failed mid-dispatch")
+        with self.assertRaises(grants.GrantRefused):
+            grants.require_open(grant)
+
+    def test_a_second_use_after_the_dispatch_is_refused(self):
+        grant = grants.mint(decision(), operation="key.press")
+        with grants.dispatch(grant, operation="key.press"):
+            pass
+        with self.assertRaises(grants.GrantRefused):
+            grants.require_open(grant)
+
+    def test_a_nested_dispatch_with_the_same_grant_is_refused(self):
+        grant = grants.mint(decision(), operation="key.press")
+        with grants.dispatch(grant, operation="key.press"):
+            with self.assertRaises(grants.GrantRefused):
+                with grants.dispatch(grant, operation="key.press"):
+                    pass
+
+
+class TestAuditEvidence(unittest.TestCase):
+    """Property 4: every refusal leaves a record of what was asked and why it stopped."""
+
+    def setUp(self):
+        grants.reset()
+
+    def tearDown(self):
+        grants.reset()
+
+    def test_a_refusal_is_recorded_with_the_operation_and_the_reason(self):
+        before = len(grants.refusals())
+        with self.assertRaises(grants.GrantRefused):
+            SimulatedBackend().press_key("enter")
+        recorded = grants.refusals()[before:]
+        self.assertEqual(len(recorded), 1, f"the refusal was not recorded: {recorded}")
+        entry = recorded[0]
+        self.assertEqual(entry["operation"], "key.press")
+        self.assertEqual(entry["presented"], "nothing")
+        self.assertFalse(entry["dispatched"])
+        self.assertIn("requires a grant", entry["reason"])
+
+    def test_a_refusal_that_presented_something_says_what_it_was(self):
+        backend = SimulatedBackend()
+        grant = grants.mint(decision(), operation="key.press")
+        with self.assertRaises(grants.GrantRefused):
+            backend.type_text("text", grant=grant)
+        entry = grants.refusals()[-1]
+        self.assertEqual(entry["operation"], "text.type")
+        self.assertEqual(entry["presented"], "InputGrant")
+        self.assertIn("issued for", entry["reason"])
+
+    def test_an_allowed_dispatch_records_no_refusal(self):
+        backend = SimulatedBackend()
+        backend.press_key("enter", grant=grants.mint(decision(), operation="key.press"))
+        self.assertEqual(grants.refusals(), [],
+                         "an allowed dispatch was recorded as a refusal")
+
+
+if __name__ == "__main__":
+    unittest.main()

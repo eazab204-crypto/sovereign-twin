@@ -9,17 +9,16 @@ boundary. The architectural sweep over every execution path is a separate test.
 import time
 import unittest
 
-from core.host.policy import Authorization
+from core.host import policy as policy_module
 
 from core.host import grants
 from core.host.errors import HostError
 from core.host.simulated import SimulatedBackend
 
 
-def decision(operation: str = "key.press", *, allowed: bool = True) -> Authorization:
-    """A decision, as the policy makes one, so a grant here is a real one."""
-    return Authorization(operation=operation, risk="guarded", allowed=allowed,
-                         reason="test decision")
+def decision(operation: str = "key.press", *, allowed: bool = True):
+    """A decision, made the way the policy makes one, so a grant here is a real one."""
+    return policy_module.decision_for_tests(operation, allowed=allowed)
 
 
 class GrantRefusalTests(unittest.TestCase):

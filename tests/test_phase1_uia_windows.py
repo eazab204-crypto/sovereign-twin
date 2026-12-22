@@ -182,7 +182,7 @@ def _harness_decision(operation: str):
     the same form the policy uses. It is not a bypass: production code has no route to
     construct one of these without the policy deciding.
     """
-    from core.host.policy import Authorization
+    from core.host import policy as policy_module
     return Authorization(operation=operation, risk="guarded", allowed=True,
                          reason="the native harness means to press this key")
 

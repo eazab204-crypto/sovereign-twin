@@ -340,6 +340,14 @@ def binding_for(operation_name: str, parameters: Mapping[str, Any],
     )
 
 
+#: The seal that marks a decision as the policy's own. The same pattern the Grant uses:
+#: a module-private object that only this module can name, so a dataclass built by hand
+#: anywhere else is recognisably not a decision. It is not a security boundary in Python
+#: - anyone who imports this module can name it - but it stops an accidental or casual
+#: forgery, and it makes the attempt deliberate and visible.
+_DECISION = object()
+
+
 @dataclass
 class Authorization:
     """What the policy decided, before the action runs."""
@@ -351,6 +359,8 @@ class Authorization:
     grant: Optional[Grant] = None
     approval_token_reference: str = ""
     approval_required: bool = False
+    #: Set by this module when it makes a decision; empty on anything built by hand.
+    seal: Any = field(default=None, repr=False, compare=False)
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -362,6 +372,19 @@ class Authorization:
             "grant_id": self.grant.grant_id if self.grant else "",
             "approval_token_reference": self.approval_token_reference,
         }
+
+
+def decision_for_tests(operation: str, *, allowed: bool = True,
+                       risk: str = "guarded") -> Authorization:
+    """A sealed decision, for tests that need one without a policy and a gate.
+
+    It is here rather than in each test file so there is one place that knows how a
+    decision is marked, and so the marking is the policy's own rather than a literal a
+    test invented. Production code has no reason to call it; a caller who does is
+    deliberately asking the policy for a decision nobody made.
+    """
+    return Authorization(operation=str(operation), risk=str(risk), allowed=bool(allowed),
+                         reason="decision made for a test", seal=_DECISION)
 
 
 class HostPolicy:
@@ -419,6 +442,7 @@ class HostPolicy:
                 allowed=False,
                 reason=str(exc),
                 approval_required=isinstance(exc, ApprovalRequired),
+                seal=_DECISION,
             )
 
     # ------------------------------------------------------------ writing
@@ -551,7 +575,8 @@ class HostPolicy:
                 risk=operation.risk, approved_by="policy", issued_at=self.clock(),
                 target=input_target if _is_input(operation.name) else None)
             return Authorization(operation=operation.name, risk=operation.risk,
-                                 allowed=True, reason=reason, grant=grant)
+                                 allowed=True, reason=reason, grant=grant,
+                                 seal=_DECISION)
 
         binding = binding_for(operation.name, parameters,
                               target=input_target if _is_input(operation.name) else None)
@@ -578,7 +603,7 @@ class HostPolicy:
             target=input_target if _is_input(operation.name) else None)
         return Authorization(operation=operation.name, risk=operation.risk, allowed=True,
                              reason=f"approved by the owner ({reason})", grant=grant,
-                             approval_required=True)
+                             approval_required=True, seal=_DECISION)
 
     def _needs_approval(self, operation: Operation, parameters: Mapping[str, Any]) -> Any:
         if operation.risk in risk_module.APPROVAL_ALWAYS:

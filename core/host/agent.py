@@ -24,6 +24,7 @@ and with a duck-typed impostor.
 
 from __future__ import annotations
 
+import contextvars
 import os
 import tempfile
 import threading
@@ -54,6 +55,13 @@ from core.host.policy import Grant, HostPolicy, binding_for, input_target_risk
 from core.host.processes import ProcessManager
 from core.host.receipts import ActionReceipt, ReceiptLog, Status
 from core.secrets import SecretRedactor
+
+
+#: The policy decision for the call in flight. A context variable, so it belongs to the
+#: call rather than to the agent: two dispatches running at once cannot see each other's
+#: decision, and clearing it cannot strand a second call without one.
+_DECISION_FOR_THIS_CALL: "contextvars.ContextVar[Any]" = contextvars.ContextVar(
+    "host_decision", default=None)
 
 
 class WindowsHostAgent:
@@ -283,10 +291,15 @@ class WindowsHostAgent:
         the alternative is a facade that hangs with it.
         """
         box: Dict[str, Any] = {}
+        # A context variable does not follow a call into a new thread, and the driver
+        # call runs on its own thread so a hung Win32 call cannot take the facade with
+        # it. The decision is captured here, in the caller's context, and set inside the
+        # thread, so the dispatch sees the decision that belongs to it.
+        inherited = contextvars.copy_context()
 
         def run() -> None:
             try:
-                box["value"] = call()
+                box["value"] = inherited.run(call)
             except BaseException as exc:  # noqa: BLE001 - re-raised in the caller's thread
                 box["error"] = exc
 
@@ -541,10 +554,9 @@ class WindowsHostAgent:
                  authorization: Any = None) -> Dict[str, Any]:
         """Run one operation. Every branch begins by spending the grant."""
         self._require_grant(grant, operation, params)
-        # The decision the policy made for this action, held for as long as the
-        # dispatch runs: it is what the input grant is minted from, and it is cleared
-        # before the call returns so nothing can mint one from a stale decision.
-        self._authorization = authorization
+        # The decision travels with the call, not on the agent: two executes running at
+        # once must not be able to mint from each other's decision or clear it mid-flight.
+        token = _DECISION_FOR_THIS_CALL.set(authorization)
         handler = self._HANDLERS.get(operation)
         if handler is None:
             raise PolicyDenied(f"{operation} is classified but has no implementation")
@@ -553,7 +565,7 @@ class WindowsHostAgent:
             return self._timeout_call(operation, spec.timeout_s,
                                       lambda: handler(self, params, grant))
         finally:
-            self._authorization = None
+            _DECISION_FOR_THIS_CALL.reset(token)
 
     def _write_artifact(self, path: Path, data: bytes) -> None:
         """Write an artifact the way the filesystem engine writes a file.
@@ -792,7 +804,7 @@ class WindowsHostAgent:
 
     def _mouse_move(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         self.backend.move_mouse(int(params["x"]), int(params["y"]),
-                                grant=grants.mint(self._authorization, operation="mouse.move"))
+                                grant=grants.mint(_DECISION_FOR_THIS_CALL.get(), operation="mouse.move"))
         return {"x": int(params["x"]), "y": int(params["y"])}
 
     def _mouse_click(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
@@ -801,7 +813,7 @@ class WindowsHostAgent:
         self.backend.click(int(params["x"]), int(params["y"]),
                            button=str(params.get("button") or "left"),
                            double=bool(params.get("double", False)),
-                           grant=grants.mint(self._authorization, operation="mouse.click"))
+                           grant=grants.mint(_DECISION_FOR_THIS_CALL.get(), operation="mouse.click"))
         after = self._target_now(params["x"], params["y"])
         return {"x": int(params["x"]), "y": int(params["y"]),
                 "button": str(params.get("button") or "left"),
@@ -813,7 +825,7 @@ class WindowsHostAgent:
         self._revalidate_target("mouse.scroll", grant,
                                 self._target_now(params["x"], params["y"], operation="mouse.scroll"))
         self.backend.scroll(int(params["x"]), int(params["y"]), int(params["clicks"]),
-                            grant=grants.mint(self._authorization, operation="mouse.scroll"))
+                            grant=grants.mint(_DECISION_FOR_THIS_CALL.get(), operation="mouse.scroll"))
         return {"x": int(params["x"]), "y": int(params["y"]), "clicks": int(params["clicks"])}
 
     def _mouse_drag(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
@@ -827,7 +839,7 @@ class WindowsHostAgent:
                                 self._target_now(params["to_x"], params["to_y"], operation="mouse.drag"))
         self.backend.drag(int(params["from_x"]), int(params["from_y"]),
                           int(params["to_x"]), int(params["to_y"]),
-                          grant=grants.mint(self._authorization, operation="mouse.drag"))
+                          grant=grants.mint(_DECISION_FOR_THIS_CALL.get(), operation="mouse.drag"))
         return {"from_x": int(params["from_x"]), "from_y": int(params["from_y"]),
                 "to_x": int(params["to_x"]), "to_y": int(params["to_y"])}
 
@@ -841,7 +853,7 @@ class WindowsHostAgent:
         # authorisation this call already holds. A caller that reaches the backend
         # without passing through here has nothing to present.
         self.backend.press_key(str(params["key"]), modifiers,
-                               grant=grants.mint(self._authorization, operation="key.press"))
+                               grant=grants.mint(_DECISION_FOR_THIS_CALL.get(), operation="key.press"))
         if handle is not None:
             self._note_key("key.press", params, handle)
         return {"key": str(params["key"]), "modifiers": modifiers, "keys_sent": 1}
@@ -854,7 +866,7 @@ class WindowsHostAgent:
         if not keys:
             raise InvalidArgument("a hotkey needs at least one key")
         self.backend.press_key(keys[-1], keys[:-1],
-                               grant=grants.mint(self._authorization, operation="key.press"))
+                               grant=grants.mint(_DECISION_FOR_THIS_CALL.get(), operation="key.press"))
         if handle is not None:
             self._note_key("key.hotkey", params, handle)
         return {"keys": keys, "keys_sent": 1}
@@ -866,7 +878,7 @@ class WindowsHostAgent:
                                   operation="text.type", params=params)
         sent = int(self.backend.type_text(
             text, interval_ms=int(params.get("interval_ms", 0) or 0),
-            grant=grants.mint(self._authorization, operation="text.type")))
+            grant=grants.mint(_DECISION_FOR_THIS_CALL.get(), operation="text.type")))
         return {"text": text, "characters_sent": sent, "characters": len(text)}
 
     # -- windows and applications

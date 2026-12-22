@@ -62,7 +62,7 @@ def _spends_a_grant(node, method="require"):
 
 def _authorisation(operation):
     """A decision, as the policy makes one, for tests that need a real grant."""
-    from core.host.policy import Authorization
+    from core.host import policy as policy_module
     return Authorization(operation=operation, risk="guarded", allowed=True,
                          reason="test decision")
 
@@ -70,13 +70,27 @@ def _authorisation(operation):
 class TestEverySendingFunctionDemandsAGrant(unittest.TestCase):
     """The sweep over the real code, not a list of the call sites I remembered."""
 
-    def test_the_function_that_inserts_events_is_the_boundary(self):
-        # `_send` is the only call that reaches SendInput, so it is the only place the
-        # check has to be - and the only place it cannot be skipped.
-        sender = [node for node in _functions(HOST / "winapi.py") if node.name == "_send"]
-        self.assertEqual(len(sender), 1, "there is no single sending function to guard")
-        self.assertTrue(_spends_a_grant(sender[0], "require_open"),
-                        "_send does not check a grant before it calls SendInput")
+    def test_SendInput_is_reached_from_exactly_one_function_and_it_checks(self):
+        # Keyed on the call itself, not on a name: a second function that reaches
+        # SendInput is a second door, whatever it is called.
+        callers = []
+        for path in sorted(HOST.glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.FunctionDef):
+                    continue
+                for child in ast.walk(node):
+                    if (isinstance(child, ast.Call)
+                            and isinstance(child.func, ast.Attribute)
+                            and child.func.attr == "SendInput"):
+                        callers.append((path.name, node))
+        self.assertEqual([name for name, _ in callers], ["winapi.py"],
+                         f"SendInput is reached from more than one module: {callers}")
+        self.assertEqual(len(callers), 1,
+                         f"SendInput is reached from {len(callers)} functions: "
+                         f"{[node.name for _, node in callers]}")
+        self.assertTrue(_spends_a_grant(callers[0][1], "require_open"),
+                        "the function that calls SendInput does not check a grant first")
 
     def test_every_call_into_the_sending_function_carries_a_grant(self):
         callers = []
@@ -136,17 +150,29 @@ class TestEverySendingFunctionDemandsAGrant(unittest.TestCase):
                 self.assertTrue(minted,
                                 f"{name} calls backend.{method} without minting a grant")
 
-    def test_nothing_outside_the_host_layer_reaches_an_input_primitive(self):
+    def test_nothing_outside_the_host_layer_can_reach_an_input_primitive(self):
+        # Structural, not textual: any import of the winapi module from outside
+        # core/host, under any spelling, is a route to the primitives. Aliasing and
+        # getattr cannot hide an import statement.
         offenders = []
-        for path in sorted((HOST.parent.parent).glob("core/**/*.py")):
-            if HOST in path.parents or path.parent == HOST:
-                continue
-            text = path.read_text(encoding="utf-8")
-            for name in PRIMITIVES:
-                if f"winapi.{name}(" in text:
-                    offenders.append(f"{path.name}: winapi.{name}")
+        for root in ("core", "scripts"):
+            for path in sorted(Path(__file__).resolve().parent.parent.joinpath(root)
+                               .rglob("*.py")):
+                if HOST == path.parent:
+                    continue
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                for node in ast.walk(tree):
+                    names = []
+                    if isinstance(node, ast.ImportFrom) and node.module:
+                        names = [node.module] + [f"{node.module}.{alias.name}"
+                                                 for alias in node.names]
+                    elif isinstance(node, ast.Import):
+                        names = [alias.name for alias in node.names]
+                    for imported in names:
+                        if imported.startswith("core.host.winapi"):
+                            offenders.append(f"{path}: imports {imported}")
         self.assertEqual(offenders, [],
-                         "these modules reach the input primitives directly: "
+                         "these modules import the input layer directly: "
                          f"{offenders}")
 
 
