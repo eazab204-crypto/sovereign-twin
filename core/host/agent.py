@@ -390,6 +390,27 @@ class WindowsHostAgent:
                 "control_count": len(controls)}
 
     # -- input
+    def _focus_for_input(self, handle: int) -> None:
+        """Make the named window the foreground one, and refuse if it did not work.
+
+        Input is authorised against a window, so it has to be delivered to that
+        window. The keyboard goes wherever the foreground is, so an action that
+        names a window and does not put it in front types into something the owner
+        never approved - which is exactly the defect this closes. Nothing is
+        delivered until the window has been read back as the foreground one.
+        """
+        try:
+            self.backend.focus_window(int(handle))
+        except HostError as exc:
+            raise VerificationFailed(
+                f"the window {handle} could not be focused, so nothing was sent to it: {exc}")
+        current = self.backend.active_window()
+        if current is None or int(current.handle) != int(handle):
+            seen = None if current is None else int(current.handle)
+            raise VerificationFailed(
+                f"the window {handle} did not become the foreground window "
+                f"(the foreground is {seen}), so nothing was sent")
+
     def _mouse_move(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         self.backend.move_mouse(int(params["x"]), int(params["y"]))
         return {"x": int(params["x"]), "y": int(params["y"])}
@@ -414,11 +435,15 @@ class WindowsHostAgent:
 
     def _key_press(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         modifiers = [str(item) for item in (params.get("modifiers") or [])]
+        if params.get("window") is not None:
+            self._focus_for_input(int(params["window"]))
         self.backend.press_key(str(params["key"]), modifiers)
         return {"key": str(params["key"]), "modifiers": modifiers, "keys_sent": 1}
 
     def _key_hotkey(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         keys = [str(item) for item in (params.get("keys") or [])]
+        if params.get("window") is not None:
+            self._focus_for_input(int(params["window"]))
         if not keys:
             raise InvalidArgument("a hotkey needs at least one key")
         self.backend.press_key(keys[-1], keys[:-1])
@@ -426,6 +451,8 @@ class WindowsHostAgent:
 
     def _text_type(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         text = str(params["text"])
+        if params.get("window") is not None:
+            self._focus_for_input(int(params["window"]))
         sent = int(self.backend.type_text(text, interval_ms=int(params.get("interval_ms", 0) or 0)))
         return {"text": text, "characters_sent": sent, "characters": len(text)}
 

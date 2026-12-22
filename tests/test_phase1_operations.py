@@ -241,6 +241,52 @@ class TestInputIntoAShellNeedsAYes(OperationsCase):
         self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
         self.assertIn("identified", receipt["approval"]["reason"].lower())
 
+    def test_a_key_press_named_for_a_window_behind_another_goes_to_the_named_one(self):
+        # The defect this covers: the policy authorised window A and the keys went
+        # to whatever was in front. Here A is named, B is in front, and A must
+        # receive the key and B must not.
+        named = self.backend.list_windows()[0].handle
+        other = self.backend.list_windows()[1].handle
+        self.run_operation("window.focus", {"window": other})
+        receipt = self.run_operation("key.press", {"key": "z", "window": named})
+        self.assertVerified(receipt)
+        self.assertEqual(self.backend.active_window().handle, named)
+        self.assertTrue(self.backend.keys_in(named), "the named window received nothing")
+        self.assertFalse(self.backend.keys_in(other), "the foreground window received the key")
+
+    def test_typing_named_for_a_window_behind_a_terminal_does_not_reach_the_terminal(self):
+        terminal = self._terminal()
+        notepad = self.backend.list_windows()[0].handle
+        self.run_operation("window.focus", {"window": terminal})
+        receipt = self.run_operation("text.type", {"text": "hello", "window": notepad})
+        self.assertVerified(receipt)
+        self.assertIn("hello", "".join(self.backend.typed_in(notepad)))
+        self.assertNotIn("hello", "".join(self.backend.typed_in(terminal)),
+                         "the terminal received text meant for another window")
+
+    def test_a_window_that_cannot_be_focused_refuses_instead_of_typing_elsewhere(self):
+        # Focus that silently fails is the dangerous case: the input would land on
+        # the foreground window, which the owner never approved.
+        class Stubborn(type(self.backend)):
+            pass
+
+        backend = self.backend
+        named = backend.list_windows()[0].handle
+        other = backend.list_windows()[1].handle
+        # Put the other window in front first, then break focusing: the stub has to
+        # be installed after this, or it would break the setup too.
+        self.run_operation("window.focus", {"window": other})
+        original = backend.focus_window
+        backend.focus_window = lambda handle: None  # pretends, changes nothing
+        self.addCleanup(lambda: setattr(backend, "focus_window", original))
+        # text.type is destructive, so the owner's yes comes first; the refusal is
+        # about what happened after it.
+        receipt = self.run_operation("text.type", {"text": "nope", "window": named})
+        self.assertEqual(receipt["status"], Status.FAILED, receipt)
+        self.assertIn("did not become the foreground", receipt["error"]["message"])
+        self.assertFalse(backend.typed_in(other), "the text landed on the wrong window")
+        self.assertFalse(backend.typed_in(named), "the text landed even though focus failed")
+
     def test_the_tool_cannot_dodge_the_question_by_calling_the_action_directly(self):
         from tools.host_tool import HostTool
         import asyncio
