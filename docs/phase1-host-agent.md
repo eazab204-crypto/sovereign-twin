@@ -608,12 +608,24 @@ object, two threads with two objects, and a finished thread leaving this one usa
 Scope: a classic Win32 dialog with standard buttons. It says nothing about a
 custom-drawn dialog, a provider that lies about its role, or a third-party application.
 
-It prints one line per check and one verdict:
+Every check prints `PASS`, `FAIL` or `SKIP` and one verdict line, and the exit code
+follows: 0 when every check that ran passed, 1 when any failed, 2 when the suite could
+not run at all because this is not Windows or `comtypes` is missing. A skip is not a
+pass, and the verdict says so.
 
-```bash
-python -m tests.test_phase1_uia_windows        # PASS/FAIL per check, then VERDICT
-python -m unittest tests.test_phase1_uia_windows -v
+```powershell
+python -m pip install -r requirements.txt
+python -m pip install comtypes
+python -m tests.test_phase1_uia_windows        # PASS/FAIL/SKIP per check, then VERDICT
+"exit code: $LASTEXITCODE"
 ```
+
+The COM checks assert each claim they print rather than asserting only that the call
+succeeded: an apartment that already exists is used and not owned, a worker thread's
+apartment is gone when its thread ends, and neither the worker nor its cleanup changes
+this thread's apartment or ownership. Each of those invariants has a case in
+`tests/test_phase1_activation.py` that breaks it and asserts the *named* assertion
+fails, so the checks are proved to bite without a Windows machine.
 
 comtypes is optional, and the conservative path is described in section 5. Without it
 the receipt's `gui.source` is `win32` or `none`, and Enter, Space and Delete ask where

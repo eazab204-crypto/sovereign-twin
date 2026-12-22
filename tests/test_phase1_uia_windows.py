@@ -275,6 +275,53 @@ class NativeWindow:
             self.handle = 0
 
 
+def assert_an_existing_apartment_is_used_and_not_owned(case, uia):
+    """Every claim the acceptance test reports is an assertion, each with its invariant.
+
+    The test used to print "used and not owned" and assert only that the call succeeded,
+    so an apartment this module had initialised itself, or one that did not exist before
+    the call, would print FAIL and pass. The module is a parameter so the same checks can
+    be driven with an apartment whose answers are wrong, which is how the mutation proof
+    in `tests/test_phase1_activation.py` shows these assertions bite.
+    """
+    kind_before, _ = uia._apartment_type()
+    owned_before = uia._state().owned
+    case.assertIn(kind_before, ("sta", "mta"),
+                  "this thread had no COM apartment before ensure_apartment(); the "
+                  "check needs one that already exists")
+    case.assertFalse(owned_before,
+                     "this module already owned an apartment before the call, so the "
+                     "check cannot show it leaves someone else's alone")
+    ok, reason = uia.ensure_apartment()
+    case.assertTrue(ok, f"ensure_apartment() refused an existing apartment: {reason}")
+    case.assertEqual(kind_before, "sta",
+                     "UI Automation is used only from a single-threaded apartment")
+    case.assertFalse(uia._state().owned,
+                     "the module claimed ownership of an apartment it did not create")
+    case.assertEqual(uia._apartment_type()[0], kind_before,
+                     "the apartment model changed under the check")
+    return kind_before, reason
+
+
+def assert_a_finished_thread_leaves_this_thread_untouched(case, uia, run_worker):
+    """The worker's cleanup must not touch this thread, and that is asserted, not printed."""
+    kind_before, _ = uia._apartment_type()
+    owned_before = uia._state().owned
+    seen = run_worker()
+    case.assertNotIn("error", seen, seen.get("error"))
+    case.assertIn("result", seen, "the worker thread produced no result")
+    case.assertFalse(seen["result"],
+                     "the worker thread's apartment was still owned after the thread "
+                     "ended, so its cleanup did not happen on that thread")
+    case.assertEqual(uia._apartment_type()[0], kind_before,
+                     "the worker thread changed this thread's apartment model")
+    case.assertEqual(uia._state().owned, owned_before,
+                     "the worker thread changed this thread's ownership")
+    ok, reason = uia.ensure_apartment()
+    case.assertTrue(ok, f"this thread's apartment is not usable afterwards: {reason}")
+    return seen, reason
+
+
 @unittest.skipIf(_reason(), _reason() or "")
 class TestRealUiAutomation(unittest.TestCase):
     """One dialog and one plain window this test owns, and the API asked about them."""
@@ -979,12 +1026,9 @@ class TestRealComApartment(unittest.TestCase):
     def test_an_existing_apartment_is_used_and_not_owned(self):
         from core.host import uia
 
-        kind, _ = uia._apartment_type()
-        ok, reason = uia.ensure_apartment()
+        kind, reason = assert_an_existing_apartment_is_used_and_not_owned(self, uia)
         self._report("this thread already has an apartment and the module owns none",
-                     ok and not uia._state().owned and kind in ("sta", "mta"),
-                     f"kind {kind}, owned {uia._state().owned}, reason {reason!r}")
-        self.assertTrue(ok)
+                     True, f"kind {kind}, owned {uia._state().owned}, reason {reason!r}")
 
     def test_an_uninitialised_thread_is_initialised_and_balanced_once(self):
         from core.host import uia
@@ -1106,13 +1150,10 @@ class TestRealComApartment(unittest.TestCase):
             uia._automation()
             return uia._state().owned
 
-        seen = self._thread(work)
-        self.assertNotIn("error", seen, seen.get("error"))
-        ok, _ = uia.ensure_apartment()
-        self._report("a finished thread leaves this thread's apartment usable",
-                     ok and not seen["result"],
-                     f"worker owned {seen['result']}, main thread usable {ok}")
-        self.assertTrue(ok)
+        seen, reason = assert_a_finished_thread_leaves_this_thread_untouched(
+            self, uia, lambda: self._thread(work))
+        self._report("a finished thread leaves this thread's apartment usable", True,
+                     f"worker owned {seen['result']}, main thread reason {reason!r}")
 
 
 def main() -> int:

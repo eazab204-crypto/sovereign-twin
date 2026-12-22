@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 77 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 78 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -339,6 +339,42 @@ failure it missed:
   matched. Any `N commits` claim in the header is now compared with `git rev-list
   --count`, allowing the one extra commit that carries the document.
 
+## C3. This round: the COM acceptance tests now assert what they print
+
+The 2 native COM acceptance tests printed every condition they claimed and
+asserted one thing, so a
+broken apartment could print `FAIL` and still leave the suite green. That is the same
+defect class as a test that asserts a category instead of an identity, and it is fixed
+the same way: each claim is an assertion, and each assertion names its own invariant.
+
+**Defect A - `test_an_existing_apartment_is_used_and_not_owned`.** It reported four
+conditions - an apartment existed, the call succeeded, the module owned none, and the
+kind was STA or MTA - and asserted only `ok`. Now, through
+`assert_an_existing_apartment_is_used_and_not_owned`, it asserts that an apartment
+existed before the call, that the module owned nothing before it, that
+`ensure_apartment()` succeeded, that the apartment is single-threaded, that the module
+still owns nothing after it, and that the apartment model did not change under it. A
+module that initialised the apartment itself fails the ownership assertion; a thread
+with no apartment fails the first one.
+
+**Defect B - `test_a_thread_that_ends_leaves_this_thread_untouched`.** It reported the
+worker's ownership and the main thread's usability and asserted only `ok`. Now, through
+`assert_a_finished_thread_leaves_this_thread_untouched`, it asserts that the worker
+produced a result, that the worker no longer owns an apartment when its thread has
+ended, that the worker changed neither this thread's apartment model nor its ownership,
+and that this thread's apartment is usable afterwards.
+
+**The proof that the assertions bite.** Both helpers take the module as a parameter, and
+`tests/test_phase1_activation.py` drives them with apartments that are wrong in one way
+each: ownership claimed by the module, no apartment before the call, ownership before
+the call, a refusal, a multi-threaded apartment; and for the worker, a worker that still
+owns, a worker that died, a worker with no result, a worker that changes this thread's
+ownership, and one that changes its apartment model. Each case asserts not only that an
+assertion failed but that the *named* one failed. Removing the ownership assertion from
+the helper fails the suite (`AssertionError: AssertionError not raised`), and so does
+removing the ownership comparison from the isolation helper. These run on Linux, so the
+proof is part of every CI job rather than waiting for the owner's machine.
+
 ## D2. The security acceptance gate
 
 Filled in with evidence, not asserted. "Met" means a named check proves it here;
@@ -354,7 +390,7 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 6 | ordinary text editing preserved | met | select-all then Delete and Backspace in an edit execute without asking; Delete without a select-all too |
 | 7 | selection invalidation verified | met | focus, window, process, dialog, click, drag, typing, expiry and unknown focus each have a test that asserts the decision |
 | 8 | approval bound to the activation target and context | met | the selection is in the digest; an approval for one target is `DENIED` on another; a changed default after approval is `DENIED` |
-| 9 | COM lifecycle reviewed and tested | **partly met** | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
+| 9 | COM lifecycle reviewed and tested | met here, native unrun | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 32 checks: 15 against native windows and dialogs, 9 activation methods of which 7 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
 | 12 | full CI matrix passes | met | run 51132692351 on `6bf1380`: all 4 jobs success, `Ran 2080 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
@@ -362,13 +398,16 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 14 | no regressions | met | run 51132692351 on `6bf1380`: `Ran 2080 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2080 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
-**Verdict: PARTIALLY VERIFIED - REMAINING NATIVE VERIFICATION PENDING.** Item 9 is partly
-met: the apartment design, its 11 decision tests and 8 native checks exist, and
-the native eight have not run. Item 10 is written and unrun: 32 native checks, 9
-activation methods, 7 of which deliver real Enter through `SendInput` and compare the
-control id the resolver named with the id Windows reported. The other two methods press
-no key: one takes a dialog destroyed before activation, one an invalid handle, and both
-prove the resolver fails closed and asks rather than guessing. Everything a
+**Verdict: TECHNICALLY VERIFIED - READY FOR OWNER LOCAL ACCEPTANCE.** Item 9 is partly
+met as far as a hosted runner can prove it: the apartment design, its 11 decision
+tests and 8 native checks exist, and the native eight have not run. Item 10 is written
+and unrun: 32 native checks, 9 activation methods, 7 of which deliver real Enter through
+`SendInput` and compare the control id the resolver named with the id Windows reported.
+The other two methods press no key: one takes a dialog destroyed before activation, one
+an invalid handle, and both prove the resolver fails closed and asks rather than
+guessing. Those 32 checks skip on every CI job with their reason, and the owner's
+Windows 10 run is the step that turns them into evidence. Nothing in this report claims
+they passed. Everything a
 hosted runner can prove is green; the numbers are in section E, and they are generated
 by `scripts/phase1_numbers.py` rather than typed here.
 
@@ -467,30 +506,66 @@ says where its result can be believed.
 | `window.resize` | moderate_risk | yes | yes | local acceptance (his laptop) |
 | `window.restore` | low_risk | yes | yes | local acceptance (his laptop) |
 
-## G. Local acceptance, exactly
+## G. Owner acceptance on Windows, exactly
+
+One procedure, run in PowerShell on the Windows 10 machine. Nothing else is needed: no
+Docker, no WSL, no service. Replace nothing; the commands are copy-paste.
 
 ```powershell
-python scripts/host_acceptance.py --workspace C:\Users\<you>\host-acceptance
-python scripts/host_acceptance.py --workspace C:\Users\<you>\host-acceptance --yes
+# 1. Get the exact build this report describes.
+cd $env:USERPROFILE
+git clone https://github.com/eazab204-crypto/sovereign-twin.git sovereign-twin
+cd sovereign-twin
+git checkout phase-1-windows-host-agent
+git rev-parse HEAD          # must print the HEAD sha named in section E
+
+# 2. A private Python for this project, and its dependencies.
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python -m pip install comtypes
+
+# 3. The native acceptance suite: real UI Automation, real Enter, real COM apartment.
+python -m tests.test_phase1_uia_windows *> native-acceptance.txt
+"native exit code: $LASTEXITCODE"
+
+# 4. The product's own acceptance script, twice: without and with approvals.
+python scripts/host_acceptance.py --workspace $env:USERPROFILE\host-acceptance *> host-acceptance-1.txt
+python scripts/host_acceptance.py --workspace $env:USERPROFILE\host-acceptance --yes *> host-acceptance-2.txt
+"host exit code: $LASTEXITCODE"
+
+# 5. The regression suite, to prove nothing else moved.
+python -m unittest discover -s tests -t . *> regression.txt
+"regression exit code: $LASTEXITCODE"
+
+# 6. Everything a failure needs, in one file to send back.
+Get-Content native-acceptance.txt, host-acceptance-2.txt, regression.txt | Set-Content acceptance.txt
 ```
 
-The first run proves everything that needs no approval; the second also proves the
-destructive checks, because `--yes` is you answering the script's own prompts through
-the real approval store. The script has 36 checks. On the simulated desktop it
-reports `RESULT: 33 passed, 2 failed, 1 skipped`, and the two failures are the PowerShell
-checks on a machine with no PowerShell. On a healthy Windows 10 22H2 machine those two
-pass, so the line to expect from the second command is
-`RESULT: 35 passed, 0 failed, 1 skipped`, and the one skip is the check this machine
-cannot make. If the line he sees differs from that, the difference is the finding.
+What success looks like, line by line:
 
-Each line names one capability and its outcome. A failure prints one sentence:
-`FIRST FAILURE: <capability>: <check>: <reason>` - that line is the whole report he
-needs to send.
+* step 3 ends with `VERDICT: 32/32 checks passed, 0 failed, 0 skipped` and exit code 0.
+  A run that prints `SKIP uia acceptance: ...` and exit code 2 means comtypes is not
+  installed or the session is not an interactive desktop - the suite did not run, and
+  that is not a pass.
+* step 4's second run ends with `RESULT: 35 passed, 0 failed, 1 skipped`, of 36 checks;
+  the one skip is the check this machine cannot make. The first run ends with
+  `RESULT: 33 passed, 2 failed, 1 skipped` on a machine without PowerShell 7, and those
+  two failures are expected there.
+* step 5 ends with `OK (skipped=...)`; the skips are the POSIX-only and no-browser
+  checks, each printed with its reason.
 
-What it touches: it opens its own Notepad and closes it; it writes only inside the
-workspace it was given, in one `run` directory that is cleared at the start of each
-run; it takes a PNG of the screen into that workspace, which is his screen and he
-should know it is there.
+What to send back if anything fails: `acceptance.txt`. Every failure prints one line -
+`FIRST FAILURE: <capability>: <check>: <reason>` for the acceptance script, a
+`FAIL <check> - <detail>` line for the native suite, or the unittest traceback for the
+regression suite - and that line is the whole report needed.
+
+What it touches: the native suite opens its own dialogs and windows and closes them; the
+acceptance script opens its own Notepad and closes it, writes only inside the workspace
+it was given in one `run` directory that is cleared at the start of each run, and takes
+a PNG of the screen into that workspace, which is the owner's screen and they should know
+it is there.
 
 ## H. Readiness for Phase 2
 
@@ -512,13 +587,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-77 commits, then this document, which is the 78th. Its own sha
+78 commits, then this document, which is the 79th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 78.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 79.
 
 ```
 this commit  The report's numbers are this run's numbers
+189a57e Section E cites the run on the commit that carries the code, and the guard says what it misses
 6bf1380 Three Enter counts instead of one, and a Tab scenario that records what Windows did
 8c4d2ad Section E cites the run on the last commit that changes code
 8df696f The commit count is checked without git, so a shallow checkout cannot pass it

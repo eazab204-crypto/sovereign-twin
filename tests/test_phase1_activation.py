@@ -292,6 +292,38 @@ class TestTheBackendReportsWhatItSaw(unittest.TestCase):
         self.assertTrue(reported["buttons_present"])
 
 
+class _ApartmentStand:
+    """A module-shaped object whose apartment answers a test can bend.
+
+    It exposes what the native acceptance helpers ask of `core.host.uia` -
+    `_apartment_type()`, `_state().owned` and `ensure_apartment()` - so the helpers can
+    be driven with an apartment that is wrong in one specific way.
+    """
+
+    def __init__(self, *, kind="sta", owned=False, ok=True,
+                 reason="the apartment was already initialised on this thread",
+                 kind_after=None, owned_after=None):
+        self.kind = kind
+        self.owned = owned
+        self.ok = ok
+        self.reason = reason
+        self.kind_after = kind if kind_after is None else kind_after
+        self.owned_after = owned if owned_after is None else owned_after
+
+    def _apartment_type(self):
+        return self.kind, 0
+
+    def _state(self):
+        import types
+
+        return types.SimpleNamespace(owned=self.owned)
+
+    def ensure_apartment(self):
+        self.kind = self.kind_after
+        self.owned = self.owned_after
+        return self.ok, self.reason
+
+
 class TestTheComApartmentLifecycle(unittest.TestCase):
     """Who initialises the apartment, who gives it back, and how many times.
 
@@ -398,6 +430,32 @@ class TestTheComApartmentLifecycle(unittest.TestCase):
         self.assertEqual(self.calls["couninitialize"], 0,
                          "this module uninitialised an apartment it does not own")
 
+        # The native acceptance check must fail when that ownership invariant breaks.
+        # The same helper is driven here with apartments that are wrong in one way each.
+        from tests.test_phase1_uia_windows import (
+            assert_an_existing_apartment_is_used_and_not_owned)
+
+        honest = _ApartmentStand()
+        assert_an_existing_apartment_is_used_and_not_owned(self, honest)
+        broken = {
+            "the module claimed ownership of an apartment it did not create":
+                _ApartmentStand(owned_after=True),
+            "this thread had no COM apartment before ensure_apartment()":
+                _ApartmentStand(kind="none"),
+            "this module already owned an apartment before the call":
+                _ApartmentStand(owned=True),
+            "ensure_apartment() refused an existing apartment":
+                _ApartmentStand(ok=False, reason="refused"),
+            "UI Automation is used only from a single-threaded apartment":
+                _ApartmentStand(kind="mta", ok=True, reason="multi-threaded"),
+        }
+        for expected, stand in broken.items():
+            with self.subTest(broken=expected):
+                with self.assertRaises(AssertionError) as caught:
+                    assert_an_existing_apartment_is_used_and_not_owned(self, stand)
+                self.assertIn(expected, str(caught.exception),
+                              "the assertion that failed is not the one this case breaks")
+
     def test_an_apartment_this_module_initialised_is_given_back_once(self):
         self.uia._automation()
         self.assertEqual(self.calls["coinitialize"], 1)
@@ -493,6 +551,65 @@ class TestTheComApartmentLifecycle(unittest.TestCase):
         thread = threading.Thread(target=work)
         thread.start(); thread.join(10)
         self.assertFalse(other.get("same"), "two threads share one apartment record")
+
+        # The native acceptance check for the same property must fail when the isolation
+        # breaks. Each case below breaks one thing and names the assertion that must
+        # catch it.
+        from tests.test_phase1_uia_windows import (
+            assert_a_finished_thread_leaves_this_thread_untouched)
+
+        def worker_returning(result):
+            return lambda: {"result": result}
+
+        def worker_that_errors():
+            return {"error": "RuntimeError: the worker thread died"}
+
+        honest = _ApartmentStand(owned=False)
+        assert_a_finished_thread_leaves_this_thread_untouched(
+            self, honest, worker_returning(False))
+
+        broken = {
+            "the worker thread's apartment was still owned after the thread ended":
+                (_ApartmentStand(owned=False), worker_returning(True)),
+            "the worker thread died":
+                (_ApartmentStand(owned=False), worker_that_errors),
+            "the worker thread produced no result":
+                (_ApartmentStand(owned=False), lambda: {}),
+        }
+        for expected, (stand, worker) in broken.items():
+            with self.subTest(broken=expected):
+                with self.assertRaises(AssertionError) as caught:
+                    assert_a_finished_thread_leaves_this_thread_untouched(self, stand,
+                                                                          worker)
+                self.assertIn(expected, str(caught.exception),
+                              "the assertion that failed is not the one this case breaks")
+
+        # A worker that changes this thread's own state must be caught too, and the two
+        # ways it can do that are separate assertions.
+        def worker_changing_ownership():
+            def run():
+                shared.owned = True
+                return {"result": False}
+            return run
+
+        def worker_changing_the_model():
+            def run():
+                shared.kind = "mta"
+                return {"result": False}
+            return run
+
+        for expected, run in (
+                ("the worker thread changed this thread's ownership",
+                 worker_changing_ownership),
+                ("the worker thread changed this thread's apartment model",
+                 worker_changing_the_model)):
+            with self.subTest(broken=expected):
+                shared = _ApartmentStand(owned=False, kind="sta")
+                with self.assertRaises(AssertionError) as caught:
+                    assert_a_finished_thread_leaves_this_thread_untouched(self, shared,
+                                                                          run())
+                self.assertIn(expected, str(caught.exception),
+                              "the assertion that failed is not the one this case breaks")
 
     def test_an_unknown_apartment_fails_closed(self):
         self.uia._apartment_type = lambda: ("unknown", 0x80004005)
