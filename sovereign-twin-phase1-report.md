@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 74 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 75 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -344,9 +344,9 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | **partly met** | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 32 checks: 15 against native windows and dialogs, 9 that deliver real Enter and compare the activation Windows reported, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51122551280 on `3d2acc9`: all 4 jobs success, `Ran 2080 tests`, Linux `OK (skipped=63)` twice, Windows `OK (skipped=149)`, Docker green |
+| 12 | full CI matrix passes | met | run 51128084145 on `8df696f`: all 4 jobs success, `Ran 2080 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51122551280 on `3d2acc9`: `Ran 2080 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2080 green locally; README counts machine-checked |
+| 14 | no regressions | met | run 51128084145 on `8df696f`: `Ran 2080 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2080 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: PARTIALLY VERIFIED - NATIVE WINDOWS ACCEPTANCE PENDING.** Item 9 is partly
@@ -359,26 +359,42 @@ by `scripts/phase1_numbers.py` rather than typed here.
 
 ## E. CI
 
-Run 51122551280 on `3d2acc9`:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51122551280
+Run 51128084145 on `8df696f`, the commit that carries the drift check as this report
+describes it:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51128084145
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 2080 tests in 99.970s`, `OK (skipped=63)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 2080 tests in 107.961s`, `OK (skipped=63)` |
-| Windows 3.10 (windows-latest) | success | `Ran 2080 tests in 184.579s`, `OK (skipped=149)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 2080 tests in 102.176s`, `OK (skipped=65)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 2080 tests in 96.472s`, `OK (skipped=65)` |
+| Windows 3.10 (windows-latest) | success | `Ran 2080 tests in 211.186s`, `OK (skipped=151)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
-Sixty-three skips on Linux, 149 on Windows. 32 of them are the native checks -
+Every commit after `8df696f` on this branch changes documentation only, and this command
+is the proof: `git diff --stat 8df696f..HEAD` lists `sovereign-twin-phase1-report.md`
+and nothing else. A document cannot contain the id of the run that builds the commit
+carrying it, so the run cited is the one on the last commit that changes code, and the
+diff above is what makes that citation honest.
+
+65 skips on Linux, 151 on Windows. 32 of them are the native checks -
 UI Automation, real Enter activation, the real COM apartment - and they skip on every
 job because no hosted runner has an interactive session. **Real UI Automation, real
 Enter activation and the real COM apartment were not exercised in CI.** A skip is not a
 pass.
 
+Two of the skips are this report's own check: a shallow CI checkout cannot count the
+branch, so the two subtests that mutate a commit count report SKIP with that reason
+rather than passing quietly. The comparison they would make is still made in that
+checkout, against the report's own sentence, which needs no git; the git count is a
+second comparison on a full clone.
+
 Two earlier runs of this round failed or were cancelled and are worth naming: 51119429532
 on `186338c` was cancelled after both Linux jobs failed on the new consistency check,
 because a CI checkout does not carry the Phase 1 base commit and the script read that as
-zero commits; `7e22491` fixed the check to report the count as unverifiable there.
+zero commits; `7e22491` fixed the check to report the count as unverifiable there. Run
+51125217378 on `0f8d108` then failed for the same reason one level down: in a shallow
+checkout the commit comparisons were skipped, which the check's own mutation test
+caught; `8df696f` makes them agree with each other without git.
 
 Local, this session: 2080 tests green in chunks over all 40 modules.
 
@@ -472,13 +488,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-74 commits, then this document, which is the 75th. Its own sha
+75 commits, then this document, which is the 76th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 75.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 76.
 
 ```
 this commit  The report's numbers are this run's numbers
+8df696f The commit count is checked without git, so a shallow checkout cannot pass it
 0f8d108 The word guard sees the noun apart from the number, and vague quantities
 2065f59 The drift check passes on a full clone at the tip, and sees counts in words
 fbe7c4b The report carries the run on this commit, with the list and count generated
