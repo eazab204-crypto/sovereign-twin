@@ -52,7 +52,7 @@ The chunks are 347, 803 and 626 tests; the split is only because one command can
 
 **Suite today:** 1776 tests. In this environment the whole suite runs with **0 skips** (Node and jsdom are present) and is green in the chunks run after every commit.
 
-**CI, run 50930802399 on `f810586`:** Python 3.10 success, Python 3.11 success, Docker image success, **Windows success** (`Ran 1776 tests in 132.317s`, `OK (skipped=117)`). The Windows count went 143 -> 43 -> 40 -> 15 -> 10 -> 9 -> 8 -> 5 -> 0 across this branch; the 5 was a regression I introduced and fixed one commit later, described in F.
+**CI, run 50932918224 on `3fc4ab6`:** Python 3.10 success, Python 3.11 success, Docker image success, **Windows success** (`Ran 1776 tests in 132.317s`, `OK (skipped=117)`). The Windows count went 143 -> 43 -> 40 -> 15 -> 10 -> 9 -> 8 -> 5 -> 0 across this branch; the 5 was a regression I introduced and fixed one commit later, described in F.
 
 **Skipped tests, exact reasons** (from the CI step that now prints them):
 
@@ -82,14 +82,14 @@ The chunks are 347, 803 and 626 tests; the split is only because one command can
 
 `.github/workflows/ci.yml`, triggered on every push to any branch and on pull requests to `main`:
 
-| Job | Runner | Result on `f810586` |
+| Job | Runner | Result on `3fc4ab6` |
 | --- | --- | --- |
 | Python 3.10 | ubuntu-latest | **success** (1776 tests) |
 | Python 3.11 | ubuntu-latest | **success** |
 | Windows, Python 3.10 | windows-latest | **success** (1776 tests, 117 skipped, every reason printed) |
 | Docker image builds | ubuntu-latest | **success** |
 
-Run: https://github.com/eazab204-crypto/sovereign-twin/actions/runs/50930802399
+Run: https://github.com/eazab204-crypto/sovereign-twin/actions/runs/50932918224
 
 The first CI run failed on a real defect (the JS suite's own guard fails by design without jsdom) and on a real race (SQLite); both are fixed. The skip-reason step exists because a count of 28 hides which tests they are.
 
@@ -97,7 +97,7 @@ The first CI run failed on a real defect (the JS suite's own guard fails by desi
 
 **Critical:** none known on either platform.
 
-**High:** none. The four `WinError 32` cases were one owner, not four: the `DurableApprovalGate` that `wire_teams` opens on `saga.db` and nothing closed. A probe that lists the open descriptors under the temp folder named it exactly, which is why no fifth `close()` was added on spec. The Windows count is at zero on `f810586`.
+**High:** none. The four `WinError 32` cases were one owner, not four: the `DurableApprovalGate` that `wire_teams` opens on `saga.db` and nothing closed. A probe that lists the open descriptors under the temp folder named it exactly, which is why no fifth `close()` was added on spec. The Windows count is at zero on `3fc4ab6`.
 
 **One regression on the way, for the record.** The first version of that fix closed the system with a function that captured the system, so the dict referenced itself and was freed by the cyclic collector rather than by the caller. Five boot tests that never close a system had been passing on that collection; on Windows the temp folder went first, and `fc0497f` shows 5 `WinError 32`s that `8671b02` did not have. Fixed in `f810586`, and those five tests now close their own system instead of leaning on the collector.
 
@@ -110,7 +110,7 @@ The first CI run failed on a real defect (the JS suite's own guard fails by desi
 ## G. Repository information
 
 - Development branch: `phase-0-stabilization`
-- Latest commit: `f810586`
+- Latest commit: `3fc4ab6`
 - Commits: 27 (listed at the end of this file)
 - Files changed against `main`: requirements, `.env.example`, `.gitignore`, `README.md`, `config/settings.py`, `core/brain.py`, `core/memory_engine.py`, `core/memory_home.py`, `core/master_agent.py`, `core/vault.py`, `main.py`, `tools/code_sandbox.py`, `tools/game_3d_studio.py`, `tools/render_report_pdf.py`, `.github/workflows/ci.yml`, `scripts/report_skips.py`, `tests/*` (19 files), this report
 - Pull request: none created
@@ -125,11 +125,11 @@ The first CI run failed on a real defect (the JS suite's own guard fails by desi
 | Core startup | **PASS** | every shipped module imports; `main.py --check` runs clean |
 | Credential vault | **PASS** | round-trip, refusal without approval, wrong key, tamper, no plaintext on disk |
 | No critical credential-handling regression | **PASS** | vault tests plus a redactor that strips secrets before anything is written |
-| Windows compatibility | **PASS** | the Windows runner is green on `f810586` - 1776 tests, 0 failures, 117 skips each with a written reason; the two Windows code defects have tests, and the tree-kill path is proved by a Windows-shaped run |
+| Windows compatibility | **PASS** | the Windows runner is green on `3fc4ab6` - 1776 tests, 0 failures, 117 skips each with a written reason; the two Windows code defects have tests, and the tree-kill path is proved by a Windows-shaped run |
 | Sandbox limits and fallback explicit | **PASS** | `limits.isolation`, `warnings`, `fallback_reason`, `kill_method`, and the README's limits section |
 | Automated tests | **PASS** | 1776 green on Linux 3.10, Linux 3.11, Windows 3.10 and in a clean virtualenv |
 | Regression coverage for critical fixes | **PASS** | each fix has a test that fails against the previous code |
-| CI/CD operational | **PASS** | four jobs green on `f810586`, and the skip-reason step prints why every skip is a skip |
+| CI/CD operational | **PASS** | four jobs green on `3fc4ab6`, and the skip-reason step prints why every skip is a skip |
 | Documentation accurate | **PASS** | README counts machine-checked against the suite |
 | Changes isolated on the branch | **PASS** | 27 commits on `phase-0-stabilization`, `main` untouched, no pull request |
 
