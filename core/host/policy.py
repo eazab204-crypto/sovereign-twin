@@ -405,6 +405,7 @@ class HostPolicy:
                 f"{operation.name} is {operation.risk}, above this deployment's ceiling "
                 f"of {self.max_risk}")
         self._validate(operation, parameters)
+        self._check_command(operation, parameters)
         self._check_paths(operation, parameters)
         if operation.risk in (risk_module.PRIVILEGED, risk_module.SENSITIVE) and not self.allow_privileged:
             raise PolicyDenied(
@@ -500,6 +501,23 @@ class HostPolicy:
                 raise PolicyDenied(
                     f"app.launch: {name} is not on this deployment's allowed list "
                     f"({', '.join(sorted(self.allowed_executables))})")
+
+    def _check_command(self, operation: Operation, parameters: Mapping[str, Any]) -> None:
+        """A shell command is refused here if its own policy refuses it.
+
+        The runner checks again before it spawns anything, which is the fence that
+        matters. But asking here means a verb the policy forbids is DENIED rather
+        than sent to the owner as a question: asking him to approve
+        ``format C:`` and then refusing it teaches him the approval means nothing.
+        """
+        if operation.name not in ("cmd.powershell", "cmd.cmd"):
+            return
+        from core.host.commands import CommandPolicy
+
+        decision = CommandPolicy().check(str(parameters.get("command") or ""),
+                                         kind=operation.name.split(".", 1)[1])
+        if not decision.allowed:
+            raise PolicyDenied(f"{operation.name}: {decision.reason}")
 
     def _check_paths(self, operation: Operation, parameters: Mapping[str, Any]) -> None:
         if not operation.paths:

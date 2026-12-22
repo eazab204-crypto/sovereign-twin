@@ -590,7 +590,10 @@ class TestTheSuiteLeavesNoJunkInTheTree(unittest.TestCase):
         # reached a commit once, and git then refused to check the branch out on
         # Windows at all, so this is the guard that would have caught it.
         root = Path(__file__).resolve().parent.parent
-        offenders = sorted(name for name in os.listdir(root) if "\\" in name or ":" in name)
+        # A file at the root with no extension and no owner is junk the suite left;
+        # the tracked ones are all in directories or named in .gitignore.
+        offenders = sorted(name for name in os.listdir(root)
+                           if "\\" in name or ":" in name)
         self.assertEqual(offenders, [],
                          f"the working tree has Windows-shaped names in it: {offenders}")
 

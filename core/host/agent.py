@@ -582,8 +582,10 @@ def agent_from_settings(settings: Any, *, backend: Optional[HostBackend] = None,
     from core.host.policy import policy_from_settings
 
     chosen = backend or _backend_from_settings(settings)
-    policy = policy_from_settings(settings, gate=gate, audit=audit,
-                                  platform=chosen.platform)
+    # The path rules follow the machine the files are on, not the machine the
+    # backend imitates: a simulated Windows desktop on Linux still writes to Linux
+    # paths, and a policy that normalised them to C:\... could not write at all.
+    policy = policy_from_settings(settings, gate=gate, audit=audit)
     evidence = Path(str(getattr(settings, "host_evidence_dir", "")
                         or (Path(str(getattr(settings, "outputs_dir", "."))) / "host-evidence")))
     return WindowsHostAgent(
