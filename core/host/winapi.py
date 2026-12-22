@@ -188,6 +188,7 @@ USER32_FUNCTIONS = frozenset({
     "DefDlgProcW", "DefWindowProcW", "DestroyWindow", "DispatchMessageW",
     "GetDlgCtrlID", "GetDlgItem", "GetFocus", "GetForegroundWindow", "GetWindowTextW",
     "GetWindowThreadProcessId", "IsDialogMessageW", "IsWindow", "IsWindowVisible",
+    "SetWindowLongPtrW", "SetWindowLongW", "CallWindowProcW", "GetKeyState",
     "MessageBoxW",
     "PeekMessageW", "PostMessageW", "RegisterClassW", "SendMessageW", "SendMessageTimeoutW",
     "SetActiveWindow", "SetFocus", "SetForegroundWindow", "SetWindowPos", "ShowWindow",

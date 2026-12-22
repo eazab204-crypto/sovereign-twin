@@ -122,6 +122,7 @@ WM_KEYDOWN = 0x0100
 WM_KEYUP = 0x0101
 WM_CHAR = 0x0102
 WM_SYSKEYDOWN = 0x0104
+ES_WANTRETURN = 0x00001000
 WM_SYSKEYUP = 0x0105
 WM_SETFOCUS = 0x0007
 BN_CLICKED = 0
@@ -683,7 +684,9 @@ class ActivationDialog:
         self.attached = False      # whether bring_forward attached the input queues
         self.dialog_thread = 0     # the thread that owns this dialog
         self.dialog_process = 0    # the process that owns it
-        self.trace = []            # every message the dialog procedure received
+        self.trace = []            # every message the dialog or its focused control saw
+        self.control_hwnd = 0      # the focused control being traced, if any
+        self.control_previous = 0  # its own window procedure
         self.pump_thread = 0       # the thread the last pump ran on
         self.creation_thread = 0   # the thread that created the dialog
         self.proc_thread = 0       # the thread the dialog procedure first ran on
@@ -748,7 +751,11 @@ class ActivationDialog:
             _item(-1, 0x0082, title, 10, 10, 300, 20, WS_CHILD | WS_VISIBLE | SS_LEFT),
             _item(100, 0x0081, "", 10, 40, 300, 22 if not multiline else 80,
                   WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL
-                  | (ES_MULTILINE | WS_VSCROLL if multiline else 0)),
+                  # ES_WANTRETURN is what makes a multiline edit keep Enter. Without it
+                  # Windows hands Enter to the default button however multiline the edit
+                  # is, which is what scenario G recorded: the fixture was wrong, not the
+                  # resolver's rule about a focused text control.
+                  | (ES_MULTILINE | ES_WANTRETURN | WS_VSCROLL if multiline else 0)),
             _item(ID_DELETE if destructive else IDOK, 0x0080,
                   "Delete" if destructive else "OK", 30, 150, 80, 26,
                   WS_CHILD | WS_VISIBLE | WS_TABSTOP
@@ -1051,9 +1058,58 @@ class TestRealEnterActivation(unittest.TestCase):
             elif entry["msg"] in (0x0100, 0x0101, 0x0102):
                 extra = f" vk 0x{entry['wparam']:02X} lparam 0x{entry['lparam']:08X}"
             after = "after the injection" if entry["at"] >= since else "before it"
+            window = entry.get("window", "dialog")
             print(f"  t+{entry['at']:.4f} thread {entry['thread']} "
-                  f"hwnd {entry['hwnd']} {name}{extra} ({after})")
+                  f"hwnd {entry['hwnd']} {window} {name}{extra} ({after})")
         print(f"TRACE {label}: end")
+
+    def _trace_focused_control(self, dialog) -> int:
+        """Record the messages the focused control receives, and return its handle.
+
+        The dialog procedure never sees a key that a child control owns, so a trace of
+        the dialog alone cannot show that the injected key arrived - it can only show
+        what came out the other end. This subclasses the focused child for the duration
+        of one delivery, records what it receives, and chains to its own procedure so the
+        control still behaves exactly as it did.
+        """
+        user32 = dialog.user32
+        user32.GetFocus.restype = wintypes.HWND
+        focused = int(user32.GetFocus() or 0)
+        if not focused or focused == int(dialog.handle):
+            return 0
+        user32.CallWindowProcW.restype = ctypes.c_void_p
+        user32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT,
+                                           wintypes.WPARAM, wintypes.LPARAM]
+        setter = getattr(user32, "SetWindowLongPtrW", None) or user32.SetWindowLongW
+        setter.restype = ctypes.c_void_p
+        setter.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+
+        def control_proc(hwnd, message, wparam, lparam):
+            if len(dialog.trace) < 400:
+                dialog.trace.append({"at": round(time.monotonic(), 4),
+                                     "thread": int(dialog.kernel32.GetCurrentThreadId()),
+                                     "hwnd": int(hwnd or 0),
+                                     "msg": int(message),
+                                     "wparam": int(wparam or 0),
+                                     "lparam": int(lparam or 0),
+                                     "window": "control"})
+            return user32.CallWindowProcW(dialog.control_previous, hwnd, message,
+                                          wparam, lparam)
+
+        dialog.control_proc = _WNDPROC(control_proc)
+        dialog.control_previous = setter(wintypes.HWND(focused), -4,   # GWLP_WNDPROC
+                                         ctypes.cast(dialog.control_proc, ctypes.c_void_p))
+        dialog.control_hwnd = focused
+        return focused
+
+    def _stop_tracing_control(self, dialog) -> None:
+        if not getattr(dialog, "control_hwnd", 0):
+            return
+        setter = getattr(dialog.user32, "SetWindowLongPtrW", None) or dialog.user32.SetWindowLongW
+        setter.restype = ctypes.c_void_p
+        setter.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+        setter(wintypes.HWND(dialog.control_hwnd), -4, dialog.control_previous)
+        dialog.control_hwnd = 0
 
     def _thread_facts(self, dialog) -> dict:
         """The thread that owns the dialog and the thread doing the injecting.
@@ -1099,6 +1155,7 @@ class TestRealEnterActivation(unittest.TestCase):
         before = self._foreground_handle(dialog) if dialog is not None else 0
         if dialog is not None:
             dialog.bring_forward()
+            self._trace_focused_control(dialog)
         sent = winapi.press_key("enter", ())
         after = self._foreground_handle(dialog) if dialog is not None else 0
         self.last_send_count = sent
@@ -1111,9 +1168,11 @@ class TestRealEnterActivation(unittest.TestCase):
                               "attached": bool(getattr(dialog, "attached", False)),
                               "dialog": int(dialog.handle) if dialog is not None else 0,
                               "focused": dialog.focused_handle() if dialog is not None else 0,
+                              "focus_id": dialog.focused_control_id() if dialog is not None else 0,
                               **(self._thread_facts(dialog) if dialog is not None else {})}
         if dialog is not None:
             dialog.pump(0.6)
+            self._stop_tracing_control(dialog)
             self.last_delivery["dispatched"] = int(dialog.dispatched)
             self.last_delivery["navigated"] = int(dialog.navigated)
         else:
@@ -1139,6 +1198,7 @@ class TestRealEnterActivation(unittest.TestCase):
                               "attached": bool(getattr(dialog, "attached", False)),
                               "dialog": int(dialog.handle) if dialog is not None else 0,
                               "focused": dialog.focused_handle() if dialog is not None else 0,
+                              "focus_id": dialog.focused_control_id() if dialog is not None else 0,
                               **(self._thread_facts(dialog) if dialog is not None else {})}
         if dialog is not None:
             dialog.pump(0.4)
@@ -1178,12 +1238,15 @@ class TestRealEnterActivation(unittest.TestCase):
             predicted, caption = self._predicted_control(dialog, target, reported,
                                                          focused_handle)
             dialog.activations.clear()
+            dialog.trace.clear()
+            sent_at = time.monotonic()
             self._deliver_enter(dialog)
+            self._print_trace(dialog, "B", sent_at)
             observed = [identifier for identifier, _ in dialog.activations]
             self._report("B: Cancel focused, Enter activates the predicted control",
                          observed == [predicted] and predicted == IDCANCEL,
                          f"predicted id {predicted} ({caption!r}), observed {observed}, "
-                         f"kind {target.kind}")
+                         f"kind {target.kind}, delivery {self.last_delivery}")
             self.assertEqual(predicted, IDCANCEL)
             self.assertEqual(observed, [predicted])
         finally:
@@ -1431,7 +1494,7 @@ class TestRealComApartment(unittest.TestCase):
 
         return self._thread(run)
 
-    def _clean_thread(self, work):
+    def _clean_thread(self, work, seen=None):
         """Run `work` on a thread this test puts into a known apartment and restores.
 
         A fresh thread is not guaranteed to start uninitialised: the interpreter
@@ -1443,12 +1506,19 @@ class TestRealComApartment(unittest.TestCase):
         from core.host import uia
 
         def run():
-            kind, _ = uia._apartment_type()
+            kind, code = uia._apartment_type()
+            if seen is not None:
+                # What this thread inherited, before anything of ours touches it: the
+                # number that says whether a fresh thread starts uninitialised here.
+                seen["inherited"] = (kind, code)
             dropped = 0
             while kind in ("sta", "mta") and dropped < 8:
                 uia._co_uninitialize()
                 dropped += 1
                 kind, _ = uia._apartment_type()
+            if seen is not None:
+                seen["dropped"] = dropped
+                seen["start"] = kind
             try:
                 return work()
             finally:
@@ -1499,7 +1569,9 @@ class TestRealComApartment(unittest.TestCase):
         before, ok, owned, after, reason = seen["result"]
         self._report("a fresh thread initialises once and gives the apartment back",
                      before == "none" and ok and owned and after == "none",
-                     f"{before} -> owned={owned} -> {after} ({reason})")
+                     f"inherited {seen.get('inherited')}, dropped {seen.get('dropped')} "
+                     f"to {seen.get('start')}, then {before} -> owned={owned} -> "
+                     f"{after} ({reason})")
         self.assertEqual(before, "none")
         self.assertEqual(after, "none")
 
@@ -1524,6 +1596,7 @@ class TestRealComApartment(unittest.TestCase):
         self._report("S_FALSE is a successful call that still holds a reference",
                      first == 0 and second == 1 and kind == "sta" and remaining == "sta"
                      and gone == "none",
+                     f"inherited {seen.get('inherited')}, dropped {seen.get('dropped')}; "
                      f"first 0x{first & 0xFFFFFFFF:08X}, "
                      f"second 0x{second & 0xFFFFFFFF:08X}, after one release "
                      f"{remaining}, after both {gone}")

@@ -668,6 +668,32 @@ so every attach failed silently and the `attached` field the specialist asked fo
 False while the queues were never joined. Both call sites now use the owning thread, and
 `dialog_thread` and `dialog_process` are recorded separately.
 
+**The seventh run: what passed, what did not, and what the fixture got wrong.** 24 of
+32, 8 failed, 0 skipped. `IsDialogMessage` was the missing piece of the pump: scenario A
+now activates the predicted control, and its record is the first end-to-end one - every
+thread id identical (creation, procedure, peek, dispatch, pump, injecting and send all
+one thread), `sent` 2 of 2, `foreground_after` the dialog, `navigated` 3, and a
+`WM_COMMAND id 1 notification 0x0000` stamped after the injection. Scenario C shows real
+navigation: focus 100 -> 1. A, C, D, E, F and H pass.
+
+Scenario G was a fixture defect and the style bits say so: the multiline edit had
+`ES_MULTILINE` and not `ES_WANTRETURN`, and a multiline edit without `ES_WANTRETURN` hands
+Enter to the default button however multiline it is. The fixture now sets it, so the
+scenario tests the rule it claims to test. The product's rule - a focused text control
+that takes Enter keeps it - was right and is unchanged.
+
+Scenario B is not yet explained and nothing was changed for it. Cancel was focused and
+Windows activated OK. The record now carries the focused control id at the moment of
+injection as well as its handle, and B prints its own timeline, so the next run says
+whether the focus was really on Cancel when the key arrived or Windows routed Enter to the
+default anyway. Those are different defects with different fixes and the record decides
+which.
+
+The trace now also covers the focused control: for the duration of a delivery the child
+that has the focus is subclassed, its messages recorded, and its own procedure chained so
+the control behaves exactly as before. Without that, A's pass rests on a `WM_COMMAND`
+alone, which shows what came out and not that the key went in.
+
 ## D2. The security acceptance gate
 
 Filled in with evidence, not asserted. "Met" means a named check proves it here;
