@@ -203,34 +203,6 @@ class WindowsBackend(HostBackend):
         return {"available": True, "reason": "", "nodes": nodes, "source": "win32"}
 
 
-def _control_node(control: Any) -> Dict[str, Any]:
-    """One Win32 child window, shaped like a UI Automation node.
-
-    The class name is the only role information Win32 gives: a "Button" class is a
-    button and a "SysTreeView32" is a tree. Anything else keeps its class name as
-    its role, which is honest - the caller compares roles it knows and treats the
-    rest as unclassified.
-    """
-    class_name = str(getattr(control, "class_name", "") or "")
-    role = {
-        "button": "button", "edit": "edit", "static": "text", "combobox": "combobox",
-        "listbox": "list", "systreeview32": "tree", "syslistview32": "list",
-        "sysheader32": "text", "systabcontrol32": "tab",
-    }.get(class_name.casefold(), class_name.casefold() or "unknown")
-    return {"role": role, "name": str(getattr(control, "text", "") or ""),
-            "automation_id": "", "rect": getattr(control, "rect", None).as_dict()
-            if getattr(control, "rect", None) is not None else {},
-            "enabled": bool(getattr(control, "enabled", True)),
-            "visible": bool(getattr(control, "visible", True)),
-            "patterns": [], "children": []}
-
-    # --------------------------------------------------------------- input
-    def control_text(self, handle: int) -> str:
-        try:
-            return winapi.control_text(int(handle))
-        except (OSError, HostUnavailable):
-            return ""
-
     def window_at(self, x: int, y: int) -> Optional[WindowInfo]:
         handle = winapi.window_from_point(int(x), int(y))
         if not handle:
@@ -385,3 +357,32 @@ def _png_from_bgra(raw: bytes, width: int, height: int) -> bytes:
     buffer = io.BytesIO()
     image.convert("RGB").save(buffer, format="PNG")
     return buffer.getvalue()
+
+
+def _control_node(control: Any) -> Dict[str, Any]:
+    """One Win32 child window, shaped like a UI Automation node.
+
+    The class name is the only role information Win32 gives: a "Button" class is a
+    button and a "SysTreeView32" is a tree. Anything else keeps its class name as
+    its role, which is honest - the caller compares roles it knows and treats the
+    rest as unclassified.
+    """
+    class_name = str(getattr(control, "class_name", "") or "")
+    role = {
+        "button": "button", "edit": "edit", "static": "text", "combobox": "combobox",
+        "listbox": "list", "systreeview32": "tree", "syslistview32": "list",
+        "sysheader32": "text", "systabcontrol32": "tab",
+    }.get(class_name.casefold(), class_name.casefold() or "unknown")
+    return {"role": role, "name": str(getattr(control, "text", "") or ""),
+            "automation_id": "", "rect": getattr(control, "rect", None).as_dict()
+            if getattr(control, "rect", None) is not None else {},
+            "enabled": bool(getattr(control, "enabled", True)),
+            "visible": bool(getattr(control, "visible", True)),
+            "patterns": [], "children": []}
+
+    # --------------------------------------------------------------- input
+    def control_text(self, handle: int) -> str:
+        try:
+            return winapi.control_text(int(handle))
+        except (OSError, HostUnavailable):
+            return ""

@@ -618,6 +618,32 @@ class TestTheHostToolAdapter(unittest.TestCase):
         self.assertEqual(HostTool.name, "host")
 
 
+class TestTheWindowsBackendIsComplete(unittest.TestCase):
+    """Every abstract method of a host backend has an implementation in the Windows one.
+
+    A method that ends up nested inside another one, or outside the class, leaves the
+    class abstract - and the only place that shows is Windows, where instantiating it
+    fails. That is a Linux-blind defect this test makes visible here: it asks the
+    class what it still considers abstract instead of running it.
+    """
+
+    def test_the_windows_backend_implements_every_abstract_method(self):
+        from core.host.backend import HostBackend
+        from core.host.win32 import WindowsBackend
+
+        missing = sorted(getattr(WindowsBackend, "__abstractmethods__", frozenset()))
+        self.assertEqual(missing, [], f"WindowsBackend is still abstract: {missing}")
+        # And the abstract set really is the base class's, so this cannot pass by the
+        # base class having lost its own declarations.
+        self.assertTrue(getattr(HostBackend, "__abstractmethods__", None),
+                        "HostBackend declares nothing abstract any more")
+
+    def test_the_simulated_backend_is_complete_too(self):
+        from core.host.simulated import SimulatedBackend
+
+        self.assertEqual(sorted(getattr(SimulatedBackend, "__abstractmethods__", ())), [])
+
+
 class TestTheSuiteLeavesNoJunkInTheTree(unittest.TestCase):
     """A test that writes where it should not is a test that breaks the checkout."""
 

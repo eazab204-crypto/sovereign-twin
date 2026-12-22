@@ -162,7 +162,7 @@ Stated, not hidden, because a wrong "closed" is worse than an honest gap.
 python -m unittest discover -s tests -v
 ```
 
-All 1915 tests run offline - no network and no API keys. One failure is expected and documented:
+All 1917 tests run offline - no network and no API keys. One failure is expected and documented:
 the JavaScript suite runs in real Node against jsdom, and on a machine that has
 Node but not jsdom, `TestNodeReallyRuns` fails on purpose rather than skipping
 quietly, so a missing dependency cannot look like a pass. The full listing of
@@ -318,7 +318,7 @@ sovereign-twin/
 │   ├── test_phase4c_04.py durable saga orchestrator: 57 unit tests
 │   ├── test_phase4d_01.py unified runtime, audit anchor, spec registry: 56 unit tests
 │   ├── test_phase4d_02.py connector guards, error taxonomy, approval channels, pinned transport: 57 unit tests
-│   ├── test_phase1_host.py the Windows host layer: 65 unit tests
+│   ├── test_phase1_host.py the Windows host layer: 67 unit tests
 │   ├── test_phase1_operations.py every implemented operation, once: 35 unit tests
 │   ├── test_phase1_acceptance.py the acceptance checks on a simulated desktop: 11 unit tests
 │   ├── test_phase1_gui_risk.py what a click or a keystroke would land on: 28 unit tests
@@ -957,7 +957,7 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-1915 tests, no network and no API keys: 66 for the core, 65 for the Windows host layer, 35 for the operations, 11 for the acceptance checks, 28 for the GUI target classification
+1917 tests, no network and no API keys: 66 for the core, 67 for the Windows host layer, 35 for the operations, 11 for the acceptance checks, 28 for the GUI target classification
 (the operation table, the path rules, the single door, approvals, the facade on a
 simulated desktop, the command policy, receipts and the hostile attempts), 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 61 for the
