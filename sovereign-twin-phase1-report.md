@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 42 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 44 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -94,9 +94,13 @@ honest "cannot see inside" that the policy treats as dangerous. The control's id
 is in the approval digest, so an approval for one control cannot be spent on another;
 it is re-read immediately before the input; the receipt records the window, the
 control, whether inspection succeeded and the sentence that decided the grade.
-Twenty-eight tests, nineteen of which drive the facade and fail against the commit
-before it. What it cannot do is stated in the document: a custom-drawn interface
-presents no controls, so a click there asks.
+Thirty-four tests, twenty-five of which drive the facade and fail against the commit
+before it. A click on a button's caption or glyph is judged as the button, because the
+smallest box under a point is usually a child of the control that acts; a control that
+reports no role, name or id is unidentified rather than ordinary. What it cannot do is
+stated in the document: a custom-drawn interface presents no controls, so a click there
+asks, and it does not read a dialog's automation id, help text, accelerators or
+tooltips.
 
 **2a. A drag is bound at both ends.** A drag was authorised against the window
 under its start point and released anywhere, so a drag from Notepad that ended in a
@@ -151,10 +155,10 @@ purpose is to run something else (`mshta`, `regsvr32` with a remote scriptlet,
 destructive, so every one goes to the owner, and a refused verb is `DENIED` at the
 door rather than after the question.
 
-**5. Report reconciled** with the branch as it stands: 42 commits relative to
+**5. Report reconciled** with the branch as it stands: 44 commits relative to
 `3fc4ab6` (`git rev-list --count 3fc4ab6..HEAD` at the tip of this branch, this
-document included), 1917 tests, 117 Windows skips and 31 on each Linux job, CI run
-51011239910 on `84e393e`, the capability matrix regenerated from `risk.py`, and local
+document included), 1923 tests, 117 Windows skips and 31 on each Linux job, CI run
+51014468086 on `3b0bd9f`, the capability matrix regenerated from `risk.py`, and local
 acceptance coverage stated per capability in section F. Every number in this document
 was read out of that run's log, not written before it.
 
@@ -201,14 +205,14 @@ would be over-gated rather than under-gated.
 
 ## E. CI
 
-Run 51011239910 on `84e393e`:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51011239910
+Run 51014468086 on `3b0bd9f`:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51014468086
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 1917 tests in 114.645s`, `OK (skipped=31)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 1917 tests in 115.506s`, `OK (skipped=31)` |
-| Windows 3.10 (windows-latest) | success | `Ran 1917 tests in 143.481s`, `OK (skipped=117)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 1923 tests in 99.808s`, `OK (skipped=31)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 1923 tests in 100.376s`, `OK (skipped=31)` |
+| Windows 3.10 (windows-latest) | success | `Ran 1923 tests in 138.352s`, `OK (skipped=117)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
 The new security and timezone tests were read out of the Windows log, not assumed:
@@ -228,7 +232,7 @@ real browser, 6 `setrlimit`, 2 `killpg`, 1 `flock`, 1 fake Blender and 1 Playwri
 118 lines for 117 skips, because `test_the_posix_group_kill_is_the_one_used` prints a
 skip line in two places under one count.
 
-Local, this session: 1917 tests green in five chunks covering all 35 modules.
+Local, this session: 1923 tests green in five chunks covering all 35 modules.
 
 ## F. Capability verification matrix
 
@@ -319,13 +323,15 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-Forty-one commits, then this document, which is the forty-second. Its own sha
+Forty-three commits, then this document, which is the forty-fourth. Its own sha
 cannot appear in its own text, so the first line below names it rather than carrying
 a sha that would be wrong the moment the file is committed. A reader who runs
-`git rev-list --count 3fc4ab6..HEAD` on this branch gets 42.
+`git rev-list --count 3fc4ab6..HEAD` on this branch gets 44.
 
 ```
 this commit  The report's numbers are this run's numbers
+3b0bd9f A click on a button's caption is a click on the button
+34a93e3 The document says how a click is judged, and the report has the numbers
 84e393e The Windows backend lost its methods, and a Linux test now says so
 9a7790a A click or a keystroke is judged by the control it would land on
 9de0acf The report's numbers are this run's numbers, at 39 commits
