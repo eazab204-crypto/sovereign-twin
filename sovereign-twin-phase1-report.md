@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 89 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 90 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -748,13 +748,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-89 commits, then this document, which is the 90th. Its own sha
+90 commits, then this document, which is the 91st. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 90.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 91.
 
 ```
 this commit  The report's numbers are this run's numbers
+5bb2e73 Pump the dialog's messages, own the apartment, and fix the method that was missing
 231581d Test the join: a refusing backend becomes an asking decision
 da80d64 The native dialogs could not be built, and one check asserted the wrong contract
 41681d5 Say what the launch check actually does: a copy, not a protected binary

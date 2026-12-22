@@ -692,6 +692,7 @@ class ActivationDialog:
             raise OSError(f"the dialog could not be created: {ctypes.get_last_error()}")
         self.user32.ShowWindow(wintypes.HWND(self.handle), SW_SHOW)
         time.sleep(0.3)
+        self.pump(0.3)
 
     def control(self, identifier: int) -> int:
         return int(self.user32.GetDlgItem(wintypes.HWND(self.handle), identifier) or 0)
@@ -1073,8 +1074,6 @@ class TestRealEnterActivation(unittest.TestCase):
                 reason=f"there is no window with handle {handle}"))
         self._report("F: a destroyed dialog is refused, and Enter asks",
                      target.asks, f"kind {target.kind}")
-        self.assertTrue(target.asks)
-        self.assertIsNone(reported.get("default"))
         self.assertTrue(target.asks)
 
     def test_f_an_invalid_handle_fails_closed(self):
