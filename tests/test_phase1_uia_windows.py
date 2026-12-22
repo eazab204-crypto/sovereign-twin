@@ -1392,15 +1392,25 @@ class TestRealEnterActivation(unittest.TestCase):
             dialog.activations.clear()
             self._deliver_enter(dialog)
             observed = [identifier for identifier, _ in dialog.activations]
-            self._report("G: a multiline edit keeps Enter and no button is pressed",
-                         target.kind == "focused_text_control" and observed == []
-                         and not target.asks,
-                         f"kind {target.kind}, observed {observed}, "
-                         f"commands {dialog.commands}, "
-                         f"keys seen {dialog.keys}, "
+            # Two separate checks with separate names, on purpose. The first measures
+            # Windows: what does Enter do in a multiline edit that carries
+            # ES_WANTRETURN? The second measures this product: did the layer recognise
+            # the control and decide not to activate a button? A failure in one and a
+            # pass in the other is information, and averaging them into one row would
+            # destroy it.
+            self._report("G (Windows): Enter in a multiline edit with ES_WANTRETURN "
+                         "activates no button",
+                         observed == [],
+                         f"observed {observed}, commands {dialog.commands}, "
+                         f"keys seen {dialog.keys}")
+            self._report("G (policy): the layer names that control as one that keeps Enter",
+                         target.kind == "focused_text_control" and not target.asks,
+                         f"kind {target.kind}, asks {target.asks}, "
                          f"style source {reported.get('focused_takes_enter_source')!r}")
+            self.assertEqual(observed, [], "Windows activated a button for a control that "
+                                           "keeps Enter")
             self.assertEqual(target.kind, "focused_text_control")
-            self.assertEqual(observed, [])
+            self.assertFalse(target.asks)
         finally:
             dialog.close()
 
@@ -1422,10 +1432,10 @@ class TestRealEnterActivation(unittest.TestCase):
             self._deliver_enter(dialog)
             self._print_trace(dialog, "G2", sent_at)
             observed = [identifier for identifier, _ in dialog.activations]
-            self._report("G2: Windows gives Enter to the default without ES_WANTRETURN",
+            # Windows' behaviour only: this check does not consult the resolver.
+            self._report("G2 (Windows): without ES_WANTRETURN Enter activates the default",
                          observed == [IDOK],
-                         f"observed {observed}, kind {target.kind}, "
-                         f"delivery {self.last_delivery}")
+                         f"observed {observed}, delivery {self.last_delivery}")
         finally:
             dialog.close()
 

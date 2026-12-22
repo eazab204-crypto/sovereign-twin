@@ -676,6 +676,13 @@ one thread), `sent` 2 of 2, `foreground_after` the dialog, `navigated` 3, and a
 `WM_COMMAND id 1 notification 0x0000` stamped after the injection. Scenario C shows real
 navigation: focus 100 -> 1. A, C, D, E, F and H pass.
 
+Scenario G is measured twice, and the two measurements are kept apart on purpose. The
+native checks - `G (Windows)` and `G2 (Windows)` - record what Windows does with the two
+style combinations, and their expected values come from the platform, not from what this
+layer would like to be true. The policy checks in `tests/test_phase1_gui_risk.py` record
+what the layer decides for the same style words. A pass in one and a failure in the other
+is information, and one row would have averaged it away.
+
 Scenario G was a fixture defect and the style bits say so: the multiline edit had
 `ES_MULTILINE` and not `ES_WANTRETURN`, and a multiline edit without `ES_WANTRETURN` hands
 Enter to the default button however multiline it is. The fixture now sets it, so the
