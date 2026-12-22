@@ -68,6 +68,18 @@ AFFIRMATIVE_NAMES: Tuple[str, ...] = (
     "discard", "don't save", "do not save", "reset", "format", "overwrite",
 )
 
+#: Roles where the Delete key edits text rather than removing something. A caret in a
+#: text field is the case that must not ask, or the layer is unusable for the work it
+#: exists to do.
+TEXT_ROLES: Tuple[str, ...] = ("edit", "document", "text")
+
+#: Roles that hold a selection Delete would act on: a file in Explorer, a row in a
+#: management application, a node in a tree.
+SELECTION_ROLES: Tuple[str, ...] = (
+    "listitem", "dataitem", "treeitem", "row", "cell", "list", "tree", "datagrid",
+    "combobox", "tabitem",
+)
+
 #: Keys that activate whatever has the focus, and so need the same judgement a
 #: click needs. Enter and Space are the two that do it in every toolkit.
 ACTIVATING_KEYS: Tuple[str, ...] = ("enter", "return", "space", "spacebar", " ")
@@ -127,6 +139,46 @@ def control_identity(element: Optional[Mapping[str, Any]]) -> str:
     ))
 
 
+#: The six answers the classification can give, named so a receipt can say which one
+#: it decided. They are not a chain of ifs in disguise: each is a different claim about
+#: what is known, and the three that are not "identified" all ask.
+IDENTIFIED_SAFE = "identified_safe"                # a control, and it does not destroy
+IDENTIFIED_DESTRUCTIVE = "identified_destructive"  # a control, and it does
+NON_INTERACTIVE = "non_interactive"                # a place where nothing activates
+UNIDENTIFIED = "unidentified"                      # something is there, unreadable
+ROOT_ONLY = "root_only"                            # a window with no usable controls
+NO_ACCESSIBILITY = "no_accessibility"              # nothing could be inspected at all
+
+#: The kinds that ask before input: everything except the two positive identifications
+#: and the positively identified non-interactive area.
+ASKING_KINDS: Tuple[str, ...] = (UNIDENTIFIED, ROOT_ONLY, NO_ACCESSIBILITY)
+
+
+def context_digest(*, window_title: str = "", dialog_text: str = "", control: str = "",
+                   kind: str = "", destructive: bool = False, operation: str = "",
+                   dialog: str = "") -> str:
+    """A digest of what the approval means, not only of what it points at.
+
+    A button keeps its name, its role, its id and its box while the dialog around it
+    changes from "Choose a colour" to "Delete this project?". The control's identity
+    is identical and the action is not, so the meaning of the dialog is part of the
+    binding. The text itself is hashed rather than stored: a receipt carries the
+    digest and the one sentence that decided the grade, never the dialog's contents.
+    """
+    import hashlib
+
+    material = "\x1f".join((
+        str(operation or ""),
+        str(kind or ""),
+        "1" if destructive else "0",
+        normalise_name(window_title),
+        normalise_name(dialog),
+        normalise_name(dialog_text),
+        str(control or ""),
+    ))
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
+
+
 @dataclass(frozen=True)
 class GuiTarget:
     """What the input would land on, and whether that is dangerous."""
@@ -140,11 +192,13 @@ class GuiTarget:
     automation_id: str = ""
     dialog: str = ""
     control: str = ""
+    kind: str = UNIDENTIFIED
 
     def as_dict(self) -> Dict[str, Any]:
         return {
             "identified": self.identified,
             "destructive": self.destructive,
+            "kind": self.kind,
             "reason": self.reason,
             "source": self.source,
             "role": self.role,
@@ -155,20 +209,41 @@ class GuiTarget:
         }
 
 
+def _finish(target: "GuiTarget", *, operation: str = "", dialog_text: str = "",
+            window_title: str = "") -> "GuiTarget":
+    """Attach the context digest to a target, so an approval covers its meaning."""
+    context = context_digest(window_title=window_title, dialog_text=dialog_text,
+                             control=target.control, kind=target.kind,
+                             destructive=target.destructive, operation=operation,
+                             dialog=target.dialog)
+    control = f"{target.control}|ctx={context}" if target.control else f"ctx={context}"
+    return GuiTarget(identified=target.identified, destructive=target.destructive,
+                     reason=target.reason, source=target.source, role=target.role,
+                     name=target.name, automation_id=target.automation_id,
+                     dialog=target.dialog, control=control, kind=target.kind)
+
+
 def classify(element: Optional[Mapping[str, Any]], *,
              window_title: str = "", dialog_text: str = "",
-             source: str = "uia") -> GuiTarget:
+             source: str = "uia", operation: str = "") -> GuiTarget:
     """Judge one control: what it is, and whether activating it destroys something.
 
     ``element`` is the control under the point (or the one with the focus): role,
     name, automation id, rect, enabled, and the patterns it supports. ``dialog_text``
     is the text of the dialog the control sits in, when there is one.
+
+    The answer is one of the six kinds. A control that reports nothing is not a
+    harmless one: it is unidentified, and unidentified asks.
     """
+    def done(target: GuiTarget) -> GuiTarget:
+        return _finish(target, operation=operation, dialog_text=dialog_text,
+                       window_title=window_title)
+
     if not element:
-        return GuiTarget(identified=False, destructive=True,
-                         reason=("the control under the point could not be identified, "
-                                 "so it is treated as dangerous"),
-                         source=source, dialog=str(window_title or ""))
+        return done(GuiTarget(identified=False, destructive=True, kind=UNIDENTIFIED,
+                              reason=("the control under the point could not be "
+                                      "identified, so it is treated as dangerous"),
+                              source=source, dialog=str(window_title or "")))
     role = str(element.get("role") or "").strip().casefold()
     name = normalise_name(element.get("name"))
     automation_id = str(element.get("automation_id") or "").strip().casefold()
@@ -184,39 +259,113 @@ def classify(element: Optional[Mapping[str, Any]], *,
         # Nothing at all: no role, no name, no id. A control that says nothing about
         # itself is unidentified in everything but the word, and unidentified is
         # dangerous. Its box is all that is known, so the identity keeps that.
-        return GuiTarget(identified=False, destructive=True,
-                         reason=("the control reports no role, no name and no automation "
-                                 "id, so nothing identifies what it would do"),
-                         source=source, dialog=dialog, control=identity)
+        return done(GuiTarget(identified=False, destructive=True, kind=UNIDENTIFIED,
+                              reason=("the control reports no role, no name and no "
+                                      "automation id, so nothing identifies what it "
+                                      "would do"),
+                              source=source, dialog=dialog, control=identity))
 
     if not enabled:
-        return GuiTarget(destructive=False, reason=f"{role or 'control'} {name!r} is "
-                                                   "disabled, so activating it does nothing",
-                         **common)
+        return done(GuiTarget(destructive=False, kind=NON_INTERACTIVE,
+                              reason=f"{role or 'control'} {name!r} is disabled, so "
+                                     "activating it does nothing", **common))
 
-    activatable = role not in NON_ACTIVATING_ROLES
-    if not activatable:
-        return GuiTarget(destructive=False,
-                         reason=f"{role} {name!r} is not an activation", **common)
+    if role in NON_ACTIVATING_ROLES:
+        return done(GuiTarget(destructive=False, kind=NON_INTERACTIVE,
+                              reason=f"{role} {name!r} is not an activation", **common))
+
     word = _contains_any(name, DESTRUCTIVE_WORDS) or _contains_any(automation_id,
                                                                    DESTRUCTIVE_WORDS)
     if word:
-        return GuiTarget(destructive=True,
-                         reason=f"the control is {name or automation_id!r}, which says {word!r}",
-                         **common)
+        return done(GuiTarget(destructive=True, kind=IDENTIFIED_DESTRUCTIVE,
+                              reason=(f"the control is {name or automation_id!r}, which "
+                                      f"says {word!r}"), **common))
 
     # A button called OK is harmless in a settings dialog and destructive in
     # "Delete project?". What separates them is the dialog, not the button.
-    if activatable and name in AFFIRMATIVE_NAMES:
+    if name in AFFIRMATIVE_NAMES:
         dialog_word = dialog_is_destructive(*texts)
         if dialog_word:
-            return GuiTarget(destructive=True,
-                             reason=(f"{name!r} confirms a dialog that says {dialog_word!r}"
-                                     + (f" ({dialog!r})" if dialog else "")),
-                             **common)
+            return done(GuiTarget(destructive=True, kind=IDENTIFIED_DESTRUCTIVE,
+                                  reason=(f"{name!r} confirms a dialog that says "
+                                          f"{dialog_word!r}"
+                                          + (f" ({dialog!r})" if dialog else "")),
+                                  **common))
 
-    return GuiTarget(destructive=False,
-                     reason=f"{role} {name!r} is an ordinary control", **common)
+    return done(GuiTarget(destructive=False, kind=IDENTIFIED_SAFE,
+                          reason=f"{role} {name!r} is an ordinary control", **common))
+
+
+def classify_click_at(nodes: Sequence[Mapping[str, Any]], x: int, y: int, *,
+                      available: bool = True, reason: str = "",
+                      window_title: str = "", source: str = "uia",
+                      operation: str = "mouse.click") -> GuiTarget:
+    """Judge a click from the control tree, with the six answers kept apart.
+
+    The dangerous case is the one that looks like nothing: a program that draws its
+    own interface exposes a root window and no controls, so a click anywhere inside it
+    finds the window node. Treating that node as a place where nothing activates would
+    make a custom-drawn application the safest place on the desktop. It is not a place
+    where nothing activates - it is a place where nothing can be seen, and the two are
+    different claims:
+
+    * ``identified_safe`` - a control was read and it does not destroy;
+    * ``identified_destructive`` - a control was read and it does;
+    * ``non_interactive`` - a positively identified area, like a document or an edit,
+      where a click focuses rather than activates;
+    * ``unidentified`` - the point is inside something no node accounts for;
+    * ``root_only`` - the tree is a window and nothing else, so nothing can say what
+      is under the point;
+    * ``no_accessibility`` - nothing could be inspected at all.
+
+    The last three ask. That is the whole difference between this and a rule that
+    treats a window as harmless because it has no buttons.
+    """
+    def done(target: GuiTarget) -> GuiTarget:
+        return _finish(target, operation=operation, window_title=window_title)
+
+    if not available:
+        return done(GuiTarget(identified=False, destructive=True, kind=NO_ACCESSIBILITY,
+                              reason=("nothing could inspect this window, so what is "
+                                      "under the point is unknown"
+                                      + (f" ({reason})" if reason else "")),
+                              source="none", dialog=str(window_title or "")))
+    if not nodes:
+        return done(GuiTarget(identified=False, destructive=True, kind=NO_ACCESSIBILITY,
+                              reason=("the control tree is empty, so what is under the "
+                                      "point is unknown"),
+                              source=source, dialog=str(window_title or "")))
+    chain = chain_under_point(nodes, x, y)
+    if not chain:
+        return done(GuiTarget(identified=False, destructive=True, kind=UNIDENTIFIED,
+                              reason=("the point is not inside any control the "
+                                      "inspection could read"),
+                              source=source, dialog=str(window_title or "")))
+    for node in reversed(chain):
+        role = str(node.get("role") or "").strip().casefold()
+        if role not in NON_ACTIVATING_ROLES:
+            return classify(node, window_title=window_title, source=source,
+                            dialog_text=dialog_text_of(nodes), operation=operation)
+    deepest = chain[-1]
+    deepest_role = str(deepest.get("role") or "").strip().casefold()
+    if deepest_role in ("window", "pane", "group", ""):
+        # The only thing under the point is the window (or a container that is the
+        # window in all but name): the application exposes no usable controls here.
+        return done(GuiTarget(identified=False, destructive=True, kind=ROOT_ONLY,
+                              reason=("the window exposes no control at this point, so "
+                                      "nothing can say what a click would do"),
+                              source=source, role=deepest_role,
+                              name=normalise_name(deepest.get("name")),
+                              dialog=str(deepest.get("dialog") or window_title or ""),
+                              control=control_identity(deepest)))
+    return done(GuiTarget(identified=True, destructive=False, kind=NON_INTERACTIVE,
+                          reason=(f"{deepest_role} "
+                                  f"{normalise_name(deepest.get('name'))!r} is a place a "
+                                  "click focuses rather than activates"),
+                          source=source, role=deepest_role,
+                          name=normalise_name(deepest.get("name")),
+                          dialog=str(deepest.get("dialog") or window_title or ""),
+                          control=control_identity(deepest)))
 
 
 def classify_click(element: Optional[Mapping[str, Any]], *,
@@ -230,7 +379,7 @@ def classify_click(element: Optional[Mapping[str, Any]], *,
 def classify_key(key: Any, modifiers: Sequence[Any] = (), *,
                  focused: Optional[Mapping[str, Any]] = None,
                  window_title: str = "", dialog_text: str = "",
-                 source: str = "uia") -> GuiTarget:
+                 source: str = "uia", operation: str = "key.press") -> GuiTarget:
     """A keystroke: a key that activates something takes the focus's judgement.
 
     Typing letters into an edit is not an activation and is not touched. Enter and
@@ -242,18 +391,28 @@ def classify_key(key: Any, modifiers: Sequence[Any] = (), *,
     if not pressed and str(key or "").strip() == "" and str(key or ""):
         pressed = "space"  # the space bar arrives as a space character
     held = tuple(normalise_name(item) for item in modifiers or ())
+    if pressed in ("delete", "backspace") and not held:
+        return _delete_key(pressed, focused=focused, window_title=window_title,
+                           dialog_text=dialog_text, source=source, operation=operation)
     for shortcut_key, shortcut_modifiers in DESTRUCTIVE_SHORTCUTS:
         if pressed == shortcut_key and set(held) == set(shortcut_modifiers):
-            return GuiTarget(identified=True, destructive=True,
-                             reason=(f"{'+'.join(list(held) + [pressed])} deletes without "
-                                     "a recycle bin or a dialog"),
-                             source=source, dialog=str(window_title or ""),
-                             control="|".join(("key", pressed, "+".join(sorted(held)))))
+            return _finish(GuiTarget(identified=True, destructive=True,
+                                     kind=IDENTIFIED_DESTRUCTIVE,
+                                     reason=(f"{'+'.join(list(held) + [pressed])} deletes "
+                                             "without a recycle bin or a dialog"),
+                                     source=source, dialog=str(window_title or ""),
+                                     control="|".join(("key", pressed,
+                                                       "+".join(sorted(held))))),
+                           operation=operation, dialog_text=dialog_text,
+                           window_title=window_title)
     if pressed not in ACTIVATING_KEYS:
-        return GuiTarget(identified=True, destructive=False,
-                         reason=f"{pressed or 'the key'} does not activate a control",
-                         source=source, dialog=str(window_title or ""),
-                         control="|".join(("key", pressed, "+".join(sorted(held)))))
+        return _finish(GuiTarget(identified=True, destructive=False,
+                                 kind=NON_INTERACTIVE,
+                                 reason=f"{pressed or 'the key'} does not activate a control",
+                                 source=source, dialog=str(window_title or ""),
+                                 control="|".join(("key", pressed, "+".join(sorted(held))))),
+                       operation=operation, dialog_text=dialog_text,
+                       window_title=window_title)
     target = classify(focused, window_title=window_title, dialog_text=dialog_text,
                       source=source)
     if not target.identified:
@@ -286,6 +445,7 @@ def chain_under_point(nodes: Sequence[Mapping[str, Any]], x: int, y: int) -> Lis
             box = node.get("rect") or {}
             left, top = int(box.get("left", 0) or 0), int(box.get("top", 0) or 0)
             width, height = int(box.get("width", 0) or 0), int(box.get("height", 0) or 0)
+            role = str(node.get("role") or "").strip().casefold()
             if width > 0 and height > 0 and left <= int(x) < left + width \
                     and top <= int(y) < top + height:
                 candidate = dict(node)
@@ -293,10 +453,70 @@ def chain_under_point(nodes: Sequence[Mapping[str, Any]], x: int, y: int) -> Lis
                 if label:
                     candidate["dialog"] = label
                 chain.append(candidate)
-                walk(node.get("children") or (), label)
+                # A window is a dialog when it contains what is being clicked, and its
+                # own title is the context the click is happening in.
+                own = str(node.get("name") or "") if role == "window" else ""
+                walk(node.get("children") or (), label or own)
 
     walk(list(nodes or ()))
     return chain
+
+
+def _delete_key(pressed: str, *, focused: Optional[Mapping[str, Any]],
+                window_title: str, dialog_text: str, source: str,
+                operation: str) -> GuiTarget:
+    """The Delete key, judged by what has the focus and what is selected.
+
+    Delete is two different keys. In a text field it removes the character after the
+    caret and is ordinary editing; in a list it removes what is selected, and in
+    Explorer that is a file. Neither "always destructive" nor "never destructive" is
+    right, so the focus decides, and where the focus cannot say, it asks.
+    """
+    def done(target: GuiTarget) -> GuiTarget:
+        return _finish(target, operation=operation, dialog_text=dialog_text,
+                       window_title=window_title)
+
+    if not focused:
+        return done(GuiTarget(identified=False, destructive=True, kind=UNIDENTIFIED,
+                              reason=(f"the {pressed} key would act on a selection this "
+                                      "layer cannot see: the focused control could not "
+                                      "be identified"),
+                              source=source, dialog=str(window_title or "")))
+    role = str(focused.get("role") or "").strip().casefold()
+    name = normalise_name(focused.get("name"))
+    automation_id = str(focused.get("automation_id") or "").strip().casefold()
+    identity = control_identity(focused)
+    dialog = str(focused.get("dialog") or window_title or "")
+    common = dict(source=source, role=role, name=name, automation_id=automation_id,
+                  dialog=dialog, control=identity)
+
+    if role in TEXT_ROLES:
+        return done(GuiTarget(identified=True, destructive=False, kind=NON_INTERACTIVE,
+                              reason=(f"{pressed} in {name or role!r} edits text at the "
+                                      "caret"), **common))
+
+    patterns = tuple(str(item) for item in (focused.get("patterns") or ()))
+    selected = bool(focused.get("selected")) or "selection_item" in patterns
+    word = _contains_any(name, DESTRUCTIVE_WORDS) or _contains_any(automation_id,
+                                                                   DESTRUCTIVE_WORDS)
+    if word:
+        return done(GuiTarget(identified=True, destructive=True,
+                              kind=IDENTIFIED_DESTRUCTIVE,
+                              reason=(f"{pressed} with {name or automation_id!r} focused, "
+                                      f"which says {word!r}"), **common))
+    if role in SELECTION_ROLES or selected:
+        return done(GuiTarget(identified=True, destructive=True,
+                              kind=IDENTIFIED_DESTRUCTIVE,
+                              reason=(f"{pressed} would remove what is selected in "
+                                      f"{name or role!r}"), **common))
+    # A focused control that is neither a text field nor a selection: nothing here
+    # says whether Delete edits or removes, and the honest answer to that is a
+    # question rather than a guess in either direction.
+    return done(GuiTarget(identified=False, destructive=True, kind=UNIDENTIFIED,
+                          reason=(f"{pressed} with {name or role or 'a control'} focused: "
+                                  "whether it edits or removes cannot be told from what "
+                                  "the control reports"),
+                          **common))
 
 
 def element_under_point(nodes: Sequence[Mapping[str, Any]], x: int, y: int) -> Optional[Dict[str, Any]]:
@@ -322,14 +542,28 @@ def element_under_point(nodes: Sequence[Mapping[str, Any]], x: int, y: int) -> O
 
 
 def focused_element(nodes: Sequence[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
-    """The node that says it has the focus, from a tree the backend reported."""
-    for node in nodes or ():
-        if node.get("focused"):
-            return dict(node)
-        found = focused_element(node.get("children") or ())
-        if found:
-            return found
-    return None
+    """The node that has the focus, carrying the title of the window it sits in.
+
+    The dialog a control sits in is part of what an approval covers, and for a key it
+    is the only context there is: Enter activates the focus, and whether that is safe
+    depends on the dialog the focused control belongs to.
+    """
+    def walk(items: Sequence[Mapping[str, Any]], dialog: str = "") -> Optional[Dict[str, Any]]:
+        for node in items or ():
+            label = dialog
+            if str(node.get("role") or "").casefold() == "window":
+                label = dialog or str(node.get("name") or "")
+            if node.get("focused"):
+                found = dict(node)
+                if label:
+                    found["dialog"] = label
+                return found
+            deeper = walk(node.get("children") or (), label)
+            if deeper:
+                return deeper
+        return None
+
+    return walk(list(nodes or ()))
 
 
 def dialog_text_of(nodes: Sequence[Mapping[str, Any]]) -> str:

@@ -185,6 +185,7 @@ class WindowsBackend(HostBackend):
         tree = uia.tree(int(handle))
         if tree.get("available") and tree.get("nodes"):
             tree["source"] = "uia"
+            _mark_focus(tree, int(handle))
             return tree
         try:
             controls = self.children(int(handle))
@@ -357,6 +358,55 @@ def _png_from_bgra(raw: bytes, width: int, height: int) -> bytes:
     buffer = io.BytesIO()
     image.convert("RGB").save(buffer, format="PNG")
     return buffer.getvalue()
+
+
+def _mark_focus(tree: Dict[str, Any], handle: int) -> None:
+    """Mark the node the keyboard is actually on, from GetFocusedElement.
+
+    The tree does not have to say which node has the focus, and a caller that reads
+    "no node is focused" as "nothing is focused" would judge Enter against nothing.
+    The focused element is asked for directly, and it is only attached when it belongs
+    to this window: an element belonging to another window is not this window's focus,
+    and attaching it would judge the wrong control.
+    """
+    try:
+        found = uia.focused()
+    except Exception:  # noqa: BLE001 - focus information is best effort, never a crash
+        tree["focus"] = {"available": False, "reason": "the focus could not be asked for"}
+        return
+    if not found.get("available"):
+        tree["focus"] = {"available": False, "reason": found.get("reason", "")}
+        return
+    element = found.get("element")
+    if not element:
+        tree["focus"] = {"available": True, "reason": "", "element": None}
+        return
+    own = int(found.get("window_handle") or 0)
+    if own and own != int(handle):
+        tree["focus"] = {"available": True, "reason": "",
+                         "element": None, "elsewhere": True}
+        return
+
+    def mark(nodes: Any) -> bool:
+        for node in nodes or ():
+            if _same_element(node, element):
+                node["focused"] = True
+                return True
+            if mark(node.get("children") or ()):
+                return True
+        return False
+
+    if not mark(tree.get("nodes") or ()):
+        # The focused element is inside this window but not in the tree that was
+        # walked: attach it rather than lose it.
+        tree.setdefault("nodes", []).append(dict(element))
+    tree["focus"] = {"available": True, "reason": "", "element": element}
+
+
+def _same_element(node: Dict[str, Any], element: Dict[str, Any]) -> bool:
+    return (str(node.get("automation_id") or "") == str(element.get("automation_id") or "")
+            and str(node.get("name") or "") == str(element.get("name") or "")
+            and str(node.get("role") or "") == str(element.get("role") or ""))
 
 
 def _control_node(control: Any) -> Dict[str, Any]:

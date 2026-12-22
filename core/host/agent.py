@@ -354,29 +354,29 @@ class WindowsHostAgent:
         nodes = tree.get("nodes") or []
         source = str(tree.get("source") or "none")
         dialog = gui_module.dialog_text_of(nodes) if nodes else ""
-        if not tree.get("available"):
-            reason = str(tree.get("reason") or "the control tree could not be read")
-            if operation.startswith("mouse."):
-                judged = gui_module.classify_click(None, window_title=window_title,
-                                                   source="none")
-            else:
-                judged = gui_module.classify_key(self._key_of(operation, params), (),
-                                                 focused=None, window_title=window_title,
-                                                 source="none")
-            payload = judged.as_dict()
-            payload["reason"] = f"{payload['reason']} ({reason})"
-            return payload
         if operation.startswith("mouse."):
             x = params.get("from_x", params.get("x", 0))
             y = params.get("from_y", params.get("y", 0))
-            element = gui_module.element_under_point(nodes, int(x), int(y))
-            return gui_module.classify_click(element, window_title=window_title,
-                                             dialog_text=dialog, source=source).as_dict()
+            judged = gui_module.classify_click_at(
+                nodes, int(x), int(y), available=bool(tree.get("available")),
+                reason=str(tree.get("reason") or ""), window_title=window_title,
+                source=source, operation=operation)
+            return judged.as_dict()
         element = gui_module.focused_element(nodes)
+        if element is None and not tree.get("available"):
+            judged = gui_module.classify_key(
+                self._key_of(operation, params), tuple(params.get("modifiers") or ()),
+                focused=None, window_title=window_title, dialog_text=dialog,
+                source="none", operation=operation)
+            payload = judged.as_dict()
+            reason = str(tree.get("reason") or "the control tree could not be read")
+            payload["reason"] = f"{payload['reason']} ({reason})"
+            return payload
         return gui_module.classify_key(self._key_of(operation, params),
                                        tuple(params.get("modifiers") or ()),
                                        focused=element, window_title=window_title,
-                                       dialog_text=dialog, source=source).as_dict()
+                                       dialog_text=dialog, source=source,
+                                       operation=operation).as_dict()
 
     @staticmethod
     def _key_of(operation: str, params: Mapping[str, Any]) -> str:
@@ -519,7 +519,8 @@ class WindowsHostAgent:
             if str(focused_now.get("control") or "") != str(authorised.get("control") or ""):
                 raise VerificationFailed(
                     "the control with the focus changed since the action was "
-                    f"authorised ({authorised.get('control')} became "
+                    f"authorised (window {handle}, {now.process_name}: "
+                    f"{authorised.get('control')} became "
                     f"{focused_now.get('control') or 'unidentified'}); nothing was sent")
         if authorised and int(authorised.get("handle") or -1) == int(handle) and (
                 str(authorised.get("process_name") or "").casefold(),
@@ -535,7 +536,7 @@ class WindowsHostAgent:
                 f"the window {handle} is a shell now ({why}), not the window the "
                 "action was authorised against; nothing was sent")
 
-    def _target_now(self, x: Any, y: Any) -> Optional[Dict[str, Any]]:
+    def _target_now(self, x: Any, y: Any, *, operation: str = "mouse.click") -> Optional[Dict[str, Any]]:
         """The window under a point right now, or None when it cannot be told."""
         try:
             window = self.backend.window_at(int(x), int(y))
@@ -559,10 +560,10 @@ class WindowsHostAgent:
         except (HostError, TypeError, ValueError):
             tree = {"available": False, "nodes": [], "source": "none"}
         nodes = tree.get("nodes") or []
-        element = gui_module.element_under_point(nodes, int(x), int(y)) if nodes else None
-        judged = gui_module.classify_click(element, window_title=window.title,
-                                           dialog_text=gui_module.dialog_text_of(nodes),
-                                           source=str(tree.get("source") or "none"))
+        judged = gui_module.classify_click_at(
+            nodes, int(x), int(y), available=bool(tree.get("available")),
+            reason=str(tree.get("reason") or ""), window_title=window.title,
+            source=str(tree.get("source") or "none"), operation=operation)
         payload["control"] = judged.control
         payload["destructive"] = judged.destructive
         payload["identified"] = judged.identified
@@ -617,7 +618,7 @@ class WindowsHostAgent:
 
     def _mouse_click(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         self._revalidate_target("mouse.click", grant,
-                                self._target_now(params["x"], params["y"]))
+                                self._target_now(params["x"], params["y"], operation="mouse.click"))
         self.backend.click(int(params["x"]), int(params["y"]),
                            button=str(params.get("button") or "left"),
                            double=bool(params.get("double", False)))
@@ -630,19 +631,19 @@ class WindowsHostAgent:
 
     def _mouse_scroll(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         self._revalidate_target("mouse.scroll", grant,
-                                self._target_now(params["x"], params["y"]))
+                                self._target_now(params["x"], params["y"], operation="mouse.scroll"))
         self.backend.scroll(int(params["x"]), int(params["y"]), int(params["clicks"]))
         return {"x": int(params["x"]), "y": int(params["y"]), "clicks": int(params["clicks"])}
 
     def _mouse_drag(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         self._revalidate_target("mouse.drag", grant,
-                                self._target_now(params["from_x"], params["from_y"]))
+                                self._target_now(params["from_x"], params["from_y"], operation="mouse.drag"))
         # The release is where a drag has its effect, and a drop into a console
         # pastes what was dragged, newlines and all. The end point is read and
         # judged too: the drop has to land in the window the drag was authorised
         # against, and that window cannot be a shell.
         self._revalidate_target("mouse.drag", grant,
-                                self._target_now(params["to_x"], params["to_y"]))
+                                self._target_now(params["to_x"], params["to_y"], operation="mouse.drag"))
         self.backend.drag(int(params["from_x"]), int(params["from_y"]),
                           int(params["to_x"]), int(params["to_y"]))
         return {"from_x": int(params["from_x"]), "from_y": int(params["from_y"]),

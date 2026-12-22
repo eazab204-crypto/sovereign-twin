@@ -109,6 +109,61 @@ def tree(handle: int, max_depth: int = 4) -> Dict[str, Any]:
     return {"available": True, "reason": "", "nodes": nodes, "source": "uia"}
 
 
+def focused() -> Dict[str, Any]:
+    """The element with the keyboard focus, from the automation API.
+
+    ``GetFocusedElement`` is the only way to know what Enter would activate. The tree
+    is not enough: a window can be walked without any node saying it has the focus,
+    and a caller that guesses from the tree is guessing.
+
+    The answer separates three states that look alike from the outside: a real element
+    (``available`` True with a node), no element at all (``available`` True with
+    ``element`` None - the desktop itself has the focus), and a provider that failed
+    or hung (``available`` False with a reason). None of them is the root window
+    substituted for an answer.
+    """
+    reason = available_reason()
+    if reason:
+        return {"available": False, "reason": reason, "element": None,
+                "window_handle": 0, "source": "uia"}
+    try:
+        automation = _automation()
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": f"the automation client could not start: {exc}",
+                "element": None, "window_handle": 0, "source": "uia"}
+    try:
+        element = automation.GetFocusedElement()
+    except Exception as exc:  # noqa: BLE001 - a hung or refusing provider is a fact
+        return {"available": False, "reason": f"the focused element could not be read: {exc}",
+                "element": None, "window_handle": 0, "source": "uia"}
+    if element is None:
+        return {"available": True, "reason": "", "element": None, "window_handle": 0,
+                "source": "uia"}
+    try:
+        node = _element(element)
+        handle = _int(getattr(element, "CurrentNativeWindowHandle", 0))
+    except Exception as exc:  # noqa: BLE001 - a stale element is a normal race
+        return {"available": False, "reason": f"the focused element is stale: {exc}",
+                "element": None, "window_handle": 0, "source": "uia"}
+    return {"available": True, "reason": "", "element": node, "window_handle": handle,
+            "source": "uia"}
+
+
+def _element(element: Any) -> Dict[str, Any]:
+    """One element's metadata, in the shape the classification reads."""
+    return {
+        "role": CONTROL_TYPES.get(_int(getattr(element, "CurrentControlType", 0)), "unknown"),
+        "name": str(getattr(element, "CurrentName", "") or ""),
+        "automation_id": str(getattr(element, "CurrentAutomationId", "") or ""),
+        "rect": _rect(element),
+        "enabled": bool(getattr(element, "CurrentIsEnabled", True)),
+        "visible": not bool(getattr(element, "CurrentIsOffscreen", False)),
+        "focused": True,
+        "patterns": _patterns(element),
+        "children": [],
+    }
+
+
 def _automation() -> Any:
     """A CUIAutomation object, generating the comtypes interface on first use."""
     import comtypes.client

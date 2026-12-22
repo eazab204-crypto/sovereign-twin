@@ -271,8 +271,8 @@ class TestTheWindowIsCheckedByWhatItIsNotByItsNumber(OperationsCase):
         self.assertEqual(receipt["status"], Status.FAILED, receipt)
         message = (receipt["error"] or {}).get("message", "")
         # The refusal names the change: a different window, a shell, or both.
-        self.assertTrue("shell" in message.lower() or "different window" in message.lower(),
-                        message)
+        self.assertTrue(any(word in message.lower() for word in
+                            ("shell", "different window", "focus changed")), message)
         self.assertIn("conemu64.exe", message)
         self.assertEqual(self.backend.keys_in(handle), [],
                          "a key press landed in a window that had become a shell")

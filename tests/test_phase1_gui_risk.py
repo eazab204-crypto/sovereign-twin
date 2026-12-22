@@ -276,9 +276,11 @@ class TestAnUnidentifiedTargetFailsClosed(GuiCase):
         self.backend.add_gui(self.window, [])
         receipt = self.click()
         self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
-        self.assertIn("could not be identified", receipt["approval"]["reason"].lower())
         self.assertFalse(receipt["gui"]["identified"], receipt["gui"])
         self.assertEqual(receipt["gui"]["source"], "none")
+        # Which of the six answers it gave is part of the receipt, not just "asked".
+        self.assertIn(receipt["gui"]["kind"], ("no_accessibility", "root_only"),
+                      receipt["gui"])
 
     def test_a_click_outside_every_control_asks(self):
         self.controls(self.button("Save", x=0, y=0, width=50, height=20))
@@ -452,3 +454,304 @@ class TestTheClassificationItself(unittest.TestCase):
         found = gui.element_under_point(nodes, 20, 15)
         self.assertEqual(found["name"], "Delete")
         self.assertEqual(gui.element_under_point(nodes, 700, 500)["name"], "w")
+
+
+class TestTheSixAnswersAreKeptApart(GuiCase):
+    """A window with no controls is not a safe place; it is an unreadable one."""
+
+    def _root_only_tree(self):
+        # The shape the Windows backend returns for a program that draws its own
+        # interface: the window node from ElementFromHandle, and no children.
+        self.backend.add_gui(self.window, [{
+            "role": "window", "name": "Project Manager", "automation_id": "",
+            "rect": {"left": 0, "top": 0, "width": 800, "height": 600},
+            "enabled": True, "visible": True, "patterns": [], "children": []}])
+
+    def test_a_root_only_tree_asks(self):
+        self._root_only_tree()
+        receipt = self.click(x=400, y=300)
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertEqual(receipt["gui"]["kind"], "root_only", receipt["gui"])
+        self.assertFalse(receipt["gui"]["identified"], receipt["gui"])
+
+    def test_a_click_inside_a_custom_drawn_application_asks(self):
+        # No controls at all: the same case, from the tree the backend reports.
+        self.backend.add_gui(self.window, [])
+        receipt = self.click(x=100, y=100)
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertIn(receipt["gui"]["kind"], ("no_accessibility", "root_only"))
+
+    def test_an_empty_tree_is_no_accessibility(self):
+        target = gui.classify_click_at([], 10, 10)
+        self.assertEqual(target.kind, gui.NO_ACCESSIBILITY)
+        self.assertTrue(target.destructive)
+
+    def test_a_click_outside_every_control_is_unidentified(self):
+        self.controls(self.button("Save", x=0, y=0, width=50, height=20))
+        target = gui.classify_click_at(self.backend.gui_tree(self.window)["nodes"],
+                                       500, 500)
+        self.assertEqual(target.kind, gui.UNIDENTIFIED)
+
+    def test_an_inspection_failure_asks_with_the_reason_in_the_receipt(self):
+        target = gui.classify_click_at([], 10, 10, available=False,
+                                       reason="the provider hung")
+        self.assertEqual(target.kind, gui.NO_ACCESSIBILITY)
+        self.assertIn("provider hung", target.reason)
+
+    def test_an_identified_ordinary_control_is_safe(self):
+        target = gui.classify_click_at(
+            [{"role": "button", "name": "Save", "rect": {"left": 0, "top": 0,
+                                                         "width": 40, "height": 20},
+              "children": []}], 5, 5)
+        self.assertEqual(target.kind, gui.IDENTIFIED_SAFE)
+        self.assertFalse(target.destructive)
+
+    def test_an_identified_destructive_control_asks(self):
+        target = gui.classify_click_at(
+            [{"role": "button", "name": "Delete", "rect": {"left": 0, "top": 0,
+                                                           "width": 40, "height": 20},
+              "children": []}], 5, 5)
+        self.assertEqual(target.kind, gui.IDENTIFIED_DESTRUCTIVE)
+        self.assertTrue(target.destructive)
+
+    def test_a_document_area_is_non_interactive_not_unreadable(self):
+        target = gui.classify_click_at(
+            [{"role": "window", "name": "Editor", "rect": {"left": 0, "top": 0,
+                                                           "width": 400,
+                                                           "height": 300},
+              "children": [{"role": "document", "name": "page",
+                            "rect": {"left": 0, "top": 0, "width": 400,
+                                     "height": 300}, "children": []}]}], 50, 50)
+        self.assertEqual(target.kind, gui.NON_INTERACTIVE)
+        self.assertFalse(target.destructive)
+
+
+class TestTheDeleteKeyKnowsWhatItWouldDelete(GuiCase):
+    def test_delete_on_a_selected_file_asks(self):
+        self.controls({"role": "listitem", "name": "report.pdf", "automation_id": "",
+                       "rect": {"left": 0, "top": 0, "width": 300, "height": 20},
+                       "enabled": True, "visible": True, "patterns": ["selection_item"],
+                       "focused": True, "children": []})
+        receipt = self.press("Delete")
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertEqual(receipt["gui"]["kind"], "identified_destructive", receipt["gui"])
+
+    def test_delete_in_a_text_editor_does_not_ask(self):
+        self.controls({"role": "edit", "name": "Body", "automation_id": "Body",
+                       "rect": {"left": 0, "top": 0, "width": 400, "height": 300},
+                       "enabled": True, "visible": True, "patterns": ["value"],
+                       "focused": True, "children": []})
+        receipt = self.press("Delete")
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+        self.assertEqual(receipt["gui"]["kind"], "non_interactive", receipt["gui"])
+
+    def test_delete_on_a_selected_row_asks(self):
+        self.controls({"role": "dataitem", "name": "Order 1042", "automation_id": "",
+                       "rect": {"left": 0, "top": 0, "width": 300, "height": 20},
+                       "enabled": True, "visible": True, "patterns": [],
+                       "focused": True, "children": []})
+        receipt = self.press("Delete")
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+
+    def test_an_unknown_focused_control_asks(self):
+        self.controls({"role": "custom", "name": "canvas widget", "automation_id": "",
+                       "rect": {"left": 0, "top": 0, "width": 100, "height": 100},
+                       "enabled": True, "visible": True, "patterns": [],
+                       "focused": True, "children": []})
+        receipt = self.press("Delete")
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertEqual(receipt["gui"]["kind"], "unidentified", receipt["gui"])
+
+    def test_delete_with_no_focus_at_all_asks(self):
+        self.backend.add_gui(self.window, [])
+        receipt = self.press("Delete")
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+
+    def test_enter_and_space_on_an_ordinary_button_do_not_ask(self):
+        self.controls(self.button("Save", focused=True))
+        for key in ("Enter", "space"):
+            receipt = self.press(key)
+            self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS,
+                             f"{key}: {receipt}")
+
+
+class TestTheWindowsFocusIsReadFromTheApi(unittest.TestCase):
+    """The wiring around GetFocusedElement, against a stand-in for the API.
+
+    These prove the plumbing and the decisions around it. They do not prove that real
+    UI Automation returns what a mock returns; that is Windows-runner and laptop
+    evidence, and the document says so.
+    """
+
+    class _Element:
+        CurrentControlType = 50000
+        CurrentName = "Delete"
+        CurrentAutomationId = "btnDelete"
+        CurrentIsEnabled = True
+        CurrentIsOffscreen = False
+        CurrentHasKeyboardFocus = True
+        CurrentNativeWindowHandle = 4096
+
+        class _Box:
+            left, top, right, bottom = 10, 10, 90, 40
+
+        CurrentBoundingRectangle = _Box()
+
+        def GetCurrentPropertyValue(self, _property_id):
+            return False
+
+    class _Automation:
+        def __init__(self, element=None, error=None):
+            self._element = element
+            self._error = error
+
+        def GetFocusedElement(self):
+            if self._error:
+                raise self._error
+            return self._element
+
+    def _with_automation(self, automation):
+        from core.host import uia
+
+        original_available, original_automation = uia.available_reason, uia._automation
+        uia.available_reason = lambda: None
+        uia._automation = lambda: automation
+        self.addCleanup(setattr, uia, "available_reason", original_available)
+        self.addCleanup(setattr, uia, "_automation", original_automation)
+        return uia
+
+    def test_the_focused_element_comes_back_with_its_metadata(self):
+        uia = self._with_automation(self._Automation(self._Element()))
+        found = uia.focused()
+        self.assertTrue(found["available"], found)
+        self.assertEqual(found["element"]["name"], "Delete")
+        self.assertEqual(found["element"]["role"], "button")
+        self.assertEqual(found["element"]["automation_id"], "btnDelete")
+        self.assertEqual(found["window_handle"], 4096)
+        self.assertTrue(found["element"]["focused"])
+
+    def test_no_focused_element_is_an_answer_not_a_failure(self):
+        uia = self._with_automation(self._Automation(None))
+        found = uia.focused()
+        self.assertTrue(found["available"])
+        self.assertIsNone(found["element"])
+
+    def test_a_provider_failure_is_reported_rather_than_hidden(self):
+        uia = self._with_automation(self._Automation(error=RuntimeError("the provider hung")))
+        found = uia.focused()
+        self.assertFalse(found["available"])
+        self.assertIn("provider hung", found["reason"])
+
+    def test_a_stale_element_is_reported_as_stale(self):
+        class _Stale(self._Element):
+            @property
+            def CurrentName(self):
+                raise RuntimeError("the element is no longer available")
+
+        uia = self._with_automation(self._Automation(_Stale()))
+        found = uia.focused()
+        self.assertFalse(found["available"])
+        self.assertIn("stale", found["reason"])
+
+    def test_a_focused_element_in_another_window_is_not_attached(self):
+        from core.host import win32
+
+        uia = self._with_automation(self._Automation(self._Element()))
+        original = win32.uia.focused
+        win32.uia.focused = uia.focused
+        self.addCleanup(setattr, win32.uia, "focused", original)
+        tree = {"available": True, "nodes": [{"role": "window", "name": "Mine",
+                                              "automation_id": "", "children": []}],
+                "source": "uia"}
+        win32._mark_focus(tree, 8192)  # the element says 4096
+        self.assertIsNone(tree["focus"]["element"])
+        self.assertTrue(tree["focus"].get("elsewhere"))
+        self.assertFalse(tree["nodes"][0].get("focused"))
+
+    def test_the_focused_node_is_marked_when_it_belongs_to_the_window(self):
+        from core.host import win32
+
+        uia = self._with_automation(self._Automation(self._Element()))
+        original = win32.uia.focused
+        win32.uia.focused = uia.focused
+        self.addCleanup(setattr, win32.uia, "focused", original)
+        tree = {"available": True, "source": "uia", "nodes": [
+            {"role": "window", "name": "Mine", "automation_id": "", "children": [
+                {"role": "button", "name": "Delete", "automation_id": "btnDelete",
+                 "children": []}]}]}
+        win32._mark_focus(tree, 4096)
+        self.assertTrue(tree["nodes"][0]["children"][0]["focused"])
+
+    def test_a_focused_destructive_button_and_an_ordinary_one_are_graded_differently(self):
+        destructive = gui.classify_key("Enter", focused={
+            "role": "button", "name": "Delete", "rect": {"left": 0, "top": 0,
+                                                          "width": 10, "height": 10}})
+        ordinary = gui.classify_key("Enter", focused={
+            "role": "button", "name": "Save", "rect": {"left": 0, "top": 0,
+                                                       "width": 10, "height": 10}})
+        self.assertTrue(destructive.destructive)
+        self.assertFalse(ordinary.destructive)
+
+
+class TestAnApprovalCoversTheDialogNotJustTheButton(GuiCase):
+    """A button keeps its name, role, id and box while the dialog's meaning changes."""
+
+    def _ok_button(self, *, x: int = 300, y: int = 500, focused: bool = False):
+        return self.button("OK", x=x, y=y, focused=focused)
+
+    def _dialog_with(self, text: str, title: str = "Confirm"):
+        self.controls(self.dialog(text, self._ok_button(focused=True), title=title))
+
+    def _ask_then(self, change):
+        asked = self.agent.request_approval("key.press", {"key": "Enter",
+                                                          "window": self.window})
+        change()
+        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
+        return self.agent.execute("key.press", {"key": "Enter", "window": self.window},
+                                  approval_token=asked["token"])
+
+    def test_an_ordinary_ok_does_not_authorise_a_destructive_confirmation(self):
+        self._dialog_with("Choose a colour for the chart.")
+        receipt = self._ask_then(lambda: self._dialog_with(
+            "Delete this project? This cannot be undone."))
+        self.assertEqual(receipt["status"], Status.DENIED, receipt)
+        self.assertEqual(self.backend.window(self.window).keys, [])
+
+    def test_a_dialog_title_change_invalidates_the_approval(self):
+        self._dialog_with("Choose a colour for the chart.", title="Preferences")
+        receipt = self._ask_then(lambda: self._dialog_with(
+            "Choose a colour for the chart.", title="Delete project"))
+        self.assertEqual(receipt["status"], Status.DENIED, receipt)
+
+    def test_a_destructive_text_change_invalidates_the_approval(self):
+        self._dialog_with("Delete project? This cannot be undone.")
+        receipt = self._ask_then(lambda: self._dialog_with(
+            "Delete project and all its files? This cannot be undone."))
+        self.assertEqual(receipt["status"], Status.DENIED, receipt)
+
+    def test_the_same_dialog_and_control_keep_the_approval_valid(self):
+        self._dialog_with("Delete project? This cannot be undone.")
+        receipt = self._ask_then(lambda: None)
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+        self.assertEqual(len(self.backend.window(self.window).keys), 1)
+
+    def test_the_receipt_keeps_the_context_digest_and_not_the_dialog_text(self):
+        self._dialog_with("Delete this project? This cannot be undone.")
+        receipt = self.press("Enter")
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertIn("ctx=", receipt["gui"]["control"])
+        self.assertNotIn("cannot be undone", str(receipt.get("gui", {})))
+        self.assertNotIn("cannot be undone", str(receipt.get("approval", {})))
+
+    def test_the_digest_covers_the_operation_and_the_grade(self):
+        first = gui.context_digest(window_title="w", dialog_text="d", control="c",
+                                   kind=gui.IDENTIFIED_SAFE, destructive=False,
+                                   operation="mouse.click")
+        second = gui.context_digest(window_title="w", dialog_text="d", control="c",
+                                    kind=gui.IDENTIFIED_DESTRUCTIVE, destructive=True,
+                                    operation="mouse.click")
+        third = gui.context_digest(window_title="w", dialog_text="d", control="c",
+                                   kind=gui.IDENTIFIED_SAFE, destructive=False,
+                                   operation="key.press")
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(first, third)
