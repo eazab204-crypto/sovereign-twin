@@ -642,6 +642,7 @@ looking like a normal safe answer.
 ```bash
 python -m unittest discover -s tests -t .          # 2080 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
+python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
 ```
 

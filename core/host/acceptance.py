@@ -370,7 +370,8 @@ def _notepad() -> str:
     return resolved if os.path.isabs(resolved) else "notepad.exe"
 
 
-def check_app_lifecycle(agent: Any, workspace: Path) -> List[Result]:
+def check_app_lifecycle(agent: Any, workspace: Path, *,
+                        allow_destructive: bool = False) -> List[Result]:
     results: List[Result] = []
     launched = _run(agent, "app.launch", {"executable": _notepad()})
     if launched.get("status") != Status.VERIFIED_SUCCESS:
@@ -406,14 +407,23 @@ def check_app_lifecycle(agent: Any, workspace: Path) -> List[Result]:
     results.append(_expect(agent, "window.restore", {"window": handle},
                            capability="3 applications", name="the window is restored"))
 
-    # Closing an application is destructive, so it is the owner's yes or nothing.
+    # Closing an application is destructive, so it is the owner's yes or nothing - and
+    # --yes is that yes, spent on this one action through the real approval store. It
+    # used to be neither: the check never asked, so --yes still printed a skip telling
+    # the owner to rerun with --yes.
     closed = _run(agent, "window.close", {"window": handle})
-    if closed.get("status") == Status.APPROVAL_REQUIRED:
+    if closed.get("status") == Status.APPROVAL_REQUIRED and allow_destructive:
+        token = _approve(agent, "window.close", {"window": handle})
+        closed = _run(agent, "window.close", {"window": handle}, token)
+    status = str(closed.get("status"))
+    if status == Status.VERIFIED_SUCCESS:
+        results.append(_ok("3 applications", "the window closes", status, closed))
+    elif status == Status.APPROVAL_REQUIRED:
         results.append(_skip("3 applications", "the window closes",
                              "needs the owner's approval; rerun with --yes"))
     else:
-        results.append(_expect(agent, "window.close", {"window": handle},
-                               capability="3 applications", name="the window closes"))
+        message = (closed.get("error") or {}).get("message") or status
+        results.append(_no("3 applications", "the window closes", str(message), closed))
     return results
 
 
@@ -589,7 +599,8 @@ def run(agent: Any, workspace: Path, *, allow_destructive: bool = False,
         ("1", "1 perception", lambda: check_perception(agent, workspace)),
         ("2", "2 input",
          lambda: check_input(agent, workspace, allow_destructive=allow_destructive)),
-        ("3", "3 applications", lambda: check_app_lifecycle(agent, workspace)),
+        ("3", "3 applications",
+         lambda: check_app_lifecycle(agent, workspace, allow_destructive=allow_destructive)),
         ("4", "4 filesystem",
          lambda: check_filesystem(agent, workspace, allow_destructive=allow_destructive)),
         ("5", "5 commands",
@@ -605,7 +616,11 @@ def run(agent: Any, workspace: Path, *, allow_destructive: bool = False,
         try:
             produced = call()
         except Exception as exc:  # noqa: BLE001 - one broken group must not hide the rest
-            produced = [_no(label, "the group ran", f"{type(exc).__name__}: {exc}")]
+            # The failure takes the group's first planned name, so a raising group
+            # reports the same number of checks as a working one; a row of its own
+            # would push the total past the planned count.
+            first = (PLANNED.get(label) or ["the group ran"])[0]
+            produced = [_no(label, first, f"{type(exc).__name__}: {exc}")]
         results.extend(_complete(label, produced))
     return results
 

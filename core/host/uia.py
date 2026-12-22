@@ -313,6 +313,14 @@ def available_reason() -> Optional[str]:
     except ImportError:
         return ("comtypes is not installed; `pip install comtypes` enables the UI "
                 "Automation tree, and the Win32 control tree is used without it")
+    try:
+        # Importable comtypes is not the same as a usable type library: the generated
+        # module has to exist or be generatable. Asking here is what makes the answer
+        # to "is UI Automation available" the same answer the automation path gets,
+        # instead of a skip that turns into an error three calls later.
+        _uiautomation_client()
+    except HostUnavailable as exc:
+        return str(exc)
     return None
 
 
@@ -396,6 +404,22 @@ def _element(element: Any, *, focused: bool = True) -> Dict[str, Any]:
     }
 
 
+def _type_library_errors() -> Any:
+    """The exceptions `comtypes.client.GetModule` raises for a type library it cannot load.
+
+    ``OSError`` when the DLL is missing, ``comtypes.COMError`` when it is there and its
+    type library is not - and the second one used to escape as a raw COMError instead of
+    the sentence the report promises.
+    """
+    import comtypes
+
+    errors = [OSError]
+    com_error = getattr(comtypes, "COMError", None)
+    if isinstance(com_error, type):
+        errors.append(com_error)
+    return tuple(errors)
+
+
 def _uiautomation_client():
     """The generated ``comtypes.gen.UIAutomationClient`` module, generated if needed.
 
@@ -419,7 +443,7 @@ def _uiautomation_client():
         pass
     try:
         comtypes.client.GetModule("UIAutomationCore.dll")
-    except OSError as exc:
+    except _type_library_errors() as exc:
         raise HostUnavailable(
             "the UI Automation type library could not be loaded from "
             f"UIAutomationCore.dll: {exc}") from exc

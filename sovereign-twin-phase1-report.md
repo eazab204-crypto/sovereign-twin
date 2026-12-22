@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 81 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 82 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -406,13 +406,23 @@ machine whose PATH is broken is now tested for what the product does, not for wh
 environment resolves.
 
 **3. The total number of checks changed with the machine.** That run printed
-`RESULT: 20 passed, 0 failed, 0 skipped` where this document says 36 checks, because a
-group that could not open a window returned after one result and the other seven
-vanished. Fixed in `core/host/acceptance.py`: every group has a planned list of checks,
-and `_complete()` reports every planned check the group did not reach as skipped, with
-the reason. A run now prints 36 checks on any machine - 28 passed and 8 skipped without
-`--yes`, and the destructive checks running with it - and the numbers in section G are
-what a machine prints rather than what a good day prints.
+`RESULT: 20 passed, 0 failed, 0 skipped` where this document says 36 checks. Two things
+made that possible: a group that could not open a window returned after its first result,
+and at that commit nothing reported the checks a group never reached - the total was
+simply whatever the groups happened to produce. Fixed in `core/host/acceptance.py`: every
+group has a planned list of checks, and `_complete()` reports every planned check the
+group did not reach as skipped with the reason; a group that raises reports its failure
+under its first planned name rather than adding a row of its own. A run now prints 36
+checks on any machine - 28 passed and 8 skipped without `--yes`, 36 passed with it on a
+machine whose PowerShell resolves - and the numbers in section G are what a machine
+prints rather than what a good day prints.
+
+**4. `--yes` did not answer the one question it was for.** The application check closed
+its window without asking the approval store and without `allow_destructive`, so it
+returned `APPROVAL_REQUIRED`, printed `SKIP ... needs the owner's approval; rerun with
+--yes`, and did that on a run that already had `--yes`. The approval is wired through
+now, spent on that one action through the real store, so a `--yes` run has no skip left
+to explain.
 
 What could not be executed here: none of the three fixes can be proved on Linux, because
 the code paths need Windows, comtypes and a broken PATH. What is proved here is that a
@@ -438,7 +448,7 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 7 | selection invalidation verified | met | focus, window, process, dialog, click, drag, typing, expiry and unknown focus each have a test that asserts the decision |
 | 8 | approval bound to the activation target and context | met | the selection is in the digest; an approval for one target is `DENIED` on another; a changed default after approval is `DENIED` |
 | 9 | COM lifecycle reviewed and tested | met here, native unrun | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
-| 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 32 checks: 15 against native windows and dialogs, 9 activation methods of which 7 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
+| 10 | real Windows UI Automation suite implemented | written, run once on real Windows, **failed, fixed, not re-run** | `tests/test_phase1_uia_windows.py`, 32 checks: 15 against native windows and dialogs, 9 activation methods of which 7 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
 | 12 | full CI matrix passes | met | run 51138580665 on `820ee36`: all 4 jobs success, `Ran 2080 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
@@ -610,11 +620,11 @@ What success looks like, line by line:
   reports 36 checks whatever the machine can do: a check the machine cannot reach is
   printed as `SKIP` with its reason, never dropped. The 8 skips here are the destructive
   and approval checks, because without `--yes` nothing approves them.
-* step 4's second run ends with `RESULT: 35 passed, 0 failed, 1 skipped`. `--yes` is you
-  answering the script's own prompts through the real approval store, so the 8 checks now
-  run; the 1 remaining skip is the check this machine cannot make. On a machine without
-  PowerShell the same run reads `RESULT: 33 passed, 2 failed, 1 skipped`, and those two
-  failures are the PowerShell checks - the reason the expected line here is 35.
+* step 4's second run ends with `RESULT: 36 passed, 0 failed, 0 skipped`. `--yes` is you
+  answering the script's own prompts through the real approval store, so the 8 checks
+  that skipped now run and nothing is left to skip. On a machine whose PowerShell does
+  not resolve, the same run reads `RESULT: 34 passed, 2 failed, 0 skipped`, and those two
+  failures are the PowerShell checks - which is why the expected line here is 36.
 * step 5 ends with `OK (skipped=...)`; the skips are the POSIX-only and no-browser
   checks, each printed with its reason.
 
@@ -655,13 +665,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-81 commits, then this document, which is the 82nd. Its own sha
+82 commits, then this document, which is the 83rd. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 82.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 83.
 
 ```
 this commit  The report's numbers are this run's numbers
+fe5cabd The first real Windows run: generate the type library, resolve System32, keep the total fixed
 834ea22 Section E cites the run on the code commit, and the handoff is runnable as written
 820ee36 The isolation check asserts the worker held an apartment at all
 3fc2482 The two COM acceptance tests assert every claim they print

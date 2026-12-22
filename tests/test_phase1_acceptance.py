@@ -143,6 +143,24 @@ class TestTheAcceptanceChecksOnASimulatedDesktop(unittest.TestCase):
             self.assertTrue([item for item in broken if item.status == acceptance.SKIPPED],
                             "the checks that were not reached are not reported as skipped")
 
+        with self.subTest(machine="a group that raises"):
+            real_commands = acceptance.check_commands
+
+            def broken(agent, workspace, **kwargs):
+                raise RuntimeError("the group broke")
+
+            acceptance.check_commands = broken
+            try:
+                raised = self._run()
+            finally:
+                acceptance.check_commands = real_commands
+            self.assertEqual(len(raised), planned,
+                             "a raising group must not add a row of its own: that is "
+                             "how the total moved past 36")
+            failures = [item for item in raised if item.status == acceptance.FAILED]
+            self.assertEqual(len(failures), 1, [item.line() for item in failures])
+            self.assertIn("the group broke", failures[0].detail)
+
         with self.subTest(machine="a PATH that cannot resolve notepad or powershell"):
             from core.host.paths import system_executable
 
