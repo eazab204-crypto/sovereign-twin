@@ -1504,16 +1504,23 @@ class TestRealEnterActivation(unittest.TestCase):
             dialog.activations.clear()
             self._deliver_enter(dialog)
             observed = [identifier for identifier, _ in dialog.activations]
-            self._report("H: no default is a question, and Windows' answer is recorded",
-                         target.kind == "unknown" and target.asks,
+            # The fifth row of the matrix. With no default button Windows still sends
+            # WM_COMMAND IDOK, so an OK button in the dialog is a real Enter target and
+            # naming it is not a guess - it is the documented fallback. The fixture's own
+            # assertion above proves the dialog really has no default.
+            self._report("H: with no default, Enter falls back to IDOK and Windows agrees",
+                         target.kind == "dialog_default"
+                         and (target.control or {}).get("control_id") == IDOK,
                          f"kind {target.kind}, asks {target.asks}, "
                          f"manager default {dialog.default_id()}, "
                          f"source {reported.get('default_source')!r}, "
                          f"named {reported.get('default')}, "
                          f"reason {reported.get('reason')!r}, "
                          f"Windows activated {observed}")
-            self.assertEqual(target.kind, "unknown")
-            self.assertTrue(target.asks)
+            self.assertEqual(target.kind, "dialog_default")
+            self.assertEqual((target.control or {}).get("control_id"), IDOK)
+            self.assertEqual(observed, [IDOK],
+                             "Windows did not activate IDOK with no default button")
         finally:
             dialog.close()
 

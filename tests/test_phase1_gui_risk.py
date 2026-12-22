@@ -991,6 +991,19 @@ class TestEnterMayActivateTheDefaultButton(GuiCase):
         receipt = self._space()
         self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
 
+    def test_a_destructive_dialog_with_no_default_still_asks(self):
+        # No default button, so Enter falls back to IDOK. The action behind IDOK is
+        # "confirm this destructive dialog", which is what the classification and the
+        # approval follow - not the caption of the button the focus happens to be on.
+        self._dialog(default="OK", focus="Cancel", declare=False)
+        self.backend.set_enter_target(self.window, default=None, dialog=True)
+        receipt = self._enter()
+        self.assertEqual(receipt["gui"]["enter"]["kind"], "dialog_default", receipt)
+        self.assertEqual(receipt["gui"]["enter"]["source"], "idok")
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertEqual(self.backend.window(self.window).keys, [],
+                         "Enter reached the dialog before the owner said yes")
+
     def test_a_destructive_default_asks_even_with_cancel_focused(self):
         # The most dangerous row: the owner is looking at Cancel and Enter presses
         # Delete. Prediction, classification and approval all follow the action that

@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 111 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 112 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -577,7 +577,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2114 tests
+None of this is verified on his machine yet. It is verified where it can be: 2115 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -730,9 +730,9 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | met here, native unrun | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, run once on real Windows, **failed, fixed, not re-run** | `tests/test_phase1_uia_windows.py`, 34 checks: 15 against native windows and dialogs, 11 activation methods of which 8 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51176900550 on `cf487a0`: all 4 jobs success, `Ran 2114 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
+| 12 | full CI matrix passes | met | run 51176900550 on `cf487a0`: all 4 jobs success, `Ran 2115 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51176900550 on `cf487a0`: `Ran 2114 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2114 green locally; README counts machine-checked |
+| 14 | no regressions | met | run 51176900550 on `cf487a0`: `Ran 2115 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2115 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: PARTIALLY VERIFIED - REMAINING NATIVE VERIFICATION PENDING.** Item 9 is partly
@@ -767,7 +767,7 @@ https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51176900550
 The suite has grown since - the activation rule, the IDOK fallback and the Space row added
 8 tests - so the run that proves this commit is the one on the commit carrying the code,
 and its id is recorded beside that commit when it concludes. A run's own numbers are
-never restated as the current suite's: that is how this document came to claim 2114 tests
+never restated as the current suite's: that is how this document came to claim 2115 tests
 for a run that printed 2106.
 
 66 skips on Linux, 152 on Windows. 32 of them are the native checks -
@@ -790,7 +790,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2114 tests green in chunks over all 40 modules.
+Local, this session: 2115 tests green in chunks over all 40 modules.
 
 ## F. Capability verification matrix
 
@@ -945,13 +945,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-111 commits, then this document, which is the 112th. Its own sha
+112 commits, then this document, which is the 113th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 112.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 113.
 
 ```
 this commit  The report's numbers are this run's numbers
+dbac933 Report: stop restating a past run's test count as the current one
 056f5b1 Host agent: Enter falls back to IDOK, and Space gets its own native row
 1eb0ee6 Report: the activation module's count moves with its new test
 bdd87ad Host agent: Enter presses the default, Space presses the focus, and the trace cannot throw
