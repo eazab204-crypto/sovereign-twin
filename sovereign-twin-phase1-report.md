@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 122 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 123 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -742,16 +742,16 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | met here, native unrun | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, run once on real Windows, **failed, fixed, not re-run** | `tests/test_phase1_uia_windows.py`, 34 checks: 15 against native windows and dialogs, 11 activation methods of which 8 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met for `cf487a0`, not for the tip | run 51176900550 on `cf487a0`: all 4 jobs success, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green. That is a run behind this tip by the whole boundary round, and the tip has no completed run of its own; the claim here is about that commit, not about today's tree |
+| 12 | full CI matrix passes | met | run 51194857095 on `628a881`: all 4 jobs success, Linux `OK (skipped=67)` twice, Windows `OK (skipped=153)`, Docker green, `Ran 2160 tests` on all three suites. The commits after `628a881` change this document only, and a document cannot cite the run of the commit that adds it |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51176900550 on `cf487a0`: all 4 jobs success on both Linux versions, Windows and the Docker build; the suite green locally in chunks; README counts machine-checked |
+| 14 | no regressions | met | run 51194857095 on `628a881`: all 4 jobs success on both Linux versions, Windows and the Docker build; the suite green locally in chunks at the same tip; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
-**The tip of this branch has not been through a CI checkout.** Every run cited in this
-report was cancelled by the next push before its jobs finished, except the runs named as
-successes on their own shas, which are earlier commits than the tip. So nothing here is
-evidence about the tip's own build: it is evidence about the code, run locally, and about
-earlier commits, run in CI.
+**The commit that carries this document has no CI run of its own** - a document cannot
+cite the run of the commit that adds it, because that run starts after the push. The last
+completed run of this code is `628a881`, run 51194857095: all four jobs green, `Ran 2160
+tests` on both Linux versions and on Windows, Docker green. The commits after that one
+change this file and nothing else.
 
 **Verdict: PARTIALLY VERIFIED - REMAINING NATIVE VERIFICATION PENDING.** Item 9 is partly
 met as far as a hosted runner can prove it: the apartment design, its 11 decision
@@ -853,24 +853,22 @@ the code it guards live in the same process.
 
 ## E. CI
 
-Run 51176900550 on `cf487a0`, the last full matrix run whose code commit is in this
-history, with the numbers that run printed:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51176900550
+Run 51194857095 on `628a881`, the last full matrix run of this branch's code, with the
+numbers that run printed:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51194857095
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `OK (skipped=66)` |
-| Python 3.11 (ubuntu-latest) | success | `OK (skipped=66)` |
-| Windows 3.10 (windows-latest) | success | `OK (skipped=152)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 2160 tests`, `OK (skipped=67)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 2160 tests`, `OK (skipped=67)` |
+| Windows 3.10 (windows-latest) | success | `Ran 2160 tests`, `OK (skipped=153)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
-The suite has grown since - the activation rule, the IDOK fallback and the Space row added
-8 tests - so the run that proves this commit is the one on the commit carrying the code,
-and its id is recorded beside that commit when it concludes. A run's own numbers are
-never restated as the current suite's: that is how this document came to claim 2120 tests
-for a run that printed 2106.
+The commits after `628a881` change this document and nothing else, so that run is the one
+that proves this code. A run's own numbers are never restated as the current suite's:
+that is how this document came to claim 2120 tests for a run that printed 2106.
 
-66 skips on Linux, 152 on Windows. 32 of them are the native checks -
+67 skips on Linux, 153 on Windows. 32 of them are the native checks -
 UI Automation, real Enter activation, the real COM apartment - and they skip on every
 job because no hosted runner has an interactive session. **Real UI Automation, real
 Enter activation and the real COM apartment were not exercised in CI.** A skip is not a
@@ -1045,13 +1043,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-122 commits, then this document, which is the 123rd. Its own sha
+123 commits, then this document, which is the 124th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 123.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 124.
 
 ```
 this commit  The report's numbers are this run's numbers
+628a881 The test-decision helper is named as a route, and the numbers check checks numbers
 2ff3276 The decision is recorded, not just sealed; the harness works off Windows again
 506f734 Numbers at the tip: the boundary round's own counts
 aa24982 The boundary drawn against the code, with what is still open marked not approved
