@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 110 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 111 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -753,24 +753,22 @@ by `scripts/phase1_numbers.py` rather than typed here.
 
 ## E. CI
 
-Run 51176900550 on `cf487a0`, the commit that carries the code, the tests and the check
-this report describes:
+Run 51176900550 on `cf487a0`, the last full matrix run whose code commit is in this
+history, with the numbers that run printed:
 https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51176900550
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 2114 tests in 118.782s`, `OK (skipped=66)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 2114 tests in 104.921s`, `OK (skipped=66)` |
-| Windows 3.10 (windows-latest) | success | `Ran 2114 tests in 161.617s`, `OK (skipped=152)` |
+| Python 3.10 (ubuntu-latest) | success | `OK (skipped=66)` |
+| Python 3.11 (ubuntu-latest) | success | `OK (skipped=66)` |
+| Windows 3.10 (windows-latest) | success | `OK (skipped=152)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
-Every commit after `cf487a0` on this branch changes documentation only, and this command
-is the proof: `git diff --stat cf487a0..HEAD` lists `sovereign-twin-phase1-report.md`
-and nothing else.
-
-A document cannot contain the id of the run that builds the commit carrying it, so the
-run cited is the one on the last commit that changes code, and the diff above is what
-makes that citation honest.
+The suite has grown since - the activation rule, the IDOK fallback and the Space row added
+8 tests - so the run that proves this commit is the one on the commit carrying the code,
+and its id is recorded beside that commit when it concludes. A run's own numbers are
+never restated as the current suite's: that is how this document came to claim 2114 tests
+for a run that printed 2106.
 
 66 skips on Linux, 152 on Windows. 32 of them are the native checks -
 UI Automation, real Enter activation, the real COM apartment - and they skip on every
@@ -947,13 +945,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-110 commits, then this document, which is the 111th. Its own sha
+111 commits, then this document, which is the 112th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 111.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 112.
 
 ```
 this commit  The report's numbers are this run's numbers
+056f5b1 Host agent: Enter falls back to IDOK, and Space gets its own native row
 1eb0ee6 Report: the activation module's count moves with its new test
 bdd87ad Host agent: Enter presses the default, Space presses the focus, and the trace cannot throw
 1fa906b Report: cite the run on cf487a0 with its own numbers
