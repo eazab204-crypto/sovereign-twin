@@ -30,7 +30,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from core.host import uia, winapi
+from core.host import grants, uia, winapi
 from core.host.backend import (
     Capture,
     Control,
@@ -380,27 +380,31 @@ class WindowsBackend(HostBackend):
     def pointer_position(self) -> Tuple[int, int]:
         return winapi.cursor_position()
 
-    def move_mouse(self, x: int, y: int) -> None:
+    def move_mouse(self, x: int, y: int, *, grant: Any = None) -> None:
+        grants.require(grant, operation="mouse.move")
         if not winapi.set_cursor_position(int(x), int(y)):
             raise HostUnavailable(f"the pointer could not be moved to ({x}, {y})")
 
-    def click(self, x: int, y: int, *, button: str = "left", double: bool = False) -> None:
+    def click(self, x: int, y: int, *, button: str = "left", double: bool = False,
+              grant: Any = None) -> None:
         if button not in ("left", "right", "middle"):
             raise InvalidArgument(f"button has to be left, right or middle, not {button!r}")
-        winapi.click(int(x), int(y), button=button, double=bool(double))
+        winapi.click(int(x), int(y), button=button, double=bool(double), grant=grant)
 
-    def scroll(self, x: int, y: int, clicks: int) -> None:
-        winapi.scroll(int(x), int(y), int(clicks))
+    def scroll(self, x: int, y: int, clicks: int, *, grant: Any = None) -> None:
+        winapi.scroll(int(x), int(y), int(clicks), grant=grant)
 
-    def drag(self, from_x: int, from_y: int, to_x: int, to_y: int) -> None:
-        winapi.drag(int(from_x), int(from_y), int(to_x), int(to_y))
+    def drag(self, from_x: int, from_y: int, to_x: int, to_y: int, *,
+             grant: Any = None) -> None:
+        winapi.drag(int(from_x), int(from_y), int(to_x), int(to_y), grant=grant)
 
     def press_key(self, key: str, modifiers: Sequence[str] = (), *,
                   grant: Any = None) -> None:
         winapi.press_key(str(key), [str(item) for item in modifiers], grant=grant)
 
-    def type_text(self, text: str, *, interval_ms: int = 0) -> int:
-        return int(winapi.type_text(str(text), interval_ms=int(interval_ms)))
+    def type_text(self, text: str, *, interval_ms: int = 0,
+                  grant: Any = None) -> int:
+        return int(winapi.type_text(str(text), interval_ms=int(interval_ms), grant=grant))
 
     # ------------------------------------------------------------- windows
     def focus_window(self, handle: int) -> None:

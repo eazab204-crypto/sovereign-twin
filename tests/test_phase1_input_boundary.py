@@ -1,0 +1,229 @@
+"""No path to the keyboard that does not pass the boundary.
+
+The grant is only worth having if every way to send input goes through it, so this file
+does not test a chosen call site. It reads the source and walks the paths the code
+actually has - the planner's route through the host agent, the backend's own methods, the
+Win32 primitives underneath them - and it fails when any one of them can reach a keystroke
+without a grant, including one added later by someone who did not know this file existed.
+
+The behavioural rows come second: each path is exercised, and each has to refuse.
+"""
+
+import ast
+import unittest
+from pathlib import Path
+
+from core.host import grants, winapi
+from core.host.simulated import SimulatedBackend
+
+HOST = Path(__file__).resolve().parent.parent / "core" / "host"
+
+#: The functions that put events on the input queue. A function that calls `_send` sends.
+PRIMITIVES = {"press_key", "type_text", "click", "scroll", "drag"}
+
+#: What the agent may call on a backend to move the machine.
+BACKEND_INPUT = {"press_key", "type_text", "click", "scroll", "drag", "move_mouse"}
+
+
+def _functions(path):
+    """Every function and method in a module, with its source node."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield node
+
+
+def _calls(node):
+    """Every name this function calls, as written."""
+    names = set()
+    for child in ast.walk(node):
+        if isinstance(child, ast.Call):
+            target = child.func
+            if isinstance(target, ast.Attribute):
+                names.add(target.attr)
+            elif isinstance(target, ast.Name):
+                names.add(target.id)
+    return names
+
+
+def _takes_grant(node):
+    return "grant" in {arg.arg for arg in node.args.args + node.args.kwonlyargs}
+
+
+def _spends_a_grant(node, method="require"):
+    """Does this function itself call grants.<method>?"""
+    for child in ast.walk(node):
+        if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute):
+            if child.func.attr == method and isinstance(child.func.value, ast.Name):
+                if child.func.value.id == "grants":
+                    return True
+    return False
+
+
+def _authorisation(operation):
+    """A decision, as the policy makes one, for tests that need a real grant."""
+    from core.host.policy import Authorization
+    return Authorization(operation=operation, risk="guarded", allowed=True,
+                         reason="test decision")
+
+
+class TestEverySendingFunctionDemandsAGrant(unittest.TestCase):
+    """The sweep over the real code, not a list of the call sites I remembered."""
+
+    def test_the_function_that_inserts_events_is_the_boundary(self):
+        # `_send` is the only call that reaches SendInput, so it is the only place the
+        # check has to be - and the only place it cannot be skipped.
+        sender = [node for node in _functions(HOST / "winapi.py") if node.name == "_send"]
+        self.assertEqual(len(sender), 1, "there is no single sending function to guard")
+        self.assertTrue(_spends_a_grant(sender[0], "require_open"),
+                        "_send does not check a grant before it calls SendInput")
+
+    def test_every_call_into_the_sending_function_carries_a_grant(self):
+        callers = []
+        for node in _functions(HOST / "winapi.py"):
+            for child in ast.walk(node):
+                if (isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+                        and child.func.id == "_send"):
+                    callers.append((node.name, child))
+        self.assertGreaterEqual(len(callers), 4, "the sweep is finding no callers of _send")
+        for name, call in callers:
+            with self.subTest(function=name):
+                self.assertIn("grant", {keyword.arg for keyword in call.keywords},
+                              f"{name} calls _send without a grant")
+
+    def test_every_backend_input_method_requires_a_grant_or_forwards_one(self):
+        for module in ("simulated.py", "win32.py"):
+            for node in _functions(HOST / module):
+                if node.name not in BACKEND_INPUT:
+                    continue
+                with self.subTest(module=module, method=node.name):
+                    self.assertTrue(_takes_grant(node),
+                                    f"{module}:{node.name} does not take a grant")
+                    forwards = any(
+                        isinstance(child, ast.Call) and "grant" in
+                        {keyword.arg for keyword in child.keywords}
+                        for child in ast.walk(node))
+                    self.assertTrue(_spends_a_grant(node) or forwards,
+                                    f"{module}:{node.name} neither spends a grant nor "
+                                    "forwards one to something that does")
+
+    def test_every_dispatch_site_in_the_agent_mints_a_grant(self):
+        sites = []
+        for node in _functions(HOST / "agent.py"):
+            for child in ast.walk(node):
+                if not isinstance(child, ast.Call):
+                    continue
+                func = child.func
+                if not isinstance(func, ast.Attribute):
+                    continue
+                if not (isinstance(func.value, ast.Attribute)
+                        and func.value.attr == "backend"):
+                    continue
+                if func.attr not in BACKEND_INPUT:
+                    continue
+                sites.append((node.name, func.attr, child))
+        self.assertGreaterEqual(len(sites), 7,
+                                "the dispatch sites are not being found: "
+                                f"{[(name, method) for name, method, _ in sites]}")
+        for name, method, call in sites:
+            with self.subTest(function=name, method=method):
+                minted = any(
+                    keyword.arg == "grant"
+                    and isinstance(keyword.value, ast.Call)
+                    and isinstance(keyword.value.func, ast.Attribute)
+                    and keyword.value.func.attr == "mint"
+                    for keyword in call.keywords)
+                self.assertTrue(minted,
+                                f"{name} calls backend.{method} without minting a grant")
+
+    def test_nothing_outside_the_host_layer_reaches_an_input_primitive(self):
+        offenders = []
+        for path in sorted((HOST.parent.parent).glob("core/**/*.py")):
+            if HOST in path.parents or path.parent == HOST:
+                continue
+            text = path.read_text(encoding="utf-8")
+            for name in PRIMITIVES:
+                if f"winapi.{name}(" in text:
+                    offenders.append(f"{path.name}: winapi.{name}")
+        self.assertEqual(offenders, [],
+                         "these modules reach the input primitives directly: "
+                         f"{offenders}")
+
+
+class TestEachPathRefuses(unittest.TestCase):
+    """One row per route to input, each exercised and each refused."""
+
+    def setUp(self):
+        grants.reset()
+
+    def tearDown(self):
+        grants.reset()
+
+    def test_the_host_agent_refuses_a_press_the_policy_has_not_approved(self):
+        # The agent is the only door anything above it has, and the door is where the
+        # decision is made: no authorisation, no dispatch, nothing on the desktop.
+        import tempfile
+
+        from core.approval import DurableApprovalGate
+        from core.host.agent import WindowsHostAgent
+        from core.host.paths import PathPolicy
+        from core.host.policy import HostPolicy
+        from core.host.receipts import Status
+        from core.host.simulated import simulated_host
+
+        root = Path(tempfile.mkdtemp())
+        gate = DurableApprovalGate(root / "saga.db")
+        self.addCleanup(gate.close)
+        backend = simulated_host(windows=["Terminal - ConEmu"])
+        agent = WindowsHostAgent(
+            backend, HostPolicy(path_policy=PathPolicy(roots=[str(root)]), gate=gate),
+            evidence_dir=root / "evidence")
+        handle = backend.list_windows()[0].handle
+        receipt = agent.execute("key.press", {"key": "enter", "window": handle})
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        sent = [call for call in backend.calls if call[0] in BACKEND_INPUT]
+        self.assertEqual(sent, [],
+                         "the agent dispatched input without the owner's approval")
+
+    def test_the_backend_refuses_a_press_with_no_grant(self):
+        backend = SimulatedBackend()
+        with self.assertRaises(grants.GrantRefused):
+            backend.press_key("enter")
+        with self.assertRaises(grants.GrantRefused):
+            backend.type_text("rm -rf /")
+        with self.assertRaises(grants.GrantRefused):
+            backend.click(10, 10)
+        with self.assertRaises(grants.GrantRefused):
+            backend.drag(1, 1, 2, 2)
+        with self.assertRaises(grants.GrantRefused):
+            backend.scroll(10, 10, 3)
+        with self.assertRaises(grants.GrantRefused):
+            backend.move_mouse(10, 10)
+        sent = [call for call in backend.calls if call[0] in BACKEND_INPUT]
+        self.assertEqual(sent, [], "something was dispatched without a grant")
+
+    def test_the_win32_primitives_refuse_a_call_with_no_grant(self):
+        # These run before any Win32 call, so they refuse on Linux too - which is the
+        # point: the check is not conditional on the platform being Windows.
+        for call in (lambda: winapi.press_key("enter"),
+                     lambda: winapi.type_text("hello"),
+                     lambda: winapi.click(1, 1),
+                     lambda: winapi.scroll(1, 1, 1),
+                     lambda: winapi.drag(1, 1, 2, 2)):
+            with self.assertRaises(grants.GrantRefused):
+                call()
+
+    def test_an_unknown_caller_is_refused_rather_than_trusted(self):
+        for impostor in (None, object(), "key.press", 0):
+            with self.assertRaises(grants.GrantRefused):
+                grants.require(impostor, operation="key.press")
+
+    def test_a_grant_the_policy_did_not_make_is_refused(self):
+        with self.assertRaises(grants.GrantRefused):
+            grants.mint(None, operation="key.press")
+        with self.assertRaises(grants.GrantRefused):
+            grants.mint(object(), operation="key.press")
+
+
+if __name__ == "__main__":
+    unittest.main()

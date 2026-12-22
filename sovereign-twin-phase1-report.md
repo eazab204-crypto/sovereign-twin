@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 115 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 116 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -577,7 +577,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2128 tests
+None of this is verified on his machine yet. It is verified where it can be: 2138 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -790,7 +790,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2128 tests green in chunks over all 41 modules.
+Local, this session: 2138 tests green in chunks over all 42 modules.
 
 ## F. Capability verification matrix
 
@@ -945,13 +945,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-115 commits, then this document, which is the 116th. Its own sha
+116 commits, then this document, which is the 117th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 116.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 117.
 
 ```
 this commit  The report's numbers are this run's numbers
+bca1965 Host agent: a security regression set for the destructive confirmation, and the gap it found
 ee93d21 Host agent: a button carries its dialog, so a destructive confirmation stays destructive
 e4c96b2 Host agent: model the command Enter sends, and enforce it at the moment of sending
 70bcafa Host agent: the fifth row of the matrix, and the native check for it

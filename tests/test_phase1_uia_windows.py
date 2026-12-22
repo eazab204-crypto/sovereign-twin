@@ -174,6 +174,18 @@ def _item(identifier: int, klass: int, text: str, x: int, y: int, cx: int, cy: i
     return _pad(body)
 
 
+
+def _harness_decision(operation: str):
+    """The harness's own decision.
+
+    The native suite drives a real desktop on purpose, so it says what it is doing in
+    the same form the policy uses. It is not a bypass: production code has no route to
+    construct one of these without the policy deciding.
+    """
+    from core.host.policy import Authorization
+    return Authorization(operation=operation, risk="guarded", allowed=True,
+                         reason="the native harness means to press this key")
+
 class GUITHREADINFO(ctypes.Structure):
     """What a thread believes about its own windows, from GetGUIThreadInfo."""
 
@@ -1236,8 +1248,8 @@ class TestRealEnterActivation(unittest.TestCase):
             # The harness is the approval path here: it says out loud that this press
             # is the one it means to make, instead of inheriting the right by holding
             # the module. A dispatch that cannot name its own grant is refused.
-            sent = winapi.press_key(key, (),
-                                    grant=grants.mint(object(), operation="key.press"))
+            sent = winapi.press_key(key, (), grant=grants.mint(
+                _harness_decision("key.press"), operation="key.press"))
             after = self._foreground_handle(dialog) if dialog is not None else 0
             self.last_send_count = sent
             # Read from the module that made the call: the error code belongs to

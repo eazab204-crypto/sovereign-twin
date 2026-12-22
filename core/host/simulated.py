@@ -394,11 +394,14 @@ class SimulatedBackend(HostBackend):
                 return window.info(self._process_name(window.process_id))
         return None
 
-    def move_mouse(self, x: int, y: int) -> None:
+    def move_mouse(self, x: int, y: int, *, grant: Any = None) -> None:
+        grants.require(grant, operation="mouse.move")
         self._call("move_mouse", x=x, y=y)
         self._pointer = self._require_point(x, y)
 
-    def click(self, x: int, y: int, *, button: str = "left", double: bool = False) -> None:
+    def click(self, x: int, y: int, *, button: str = "left", double: bool = False,
+              grant: Any = None) -> None:
+        grants.require(grant, operation="mouse.click")
         self._call("click", x=x, y=y, button=button, double=double)
         px, py = self._require_point(x, y)
         if button not in ("left", "right", "middle"):
@@ -408,7 +411,8 @@ class SimulatedBackend(HostBackend):
         if target is not None:
             target.clicks.append((px, py, "double" if double else button))
 
-    def scroll(self, x: int, y: int, clicks: int) -> None:
+    def scroll(self, x: int, y: int, clicks: int, *, grant: Any = None) -> None:
+        grants.require(grant, operation="mouse.scroll")
         self._call("scroll", x=x, y=y, clicks=clicks)
         px, py = self._require_point(x, y)
         try:
@@ -420,7 +424,9 @@ class SimulatedBackend(HostBackend):
         if target is not None:
             target.scrolls.append((px, py, amount))
 
-    def drag(self, from_x: int, from_y: int, to_x: int, to_y: int) -> None:
+    def drag(self, from_x: int, from_y: int, to_x: int, to_y: int, *,
+             grant: Any = None) -> None:
+        grants.require(grant, operation="mouse.drag")
         self._call("drag", from_x=from_x, from_y=from_y, to_x=to_x, to_y=to_y)
         start = self._require_point(from_x, from_y)
         end = self._require_point(to_x, to_y)
@@ -441,7 +447,9 @@ class SimulatedBackend(HostBackend):
         else:
             self._desktop_keys.append(record)
 
-    def type_text(self, text: str, *, interval_ms: int = 0) -> int:
+    def type_text(self, text: str, *, interval_ms: int = 0,
+                  grant: Any = None) -> int:
+        grants.require(grant, operation="text.type")
         self._call("type_text", text=text, interval_ms=interval_ms)
         value = "" if text is None else str(text)
         if not value:

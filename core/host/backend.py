@@ -295,19 +295,21 @@ class HostBackend(abc.ABC):
         """
 
     @abc.abstractmethod
-    def move_mouse(self, x: int, y: int) -> None:
+    def move_mouse(self, x: int, y: int, *, grant: Any = None) -> None:
         """Move the pointer."""
 
     @abc.abstractmethod
-    def click(self, x: int, y: int, *, button: str = "left", double: bool = False) -> None:
+    def click(self, x: int, y: int, *, button: str = "left", double: bool = False,
+              grant: Any = None) -> None:
         """Click at a coordinate."""
 
     @abc.abstractmethod
-    def scroll(self, x: int, y: int, clicks: int) -> None:
+    def scroll(self, x: int, y: int, clicks: int, *, grant: Any = None) -> None:
         """Turn the wheel at a coordinate."""
 
     @abc.abstractmethod
-    def drag(self, from_x: int, from_y: int, to_x: int, to_y: int) -> None:
+    def drag(self, from_x: int, from_y: int, to_x: int, to_y: int, *,
+             grant: Any = None) -> None:
         """Press at the start, move to the end, release."""
 
     @abc.abstractmethod
@@ -321,7 +323,8 @@ class HostBackend(abc.ABC):
         """
 
     @abc.abstractmethod
-    def type_text(self, text: str, *, interval_ms: int = 0) -> int:
+    def type_text(self, text: str, *, interval_ms: int = 0,
+                  grant: Any = None) -> int:
         """Type a string; returns how many characters were sent."""
 
     # ------------------------------------------------------------- windows

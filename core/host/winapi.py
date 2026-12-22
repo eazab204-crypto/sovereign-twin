@@ -441,8 +441,15 @@ def set_cursor_position(x: int, y: int) -> bool:
 last_send: Dict[str, Any] = {"sent": 0, "requested": 0, "error": 0, "thread": 0}
 
 
-def _send(inputs: Sequence[INPUT]) -> int:
-    """Send one sequence atomically. Returns how many events the OS accepted."""
+def _send(inputs: Sequence[INPUT], *, grant: Any = None) -> int:
+    """Send one sequence atomically. Returns how many events the OS accepted.
+
+    This is the one function that inserts events, so this is where the boundary is: a
+    grant that is not inside a live dispatch is refused here, before the array is even
+    built. Keys, typed text, clicks and drags all arrive through this call, so guarding
+    it guards all of them.
+    """
+    grants.require_open(grant)
     if not inputs:
         last_send.update({"sent": 0, "requested": 0, "error": 0})
         return 0
@@ -474,8 +481,8 @@ def _key_input(vk: int, *, up: bool = False, scan: int = 0, unicode: bool = Fals
     return item
 
 
-def click(x: int, y: int, *, button: str = "left", double: bool = False) -> None:
-    set_cursor_position(x, y)
+def click(x: int, y: int, *, button: str = "left", double: bool = False,
+          grant: Any = None) -> None:
     down, up = {
         "left": (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
         "right": (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
@@ -484,19 +491,25 @@ def click(x: int, y: int, *, button: str = "left", double: bool = False) -> None
     sequence = [_mouse_input(down), _mouse_input(up)]
     if double:
         sequence = sequence + [_mouse_input(down), _mouse_input(up)]
-    _send(sequence)
+    # The dispatch opens before the pointer moves, so a caller with no grant is refused
+    # before any part of the action has happened.
+    with grants.dispatch(grant, operation="mouse.click"):
+        set_cursor_position(x, y)
+        _send(sequence, grant=grant)
 
 
-def scroll(x: int, y: int, clicks: int) -> None:
-    set_cursor_position(x, y)
-    _send([_mouse_input(MOUSEEVENTF_WHEEL, data=int(clicks) * 120)])
+def scroll(x: int, y: int, clicks: int, *, grant: Any = None) -> None:
+    with grants.dispatch(grant, operation="mouse.scroll"):
+        set_cursor_position(x, y)
+        _send([_mouse_input(MOUSEEVENTF_WHEEL, data=int(clicks) * 120)], grant=grant)
 
 
-def drag(from_x: int, from_y: int, to_x: int, to_y: int) -> None:
-    set_cursor_position(from_x, from_y)
-    _send([_mouse_input(MOUSEEVENTF_LEFTDOWN),
-           _mouse_input(MOUSEEVENTF_MOVE, dx=int(to_x - from_x), dy=int(to_y - from_y)),
-           _mouse_input(MOUSEEVENTF_LEFTUP)])
+def drag(from_x: int, from_y: int, to_x: int, to_y: int, *, grant: Any = None) -> None:
+    with grants.dispatch(grant, operation="mouse.drag"):
+        set_cursor_position(from_x, from_y)
+        _send([_mouse_input(MOUSEEVENTF_LEFTDOWN),
+               _mouse_input(MOUSEEVENTF_MOVE, dx=int(to_x - from_x), dy=int(to_y - from_y)),
+               _mouse_input(MOUSEEVENTF_LEFTUP)], grant=grant)
 
 
 def vk_for(name: str) -> int:
@@ -519,19 +532,26 @@ def press_key(name: str, modifiers: Sequence[str] = (), *, grant: Any = None) ->
     window, a session that is not interactive. Discarding that number is how a test ends
     up asserting "the key did not arrive" when the truth is "the key was never sent".
     """
-    grants.require(grant, operation="key.press")
     modifier_vks = [vk_for(item) for item in modifiers]
     key_vk = vk_for(name)
     sequence: List[INPUT] = [_key_input(vk) for vk in modifier_vks]
     sequence.append(_key_input(key_vk))
     sequence.append(_key_input(key_vk, up=True))
     sequence.extend(_key_input(vk, up=True) for vk in reversed(modifier_vks))
-    return int(_send(sequence))
+    with grants.dispatch(grant, operation="key.press"):
+        return int(_send(sequence, grant=grant))
 
 
-def type_text(text: str, *, interval_ms: int = 0) -> int:
+def type_text(text: str, *, interval_ms: int = 0, grant: Any = None) -> int:
     """Type a string with unicode scan codes, so any script reaches the window."""
     sent = 0
+    with grants.dispatch(grant, operation="text.type"):
+        return _type_text_locked(text, sent, interval_ms=interval_ms, grant=grant)
+
+
+def _type_text_locked(text: str, sent: int, *, interval_ms: int = 0,
+                      grant: Any = None) -> int:
+    """The typing loop, inside the dispatch the caller opened."""
     for character in str(text):
         code = ord(character)
         # Surrogate pairs (an emoji) are two scan events each.
@@ -544,7 +564,7 @@ def type_text(text: str, *, interval_ms: int = 0) -> int:
         else:
             events = [_key_input(0, scan=code, unicode=True)]
             ups = [_key_input(0, scan=code, unicode=True, up=True)]
-        if _send(events + ups) == len(events) + len(ups):
+        if _send(events + ups, grant=grant) == len(events) + len(ups):
             sent += 1
         if interval_ms:
             import time as _time

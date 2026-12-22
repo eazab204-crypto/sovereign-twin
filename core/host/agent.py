@@ -191,7 +191,8 @@ class WindowsHostAgent:
         while True:
             attempts += 1
             try:
-                result = self._perform(operation, params, grant)
+                result = self._perform(operation, params, grant,
+                                       authorization=authorization)
             except OperationTimeout as exc:
                 return self._finish(receipt, Status.TIMED_OUT, error=exc)
             except PolicyDenied as exc:
@@ -536,15 +537,23 @@ class WindowsHostAgent:
         return (str(params.get("key") or ""),
                 tuple(str(item) for item in (params.get("modifiers") or ())))
 
-    def _perform(self, operation: str, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
+    def _perform(self, operation: str, params: Mapping[str, Any], grant: Any,
+                 authorization: Any = None) -> Dict[str, Any]:
         """Run one operation. Every branch begins by spending the grant."""
         self._require_grant(grant, operation, params)
+        # The decision the policy made for this action, held for as long as the
+        # dispatch runs: it is what the input grant is minted from, and it is cleared
+        # before the call returns so nothing can mint one from a stale decision.
+        self._authorization = authorization
         handler = self._HANDLERS.get(operation)
         if handler is None:
             raise PolicyDenied(f"{operation} is classified but has no implementation")
         spec = risk_module.OPERATIONS[operation]
-        return self._timeout_call(operation, spec.timeout_s,
-                                  lambda: handler(self, params, grant))
+        try:
+            return self._timeout_call(operation, spec.timeout_s,
+                                      lambda: handler(self, params, grant))
+        finally:
+            self._authorization = None
 
     def _write_artifact(self, path: Path, data: bytes) -> None:
         """Write an artifact the way the filesystem engine writes a file.
@@ -782,7 +791,8 @@ class WindowsHostAgent:
                 "which is not what was authorised; nothing was sent")
 
     def _mouse_move(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
-        self.backend.move_mouse(int(params["x"]), int(params["y"]))
+        self.backend.move_mouse(int(params["x"]), int(params["y"]),
+                                grant=grants.mint(self._authorization, operation="mouse.move"))
         return {"x": int(params["x"]), "y": int(params["y"])}
 
     def _mouse_click(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
@@ -790,7 +800,8 @@ class WindowsHostAgent:
                                 self._target_now(params["x"], params["y"], operation="mouse.click"))
         self.backend.click(int(params["x"]), int(params["y"]),
                            button=str(params.get("button") or "left"),
-                           double=bool(params.get("double", False)))
+                           double=bool(params.get("double", False)),
+                           grant=grants.mint(self._authorization, operation="mouse.click"))
         after = self._target_now(params["x"], params["y"])
         return {"x": int(params["x"]), "y": int(params["y"]),
                 "button": str(params.get("button") or "left"),
@@ -801,7 +812,8 @@ class WindowsHostAgent:
     def _mouse_scroll(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         self._revalidate_target("mouse.scroll", grant,
                                 self._target_now(params["x"], params["y"], operation="mouse.scroll"))
-        self.backend.scroll(int(params["x"]), int(params["y"]), int(params["clicks"]))
+        self.backend.scroll(int(params["x"]), int(params["y"]), int(params["clicks"]),
+                            grant=grants.mint(self._authorization, operation="mouse.scroll"))
         return {"x": int(params["x"]), "y": int(params["y"]), "clicks": int(params["clicks"])}
 
     def _mouse_drag(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
@@ -814,7 +826,8 @@ class WindowsHostAgent:
         self._revalidate_target("mouse.drag", grant,
                                 self._target_now(params["to_x"], params["to_y"], operation="mouse.drag"))
         self.backend.drag(int(params["from_x"]), int(params["from_y"]),
-                          int(params["to_x"]), int(params["to_y"]))
+                          int(params["to_x"]), int(params["to_y"]),
+                          grant=grants.mint(self._authorization, operation="mouse.drag"))
         return {"from_x": int(params["from_x"]), "from_y": int(params["from_y"]),
                 "to_x": int(params["to_x"]), "to_y": int(params["to_y"])}
 
@@ -828,7 +841,7 @@ class WindowsHostAgent:
         # authorisation this call already holds. A caller that reaches the backend
         # without passing through here has nothing to present.
         self.backend.press_key(str(params["key"]), modifiers,
-                               grant=grants.mint(grant, operation="key.press"))
+                               grant=grants.mint(self._authorization, operation="key.press"))
         if handle is not None:
             self._note_key("key.press", params, handle)
         return {"key": str(params["key"]), "modifiers": modifiers, "keys_sent": 1}
@@ -841,7 +854,7 @@ class WindowsHostAgent:
         if not keys:
             raise InvalidArgument("a hotkey needs at least one key")
         self.backend.press_key(keys[-1], keys[:-1],
-                               grant=grants.mint(grant, operation="key.press"))
+                               grant=grants.mint(self._authorization, operation="key.press"))
         if handle is not None:
             self._note_key("key.hotkey", params, handle)
         return {"keys": keys, "keys_sent": 1}
@@ -851,7 +864,9 @@ class WindowsHostAgent:
         if params.get("window") is not None:
             self._focus_for_input(int(params["window"]), grant,
                                   operation="text.type", params=params)
-        sent = int(self.backend.type_text(text, interval_ms=int(params.get("interval_ms", 0) or 0)))
+        sent = int(self.backend.type_text(
+            text, interval_ms=int(params.get("interval_ms", 0) or 0),
+            grant=grants.mint(self._authorization, operation="text.type")))
         return {"text": text, "characters_sent": sent, "characters": len(text)}
 
     # -- windows and applications

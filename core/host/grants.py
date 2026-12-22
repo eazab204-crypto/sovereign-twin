@@ -12,11 +12,12 @@ present one is refused by the dispatcher rather than trusted by it.
 
 from __future__ import annotations
 
+import contextlib
 import secrets
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 
 from core.host.errors import HostError
 
@@ -40,7 +41,16 @@ class InputGrant:
 
 
 _ISSUED: Dict[str, InputGrant] = {}
+#: Grants whose dispatch is running right now. A dispatch can insert many events - a
+#: typed string is one ``SendInput`` per character - so the grant is spent once by the
+#: call that owns the dispatch and stays open for the events that call sends.
+_OPEN: Dict[str, InputGrant] = {}
 _LOCK = threading.Lock()
+
+#: Pairs where the decision and the dispatch legitimately carry different names: a
+#: shortcut is approved as `key.hotkey` - it is a command - and delivered as a key press
+#: with its modifiers held. Anything else has to match exactly.
+SAME_ACT = {("key.hotkey", "key.press"), ("key.press", "key.hotkey")}
 
 #: How long a minted grant stays valid. Long enough to dispatch immediately after the
 #: decision, short enough that a grant kept for later is worthless.
@@ -49,18 +59,31 @@ TTL_SECONDS = 30.0
 
 def mint(authorization: Any, *, operation: str, digest: str = "",
          command_id: int = 0, ttl: float = TTL_SECONDS) -> InputGrant:
-    """Make a grant from an authorisation the policy already granted.
+    """Make a grant from a decision the policy made.
 
-    Nothing else mints grants. The authorization carries the decision; this carries the
-    permission to act on it, and it is registered here so the dispatcher can spend it.
+    The check is on the type and on the decision, not on the caller's word: an object
+    that is not a policy ``Authorization``, one the policy refused, and one made for a
+    different operation are all refused. Nothing else in the tree constructs these, so
+    holding a backend is not enough to mint one either.
     """
-    if authorization is None:
+    from core.host.policy import Authorization   # local: policy is a heavier import
+
+    if not isinstance(authorization, Authorization):
         raise GrantRefused(
-            f"{operation} cannot be dispatched without an authorisation")
+            f"{operation} cannot be dispatched: a grant is minted from a policy "
+            f"decision, and {type(authorization).__name__} is not one")
+    if not authorization.allowed:
+        raise GrantRefused(
+            f"{operation} cannot be dispatched: the policy refused it "
+            f"({authorization.reason})")
+    if (str(authorization.operation) != str(operation)
+            and (str(authorization.operation), str(operation)) not in SAME_ACT):
+        raise GrantRefused(
+            f"{operation} cannot be dispatched: the decision was made for "
+            f"{authorization.operation!r}")
     token = secrets.token_hex(16)
     grant = InputGrant(operation=str(operation), token=token,
-                       digest=str(digest or getattr(authorization, "digest", "") or ""),
-                       command_id=int(command_id),
+                       digest=str(digest or ""), command_id=int(command_id),
                        expires_at=time.monotonic() + float(ttl))
     with _LOCK:
         _ISSUED[token] = grant
@@ -68,7 +91,7 @@ def mint(authorization: Any, *, operation: str, digest: str = "",
 
 
 def require(grant: Optional[InputGrant], *, operation: str,
-            digest: str = "") -> InputGrant:
+            digest: str = "", command_id: int = 0) -> InputGrant:
     """Spend a grant, or refuse. This is what the input primitive calls first.
 
     A missing grant, an expired one, one minted for another operation, one whose target
@@ -94,6 +117,52 @@ def require(grant: Optional[InputGrant], *, operation: str,
     if digest and live.digest and live.digest != str(digest):
         raise GrantRefused(
             f"{operation} was refused: the grant was issued for a different target")
+    if command_id and live.command_id and int(live.command_id) != int(command_id):
+        raise GrantRefused(
+            f"{operation} was refused: the grant was issued for command "
+            f"{live.command_id}, not {command_id}")
+    return live
+
+
+@contextlib.contextmanager
+def dispatch(grant: Optional[InputGrant], *, operation: str, digest: str = "",
+             command_id: int = 0) -> Iterator[InputGrant]:
+    """Spend a grant for the length of one dispatch, and refuse anything else.
+
+    A refused attempt spends the grant, deliberately: a grant that survives a refusal is
+    a grant an attacker can retry against. The cost is that a caller who gets the
+    operation or the target wrong has to ask again, which is the safe direction.
+    """
+    live = require(grant, operation=operation, digest=digest, command_id=command_id)
+    with _LOCK:
+        _OPEN[live.token] = live
+    try:
+        yield live
+    finally:
+        with _LOCK:
+            _OPEN.pop(live.token, None)
+
+
+def require_open(grant: Optional[InputGrant], *, operation: str = "input.send") -> InputGrant:
+    """The check the event insertion makes: is this grant inside a live dispatch?
+
+    This is the boundary itself. It is called by the one function that inserts events,
+    so a path that reaches the input queue by any other route has nothing open and is
+    refused, whether or not it holds a fresh grant it never opened.
+    """
+    if not isinstance(grant, InputGrant):
+        raise GrantRefused(
+            f"{operation} was refused: the dispatcher requires a grant, and none was "
+            "presented (holding the backend is not permission to send input)")
+    with _LOCK:
+        live = _OPEN.get(grant.token)
+    if live is None:
+        raise GrantRefused(
+            f"{operation} was refused: the grant is not inside a dispatch "
+            "(spent, never opened, or issued for another call)")
+    if live.operation != str(operation) and str(operation) != "input.send":
+        raise GrantRefused(
+            f"{operation} was refused: the grant was issued for {live.operation!r}")
     return live
 
 
@@ -101,3 +170,4 @@ def reset() -> None:
     """Forget every live grant. For tests and for a clean shutdown."""
     with _LOCK:
         _ISSUED.clear()
+        _OPEN.clear()
