@@ -47,7 +47,7 @@ from core.host.errors import (
     VerificationFailed,
 )
 from core.host.filesystem import FileSystemEngine
-from core.host.policy import Grant, HostPolicy, binding_for
+from core.host.policy import Grant, HostPolicy, binding_for, input_target_risk
 from core.host.processes import ProcessManager
 from core.host.receipts import ActionReceipt, ReceiptLog, Status
 from core.secrets import SecretRedactor
@@ -410,6 +410,24 @@ class WindowsHostAgent:
             raise VerificationFailed(
                 f"the window {handle} did not become the foreground window "
                 f"(the foreground is {seen}), so nothing was sent")
+        # A handle is a number Windows recycles. Equality proves the foreground has
+        # the right number, not that it is the right window: the target can close
+        # between the decision and the focus, and a terminal can be given that
+        # number, so the keys would land in a shell while the receipt says success.
+        # The window is read again and judged as the policy judges it.
+        try:
+            now = self.backend.window_info(int(handle))
+        except HostError as exc:
+            raise VerificationFailed(
+                f"the window {handle} could not be read back after focusing ({exc}), "
+                "so nothing was sent")
+        into_shell, why = input_target_risk(
+            {"handle": int(handle), "process_name": now.process_name,
+             "class_name": now.class_name, "title": now.title})
+        if into_shell:
+            raise VerificationFailed(
+                f"the window {handle} is a shell now ({why}), not the window the "
+                "action was authorised against; nothing was sent")
 
     def _mouse_move(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         self.backend.move_mouse(int(params["x"]), int(params["y"]))

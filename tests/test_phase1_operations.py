@@ -201,6 +201,93 @@ class TestFilesystemReads(OperationsCase):
         self.assertEqual(stat["result"]["size"], 5)
 
 
+class TestTheWindowIsCheckedByWhatItIsNotByItsNumber(OperationsCase):
+    """A handle is a number Windows recycles, so the number is not the window.
+
+    The attack: the target closes between the decision and the focus, a terminal is
+    given the freed handle, the focus call succeeds on that number, the foreground
+    read-back matches the number, and the keys land in the shell while the receipt
+    says success. Each test recycles the handle inside the call that would have
+    delivered the input.
+    """
+
+    class _Recycling:
+        """A desktop where the handle is given to a terminal at the worst moment."""
+
+        def __init__(self, backend, handle: int, *, when: str):
+            self._backend = backend
+            self._handle = int(handle)
+            self._when = when
+            self.recycled = False
+
+        def _recycle(self) -> None:
+            if self.recycled:
+                return
+            from core.host.backend import Rect
+            from core.host.simulated import _SimWindow
+
+            backend = self._backend
+            old = backend.window(self._handle)
+            pid = backend.add_process("conemu64.exe", executable=r"C:\Program Files\ConEmu\ConEmu64.exe")
+            backend._windows[self._handle] = _SimWindow(
+                handle=self._handle, title="C:\\src", class_name="VirtualConsole",
+                process_id=pid, rect=old.rect, visible=True, refuses_to_close=False,
+                children=[])
+            backend._focus = self._handle
+            self.recycled = True
+
+        def focus_window(self, handle: int) -> None:
+            self._backend.focus_window(handle)
+            if self._when == "focus":
+                self._recycle()
+
+        def type_text(self, text: str, interval_ms: int = 0) -> int:
+            sent = self._backend.type_text(text, interval_ms=interval_ms)
+            if self._when == "type":
+                self._recycle()
+            return sent
+
+        def __getattr__(self, name: str):
+            return getattr(self._backend, name)
+
+    def _notepad(self) -> int:
+        pid = self.backend.add_process("notepad.exe")
+        handle = self.backend.add_window("Untitled - Notepad", process_id=pid)
+        self.backend.move_window(handle, 0, 0, 900, 700)
+        return handle
+
+    def test_a_handle_given_to_a_terminal_before_the_focus_refuses(self):
+        handle = self._notepad()
+        proxy = self._Recycling(self.backend, handle, when="focus")
+        agent = WindowsHostAgent(
+            proxy, HostPolicy(path_policy=PathPolicy(roots=[str(self.root)]), gate=self.gate),
+            evidence_dir=self.root / "evidence")
+        receipt = agent.execute("key.press", {"key": "a", "window": handle})
+        self.assertTrue(proxy.recycled)
+        self.assertEqual(receipt["status"], Status.FAILED, receipt)
+        self.assertIn("shell", (receipt["error"] or {}).get("message", "").lower(), receipt)
+        self.assertEqual(self.backend.keys_in(handle), [],
+                         "a key press landed in a window that had become a shell")
+
+    def test_a_handle_given_to_a_terminal_after_the_typing_is_not_called_verified(self):
+        handle = self._notepad()
+        proxy = self._Recycling(self.backend, handle, when="type")
+        agent = WindowsHostAgent(
+            proxy, HostPolicy(path_policy=PathPolicy(roots=[str(self.root)]), gate=self.gate),
+            evidence_dir=self.root / "evidence")
+        # Typing is destructive, so the owner says yes first; the recycling happens
+        # after that, when the text is delivered.
+        asked = agent.request_approval("text.type", {"text": "echo hi", "window": handle})
+        self.assertTrue(agent.policy.grant_approval(asked["token"]))
+        receipt = agent.execute("text.type", {"text": "echo hi", "window": handle},
+                                approval_token=asked["token"])
+        self.assertTrue(proxy.recycled)
+        self.assertEqual(receipt["status"], Status.EXECUTED_UNVERIFIED, receipt)
+        names = {check["name"]: check["ok"] for check in receipt["verification"]["checks"]}
+        self.assertIn("target_is_still_the_authorised_window", names)
+        self.assertFalse(names["target_is_still_the_authorised_window"])
+
+
 class TestInputIntoAShellNeedsAYes(OperationsCase):
     """A click into a terminal is a command path, and it is authorised as one."""
 

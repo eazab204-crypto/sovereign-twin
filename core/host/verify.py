@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from core.host.backend import HostBackend
 from core.host.errors import HostError, TargetNotFound
+from core.host.policy import input_target_risk
 from core.host.receipts import Check
 
 
@@ -143,6 +144,19 @@ def _delivered_to_window(params: Mapping[str, Any], result: Mapping[str, Any], *
         observed = current.handle if current else None
         checks.append(_check("foreground_is_target", observed == int(wanted),
                              f"foreground {observed}, asked {wanted}"))
+        # The same number is not the same window: a handle is recycled, so the
+        # window that has it now is read and judged again. A receipt that says the
+        # text landed, when the number now belongs to a shell, is the receipt that
+        # makes a wrong action look verified.
+        try:
+            info = backend.window_info(int(wanted))
+        except HostError as exc:
+            checks.append(_check("target_is_still_the_authorised_window", False, str(exc)))
+        else:
+            into_shell, why = input_target_risk(
+                {"handle": int(wanted), "process_name": info.process_name,
+                 "class_name": info.class_name, "title": info.title})
+            checks.append(_check("target_is_still_the_authorised_window", not into_shell, why))
     sent = int(result.get("characters_sent", result.get("keys_sent", 0)) or 0)
     expected = len(str(params.get("text", ""))) if "text" in params else 1
     checks.append(_check("every_event_accepted", sent == expected,
