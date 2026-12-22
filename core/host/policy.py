@@ -528,7 +528,8 @@ class HostPolicy:
             into_shell, why = input_target_risk(input_target)
             if into_shell:
                 needs_approval, reason = True, f"input aimed at a shell: {why}"
-            elif input_target and input_target.get("destructive"):
+            elif input_target and (input_target.get("destructive")
+                                   or input_target.get("asks")):
                 # The window is ordinary and the control is not: a Delete button, an
                 # OK in a dialog about deleting, a shortcut that skips the bin.
                 needs_approval = True

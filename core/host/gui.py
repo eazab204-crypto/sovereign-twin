@@ -194,11 +194,22 @@ class GuiTarget:
     control: str = ""
     kind: str = UNIDENTIFIED
 
+    @property
+    def asks(self) -> bool:
+        """Does this target need the owner's yes?
+
+        One place, so the receipt's ``kind`` and the decision cannot disagree: a
+        destructive control asks, and so does every kind that is not a positive
+        identification.
+        """
+        return bool(self.destructive) or self.kind in ASKING_KINDS
+
     def as_dict(self) -> Dict[str, Any]:
         return {
             "identified": self.identified,
             "destructive": self.destructive,
             "kind": self.kind,
+            "asks": self.asks,
             "reason": self.reason,
             "source": self.source,
             "role": self.role,
@@ -414,20 +425,30 @@ def classify_key(key: Any, modifiers: Sequence[Any] = (), *,
                        operation=operation, dialog_text=dialog_text,
                        window_title=window_title)
     target = classify(focused, window_title=window_title, dialog_text=dialog_text,
-                      source=source)
+                      source=source, operation=operation)
     if not target.identified:
-        return GuiTarget(identified=False, destructive=True,
-                         reason=(f"{pressed} activates whatever has the focus, and the "
-                                 "focused control could not be identified"),
-                         source=source, dialog=str(window_title or ""),
-                         control="")
-    return GuiTarget(identified=True, destructive=target.destructive,
-                     reason=(f"{pressed} would activate {target.name!r}: {target.reason}"
-                             if target.name else f"{pressed} would activate the focused control: "
-                                                 f"{target.reason}"),
-                     source=target.source, role=target.role, name=target.name,
-                     automation_id=target.automation_id, dialog=target.dialog,
-                     control=target.control)
+        return _finish(GuiTarget(identified=False, destructive=True,
+                                 kind=target.kind,
+                                 reason=(f"{pressed} activates whatever has the focus, and "
+                                         "the focused control could not be identified"),
+                                 source=source, dialog=str(window_title or ""),
+                                 control=""),
+                       operation=operation, dialog_text=dialog_text,
+                       window_title=window_title)
+    # The key inherits the focused control's kind, so Enter on a Save button is
+    # recorded as the safe control it is rather than as an unclassified key.
+    return _finish(GuiTarget(identified=True, destructive=target.destructive,
+                             kind=target.kind,
+                             reason=(f"{pressed} would activate {target.name!r}: "
+                                     f"{target.reason}"
+                                     if target.name else
+                                     f"{pressed} would activate the focused control: "
+                                     f"{target.reason}"),
+                             source=target.source, role=target.role, name=target.name,
+                             automation_id=target.automation_id, dialog=target.dialog,
+                             control=target.control),
+                   operation=operation, dialog_text=dialog_text,
+                   window_title=window_title)
 
 
 def chain_under_point(nodes: Sequence[Mapping[str, Any]], x: int, y: int) -> List[Dict[str, Any]]:

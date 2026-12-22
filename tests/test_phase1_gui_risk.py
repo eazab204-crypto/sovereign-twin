@@ -755,3 +755,43 @@ class TestAnApprovalCoversTheDialogNotJustTheButton(GuiCase):
                                    operation="key.press")
         self.assertNotEqual(first, second)
         self.assertNotEqual(first, third)
+
+
+class TestAKeyCarriesTheKindOfTheControlItWouldActivate(unittest.TestCase):
+    """The receipt says what was decided, and the decision reads the same word."""
+
+    def _focused(self, name: str, role: str = "button"):
+        return {"role": role, "name": name, "automation_id": "",
+                "rect": {"left": 0, "top": 0, "width": 60, "height": 24}}
+
+    def test_enter_on_an_identified_control_carries_that_controls_kind(self):
+        for name, kind in (("Save", gui.IDENTIFIED_SAFE),
+                           ("Delete", gui.IDENTIFIED_DESTRUCTIVE)):
+            key = gui.classify_key("Enter", focused=self._focused(name))
+            click = gui.classify(self._focused(name), operation="key.press")
+            self.assertEqual(key.kind, kind, name)
+            self.assertEqual(key.kind, click.kind, name)
+
+    def test_the_key_and_the_click_agree_on_whether_it_asks(self):
+        safe = gui.classify_key("Enter", focused=self._focused("Save"))
+        destructive = gui.classify_key("Enter", focused=self._focused("Delete"))
+        self.assertFalse(safe.asks)
+        self.assertTrue(destructive.asks)
+
+    def test_a_key_digest_folds_in_the_operation_like_a_click_does(self):
+        # The kind in the digest must be the kind in the receipt, and the operation
+        # must be the real one rather than an empty string.
+        key = gui.classify_key("Enter", focused=self._focused("Save"),
+                               operation="key.press")
+        expected = gui.context_digest(window_title="", dialog_text="", dialog="",
+                                      control=gui.control_identity(self._focused("Save")),
+                                      kind=gui.IDENTIFIED_SAFE, destructive=False,
+                                      operation="key.press")
+        self.assertIn(f"ctx={expected}", key.control)
+        click = gui.classify(self._focused("Save"), operation="mouse.click")
+        self.assertNotEqual(key.control, click.control)
+
+    def test_an_unidentified_focus_is_recorded_as_unidentified(self):
+        key = gui.classify_key("Enter", focused=None)
+        self.assertEqual(key.kind, gui.UNIDENTIFIED)
+        self.assertTrue(key.asks)

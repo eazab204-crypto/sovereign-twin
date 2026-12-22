@@ -392,7 +392,7 @@ refused, and has no code path.
 ## 9. Testing
 
 ```bash
-python -m unittest discover -s tests -t .          # 1950 tests, no network
+python -m unittest discover -s tests -t .          # 1954 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance
 python scripts/host_acceptance.py --simulated      # no desktop needed
 ```
@@ -519,6 +519,15 @@ the receipt records what ran, what it printed and what the check observed.
   `EXECUTED_UNVERIFIED` with both identities, because the input has already happened.
   Binding is not atomic: Win32 offers no "click inside this window" call, so the honest
   statement is that the target is checked as close to the input as this layer can get.
+- **Delete in a canvas web app grades as editing.** A web view exposes its content as
+  a document, so Delete with the focus in one is judged as text editing. In most such
+  applications that is undoable; in some it is not. It is the same class as a button
+  named "Go", and it is stated rather than guessed at.
+- **The Win32 fallback carries no focus information, so keys there always ask.** The
+  focused element is read through UI Automation; when UI Automation is unavailable and
+  the Win32 child tree is what answered, nothing can say what has the focus, and Enter
+  or Delete in that window asks every time. That is the safe direction, and it is a
+  cost of the fallback rather than a bug.
 - **The focus is read through `GetFocusedElement`, and that call is Windows evidence.**
   The tests for it use a stand-in for the automation API and prove the wiring, the
   three-state handling and the decisions around it. They do not prove what real UI
