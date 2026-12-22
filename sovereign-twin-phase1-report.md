@@ -271,7 +271,10 @@ thread usable. All eight are **not run** here.
 
 **Finding C - the numbers are generated.** `scripts/phase1_numbers.py` derives every
 figure from the tests and from git, and `tests/test_report_consistency.py` runs its
-`--check` in CI, so a document that disagrees with the code fails the build. That is
+`--check` in CI, so a document that disagrees with the code fails the build. A CI
+checkout that cannot see the base commit reports the commit count as unverifiable
+rather than as zero - the first run of this check failed on exactly that, which is how
+the shallow-clone case was found. That is
 the fix for the class of defect, not for the instance: the report's commit list is
 generated from `git log`, and the totals are counted, not typed.
 

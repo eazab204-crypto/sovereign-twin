@@ -46,4 +46,7 @@ class TestTheDocumentsAgreeWithTheCode(unittest.TestCase):
         self.assertGreater(data["tests"], 2000)
         self.assertEqual(data["native"], data["per_module"]["test_phase1_uia_windows.py"])
         self.assertGreaterEqual(data["enter_scenarios"], 8)
-        self.assertGreaterEqual(data["commits"], 60)
+        # None means this checkout cannot see the base commit (a shallow CI clone);
+        # the check reports that rather than pretending the branch is empty.
+        if data["commits"] is not None:
+            self.assertGreaterEqual(data["commits"], 60)

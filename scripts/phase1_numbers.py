@@ -47,10 +47,23 @@ def enter_scenarios() -> int:
     return len(re.findall(r"^\s+def test_", body, flags=re.M)) - 0, body.count("self._deliver_enter()")
 
 
-def commits() -> int:
-    result = subprocess.run(["git", "rev-list", "--count", f"{BASE}..HEAD"],
-                            cwd=ROOT, capture_output=True, text=True)
-    return int(result.stdout.strip() or 0)
+def commits():
+    """Commits since the Phase 1 base, or None when this checkout cannot say.
+
+    A CI checkout can be shallow or a tarball, in which case the base commit is not
+    there and the count is unknowable. That is a fact to report, not a failure: the
+    check skips this comparison and says why, rather than pretending the branch has
+    zero commits.
+    """
+    try:
+        result = subprocess.run(["git", "rev-list", "--count", f"{BASE}..HEAD"],
+                                cwd=ROOT, capture_output=True, text=True)
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    text = result.stdout.strip()
+    return int(text) if text.isdigit() else None
 
 
 def numbers() -> dict:
@@ -80,6 +93,8 @@ def check() -> int:
                                 f"{data['tests']}")
     for stated in re.findall(r"rev-list --count 3fc4ab6..HEAD\S* on this branch gets (\d+)",
                              report):
+        if data["commits"] is None:
+            break
         if int(stated) not in (data["commits"], data["commits"] + 1):
             problems.append(f"report: 'gets {stated}' commits, but git says "
                             f"{data['commits']} (or {data['commits'] + 1} once this "
@@ -103,9 +118,11 @@ def check() -> int:
         print(f"MISMATCH: {problem}")
     if problems:
         return 1
+    commit_note = ("commits not verifiable in this checkout" if data["commits"] is None
+                   else f"{data['commits']} commits on this branch")
     print(f"OK: {data['tests']} tests, {data['native']} native checks, "
           f"{data['enter_scenarios']} of them deliver Enter through SendInput, "
-          f"{data['commits']} commits on this branch")
+          f"{commit_note}")
     return 0
 
 
