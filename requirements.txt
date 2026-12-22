@@ -40,12 +40,25 @@ python-bidi>=0.5,<1
 # packaging, tracked on its own.
 google-re2==1.1.20251105
 
-# --- Phase 1: the Windows host agent (optional) --------------------------
-# The host agent's structured UI Automation tree needs comtypes: a Windows-only
-# package with a type-library generation step, so it cannot be a hard dependency
-# of a project that installs on Linux. Without it the agent inspects a window's
-# Win32 control tree instead and the receipt says which source answered.
+# --- Phase 1: the Windows host agent (optional, and deliberately so) ------
+# comtypes is what the host agent uses to reach UI Automation: the control tree,
+# the focused element (GetFocusedElement) and the dialog's default button. It is a
+# Windows-only package with a type-library generation step, so it cannot be a hard
+# dependency of a project that installs on Linux.
+#
+# The decision, in one place: comtypes is OPTIONAL, and a machine without it gets
+# the conservative path rather than a quiet downgrade. Without it there is no
+# control tree from UI Automation, so the Win32 child windows answer instead; they
+# can positively identify a standard control by its class and caption, they cannot
+# say which control has the focus and they cannot say which button is the default.
+# The consequence is visible in every receipt rather than hidden: `gui.source` says
+# `win32` or `none` instead of `uia`, the kind is `root_only` or `no_accessibility`
+# where nothing could be seen, and Enter, Space and Delete in such a window ask.
+#
+# To enable it on the machine that runs the acceptance:
 #   pip install comtypes
+#   python -c "from core.host import uia; print(uia.available_reason() or 'available')"
+#   python -m unittest tests.test_phase1_uia_windows -v     # real UIA, local only
 # comtypes>=1.4,<2
 
 # --- Phase 1: time zones on Windows --------------------------------------
