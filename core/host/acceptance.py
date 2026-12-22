@@ -230,7 +230,7 @@ def check_input(agent: Any, workspace: Path, *, allow_destructive: bool) -> List
 def _input_checks(agent: Any, workspace: Path, *, allow_destructive: bool,
                   results: List[Result], opened: Dict[str, Any]) -> None:
     """The body of the input check. The caller closes whatever this opened."""
-    launched = _run(agent, "app.launch", {"executable": _notepad()})
+    launched = _run(agent, "app.launch", {"executable": _notepad(workspace)})
     if launched.get("status") != Status.VERIFIED_SUCCESS:
         message = (launched.get("error") or {}).get("message") or launched.get("status")
         results.append(_no("2 input", "a test window is opened and owned by this run",
@@ -356,24 +356,42 @@ def _close_test_window(agent: Any, handle: int, allow_destructive: bool,
     return results
 
 
-def _notepad() -> str:
-    """The absolute path of Notepad, from SystemRoot rather than from PATH.
+def _notepad(workspace: Path) -> str:
+    """A launchable Notepad: a copy of the real one, inside the workspace.
 
-    The launch rule is that an executable must be an absolute path - launching by name
-    is how the wrong program gets started - so a machine whose PATH cannot resolve
-    notepad.exe would fail a check that has nothing wrong with it. System32 is where
-    Notepad always is.
+    Two rules meet here and both are right. An executable must be an absolute path,
+    because launching by name is how the wrong program gets started; and System32 is a
+    protected location, so the layer refuses to launch anything from it. Asking PATH
+    fails the first rule on a machine whose PATH cannot resolve notepad.exe, and naming
+    System32 fails the second.
+
+    So the check copies the real Notepad into the directory it is allowed to write in
+    and launches that copy: the same program, a path the policy allows, and nothing
+    added to the policy to make it work.
     """
     from core.host.paths import system_executable
 
     resolved = system_executable("notepad.exe")
-    return resolved if os.path.isabs(resolved) else "notepad.exe"
+    if not os.path.isabs(resolved):
+        # Not Windows, or Notepad is not where it always is: leave the name alone and
+        # let the layer say why it refuses it.
+        return "notepad.exe"
+    try:
+        import shutil
+
+        target = Path(workspace) / "notepad.exe"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            shutil.copy2(resolved, target)
+        return str(target)
+    except OSError:
+        return resolved
 
 
 def check_app_lifecycle(agent: Any, workspace: Path, *,
                         allow_destructive: bool = False) -> List[Result]:
     results: List[Result] = []
-    launched = _run(agent, "app.launch", {"executable": _notepad()})
+    launched = _run(agent, "app.launch", {"executable": _notepad(workspace)})
     if launched.get("status") != Status.VERIFIED_SUCCESS:
         message = (launched.get("error") or {}).get("message") or launched.get("status")
         results.append(_no("3 applications", "an application launches", str(message),

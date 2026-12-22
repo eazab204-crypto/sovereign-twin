@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 82 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 83 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -665,13 +665,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-82 commits, then this document, which is the 83rd. Its own sha
+83 commits, then this document, which is the 84th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 83.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 84.
 
 ```
 this commit  The report's numbers are this run's numbers
+e344ec8 The approval is wired through, and the total is 36 however a group ends
 fe5cabd The first real Windows run: generate the type library, resolve System32, keep the total fixed
 834ea22 Section E cites the run on the code commit, and the handoff is runnable as written
 820ee36 The isolation check asserts the worker held an apartment at all
