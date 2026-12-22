@@ -1,0 +1,318 @@
+"""The real Windows host: one class, every call through :mod:`core.host.winapi`.
+
+This is the backend the receipts say ``windows`` for. It is thin on purpose: it
+turns Win32 facts into the frozen dataclasses the rest of the layer speaks, and
+it does no policy of its own. Whether an action is allowed is decided above it,
+by :class:`core.host.policy.HostPolicy`, and whether it worked is decided above
+it too, by the facade. A backend that also made decisions would be a second place
+to look for a bug.
+
+Two honest limits live here rather than in a document:
+
+* **A hosted runner has no interactive user session.** ``windows-latest`` runs
+  the job in a service session with a desktop that no person is sitting at.
+  Enumerating windows, capturing the session's screen, creating a window,
+  inspecting controls and running processes all work there; *pixels a person can
+  see* and *input that lands in the foreground application* do not, and the
+  tests that need those are marked local acceptance rather than passed off as
+  green.
+* **Process start time and owner are not read.** They need a token query per
+  process and are not part of any Phase 1 verification; the fields are present
+  and empty, which is the honest form of "not collected".
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import subprocess
+import time
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from core.host import uia, winapi
+from core.host.backend import (
+    Capture,
+    Control,
+    HostBackend,
+    Monitor,
+    ProcessInfo,
+    Rect,
+    WindowInfo,
+)
+from core.host.errors import HostUnavailable, InvalidArgument, TargetNotFound
+
+#: How long a window close is given before the caller is told it did not close.
+CLOSE_TIMEOUT_S = 5.0
+
+
+class WindowsBackend(HostBackend):
+    """The Win32 implementation of :class:`HostBackend`."""
+
+    name = "windows"
+    platform = "nt"
+    interactive = True
+    limitations = (
+        "on a hosted Windows runner there is no interactive user session: window "
+        "enumeration, capture, process control and command execution work, while "
+        "pixel content and input delivery are local acceptance",
+        "process start time and owner are not collected in Phase 1",
+    )
+
+    def __init__(self, *, clock: Any = time.time) -> None:
+        if os.name != "nt":
+            raise HostUnavailable(
+                "WindowsBackend can only be built on Windows; this process is on "
+                f"{os.name!r}")
+        winapi._libs()  # fail now, with a reason, rather than on the first call
+        self.clock = clock
+        self._process_names: Dict[int, str] = {}
+
+    # ---------------------------------------------------------- perception
+    def monitors(self) -> List[Monitor]:
+        rects = winapi.monitor_rects()
+        if not rects:
+            width = int(winapi._libs()["user32"].GetSystemMetrics(0) or 0)
+            height = int(winapi._libs()["user32"].GetSystemMetrics(1) or 0)
+            rects = [{"left": 0, "top": 0, "right": width, "bottom": height, "primary": True}]
+        return [Monitor(index=index, rect=Rect(item["left"], item["top"], item["right"],
+                                               item["bottom"]),
+                        primary=bool(item["primary"]), name=f"monitor-{index}")
+                for index, item in enumerate(rects)]
+
+    def capture(self, *, rect: Optional[Rect] = None, monitor: Optional[int] = None,
+                window: Optional[int] = None) -> Capture:
+        if window is not None:
+            area = Rect.from_any(winapi.window_rect(int(window)))
+            source = f"window:{window}"
+        elif monitor is not None:
+            monitors = self.monitors()
+            chosen = next((item for item in monitors if item.index == int(monitor)), None)
+            if chosen is None:
+                raise TargetNotFound(f"there is no monitor {monitor}; this desktop has "
+                                     f"{[item.index for item in monitors]}")
+            area = chosen.rect
+            source = f"monitor:{monitor}"
+        elif rect is not None:
+            area = Rect.from_any(rect)
+            source = "region"
+        else:
+            monitors = self.monitors()
+            area = Rect(min(item.rect.left for item in monitors),
+                        min(item.rect.top for item in monitors),
+                        max(item.rect.right for item in monitors),
+                        max(item.rect.bottom for item in monitors))
+            source = "desktop"
+        if area.width <= 0 or area.height <= 0:
+            raise InvalidArgument(f"the capture area is empty: {area.as_dict()}")
+        raw, width, height = winapi.capture_bgra(area.left, area.top, area.width, area.height,
+                                                 window=window)
+        return Capture(png=_png_from_bgra(raw, width, height), width=width, height=height,
+                       source=source, rect=area)
+
+    def list_windows(self, *, visible_only: bool = True) -> List[WindowInfo]:
+        self._refresh_process_names()
+        found: List[WindowInfo] = []
+        for handle in winapi.enum_windows():
+            try:
+                info = self._window_info(handle)
+            except TargetNotFound:
+                continue
+            if visible_only and not info.visible:
+                continue
+            found.append(info)
+        return found
+
+    def window_info(self, handle: int) -> WindowInfo:
+        if not winapi.is_window(int(handle)):
+            raise TargetNotFound(f"there is no window with handle {handle}")
+        self._refresh_process_names()
+        return self._window_info(int(handle))
+
+    def _window_info(self, handle: int) -> WindowInfo:
+        flags = winapi.window_flags(handle)
+        rect = winapi.window_rect(handle)
+        pid = winapi.window_pid(handle)
+        return WindowInfo(
+            handle=int(handle), title=winapi.window_text(handle),
+            class_name=winapi.class_name(handle), process_id=pid,
+            process_name=self._process_names.get(pid, ""),
+            rect=Rect(int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)),
+            visible=flags["visible"], minimized=flags["minimized"],
+            maximized=flags["maximized"], enabled=flags["enabled"])
+
+    def active_window(self) -> Optional[WindowInfo]:
+        handle = winapi.foreground_window()
+        if not handle:
+            return None
+        try:
+            return self.window_info(handle)
+        except TargetNotFound:
+            return None
+
+    def children(self, handle: int) -> List[Control]:
+        if not winapi.is_window(int(handle)):
+            raise TargetNotFound(f"there is no window with handle {handle}")
+        controls: List[Control] = []
+        for child in winapi.enum_children(int(handle)):
+            try:
+                flags = winapi.window_flags(child)
+                rect = winapi.window_rect(child)
+            except TargetNotFound:
+                continue
+            controls.append(Control(
+                handle=int(child), class_name=winapi.class_name(child),
+                text=winapi.window_text(child),
+                rect=Rect(int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)),
+                visible=flags["visible"], enabled=flags["enabled"]))
+        return controls
+
+    def uia_tree(self, handle: int, max_depth: int = 4) -> Dict[str, Any]:
+        return uia.tree(int(handle), max_depth=max_depth)
+
+    # --------------------------------------------------------------- input
+    def pointer_position(self) -> Tuple[int, int]:
+        return winapi.cursor_position()
+
+    def move_mouse(self, x: int, y: int) -> None:
+        if not winapi.set_cursor_position(int(x), int(y)):
+            raise HostUnavailable(f"the pointer could not be moved to ({x}, {y})")
+
+    def click(self, x: int, y: int, *, button: str = "left", double: bool = False) -> None:
+        if button not in ("left", "right", "middle"):
+            raise InvalidArgument(f"button has to be left, right or middle, not {button!r}")
+        winapi.click(int(x), int(y), button=button, double=bool(double))
+
+    def scroll(self, x: int, y: int, clicks: int) -> None:
+        winapi.scroll(int(x), int(y), int(clicks))
+
+    def drag(self, from_x: int, from_y: int, to_x: int, to_y: int) -> None:
+        winapi.drag(int(from_x), int(from_y), int(to_x), int(to_y))
+
+    def press_key(self, key: str, modifiers: Sequence[str] = ()) -> None:
+        winapi.press_key(str(key), [str(item) for item in modifiers])
+
+    def type_text(self, text: str, *, interval_ms: int = 0) -> int:
+        return int(winapi.type_text(str(text), interval_ms=int(interval_ms)))
+
+    # ------------------------------------------------------------- windows
+    def focus_window(self, handle: int) -> None:
+        if not winapi.is_window(int(handle)):
+            raise TargetNotFound(f"there is no window with handle {handle}")
+        winapi.focus_window(int(handle))
+
+    def show_window(self, handle: int, state: str) -> None:
+        if not winapi.is_window(int(handle)):
+            raise TargetNotFound(f"there is no window with handle {handle}")
+        command = {"minimize": winapi.SW_SHOWMINIMIZED,
+                   "maximize": winapi.SW_SHOWMAXIMIZED,
+                   "restore": winapi.SW_RESTORE}.get(str(state))
+        if command is None:
+            raise InvalidArgument(f"state has to be minimize, maximize or restore, not {state!r}")
+        winapi.show_window(int(handle), command)
+
+    def move_window(self, handle: int, x: int, y: int, width: int, height: int) -> None:
+        if not winapi.is_window(int(handle)):
+            raise TargetNotFound(f"there is no window with handle {handle}")
+        if int(width) <= 0 or int(height) <= 0:
+            raise InvalidArgument("a window has to have a positive width and height")
+        winapi.move_window(int(handle), int(x), int(y), int(width), int(height))
+
+    def close_window(self, handle: int, *, force: bool = False,
+                     timeout_s: float = CLOSE_TIMEOUT_S) -> bool:
+        if not winapi.is_window(int(handle)):
+            raise TargetNotFound(f"there is no window with handle {handle}")
+        pid = winapi.window_pid(int(handle))
+        winapi.post_close(int(handle))
+        deadline = self.clock() + max(0.1, float(timeout_s))
+        while self.clock() < deadline:
+            if not winapi.is_window(int(handle)):
+                return True
+            time.sleep(0.05)
+        if not force:
+            return False
+        # A forced close ends the process that owns the window. It is the caller's
+        # approval that makes this reachable at all, and the receipt says so.
+        if pid:
+            winapi.terminate_process(pid)
+        deadline = self.clock() + max(0.1, float(timeout_s))
+        while self.clock() < deadline:
+            if not winapi.is_window(int(handle)):
+                return True
+            time.sleep(0.05)
+        return False
+
+    # --------------------------------------------------- apps and processes
+    def launch(self, executable: str, arguments: Sequence[str] = (), cwd: str = "") -> int:
+        path = str(executable or "").strip()
+        if not path:
+            raise InvalidArgument("an executable path is required")
+        if not os.path.isabs(path):
+            raise InvalidArgument(
+                f"{path!r} is not an absolute path; a launch by name is how the wrong "
+                "program gets started")
+        if not os.path.isfile(path):
+            raise TargetNotFound(f"{path} does not exist")
+        process = subprocess.Popen([path, *[str(item) for item in arguments]],
+                                   cwd=str(cwd) or None, close_fds=True)
+        return int(process.pid)
+
+    def list_processes(self) -> List[ProcessInfo]:
+        return [ProcessInfo(pid=item["pid"], name=item["name"],
+                            parent_pid=item["parent_pid"], status="running")
+                for item in winapi.process_snapshot()]
+
+    def process_info(self, pid: int) -> ProcessInfo:
+        for item in winapi.process_snapshot():
+            if int(item["pid"]) == int(pid):
+                return ProcessInfo(pid=int(item["pid"]), name=item["name"],
+                                   executable=winapi.process_path(int(pid)),
+                                   parent_pid=int(item["parent_pid"]), status="running")
+        raise TargetNotFound(f"there is no running process {pid}")
+
+    def terminate(self, pid: int, *, force: bool = False) -> bool:
+        return bool(winapi.terminate_process(int(pid)))
+
+    # ---------------------------------------------------------- environment
+    def _refresh_process_names(self) -> None:
+        try:
+            self._process_names = {item["pid"]: item["name"]
+                                   for item in winapi.process_snapshot()}
+        except HostUnavailable:
+            self._process_names = {}
+
+    def session_info(self) -> Dict[str, Any]:
+        info = super().session_info()
+        foreground = winapi.foreground_window()
+        info["foreground_window"] = foreground
+        info["monitors"] = len(self.monitors())
+        info["session_id"] = _session_id()
+        return info
+
+
+def _session_id() -> int:
+    """The Windows session id, which is how a runner's service session is spotted."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        pid = kernel32.GetCurrentProcessId()
+        session = wintypes.DWORD(0)
+        if kernel32.ProcessIdToSessionId(pid, ctypes.byref(session)):
+            return int(session.value)
+    except Exception:  # noqa: BLE001 - a session id that cannot be read is 0
+        return 0
+    return 0
+
+
+def _png_from_bgra(raw: bytes, width: int, height: int) -> bytes:
+    """Encode a BGRA buffer as PNG. Pillow is already a dependency of the project."""
+    try:
+        from PIL import Image
+    except ImportError as exc:  # pragma: no cover - Pillow is in requirements
+        raise HostUnavailable(f"Pillow is needed to encode a capture: {exc}") from None
+    image = Image.frombytes("RGBA", (int(width), int(height)), raw)
+    buffer = io.BytesIO()
+    image.convert("RGB").save(buffer, format="PNG")
+    return buffer.getvalue()
