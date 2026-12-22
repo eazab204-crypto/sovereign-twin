@@ -643,9 +643,8 @@ def run(agent: Any, workspace: Path, *, allow_destructive: bool = False,
             seen = {item.name for item in produced}
             name = next((item for item in planned if item not in seen), planned[-1])
             failure = _no(label, name,
-                          f"the group failed after {len(seen)} checks, so this row is the "
-                          f"group's failure and not this check's outcome: "
-                          f"{type(exc).__name__}: {exc}")
+                          "the group failed, so this row is the group's failure and not "
+                          f"this check's outcome: {type(exc).__name__}: {exc}")
             produced = (produced + [failure] if name not in seen
                         else produced[:-1] + [failure])
         results.extend(_complete(label, produced))

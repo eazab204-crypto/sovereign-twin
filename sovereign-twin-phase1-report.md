@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 85 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 86 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -400,8 +400,18 @@ and PowerShell are in `%SystemRoot%\System32`, and neither resolved by name on t
 machine, so the input check refused to launch a program by name (correctly - that rule
 stays) and the PowerShell check reported WinError 2. Fixed by resolving the absolute path
 from `SystemRoot` instead of asking PATH: `core/host/paths.py` gained
-`system_executable()`, `core/host/acceptance.py` launches `System32\notepad.exe`, and
-`core/host/commands.py` runs `System32\WindowsPowerShell\v1.0\powershell.exe`. A
+`system_executable()`, `core/host/commands.py` runs
+`System32\WindowsPowerShell\v1.0\powershell.exe`, and `core/host/acceptance.py` copies
+`System32\notepad.exe` into the run directory and launches **the copy**. The copy is the
+point: `app.launch` declares `executable` as a path parameter, and the acceptance script
+confines path parameters to its workspace, so launching the System32 path would be
+refused as outside it - and adding an exception for System32 would widen the product's
+policy to make a test pass, which is not a trade this branch makes. The copy lives in the
+run directory until the next run clears it; if it cannot be made, the check falls back to
+the System32 path and the layer refuses it with its reason, which is a visible failure
+rather than a quiet pass. What that check proves is that a window this run opened
+receives real input; it does not prove that a protected system binary can be launched,
+because the policy forbids that by design and the check does not ask it to. A
 machine whose PATH is broken is now tested for what the product does, not for what its
 environment resolves.
 
@@ -665,13 +675,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-85 commits, then this document, which is the 86th. Its own sha
+86 commits, then this document, which is the 87th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 86.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 87.
 
 ```
 this commit  The report's numbers are this run's numbers
+fe6fc83 Section E cites the run on the code commit, Windows included
 55b821f The skip reason is the layer's own, and a group's failure is labelled as one
 b719a56 Launch a copy of Notepad from the workspace, not System32
 e344ec8 The approval is wired through, and the total is 36 however a group ends

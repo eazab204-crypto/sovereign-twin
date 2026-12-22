@@ -625,7 +625,9 @@ library, because comtypes writes its wrapper into `comtypes.gen` the first time 
 asked for one; `core/host/uia.py` asks, so the suite runs on a fresh machine with no
 manual generation step. Notepad and PowerShell are found under `%SystemRoot%\System32`
 rather than through PATH, so a machine whose PATH cannot resolve them still runs those
-checks.
+checks. Notepad is not launched from System32 - the policy confines a launch to the
+workspace - so the check copies it into the run directory and launches the copy, and
+PowerShell is run from `System32\WindowsPowerShell\v1.0` directly.
 
 The COM checks assert each claim they print rather than asserting only that the call
 succeeded: an apartment that already exists is used and not owned, a worker thread holds
