@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 36 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 39 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -84,6 +84,13 @@ action refuses) and after it (the receipt is `EXECUTED_UNVERIFIED`, never
 back `APPROVAL_REQUIRED` rather than a grant, and an approval prompt that names the
 window by its title and process, with the handle kept.
 
+**2a. A drag is bound at both ends.** A drag was authorised against the window
+under its start point and released anywhere, so a drag from Notepad that ended in a
+terminal pasted into it and passed every check. The end point is now read and judged
+like the start: the drop has to land in the window the drag was authorised against and
+that window cannot be a shell. A drag between two windows is refused, which is
+recorded in the document's limitations.
+
 **2b. The click is bound to its window.** The click path had the key path's defect
 one operation over: the target was resolved for the decision and then forgotten.
 Now the resolved window's identity - handle, process, window class - is part of the
@@ -94,6 +101,14 @@ after it. An ordinary application window is still clicked without asking. Two ho
 tests fail against the commit before the fix: a terminal appearing under the point
 between the decision and the click receives nothing, and an approval granted for one
 terminal cannot be spent on another.
+
+**2c. The two clocks on a receipt are one instant.** `timestamp_local` was built
+from the moment of stamping while `timestamp_utc` came from the action's start, so one
+receipt carried two instants apart by the action's duration. `local_zone` now takes
+the moment to show and the receipt passes its own start; on Windows the conversion
+goes through `astimezone()`, so that date's daylight saving applies rather than
+today's. Two tests assert the fields are the same instant on a receipt whose action
+was two hours ago.
 
 **3. Temporal and project context on receipts.** `timestamp_utc` (ISO 8601, Z),
 `timestamp_local` with offset, `timezone`, `project_id`, `session_id`, `agent_id` sit
@@ -122,10 +137,10 @@ purpose is to run something else (`mshta`, `regsvr32` with a remote scriptlet,
 destructive, so every one goes to the owner, and a refused verb is `DENIED` at the
 door rather than after the question.
 
-**5. Report reconciled** with the branch as it stands: 36 commits relative to
+**5. Report reconciled** with the branch as it stands: 39 commits relative to
 `3fc4ab6` (`git rev-list --count 3fc4ab6..HEAD` at the tip of this branch, this
-document included), 1885 tests, 117 Windows skips and 31 on each Linux job, CI run
-51000756025 on `c028f9a`, the capability matrix regenerated from `risk.py`, and local
+document included), 1887 tests, 117 Windows skips and 31 on each Linux job, CI run
+51002763919 on `4e7f307`, the capability matrix regenerated from `risk.py`, and local
 acceptance coverage stated per capability in section F. Every number in this document
 was read out of that run's log, not written before it.
 
@@ -160,21 +175,24 @@ risk ceiling; every destructive action through the approval store; every shell c
 through the refusal list including the encoded-command family with quoted payloads;
 secrets redacted out of receipts; input target-aware.
 
-Remaining risks, stated: the command families above; a grant forged in-process; a
+Remaining risks, stated: a window that changes between the re-read and the injection
+of the input - the receipt shows it as `EXECUTED_UNVERIFIED` with both window ids
+rather than preventing it, which is the honest limit of a re-read; the command
+families above; a grant forged in-process; a
 Windows tree kill that is a tree walk rather than a job object; a hung driver call
 abandoned on a daemon thread; a window title that names a shell only by coincidence
 would be over-gated rather than under-gated.
 
 ## E. CI
 
-Run 51000756025 on `c028f9a`:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51000756025
+Run 51002763919 on `4e7f307`:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51002763919
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 1885 tests in 99.357s`, `OK (skipped=31)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 1885 tests in 106.351s`, `OK (skipped=31)` |
-| Windows 3.10 (windows-latest) | success | `Ran 1885 tests in 179.367s`, `OK (skipped=117)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 1887 tests in 98.892s`, `OK (skipped=31)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 1887 tests in 96.420s`, `OK (skipped=31)` |
+| Windows 3.10 (windows-latest) | success | `Ran 1887 tests in 200.859s`, `OK (skipped=117)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
 The new security and timezone tests were read out of the Windows log, not assumed:
@@ -194,7 +212,7 @@ real browser, 6 `setrlimit`, 2 `killpg`, 1 `flock`, 1 fake Blender and 1 Playwri
 118 lines for 117 skips, because `test_the_posix_group_kill_is_the_one_used` prints a
 skip line in two places under one count.
 
-Local, this session: 1885 tests green in five chunks covering all 34 modules.
+Local, this session: 1887 tests green in five chunks covering all 34 modules.
 
 ## F. Capability verification matrix
 
@@ -285,13 +303,16 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-Thirty-five commits, then this document, which is the thirty-sixth. Its own sha
+Thirty-eight commits, then this document, which is the thirty-ninth. Its own sha
 cannot appear in its own text, so the first line below names it rather than carrying
 a sha that would be wrong the moment the file is committed. A reader who runs
-`git rev-list --count 3fc4ab6..HEAD` on this branch gets 36.
+`git rev-list --count 3fc4ab6..HEAD` on this branch gets 39.
 
 ```
 this commit  The report's numbers are this run's numbers
+4e7f307 A drag's drop is authorised too
+dc2a415 Both clocks on a receipt are the same instant
+4c011a2 The report's numbers are this run's numbers, at 36 commits
 c028f9a Windows has no IANA database, and the runner is allowed to be in UTC
 82a2b57 The local time on a receipt is the machine's, or it says it does not know
 8fc70de A click is bound to the window it was authorised against
