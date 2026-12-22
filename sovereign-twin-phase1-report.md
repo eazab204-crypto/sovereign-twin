@@ -311,19 +311,28 @@ whole of the claim. It is not "all tests passed": the native half has not run.
 
 ## E. CI
 
-The run for this commit is named in the message that carries this report; the table
-below is filled from its log and from nothing else.
+Run 51120409854 on `7e22491`:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51120409854
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | pending | |
-| Python 3.11 (ubuntu-latest) | pending | |
-| Windows 3.10 (windows-latest) | pending | |
-| Docker image builds (ubuntu-latest) | pending | |
+| Python 3.10 (ubuntu-latest) | success | `Ran 2075 tests in 98.533s`, `OK (skipped=63)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 2075 tests in 97.399s`, `OK (skipped=63)` |
+| Windows 3.10 (windows-latest) | success | `Ran 2075 tests in 169.694s`, `OK (skipped=149)` |
+| Docker image builds (ubuntu-latest) | success | builds only |
 
-**Real UI Automation, real Enter activation and the real COM apartment were not
-exercised in CI.** All thirty-two native checks skip there with their reason, and a
-skip is not a pass.
+Skips are 63 on Linux and 149 on Windows. The difference is the platform: 32 native
+checks (UI Automation, real Enter activation, the COM apartment) skip everywhere
+because no hosted runner has an interactive session, and 86 more skip only on Windows
+for reasons that are about POSIX. **Real UI Automation, real Enter activation and the
+real COM apartment were not exercised in CI.** A skip is not a pass.
+
+Two earlier runs of this round failed and are worth naming: 51119429532 on `186338c`
+failed on the new consistency check, because a CI checkout does not carry the Phase 1
+base commit and the script read that as zero commits. `7e22491` fixes the check to
+report the count as unverifiable there instead of failing.
+
+Local, this session: 2075 tests green in chunks over all 40 modules.
 
 ## F. Capability verification matrix
 
@@ -414,10 +423,10 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-Sixty-seven commits, then this document, which is the sixty-eighth. Its own sha
+Sixty-nine commits, then this document, which is the seventieth. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 68.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 70.
 
 ```
 this commit  The report's numbers are this run's numbers
