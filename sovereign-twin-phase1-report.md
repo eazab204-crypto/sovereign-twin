@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 51 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 54 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -83,6 +83,15 @@ action refuses) and after it (the receipt is `EXECUTED_UNVERIFIED`, never
 `VERIFIED_SUCCESS`). Tests include a direct tool call with a terminal target coming
 back `APPROVAL_REQUIRED` rather than a grant, and an approval prompt that names the
 window by its title and process, with the handle kept.
+
+**1d. Sequences and the default button.** Ctrl+A then Delete is one action, so the
+facade keeps a bounded key state - window, control identity, dialog context digest, 120
+seconds - and a Delete after a select-all in the same place is judged as removing the
+selection. A text field stays editing, which is the case the rule must not break. Enter
+is judged by the effective target: the focused control when it is a button, the dialog's
+default button when the provider names one, and a question when buttons exist and none
+can be identified as the default. Real UI Automation now has its own local-only test
+module against a native window, which CI does not run.
 
 **1c. Six answers, the Delete key, real focus, and the dialog in the approval.**
 The classification now returns one of six named kinds - `identified_safe`,
@@ -167,10 +176,10 @@ purpose is to run something else (`mshta`, `regsvr32` with a remote scriptlet,
 destructive, so every one goes to the owner, and a refused verb is `DENIED` at the
 door rather than after the question.
 
-**5. Report reconciled** with the branch as it stands: 51 commits relative to
+**5. Report reconciled** with the branch as it stands: 54 commits relative to
 `3fc4ab6` (`git rev-list --count 3fc4ab6..HEAD` at the tip of this branch, this
-document included), 1954 tests, 117 Windows skips and 31 on each Linux job, CI run
-51023418899 on `ed2843a`, the capability matrix regenerated from `risk.py`, and local
+document included), 1974 tests, 122 Windows skips and 36 on each Linux job, CI run
+51045479498 on `072f50a`, the capability matrix regenerated from `risk.py`, and local
 acceptance coverage stated per capability in section F. Every number in this document
 was read out of that run's log, not written before it.
 
@@ -221,14 +230,14 @@ would be over-gated rather than under-gated.
 
 ## E. CI
 
-Run 51023418899 on `ed2843a`:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51023418899
+Run 51045479498 on `072f50a`:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51045479498
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 1954 tests in 113.246s`, `OK (skipped=31)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 1954 tests in 97.925s`, `OK (skipped=31)` |
-| Windows 3.10 (windows-latest) | success | `Ran 1954 tests in 186.108s`, `OK (skipped=117)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 1974 tests in 97.068s`, `OK (skipped=36)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 1974 tests in 92.492s`, `OK (skipped=36)` |
+| Windows 3.10 (windows-latest) | success | `Ran 1974 tests in 173.176s`, `OK (skipped=122)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
 The new security and timezone tests were read out of the Windows log, not assumed:
@@ -242,13 +251,18 @@ Windows ships no IANA database, so a configured zone could not resolve there. Bo
 are fixed in `c028f9a` (a Windows-only `tzdata` dependency, and tests that check
 identity rather than the absence of the string "UTC").
 
-Skips on the Windows runner: 117, every one with a written reason. The printed reason
+Skips on the Windows runner: 122, every one with a written reason. Five of those are
+new: `tests/test_phase1_uia_windows.py` needs Windows, comtypes and an interactive
+desktop, and comtypes is not installed on the hosted runner, so **real UI Automation
+was not exercised in CI**. The same five skip on both Linux jobs, which is why those
+read 36. A skip is not a pass: the real-automation checks are the owner's to run, with
+`python -m unittest tests.test_phase1_uia_windows -v` on the machine with the desktop. The printed reason
 lines are 40 POSIX permission bits, 40 POSIX shell-script fake engines, 27 missing
 real browser, 6 `setrlimit`, 2 `killpg`, 1 `flock`, 1 fake Blender and 1 Playwright -
 118 lines for 117 skips, because `test_the_posix_group_kill_is_the_one_used` prints a
 skip line in two places under one count.
 
-Local, this session: 1954 tests green in five chunks covering all 35 modules.
+Local, this session: 1974 tests green in five chunks covering all 35 modules.
 
 ## F. Capability verification matrix
 
@@ -339,13 +353,16 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-Fifty commits, then this document, which is the fifty-first. Its own sha
+Fifty-three commits, then this document, which is the fifty-fourth. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 51.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 54.
 
 ```
 this commit  The report's numbers are this run's numbers
+072f50a Real UI Automation is local acceptance, and comtypes stays optional
+95332ab A sequence is judged as a sequence, and Enter by what it would activate
+ed59a70 The count is the count a reader gets
 4c8b79c The report's numbers are this run's numbers, at 49 commits
 a54af97 The report's numbers are this run's numbers, at 49 commits
 ed2843a A key is recorded as the control it would activate

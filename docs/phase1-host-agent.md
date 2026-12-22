@@ -196,6 +196,27 @@ answer is one of these, and the receipt says which:
 | `root_only` | the tree is a window and nothing else | yes |
 | `no_accessibility` | nothing could be inspected, or the tree came back empty | yes |
 
+Two things the keyboard needs beyond one key at a time.
+
+**A sequence is one action.** Ctrl+A then Delete removes what was selected, and
+neither key says that alone. The facade keeps a bounded key state - the window, the
+control's identity, the dialog context digest, and a 120-second lifetime - and a
+Delete or Backspace that follows a select-all in the same place is judged as removing
+the selection. A text field is the exception that keeps the layer usable: select all
+and delete in an edit is still editing, because that is what the field is for. A list,
+a grid, a tree or a document area is not. The state is cleared by a click, a drag,
+typing, a different control, a different window, a changed dialog, or the clock - and
+each of those is a test, because a stale selection is worse than no selection at all.
+
+**Enter may not activate what has the focus.** Windows activates the dialog's default
+button when the focused control does not take Enter itself, so a focus on Cancel with a
+Delete default is one keystroke from deleting. The effective target is what gets
+judged: the focused control when it is a button, the default button when the provider
+names one (`UIA_IsDefaultPropertyId`), and a question when the window has buttons and
+none can be identified as the default. That last case is every Win32-only window,
+because the child-window tree does not say which button is the default - so Enter there
+asks. The effective target's identity, not the focus's, is what the approval covers.
+
 The keyboard has the same shape. Enter and Space take the focused control's judgement.
 The Delete key is judged by what has the focus, because it is two keys: in a text field
 it removes the character after the caret, and in a list it removes the selection. An
@@ -391,6 +412,33 @@ refused, and has no code path.
 
 ## 9. Testing
 
+What is proved where, in four separate columns, because they are four different
+claims and this document will not let them run together.
+
+| Claim | How it is proved | Where |
+| --- | --- | --- |
+| the logic: classification, approvals, digests, sequences, the facade | automated tests against the simulated desktop and the Win32-free path | every CI run, Linux and Windows |
+| the Windows bindings: capture, focus, input, process control, the automation tree | the acceptance script on a real desktop | the owner's machine |
+| real UI Automation: `GetFocusedElement`, the tree, the default button | `tests/test_phase1_uia_windows.py` against a native window the test creates | the owner's machine: Windows, comtypes, an interactive desktop |
+| nothing at all | a skip is not evidence | a hosted runner reports these as skipped, never as passed |
+
+The third row is the one that matters here. Every other test of the automation layer
+uses a stand-in for the API, and a stand-in proves wiring: that the three states are
+kept apart, that a failure cannot fall through to safe, that the decision reads what it
+should. It does not prove what real UI Automation returns on a real window. That is the
+last row's business, it runs with `python -m unittest tests.test_phase1_uia_windows -v`
+on the machine with the desktop, and the report says plainly that CI did not run it.
+
+comtypes is optional, and that is a decision rather than an accident: it is a
+Windows-only package with a type-library generation step, and a project that installs on
+Linux cannot depend on it. Without it the Win32 child windows answer - they can
+positively identify a standard control by its class and caption, they cannot say which
+control has the focus and they cannot say which button is the default. So on such a
+machine `gui.source` in the receipt is `win32` or `none` rather than `uia`, and Enter,
+Space and Delete ask in any window where nothing could be identified. The receipt says
+which source answered, so the conservative path is visible rather than looking like a
+normal safe answer.
+
 ```bash
 python -m unittest discover -s tests -t .          # 1974 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance
@@ -519,6 +567,12 @@ the receipt records what ran, what it printed and what the check observed.
   `EXECUTED_UNVERIFIED` with both identities, because the input has already happened.
   Binding is not atomic: Win32 offers no "click inside this window" call, so the honest
   statement is that the target is checked as close to the input as this layer can get.
+- **The sequence state is cleared by what the layer can see.** A click, a drag, typing,
+  a different window, a different control, a changed dialog and the 120-second clock all
+  clear it. A selection changed from somewhere else - a keyboard shortcut the layer did
+  not route, an application's own menu, another program - is not seen, and the state
+  would still say a select-all happened. That is why it is bounded in time and why the
+  control and context identities are part of it.
 - **Delete in a canvas web app grades as editing.** A web view exposes its content as
   a document, so Delete with the focus in one is judged as text editing. In most such
   applications that is undoable; in some it is not. It is the same class as a button
