@@ -588,6 +588,24 @@ class TestTheHostToolAdapter(unittest.TestCase):
                              f"the tool exposes {forbidden}; a tool that approves its own "
                              "request makes the gate decorative")
 
+    def test_the_receipt_carries_the_session_the_runtime_is_in(self):
+        # A receipt with an empty session is a receipt nobody can trace back to
+        # the run that produced it. The tool is handed the runtime's session, and
+        # the receipt it writes says so; `project_id` has no source yet, and the
+        # document says that rather than pretending the field is filled.
+        from config.settings import Settings
+        from core.host.agent import agent_from_settings
+        from tools.host_tool import HostTool
+
+        backend = simulated_host(windows=["Notepad"])
+        tool = HostTool(Settings(), session_id="sess-9")
+        self.assertEqual(tool.session_id, "sess-9")
+        agent = agent_from_settings(Settings(), backend=backend, session_id="sess-9")
+        receipt = agent.execute("mouse.move", {"x": 10, "y": 10})
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+        self.assertEqual(receipt["session_id"], "sess-9", receipt)
+        self.assertEqual(receipt["project_id"], "")
+
     def test_a_capability_call_answers_with_the_operation_table(self):
         from tools.host_tool import HostTool
 

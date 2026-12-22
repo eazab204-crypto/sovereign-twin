@@ -648,7 +648,9 @@ def _backend_from_settings(settings: Any) -> HostBackend:
 
 def agent_from_settings(settings: Any, *, backend: Optional[HostBackend] = None,
                         gate: Any = None, audit: Any = None,
-                        redactor: Optional[SecretRedactor] = None) -> WindowsHostAgent:
+                        redactor: Optional[SecretRedactor] = None,
+                        session_id: str = "",
+                        project_id: str = "") -> WindowsHostAgent:
     """Build the host agent the runtime uses, from settings and the existing gate."""
     from core.host.backend import default_backend
     from core.host.commands import runner_from_settings
@@ -667,7 +669,7 @@ def agent_from_settings(settings: Any, *, backend: Optional[HostBackend] = None,
         evidence_dir=evidence,
         redactor=redactor,
         retries=int(getattr(settings, "host_retries", 1) or 0),
-        project_id=str(getattr(settings, "project_id", "") or ""),
-        session_id=str(getattr(settings, "session_id", "") or ""),
+        project_id=str(project_id or getattr(settings, "project_id", "") or ""),
+        session_id=str(session_id or getattr(settings, "session_id", "") or ""),
         timezone_name=str(getattr(settings, "timezone", "") or ""),
     )

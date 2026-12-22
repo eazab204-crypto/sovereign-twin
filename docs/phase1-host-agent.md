@@ -192,7 +192,12 @@ Alongside the epoch fields (`started_at`, `finished_at`, `duration_ms`, unchange
 `timestamp_utc` (ISO 8601, Z), `timestamp_local` with its offset, `timezone`,
 `project_id`, `session_id`, `agent_id`, the `action_id`, the operation and its
 parameters, the risk grade, the approval, the result, the checks, the evidence paths,
-any error and any warning. The wall-clock fields are additive: a receipt written
+any error and any warning.
+
+`session_id` is the runtime's own session, passed down from the orchestrator.
+`agent_id` is the requester. **`project_id` has no source in the product yet**: the
+field exists so the Phase 5 memory service has somewhere to put it, and it is empty
+until something fills it. It is named here rather than left looking populated. The wall-clock fields are additive: a receipt written
 before they existed still parses and verifies, and a test says so.
 
 ## 8. Capability matrix
@@ -251,7 +256,7 @@ refused, and has no code path.
 ## 9. Testing
 
 ```bash
-python -m unittest discover -s tests -t .          # 1869 tests, no network
+python -m unittest discover -s tests -t .          # 1874 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance
 python scripts/host_acceptance.py --simulated      # no desktop needed
 ```

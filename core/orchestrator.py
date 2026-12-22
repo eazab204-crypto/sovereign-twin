@@ -148,7 +148,7 @@ class SovereignOrchestrator:
                 # so a machine without one offers the tool and refuses the call
                 # with a reason rather than failing at boot.
                 "host",
-                lambda: HostTool(self.settings),
+                lambda: HostTool(self.settings, session_id=getattr(self, "session_id", "")),
             ),
         )
         # Stage 3 connectors only appear when they are configured, so an

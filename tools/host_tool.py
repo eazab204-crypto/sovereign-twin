@@ -68,9 +68,13 @@ class HostTool(BaseTool):
     }
 
     def __init__(self, settings: Any, *, agent: Optional[WindowsHostAgent] = None,
-                 gate: Any = None, redactor: Optional[SecretRedactor] = None) -> None:
+                 gate: Any = None, redactor: Optional[SecretRedactor] = None,
+                 session_id: str = "") -> None:
         super().__init__()
         self.settings = settings
+        # The session the runtime is running in, so a receipt says which one. The
+        # orchestrator passes it; a tool built on its own has none.
+        self.session_id = str(session_id or getattr(settings, "session_id", "") or "")
         self._agent = agent
         self._gate = gate
         self.redactor = redactor or SecretRedactor.from_settings(settings)
@@ -89,7 +93,8 @@ class HostTool(BaseTool):
             from core.host.agent import agent_from_settings
 
             self._agent = agent_from_settings(self.settings, gate=self._gate,
-                                              redactor=self.redactor)
+                                              redactor=self.redactor,
+                                              session_id=self.session_id)
         return self._agent
 
     # ------------------------------------------------------------ execute
