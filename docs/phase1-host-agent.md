@@ -157,7 +157,8 @@ activates whatever has the focus. So a click, and a key that activates something
 judged by the *control* they would reach.
 
 The control is resolved before the decision: for a click, the smallest element whose
-box contains the point; for Enter or Space, the element that has the focus. The
+box contains the point; for Space, the element that has the focus; for Enter, the
+control Windows would actually activate, which is not always the focused one. The
 resolution goes through `HostBackend.gui_tree`, which is UI Automation where an
 automation client exists (`ElementFromPoint`, `GetFocusedElement`, the element's role,
 name, automation id and the patterns it supports), the Win32 child windows otherwise,
@@ -199,23 +200,57 @@ answer is one of these, and the receipt says which:
 Two things the keyboard needs beyond one key at a time.
 
 **A sequence is one action.** Ctrl+A then Delete removes what was selected, and
-neither key says that alone. The facade keeps a bounded key state - the window, the
-control's identity, the dialog context digest, and a 120-second lifetime - and a
-Delete or Backspace that follows a select-all in the same place is judged as removing
-the selection. A text field is the exception that keeps the layer usable: select all
-and delete in an edit is still editing, because that is what the field is for. A list,
-a grid, a tree or a document area is not. The state is cleared by a click, a drag,
-typing, a different control, a different window, a changed dialog, or the clock - and
-each of those is a test, because a stale selection is worse than no selection at all.
+neither key says that alone. The facade keeps a bounded key state with five checks on
+it, and every one is applied before the state is believed:
 
-**Enter may not activate what has the focus.** Windows activates the dialog's default
-button when the focused control does not take Enter itself, so a focus on Cancel with a
-Delete default is one keystroke from deleting. The effective target is what gets
-judged: the focused control when it is a button, the default button when the provider
-names one (`UIA_IsDefaultPropertyId`), and a question when the window has buttons and
-none can be identified as the default. That last case is every Win32-only window,
-because the child-window tree does not say which button is the default - so Enter there
-asks. The effective target's identity, not the focus's, is what the approval covers.
+* the window handle, its process name and its window class - a handle is a number
+  Windows recycles, and a state that survives a process change describes a window that
+  is no longer there;
+* the focused control's identity, and a digest of the place (window title, dialog
+  title, dialog text) - a different control, or the same control in a changed dialog,
+  is a different place;
+* whether a select-all is in force, and whether a navigation key has moved since;
+* when it happened, against a 120-second lifetime.
+
+The state is written **after** the key is delivered, never at decision time: a
+select-all that was refused, or that is still waiting for an approval, never happened,
+and recording it would judge the next Delete against a selection that does not exist.
+It is cleared by a click, a drag, typing, an expired lifetime, or a change of window,
+process, class, control or dialog context - each of which is a test. Moving the pointer
+and turning the wheel do not clear it: "select all, scroll to look at it, delete" is an
+ordinary thing to do.
+
+A text field is the exception that keeps the layer usable: select all and delete in an
+edit is still editing, because that is what the field is for. A list, a grid, a tree or
+a document area is not. Navigation after a select-all does not clear the state - it
+usually collapses the selection, but "usually" is not "always" - so the state is kept
+and marked *navigated*: Delete still asks, and the reason says the selection is no
+longer known instead of claiming it is everything.
+
+**Enter activates a control that may not have the focus.** Windows gives Enter to the
+focused push button when there is one, and to the dialog's default push button when
+there is not. The default is not simply "the button marked default": when the user tabs
+to another button the dialog manager makes that button the default, which is why the
+two answers usually agree - and why a layer that assumes "the default always wins" both
+over-blocks and misreports. The resolution is made in the platform's order, and the
+receipt records which of four answers it is:
+
+| Resolution | What Enter would press | Effect |
+| --- | --- | --- |
+| `focused_push_button` | the focused button itself | judged as that control |
+| `dialog_default` | the dialog's default push button | judged as that control |
+| `no_activation_target` | nothing: the window is not a dialog, or the dialog has no buttons | judged as the focused control |
+| `unknown` | nothing could say | asks |
+
+The default button is read from the dialog manager - `DM_GETDEFID` and `DC_HASDEFID`,
+sent with `SendMessageTimeout` so a hung window cannot hang the agent - and, for a
+dialog that is not a classic Win32 dialog, from the MSAA state `STATE_SYSTEM_DEFAULT`
+exposed through the UI Automation legacy pattern. The second is supporting evidence and
+is labelled as such. When the two disagree, when a window reports a default and also
+reports that it is not a dialog, or when a dialog reports buttons and no default, the
+answer is `unknown` and Enter asks. Nothing is inferred from the presence of a button,
+and the receipt carries the focused control, the default button, the effective target,
+the dialog context and the source of the answer - identities, never the dialog's text.
 
 The keyboard has the same shape. Enter and Space take the focused control's judgement.
 The Delete key is judged by what has the focus, because it is two keys: in a text field
@@ -235,15 +270,76 @@ window's focus. Three states are kept apart: an element, no element at all (the 
 has the focus), and a provider that failed, hung or returned a stale element. None of
 them is the root window substituted for an answer.
 
-An approval covers the dialog, not only the button. A button keeps its name, its role,
-its automation id and its box while the dialog around it changes from "Choose a colour"
-to "Delete this project?". The context digest folds in the window title, the dialog's
-title and its text, the kind, the grade and the operation, and it is part of the
-identity the approval is bound to. Before the input the target is resolved again, the
-control under the point or the focused control is read again, the dialog context is
-re-read, the classification is recomputed and the binding is recomputed; any difference
-refuses. The dialog's text is hashed, never stored: the receipt keeps the digest and the
-one sentence that decided the grade.
+An approval covers the dialog, the control and the selection. A button keeps its
+name, its role, its automation id and its box while the dialog around it changes from
+"Choose a colour" to "Delete this project?", so the context digest folds in the window
+title, the dialog title, its text, the kind, the grade and the operation. For a key it
+also folds in the selection state, because a Delete approved with nothing selected is
+not a Delete approved after a select-all and the control's identity is the same in
+both. For Enter the bound identity is the **effective target's**, not the focus's: an
+approval for "the focused Save button" is not an approval for "whatever the dialog's
+default is now".
+
+Before the input the target is resolved again - the window, the process, the class, the
+control under the point or the effective Enter target, the dialog context, the
+selection state, the classification and the binding - and any difference refuses. The
+dialog's text is hashed, never stored: the receipt keeps the digest and the one
+sentence that decided the grade.
+
+The limit of that, stated plainly: **it is not atomic.** Win32 has no "press Enter
+inside this dialog" call, so between the last read and the injection there is a window
+in which the default button can change, the dialog can be replaced, or the focus can
+move. The check is as close to the input as this layer can get, a change detected after
+the input is recorded as `EXECUTED_UNVERIFIED` with both identities, and no receipt
+describes the check as a guarantee.
+
+### The identifiers this reads, and where they come from
+
+An earlier version of this layer used `30016` as `UIA_IsDefaultPropertyId`. No such
+property exists. The automation-element property table lists no "default" property at
+all; `30016` is `UIA_IsControlElementPropertyId`, so the code asked "is this element in
+the control view" and treated a yes as "this is the dialog's default button". Three
+pattern-availability identifiers and most of the control-type table were wrong in the
+same way - recalled rather than read - including an off-by-one from 50012 that read a
+progress bar as a radio button and a **window as a split button**.
+
+Every identifier now used is checked against the Windows SDK, named next to the
+constant with the date it was read, and pinned by `tests/test_phase1_activation.py`, so
+a future correction from memory fails there:
+
+| Constant | Value | Source |
+| --- | --- | --- |
+| `UIA_IsControlElementPropertyId` | 30016 | UIAutomationClient.idl |
+| `UIA_IsExpandCollapsePatternAvailablePropertyId` | 30028 | UIAutomationClient.idl |
+| `UIA_IsInvokePatternAvailablePropertyId` | 30031 | UIAutomationClient.idl |
+| `UIA_IsSelectionItemPatternAvailablePropertyId` | 30036 | UIAutomationClient.idl |
+| `UIA_IsTextPatternAvailablePropertyId` | 30040 | UIAutomationClient.idl |
+| `UIA_IsTogglePatternAvailablePropertyId` | 30041 | UIAutomationClient.idl |
+| `UIA_IsValuePatternAvailablePropertyId` | 30043 | UIAutomationClient.idl |
+| `UIA_IsLegacyIAccessiblePatternAvailablePropertyId` | 30090 | UIAutomationClient.idl |
+| `UIA_LegacyIAccessibleStatePropertyId` | 30096 | UIAutomationClient.idl |
+| `UIA_IsDialogPropertyId` | 30174 | automation-element property table |
+| control types | 50000-50040 | UIAutomationClient.idl, `UIA_ControlTypeIds` |
+| `STATE_SYSTEM_DEFAULT` | 0x100 | Object State Constants |
+| `DM_GETDEFID` / `DC_HASDEFID` | 0x0400 / 0x534B | DM_GETDEFID message |
+
+### COM, and why comtypes stays optional
+
+The automation client is `comtypes`, and it stays an optional Windows dependency. It is
+a Windows-only package with a generated type library, and a project that installs on
+Linux cannot require it. The decision, made once and written in `requirements.txt`:
+
+* **with comtypes**: the thread that calls is initialised explicitly
+  (`comtypes.CoInitialize`, STA, idempotent), one `CUIAutomation` is cached **per
+  thread** - an apartment-bound object shared across threads either marshals every
+  call or fails - and the tree, the focused element, the dialog flag and the legacy
+  default are read through it;
+* **without comtypes**: `available_reason()` says so, the Win32 child windows answer,
+  and nothing in the receipt calls that equivalent to full UI Automation. Without a
+  focus source, Enter, Space and Delete ask in any window where nothing could be
+  identified, and the receipt's `gui.source` is `win32` or `none` rather than `uia`;
+* the tests assert the first bullet's shape (one object per thread, a second thread
+  getting its own) and the second bullet's honesty (a reason, never a silent pass).
 
 What it reads, exactly, and what it does not. It reads the control's role, its name,
 its automation id, its box, whether it is enabled, and the text and title of the dialog
@@ -412,35 +508,40 @@ refused, and has no code path.
 
 ## 9. Testing
 
-What is proved where, in four separate columns, because they are four different
-claims and this document will not let them run together.
+Five kinds of proof, kept apart, because they are five different claims and this
+document will not let them run together.
 
-| Claim | How it is proved | Where |
-| --- | --- | --- |
-| the logic: classification, approvals, digests, sequences, the facade | automated tests against the simulated desktop and the Win32-free path | every CI run, Linux and Windows |
-| the Windows bindings: capture, focus, input, process control, the automation tree | the acceptance script on a real desktop | the owner's machine |
-| real UI Automation: `GetFocusedElement`, the tree, the default button | `tests/test_phase1_uia_windows.py` against a native window the test creates | the owner's machine: Windows, comtypes, an interactive desktop |
-| nothing at all | a skip is not evidence | a hosted runner reports these as skipped, never as passed |
+| # | Kind of proof | What it can establish | Where it ran |
+| --- | --- | --- | --- |
+| 1 | automated CI results | the logic: classification, activation resolution, approvals, digests, sequences, the facade, the identifiers | Linux 3.10, Linux 3.11, Windows 3.10 and the Docker build, on every push |
+| 2 | stand-in tests | the decision path, given what the platform reports: that an unknown target asks, that a stale state is not believed, that a failure cannot fall through to safe. **Never** what Windows returns | the same runs |
+| 3 | real interactive Windows integration | what `IUIAutomation`, `DM_GETDEFID` and the dialog manager actually return for a native dialog this suite creates | `tests/test_phase1_uia_windows.py`, on the owner's desktop. **Not run in CI** |
+| 4 | local acceptance by the owner | that the layer works on his machine, through `scripts/host_acceptance.py` | his laptop, by him. No result is claimed here until he gives one |
+| 5 | known limitations | what none of the above proves | section 10 |
 
-The third row is the one that matters here. Every other test of the automation layer
-uses a stand-in for the API, and a stand-in proves wiring: that the three states are
-kept apart, that a failure cannot fall through to safe, that the decision reads what it
-should. It does not prove what real UI Automation returns on a real window. That is the
-last row's business, it runs with `python -m unittest tests.test_phase1_uia_windows -v`
-on the machine with the desktop, and the report says plainly that CI did not run it.
+Rows 1 and 2 are what a green build means. Row 3 is the one that matters for this
+round's central claim - that the layer reads Windows' own answer about the default
+button rather than a constant - and it is the row a hosted runner cannot fill: a runner
+has no interactive session, so there is no foreground window to give a control the
+focus. It skips there with that reason, and a skip is not a pass anywhere.
 
-comtypes is optional, and that is a decision rather than an accident: it is a
-Windows-only package with a type-library generation step, and a project that installs on
-Linux cannot depend on it. Without it the Win32 child windows answer - they can
-positively identify a standard control by its class and caption, they cannot say which
-control has the focus and they cannot say which button is the default. So on such a
-machine `gui.source` in the receipt is `win32` or `none` rather than `uia`, and Enter,
-Space and Delete ask in any window where nothing could be identified. The receipt says
-which source answered, so the conservative path is visible rather than looking like a
-normal safe answer.
+The local suite creates a real `#32770` dialog with `CreateDialogIndirectParamW` and a
+plain window, moves the focus between its controls, and compares what the layer reports
+with what the dialog manager and `GetFocusedElement` say. It prints one line per check
+and one verdict:
 
 ```bash
-python -m unittest discover -s tests -t .          # 1979 tests, no network
+python -m tests.test_phase1_uia_windows        # PASS/FAIL per check, then VERDICT
+python -m unittest tests.test_phase1_uia_windows -v
+```
+
+comtypes is optional, and the conservative path is described in section 5. Without it
+the receipt's `gui.source` is `win32` or `none`, and Enter, Space and Delete ask where
+nothing could be identified - so the weaker path is visible in the receipt rather than
+looking like a normal safe answer.
+
+```bash
+python -m unittest discover -s tests -t .          # 2042 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance
 python scripts/host_acceptance.py --simulated      # no desktop needed
 ```
@@ -587,10 +688,6 @@ the receipt records what ran, what it printed and what the check observed.
   three-state handling and the decisions around it. They do not prove what real UI
   Automation returns; that is the Windows runner's result and the owner's laptop, and
   neither this document nor the report claims more.
-- **The keyboard is judged at the focused control, not at the dialog's default
-  button.** Enter on a dialog whose *default* button is destructive but whose focus is
-  elsewhere is judged by the focus. The dialog's own text still decides for an
-  affirmative control, which covers the common confirmation.
 - **The grant is a mistake guard, not an in-process boundary** (section 5).
 - **A window that changes between the re-read and the injection is recorded, not
   prevented.** The window under a click is read again immediately before it lands and
@@ -599,13 +696,17 @@ the receipt records what ran, what it printed and what the check observed.
   the click has already happened by then. Closing that gap needs an atomic
   "click in this window" call, which Win32 does not offer; the honest statement is
   that the window is checked as close to the input as this layer can get.
-- **Select-all then Delete is not gated.** The shortcut list is Shift+Delete and its
-  variants; a click on the application's own Delete button is judged by that button,
-  but Ctrl+A followed by a plain Delete key in an application where Delete is permanent
-  is two ordinary keystrokes to this layer.
-- **Enter is judged at the focus, not at the dialog's default button.** A dialog whose
-  default button destroys something but whose focus sits on Cancel passes when Enter is
-  pressed, because Enter activates the focus.
+- **A dialog's Enter behaviour is read, not guaranteed.** The default button comes from
+  `DM_GETDEFID` on a classic dialog and from the MSAA state through the legacy pattern
+  elsewhere; a dialog that subclasses its own window procedure, or a provider that
+  reports nothing, leaves the answer unknown and Enter asks. A dialog with buttons and
+  no default is treated as unknown rather than assumed inert: Windows' dialog manager
+  sends `IDOK` on Enter in that case, and that is not documented in a form this layer
+  relies on, so it asks instead.
+- **A focused push button takes Enter, and that is deliberate.** Enter on a dialog whose
+  *default* button destroys something, with the focus on Cancel, presses Cancel - which
+  is what Windows does. The receipt records the default that was seen, so the decision
+  is auditable rather than implicit.
 - **A drag that starts in one window and ends in another is refused.** The drag is
   authorised against the window under its start point, and the drop is required to
   land in that same window. Dragging between two applications is therefore not
