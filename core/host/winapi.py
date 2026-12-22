@@ -177,6 +177,38 @@ class PROCESSENTRY32(ctypes.Structure):
 _LIBS: Dict[str, Any] = {}
 
 
+#: Which library exports which function. ctypes resolves a name against the library it
+#: is asked for, and the mistake is silent until it runs: ``user32.GetCurrentThreadId``
+#: raises ``AttributeError: function 'GetCurrentThreadId' not found`` on Windows and
+#: nowhere else, so a wrong pairing turns a native test into an error on the one machine
+#: that can run it. This map is checked against the native harness by a test that runs
+#: everywhere, and an unknown name there is a failure rather than an assumption.
+USER32_FUNCTIONS = frozenset({
+    "AttachThreadInput", "CreateDialogIndirectParamW", "CreateWindowExW",
+    "DefDlgProcW", "DefWindowProcW", "DestroyWindow", "DispatchMessageW",
+    "GetDlgCtrlID", "GetDlgItem", "GetFocus", "GetForegroundWindow", "GetWindowTextW",
+    "GetWindowThreadProcessId", "IsWindow", "IsWindowVisible", "MessageBoxW",
+    "PeekMessageW", "PostMessageW", "RegisterClassW", "SendMessageW", "SendMessageTimeoutW",
+    "SetActiveWindow", "SetFocus", "SetForegroundWindow", "SetWindowPos", "ShowWindow",
+    "TranslateMessage", "GetWindowRect", "GetClientRect", "GetClassNameW",
+})
+
+KERNEL32_FUNCTIONS = frozenset({
+    "GetCurrentThreadId", "GetModuleHandleW", "OpenProcess", "CloseHandle",
+    "QueryFullProcessImageNameW", "TerminateProcess", "CreateToolhelp32Snapshot",
+    "Process32First", "Process32Next",
+})
+
+
+def library_of(name: str) -> str:
+    """Which DLL exports `name`: "user32", "kernel32", or "" when this map is silent."""
+    if name in USER32_FUNCTIONS:
+        return "user32"
+    if name in KERNEL32_FUNCTIONS:
+        return "kernel32"
+    return ""
+
+
 def _libs() -> Dict[str, Any]:
     """Load and bind the DLLs once. Refuses on anything that is not Windows."""
     if _LIBS:

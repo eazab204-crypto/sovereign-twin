@@ -763,13 +763,16 @@ class ActivationDialog:
         user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
                                                     ctypes.POINTER(wintypes.DWORD)]
         user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-        user32.GetCurrentThreadId.restype = wintypes.DWORD
         user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
         user32.AttachThreadInput.restype = wintypes.BOOL
+        # GetCurrentThreadId is exported by kernel32, not user32. Asking user32 raises
+        # AttributeError on Windows, which turned every activation scenario in the
+        # fourth run into an error before it could press anything.
+        self.kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
         owner = wintypes.DWORD()
         user32.GetWindowThreadProcessId(wintypes.HWND(self.handle), ctypes.byref(owner))
-        mine = int(user32.GetCurrentThreadId())
+        mine = int(self.kernel32.GetCurrentThreadId())
         attached = False
         if int(owner.value) and int(owner.value) != mine:
             attached = bool(user32.AttachThreadInput(wintypes.DWORD(mine),
@@ -980,6 +983,8 @@ class TestRealEnterActivation(unittest.TestCase):
         owner = wintypes.DWORD()
         user32.GetWindowThreadProcessId(wintypes.HWND(dialog.handle), ctypes.byref(owner))
         return {"dialog_thread": int(owner.value),
+                # kernel32 owns this one; asking user32 for it raises AttributeError on
+                # Windows, which is how every activation scenario became an error.
                 "injecting_thread": int(dialog.kernel32.GetCurrentThreadId())}
 
     def _foreground_handle(self, dialog) -> int:

@@ -846,3 +846,166 @@ class TestUiAutomationRunsWhereItIsSafe(unittest.TestCase):
         with mock.patch.object(self.uia._StaWorker, "start", return_value=False):
             with self.assertRaises(HostUnavailable):
                 self.uia._sta_worker()
+
+
+class TestEveryNativeBindingNamesTheLibraryThatOwnsIt(unittest.TestCase):
+    """A function bound to the wrong DLL fails only on Windows, and only at run time.
+
+    The fourth native run made that concrete: ``user32.GetCurrentThreadId`` raises
+    ``AttributeError: function 'GetCurrentThreadId' not found``, so all seven activation
+    scenarios errored inside ``bring_forward()`` before they could press anything. The
+    fix is one word; the reason it happened is that nothing checked the pairing, so this
+    reads the native harness and checks every binding against the map that says which
+    library exports which function.
+    """
+
+    def test_get_current_thread_id_is_exported_by_kernel32(self):
+        from core.host import winapi
+
+        self.assertEqual(winapi.library_of("GetCurrentThreadId"), "kernel32")
+        self.assertNotIn("GetCurrentThreadId", winapi.USER32_FUNCTIONS)
+
+    def test_every_binding_in_the_native_harness_uses_the_library_that_owns_it(self):
+        import ast
+        from pathlib import Path
+
+        from core.host import winapi
+
+        source = Path(__file__).with_name("test_phase1_uia_windows.py").read_text()
+        libraries = ("user32", "kernel32", "gdi32")
+        bindings = {}
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, ast.Attribute):
+                continue
+            owner = node.value
+            if isinstance(owner, ast.Attribute):
+                name = owner.attr
+            elif isinstance(owner, ast.Name):
+                name = owner.id
+            else:
+                continue
+            if name not in libraries or node.attr in libraries:
+                continue
+            bindings.setdefault(node.attr, set()).add(name)
+
+        self.assertTrue(bindings, "the harness was not parsed")
+        for function, used_in in sorted(bindings.items()):
+            with self.subTest(function=function):
+                self.assertEqual(
+                    sorted(used_in), [winapi.library_of(function)],
+                    f"the harness binds {function} from {sorted(used_in)}, and the "
+                    "library that exports it is " + (winapi.library_of(function) or
+                                                     "not in the map"))
+
+
+class TestTheApartmentLedger(unittest.TestCase):
+    """The acceptance table for COM balance, one test per row.
+
+    The rule is Microsoft's: every ``CoInitializeEx`` that succeeds - ``S_OK`` and
+    ``S_FALSE`` alike - owes exactly one ``CoUninitialize``, ``RPC_E_CHANGED_MODE`` owes
+    none, and an apartment this module did not create owes none from us however it was
+    made. Each row is checked here with the COM calls counted, so the ledger is proven
+    on every platform rather than only where the native suite runs.
+    """
+
+    def _ledger(self, *, code, kind="none"):
+        from unittest import mock
+
+        from core.host import uia
+
+        calls = {"init": 0, "uninit": 0}
+
+        def fake_init(flags=None):
+            calls["init"] += 1
+            return code
+
+        def fake_uninit():
+            calls["uninit"] += 1
+
+        state = uia._ThreadApartment()
+        patches = [
+            mock.patch.object(uia, "_on_windows", return_value=True),
+            mock.patch.object(uia, "_apartment_type", return_value=(kind, 0)),
+            mock.patch.object(uia, "_coinitialize_ex", side_effect=fake_init),
+            mock.patch.object(uia, "_co_uninitialize", side_effect=fake_uninit),
+            mock.patch.object(uia, "_state", return_value=state),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        return uia, state, calls
+
+    def test_s_ok_owes_exactly_one_uninitialise(self):
+        uia, state, calls = self._ledger(code=uia_s_ok())
+        ok, _ = uia.ensure_apartment()
+        self.assertTrue(ok)
+        self.assertTrue(state.owned)
+        uia.release_thread()
+        self.assertEqual(calls["uninit"], 1)
+        uia.release_thread()
+        self.assertEqual(calls["uninit"], 1, "a second release released it again")
+
+    def test_s_false_owes_exactly_one_uninitialise(self):
+        uia, state, calls = self._ledger(code=uia_s_false())
+        ok, _ = uia.ensure_apartment()
+        self.assertTrue(ok)
+        self.assertTrue(state.owned, "S_FALSE still took a reference")
+        uia.release_thread()
+        self.assertEqual(calls["uninit"], 1)
+
+    def test_rpc_e_changed_mode_owes_nothing(self):
+        uia, state, calls = self._ledger(code=uia_changed_mode())
+        ok, reason = uia.ensure_apartment()
+        self.assertFalse(ok)
+        self.assertIn("RPC_E_CHANGED_MODE", reason)
+        self.assertFalse(state.owned)
+        uia.release_thread()
+        self.assertEqual(calls["uninit"], 0)
+
+    def test_an_apartment_someone_else_created_is_never_released_by_us(self):
+        uia, state, calls = self._ledger(code=uia_s_ok(), kind="sta")
+        ok, _ = uia.ensure_apartment()
+        self.assertTrue(ok)
+        self.assertFalse(state.owned, "an apartment we did not create was claimed")
+        uia.release_thread()
+        self.assertEqual(calls["init"], 0, "an existing apartment was initialised again")
+        self.assertEqual(calls["uninit"], 0)
+
+    def test_a_thread_that_ends_releases_what_it_owned(self):
+        from unittest import mock
+
+        from core.host import uia
+
+        calls = {"uninit": 0}
+        with mock.patch.object(uia, "_co_uninitialize",
+                               side_effect=lambda: calls.__setitem__("uninit",
+                                                                     calls["uninit"] + 1)):
+            def work():
+                state = uia._ThreadApartment()
+                state.owned = True
+                state.automation = object()
+                # The thread ends here; CPython drops the thread-local storage and the
+                # object's own cleanup is what must release the reference.
+
+            thread = threading.Thread(target=work)
+            thread.start()
+            thread.join(10)
+        self.assertEqual(calls["uninit"], 1, "a thread that ended leaked its apartment")
+
+
+def uia_s_ok():
+    from core.host import uia
+
+    return uia.S_OK
+
+
+def uia_s_false():
+    from core.host import uia
+
+    return uia.S_FALSE
+
+
+def uia_changed_mode():
+    from core.host import uia
+
+    return uia.RPC_E_CHANGED_MODE

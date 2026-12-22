@@ -515,6 +515,108 @@ None of this is verified here. The pump, the foreground requirement and the apar
 handling need a real desktop, and the next run on the owner's machine is what will say
 whether the Enter now arrives.
 
+## C7. The fourth real Windows run, and the root causes
+
+The owner ran the native suite again on his laptop: 32 checks, 20 passed, 12 failed, 0
+skipped, Python 3.12.10, comtypes 1.5.0, interactive desktop, as Administrator. The
+twelve split into three clusters, and one of them is a product defect.
+
+**Cluster 2 - the main thread is in an MTA, and that is a product problem.** The module
+refused every UI Automation call with `HostUnavailable` because the thread it was called
+on was multi-threaded, and an STA object cannot be created there. Refusing was the right
+answer for the code that existed; the defect is that the code had no other answer. UI
+Automation is COM, and a COM object may only be used from the apartment it was created
+in, so the module now owns a thread in an STA: created lazily, initialised by itself,
+every request run on it in order, the apartment given back when it stops, and another
+thread's apartment never touched. When the calling thread is already an STA nothing is
+dispatched and that thread is never created, so the common path is unchanged. The queue
+is bounded at 64 requests and a request whose caller gave up is not run when its turn
+comes: a hung provider holds the thread, and an unbounded queue would turn one hang into
+unbounded memory. A worker whose `CoInitializeEx` was refused is not used at all, and a
+dispatch that cannot happen comes back as the unavailable dict these functions document
+rather than an exception from a function whose callers have no better answer.
+
+Who put the main thread in an MTA is not yet determined, and the report will not name a
+culprit it has not observed. The evidence so far: on the Windows CI runner, which has no
+comtypes installed, `CoGetApartmentType` reports `CO_E_NOTINITIALIZED` at startup and
+after importing this module and the native test module - nothing in Python or in this
+code initialises COM by import. `tests/diagnose_com_apartment.py` runs that experiment as
+a fresh process and the Windows CI job runs it on every push; the native suite prints the
+apartment at import, after comtypes, and now, so the next owner run names the first
+transition rather than assuming one.
+
+**Cluster 3 - a dialog with buttons and no default, and the product guessed.** The
+resolver reported `dialog_default` where Windows has no default button. The cause is that
+the accessibility provider's `STATE_SYSTEM_DEFAULT` was allowed to overrule the dialog
+manager. `DM_GETDEFID` is authoritative for a classic `#32770` because the same manager
+is what presses the button when Enter arrives, so when it answers "no default", a button
+the provider calls default is one Enter will not press. The manager's answer now stands
+for a classic dialog, and the provider fills only a silence - and only for a window that
+is not a classic dialog, where `DefWindowProc` answers zero for a message the window does
+not implement and that zero means nothing. 2 tests fail against the previous commit
+and pass now, and a third covers the non-classic window where the provider's answer is
+still the only evidence there is.
+
+**Cluster 1 - real keyboard input does not arrive, and this is not yet root-caused.** The
+dialog is the foreground window and the activation is still not recorded. The harness now
+records the facts that separate the possible causes instead of describing them: the count
+`SendInput` accepted against the count requested, the error code read immediately after
+that call, the foreground window before and after, the focused control, the dialog's
+owning thread and the injecting thread, whether the input queues were attached, and how
+many messages the pump dispatched. 2 causes are already excluded: the pump is not
+losing the messages (it retrieves the whole thread queue, not only the dialog's), and
+scenario G's two `WM_COMMAND`s were not activations at all - an edit reports `EN_CHANGE`
+and `EN_UPDATE` through the same message, and the harness was recording those as button
+presses. Activations are recorded for `BN_CLICKED` only now, and the full command list is
+printed so the next run proves it. `bring_forward()` re-asserts the focus on the control
+the test focused while the input queues are attached, and returns the foreground window
+it read back rather than assuming the call succeeded. Delivery is still a real
+`SendInput`; nothing was substituted with `PostMessage`.
+
+**The COM checks no longer depend on the apartment they are given.** Every one of them
+runs on a thread the test creates and disposes, and the module records the main thread's
+apartment before any import, after comtypes, and after this module.
+
+None of this is verified on his machine yet. It is verified where it can be: 2100 tests
+green on Linux, Windows and in the Docker build, and the new checks fail against the
+previous commit.
+
+**The fifth run, and the defect that hid the cluster.** The owner ran again at
+`70918c7`: 19 of 32, 13 failed, 0 skipped. That is one fewer pass than the run before and
+it is not a regression in behaviour - all 7 activation scenarios (A, B, C, D, E, G, H)
+errored in `bring_forward()` with `AttributeError: function 'GetCurrentThreadId' not
+found`, because the harness resolved it from user32 and it is exported by kernel32. The
+one-word fix is in, the binding is now read from the library that owns it, and the
+failure is caught here rather than on his machine: a test parses the native harness and
+requires every function it binds to come from the library the map names, with an unknown
+name a failure. It fails against the previous commit - it did not, at first, because the
+first version of the test accepted either library when both appeared; it now requires
+exactly the right one.
+
+The same run answered the COM question it was instrumented for: "the main thread's
+apartment - at import none (0x800401F0), after importing comtypes main-sta, now sta".
+So the import of comtypes is what initialises the main thread, and it makes it an STA -
+not an MTA. Why some worker threads then report MTA is the remaining half, and the next
+thing to establish; the production path no longer depends on the answer, because UI
+Automation runs on the module's own STA thread whenever the calling thread cannot host
+it.
+
+**The COM ledger, row by row.** The acceptance table for apartment balance is proven
+by named tests, and they run everywhere rather than only where the native suite can:
+
+| Rule | Test that fails if it is broken |
+| --- | --- |
+| `S_OK` owes exactly one `CoUninitialize` | `TestTheApartmentLedger.test_s_ok_owes_exactly_one_uninitialise` |
+| `S_FALSE` owes exactly one as well | `TestTheApartmentLedger.test_s_false_owes_exactly_one_uninitialise` |
+| `RPC_E_CHANGED_MODE` owes none | `TestTheApartmentLedger.test_rpc_e_changed_mode_owes_nothing` |
+| an apartment someone else created owes none from us | `TestTheApartmentLedger.test_an_apartment_someone_else_created_is_never_released_by_us` |
+| a thread that ends releases what it owned | `TestTheApartmentLedger.test_a_thread_that_ends_releases_what_it_owned` |
+| UI Automation objects stay on the STA that made them | `TestUiAutomationRunsWhereItIsSafe.test_an_mta_thread_runs_the_work_on_the_modules_own_thread` and `test_the_focused_element_is_read_on_the_workers_thread` |
+
+They count the COM calls rather than trusting a flag: removing the `CoUninitialize` from
+`release_thread()` makes 3 of them fail, which is how the table was checked before it was
+written down.
+
 ## D2. The security acceptance gate
 
 Filled in with evidence, not asserted. "Met" means a named check proves it here;
@@ -533,9 +635,9 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | met here, native unrun | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, run once on real Windows, **failed, fixed, not re-run** | `tests/test_phase1_uia_windows.py`, 32 checks: 15 against native windows and dialogs, 9 activation methods of which 7 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51162176048 on `c9a396e`: all 4 jobs success, `Ran 2093 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
+| 12 | full CI matrix passes | met | run 51168545295 on `70918c7` (code `7983ec5`): all 4 jobs success, `Ran 2100 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51162176048 on `c9a396e`: `Ran 2093 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2093 green locally; README counts machine-checked |
+| 14 | no regressions | met | run 51168545295 on `70918c7`: `Ran 2100 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2100 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: PARTIALLY VERIFIED - REMAINING NATIVE VERIFICATION PENDING.** Item 9 is partly
@@ -556,19 +658,24 @@ by `scripts/phase1_numbers.py` rather than typed here.
 
 ## E. CI
 
-Run 51162176048 on `c9a396e`, the commit that carries the code, the tests and the check
-this report describes:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51162176048
+Run 51168545295 on `70918c7`, whose code commit is `7983ec5` - the commit that carries
+the fixes, the tests and the check this report describes:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51168545295
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 2093 tests in 104.460s`, `OK (skipped=65)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 2093 tests in 101.885s`, `OK (skipped=65)` |
-| Windows 3.10 (windows-latest) | success | `Ran 2093 tests in 177.301s`, `OK (skipped=151)` |
+| Python 3.10 (ubuntu-latest) | success | `OK (skipped=65)` |
+| Python 3.11 (ubuntu-latest) | success | `OK (skipped=65)` |
+| Windows 3.10 (windows-latest) | success | `OK (skipped=151)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
-Every commit after `c9a396e` on this branch changes documentation only, and this command
-is the proof: `git diff --stat c9a396e..HEAD` lists `sovereign-twin-phase1-report.md`
+That run executed the suite as it stood at `7983ec5`. 2 binding tests were added
+after it - the `GetCurrentThreadId` regression and the check that parses the harness -
+so the suite in this commit is larger than the run's, and the next run is the one that
+proves them. The skip counts are unchanged because both new tests run everywhere.
+
+Every commit after `7983ec5` on this branch changes documentation only, and this command
+is the proof: `git diff --stat 7983ec5..HEAD` lists `sovereign-twin-phase1-report.md`
 and nothing else. A document cannot contain the id of the run that builds the commit
 carrying it, so the run cited is the one on the last commit that changes code, and the
 diff above is what makes that citation honest.
@@ -593,7 +700,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2093 tests green in chunks over all 40 modules.
+Local, this session: 2100 tests green in chunks over all 40 modules.
 
 ## F. Capability verification matrix
 
