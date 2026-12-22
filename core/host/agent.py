@@ -29,8 +29,9 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from core.host import activation as activation_module
 from core.host import gui as gui_module
 from core.host import risk as risk_module
 from core.host import verify as verify_module
@@ -309,26 +310,92 @@ class WindowsHostAgent:
         return state
 
     def _remember_key(self, operation: str, params: Mapping[str, Any], handle: int,
-                      control: str, context: str) -> None:
+                      control: str, context: str, *, process_name: str = "",
+                      class_name: str = "") -> None:
         """Record what this key did, so the next one can be judged as a sequence."""
         now = float(self.clock())
-        key = self._key_of(operation, params)
-        modifiers = params.get("modifiers") or (params.get("keys") or [])[:-1]
+        key, modifiers = self._key_and_modifiers(operation, params)
         state = self._sequence_state()
         state["value"] = gui_module.next_key_state(
             state["value"], key, tuple(modifiers), window=int(handle),
-            control=str(control), context=str(context), now=now)
+            control=str(control), context=str(context), now=now,
+            process=str(process_name or ""), window_class=str(class_name or ""))
 
-    def _selection_expanded(self, handle: int, control: str, context: str) -> bool:
-        state = (self._sequence_state().get("value"))
+    def _note_key(self, operation: str, params: Mapping[str, Any], handle: int) -> None:
+        """Record a key **after** it was delivered, against the place it landed in.
+
+        The state has to describe the world, not the intention. Recording at decision
+        time would mark a select-all as done when the action was refused or was still
+        waiting for an approval, and the next Delete would then be judged against a
+        selection that never happened.
+        """
+        try:
+            info = self.backend.window_info(int(handle))
+            tree = self.backend.gui_tree(int(handle))
+        except (HostError, TypeError, ValueError):
+            # The place cannot be read now, so there is nothing honest to remember.
+            self._forget_sequence()
+            return
+        nodes = tree.get("nodes") or []
+        element = gui_module.focused_element(nodes)
+        dialog = gui_module.dialog_text_of(nodes) if nodes else ""
+        context = self._place_digest(info.title, dialog, element)
+        self._remember_key(operation, params, int(handle),
+                           gui_module.control_identity(element), context,
+                           process_name=info.process_name, class_name=info.class_name)
+
+    @staticmethod
+    def _place_digest(window_title: str, dialog_text: str,
+                      element: Optional[Mapping[str, Any]]) -> str:
+        """A digest of *where* the keyboard is, with no operation in it.
+
+        The sequence state is about a place: this window, this control, this dialog.
+        Folding the operation in - as the target digest does, where it belongs - made
+        a select-all sent as ``key.hotkey`` invisible to the ``key.press`` that
+        followed it, so the two never described the same place.
+        """
+        return gui_module.context_digest(
+            window_title=window_title, dialog_text=dialog_text,
+            control=gui_module.control_identity(element), kind="", destructive=False,
+            operation="place")
+
+    def _selection(self, handle: int, control: str, context: str, *,
+                   process_name: str = "", class_name: str = "") -> Dict[str, Any]:
+        """Whether a select-all is still in force here, and whether it was navigated.
+
+        Both answers are about the same place: the window, its process and class, the
+        control, the dialog context and the clock. Anything that moved makes this
+        False, and False means Delete is judged on its own rather than as the end of a
+        select-all.
+        """
+        state = self._sequence_state().get("value")
         if state is None:
-            return False
-        return state.live(window=int(handle), control=str(control),
-                          context=str(context), now=float(self.clock()))
+            return {"expanded": False, "navigated": False, "last_key": ""}
+        live = state.live(window=int(handle), control=str(control), context=str(context),
+                          now=float(self.clock()), process=str(process_name or ""),
+                          window_class=str(class_name or ""))
+        return {"expanded": bool(live), "navigated": bool(live and state.navigated),
+                "last_key": state.last_key if live else ""}
 
     def _forget_sequence(self) -> None:
-        """A click, a drag, a scroll or typing ends whatever the keys had built."""
+        """A click, a drag or typing ends whatever the keys had built."""
         self._sequence_state()["value"] = None
+
+    def _enter_observation(self, handle: int, *,
+                           buttons_present: bool) -> activation_module.EnterObservation:
+        """Ask the backend what Enter would activate, and keep a refusal as a refusal."""
+        reader = getattr(self.backend, "enter_target", None)
+        if reader is None:
+            return activation_module.EnterObservation(
+                available=False, buttons_present=bool(buttons_present),
+                reason=f"{self.backend.name} cannot say what Enter would activate")
+        try:
+            reported = reader(int(handle), buttons_present=bool(buttons_present))
+        except (HostError, OSError, TypeError, ValueError) as exc:
+            return activation_module.EnterObservation(
+                available=False, buttons_present=bool(buttons_present),
+                reason=f"what Enter would activate could not be asked for: {exc}")
+        return activation_module.EnterObservation.from_dict(reported)
 
     # ------------------------------------------------------------- drivers
     def _input_target(self, operation: str, params: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -358,7 +425,9 @@ class WindowsHostAgent:
             return None
         payload: Dict[str, Any] = {"handle": int(handle), "process_name": info.process_name,
                                    "class_name": info.class_name, "title": info.title}
-        target = self._gui_target(operation, params, int(handle), window_title=info.title)
+        target = self._gui_target(operation, params, int(handle), window_title=info.title,
+                                  process_name=info.process_name,
+                                  class_name=info.class_name)
         if target is not None:
             payload["gui"] = target
             payload["control"] = target.get("control", "")
@@ -369,14 +438,17 @@ class WindowsHostAgent:
         return payload
 
     def _gui_target(self, operation: str, params: Mapping[str, Any], handle: int,
-                    *, window_title: str = "") -> Optional[Dict[str, Any]]:
+                    *, window_title: str = "", process_name: str = "",
+                    class_name: str = "") -> Optional[Dict[str, Any]]:
         """What inside that window the input would land on, and whether that destroys.
 
         A click lands on the control under the point; Enter and Space land on the
-        control with the focus. When the control tree cannot be read - a window that
-        draws its own interface, a program with no automation provider - the answer
-        is "not identified", and the policy treats that as dangerous rather than
-        safe. Typing text is not an activation, so it is not classified here.
+        control that would actually activate - the focused push button, or the
+        dialog's default button, which are not always the same control. When the
+        control tree cannot be read - a window that draws its own interface, a program
+        with no automation provider - the answer is "not identified", and the policy
+        treats that as dangerous rather than safe. Typing text is not an activation,
+        so it is not classified here.
         """
         if not operation.split(".", 1)[0] in ("mouse", "key", "text"):
             return None
@@ -389,7 +461,6 @@ class WindowsHostAgent:
             tree = {"available": False, "reason": str(exc), "nodes": [], "source": "none"}
         nodes = tree.get("nodes") or []
         source = str(tree.get("source") or "none")
-        dialog = gui_module.dialog_text_of(nodes) if nodes else ""
         if operation.startswith("mouse."):
             x = params.get("from_x", params.get("x", 0))
             y = params.get("from_y", params.get("y", 0))
@@ -398,46 +469,68 @@ class WindowsHostAgent:
                 reason=str(tree.get("reason") or ""), window_title=window_title,
                 source=source, operation=operation)
             return judged.as_dict()
+        dialog = gui_module.dialog_text_of(nodes) if nodes else ""
         element = gui_module.focused_element(nodes)
-        context = gui_module.context_digest(window_title=window_title, dialog_text=dialog,
-                                            control=gui_module.control_identity(element),
-                                            kind="", destructive=False,
-                                            operation=operation)
-        expanded = self._selection_expanded(int(handle),
-                                            gui_module.control_identity(element), context)
-        default_button = gui_module.default_button(nodes)
+        context = self._place_digest(window_title, dialog, element)
+        selection = self._selection(int(handle), gui_module.control_identity(element),
+                                    context, process_name=process_name,
+                                    class_name=class_name)
         buttons_present = any(str(node.get("role") or "").casefold() in
                               ("button", "splitbutton")
                               for node in gui_module._walk_nodes(nodes))
+        key, modifiers = self._key_and_modifiers(operation, params)
+        activation: Optional[activation_module.ActivationTarget] = None
+        if str(key or "").strip().casefold() in activation_module.ENTER_KEYS:
+            activation = activation_module.resolve(
+                key, modifiers, focused=element,
+                observation=self._enter_observation(int(handle),
+                                                    buttons_present=buttons_present),
+                window_title=window_title)
         if element is None and not tree.get("available"):
             judged = gui_module.classify_key(
-                self._key_of(operation, params), tuple(params.get("modifiers") or ()),
+                key, modifiers,
                 focused=None, window_title=window_title, dialog_text=dialog,
-                source="none", operation=operation, selection_expanded=expanded,
-                default_button=default_button, buttons_present=buttons_present)
+                source="none", operation=operation,
+                selection_expanded=selection["expanded"],
+                navigated=selection["navigated"], activation=activation)
             payload = judged.as_dict()
             reason = str(tree.get("reason") or "the control tree could not be read")
             payload["reason"] = f"{payload['reason']} ({reason})"
-            return payload
-        judged = gui_module.classify_key(self._key_of(operation, params),
-                                         tuple(params.get("modifiers") or ()),
-                                         focused=element, window_title=window_title,
-                                         dialog_text=dialog, source=source,
-                                         operation=operation, selection_expanded=expanded,
-                                         default_button=default_button,
-                                         buttons_present=buttons_present)
-        payload = judged.as_dict()
-        # Remember this key for the next one, unless it was a click-like input.
-        self._remember_key(operation, params, int(handle),
-                           gui_module.control_identity(element), context)
+        else:
+            judged = gui_module.classify_key(
+                key, modifiers,
+                focused=element, window_title=window_title, dialog_text=dialog,
+                source=source, operation=operation,
+                selection_expanded=selection["expanded"],
+                navigated=selection["navigated"], activation=activation)
+            payload = judged.as_dict()
+        # What Enter would have activated is part of what the approval covers, so it
+        # is in the receipt next to the classification it produced. It carries
+        # identities, never the dialog's text.
+        payload["enter"] = activation.as_dict() if activation else {}
+        payload["sequence"] = selection
         return payload
 
     @staticmethod
     def _key_of(operation: str, params: Mapping[str, Any]) -> str:
+        return WindowsHostAgent._key_and_modifiers(operation, params)[0]
+
+    @staticmethod
+    def _key_and_modifiers(operation: str,
+                           params: Mapping[str, Any]) -> Tuple[str, Tuple[str, ...]]:
+        """The key this action presses and the modifiers it holds, in one place.
+
+        A hotkey names its keys as a list and a key press names one key plus its
+        modifiers; both end up as "the last key, with the rest held". Reading them in
+        two different places is how a hotkey came to be authorised as a bare ``a``
+        and revalidated as ``ctrl+a``: the two identities could never match, so every
+        hotkey into a named window failed verification after it was approved.
+        """
         if operation == "key.hotkey":
             keys = [str(item) for item in (params.get("keys") or [])]
-            return keys[-1] if keys else ""
-        return str(params.get("key") or "")
+            return (keys[-1] if keys else ""), tuple(keys[:-1])
+        return (str(params.get("key") or ""),
+                tuple(str(item) for item in (params.get("modifiers") or ())))
 
     def _perform(self, operation: str, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
         """Run one operation. Every branch begins by spending the grant."""
@@ -532,7 +625,8 @@ class WindowsHostAgent:
 
     # -- input
     def _focus_for_input(self, handle: int, grant: Any = None, *,
-                         key: str = "", modifiers: Sequence[Any] = ()) -> None:
+                         operation: str = "", params: Optional[Mapping[str, Any]] = None
+                         ) -> None:
         """Make the named window the foreground one, and refuse if it did not work.
 
         Input is authorised against a window, so it has to be delivered to that
@@ -567,9 +661,15 @@ class WindowsHostAgent:
                    "class_name": now.class_name, "title": now.title}
         authorised = getattr(grant, "target", None) or {}
         if authorised.get("control"):
-            focused_now = self._gui_target("key.press",
-                                           {"key": key, "modifiers": list(modifiers)},
-                                           int(handle), window_title=now.title) or {}
+            # The same operation and the same parameters the authorisation used, so
+            # the two identities are computed from one description of the action.
+            # Rebuilding them here - as "key.press with this key" - is how a hotkey
+            # came to be revalidated as something the owner never approved.
+            focused_now = self._gui_target(operation or "key.press",
+                                           dict(params or {}), int(handle),
+                                           window_title=now.title,
+                                           process_name=now.process_name,
+                                           class_name=now.class_name) or {}
             if str(focused_now.get("control") or "") != str(authorised.get("control") or ""):
                 raise VerificationFailed(
                     "the control with the focus changed since the action was "
@@ -706,25 +806,31 @@ class WindowsHostAgent:
     def _key_press(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         modifiers = [str(item) for item in (params.get("modifiers") or [])]
         key = str(params["key"])
-        if params.get("window") is not None:
-            self._focus_for_input(int(params["window"]), grant, key=key, modifiers=modifiers)
+        handle = int(params["window"]) if params.get("window") is not None else None
+        if handle is not None:
+            self._focus_for_input(handle, grant, operation="key.press", params=params)
         self.backend.press_key(str(params["key"]), modifiers)
+        if handle is not None:
+            self._note_key("key.press", params, handle)
         return {"key": str(params["key"]), "modifiers": modifiers, "keys_sent": 1}
 
     def _key_hotkey(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         keys = [str(item) for item in (params.get("keys") or [])]
-        if params.get("window") is not None:
-            self._focus_for_input(int(params["window"]), grant,
-                                  key=keys[-1] if keys else "", modifiers=keys[:-1])
+        handle = int(params["window"]) if params.get("window") is not None else None
+        if handle is not None:
+            self._focus_for_input(handle, grant, operation="key.hotkey", params=params)
         if not keys:
             raise InvalidArgument("a hotkey needs at least one key")
         self.backend.press_key(keys[-1], keys[:-1])
+        if handle is not None:
+            self._note_key("key.hotkey", params, handle)
         return {"keys": keys, "keys_sent": 1}
 
     def _text_type(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         text = str(params["text"])
         if params.get("window") is not None:
-            self._focus_for_input(int(params["window"]), grant)
+            self._focus_for_input(int(params["window"]), grant,
+                                  operation="text.type", params=params)
         sent = int(self.backend.type_text(text, interval_ms=int(params.get("interval_ms", 0) or 0)))
         return {"text": text, "characters_sent": sent, "characters": len(text)}
 

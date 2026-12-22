@@ -247,6 +247,20 @@ class HostBackend(abc.ABC):
         return {"available": False, "reason": f"{self.name} cannot inspect controls",
                 "nodes": [], "source": "none"}
 
+    def enter_target(self, handle: int, *, buttons_present: bool = False) -> Dict[str, Any]:
+        """What Enter would activate in this window, when the backend can say.
+
+        The default answer is "nothing could be asked", and the classification treats
+        that as a question when the window has buttons and as no target when it has
+        none. A backend that can tell overrides this; none of them may answer with a
+        guess, and none may report a default button it did not read from the dialog
+        manager or from the control's own state.
+        """
+        return {"available": False, "dialog": None, "dialog_source": "",
+                "default": None, "default_source": "",
+                "buttons_present": bool(buttons_present), "conflict": False,
+                "reason": f"{self.name} cannot say what Enter would activate"}
+
     def uia_tree(self, handle: int, max_depth: int = 4) -> Dict[str, Any]:
         """The UI Automation tree of one window, when an automation client exists.
 

@@ -167,6 +167,19 @@ class WindowsBackend(HostBackend):
                 visible=flags["visible"], enabled=flags["enabled"]))
         return controls
 
+    def control_text(self, handle: int) -> str:
+        """What the control currently holds, as text.
+
+        This was defined below ``_control_node`` rather than in the class, so the
+        class never had it: ``backend.control_text`` fell through to the base
+        implementation, and the acceptance script's "did the typing land" check could
+        not read anything back on Windows. A test now asks the class what it defines.
+        """
+        try:
+            return winapi.control_text(int(handle))
+        except (OSError, HostUnavailable):
+            return ""
+
     def uia_tree(self, handle: int, max_depth: int = 4) -> Dict[str, Any]:
         return uia.tree(int(handle), max_depth=max_depth)
 
@@ -203,6 +216,114 @@ class WindowsBackend(HostBackend):
         nodes = [_control_node(control) for control in controls]
         return {"available": True, "reason": "", "nodes": nodes, "source": "win32"}
 
+
+    def enter_target(self, handle: int, *, buttons_present: bool = False) -> Dict[str, Any]:
+        """What Enter would activate in this window, and what that answer rests on.
+
+        Three sources, strongest first, and the receipt records which one answered:
+
+        * **the dialog manager** - ``DM_GETDEFID`` and ``DC_HASDEFID``, authoritative
+          for a classic dialog because the same manager is what presses the button
+          when Enter arrives;
+        * **the window's class** (``#32770``) or ``UIA_IsDialogPropertyId`` (30174) -
+          whether this is a dialog at all, which decides whether "no default" means
+          "there is nothing for Enter to activate" or "nothing could tell";
+        * **the MSAA state** ``STATE_SYSTEM_DEFAULT`` through the legacy pattern -
+          supporting evidence, and the only evidence there is for a dialog that is
+          not a classic Win32 dialog.
+
+        When the first and the third disagree, the answer is ambiguous rather than a
+        choice between them: two sources that each claim to know, disagreeing, is not
+        a fact. Nothing here guesses a default from the presence of a button.
+        """
+        info = self.window_info(int(handle))
+        classic = str(info.class_name or "").casefold() == "#32770"
+        reason: List[str] = []
+        default: Optional[Dict[str, Any]] = None
+        source = ""
+        conflict = False
+        answered = False
+
+        manager_id: Optional[int] = None
+        manager_asked = False
+        try:
+            manager_id = winapi.dialog_default_id(int(handle))
+            manager_asked = True
+            answered = True
+        except (HostUnavailable, OSError) as exc:
+            reason.append(f"the dialog manager did not answer ({exc})")
+
+        manager_node: Optional[Dict[str, Any]] = None
+        if manager_asked and manager_id is not None:
+            item = winapi.dialog_item(int(handle), int(manager_id))
+            if item:
+                manager_node = _window_node(int(item))
+                manager_node["control_id"] = int(manager_id)
+                answered = True
+            else:
+                # An id with no control behind it: the dialog named a default it no
+                # longer has, which is a race, not an answer.
+                conflict = True
+                reason.append(f"the dialog named control {manager_id} as its default, "
+                              "and no such control exists now")
+
+        legacy = {"available": False, "default": None, "count": 0, "reason": ""}
+        try:
+            legacy = uia.legacy_default(int(handle))
+        except Exception as exc:  # noqa: BLE001 - supporting evidence, never a crash
+            legacy = {"available": False, "default": None, "count": 0,
+                      "reason": str(exc)}
+        legacy_node = legacy.get("default") if legacy.get("count") == 1 else None
+        if int(legacy.get("count") or 0) > 1:
+            conflict = True
+            reason.append(f"{legacy.get('count')} controls report STATE_SYSTEM_DEFAULT")
+
+        if manager_node is not None and legacy_node is not None:
+            if _same_element(manager_node, legacy_node):
+                default, source = manager_node, "dm_getdefid"
+            else:
+                conflict = True
+                reason.append("the dialog manager and the accessibility provider name "
+                              "different default buttons")
+        elif manager_node is not None:
+            default, source = manager_node, "dm_getdefid"
+        elif legacy_node is not None and not conflict:
+            default, source = dict(legacy_node), "uia_legacy_state"
+
+        dialog: Optional[bool] = None
+        dialog_source = ""
+        if classic:
+            dialog, dialog_source = True, "class"
+        else:
+            flag = {"available": False, "dialog": None, "reason": ""}
+            try:
+                flag = uia.dialog_flag(int(handle))
+            except Exception as exc:  # noqa: BLE001
+                flag = {"available": False, "dialog": None, "reason": str(exc)}
+            if flag.get("available"):
+                dialog = bool(flag.get("dialog"))
+                dialog_source = "uia"
+            else:
+                reason.append(f"whether the window is a dialog is unknown "
+                              f"({flag.get('reason') or 'nothing answered'})")
+
+        if default is not None and not conflict:
+            reason.insert(0, f"the default button is {default.get('name')!r} ({source})")
+        elif conflict:
+            pass
+        elif dialog is True and not buttons_present:
+            reason.append("the dialog has no buttons")
+        elif dialog is False:
+            reason.append("the window is not a dialog")
+        elif dialog is True:
+            reason.append("the dialog reports no default button")
+
+        return {"available": answered or dialog is not None,
+                "dialog": dialog, "dialog_source": dialog_source,
+                "default": default, "default_source": source,
+                "buttons_present": bool(buttons_present),
+                "conflict": bool(conflict),
+                "reason": "; ".join(part for part in reason if part)}
 
     def window_at(self, x: int, y: int) -> Optional[WindowInfo]:
         handle = winapi.window_from_point(int(x), int(y))
@@ -430,9 +551,18 @@ def _control_node(control: Any) -> Dict[str, Any]:
             "visible": bool(getattr(control, "visible", True)),
             "patterns": [], "children": []}
 
-    # --------------------------------------------------------------- input
-    def control_text(self, handle: int) -> str:
-        try:
-            return winapi.control_text(int(handle))
-        except (OSError, HostUnavailable):
-            return ""
+
+def _window_node(handle: int) -> Dict[str, Any]:
+    """One window as a control node, for a default button the dialog manager named."""
+    try:
+        rect = winapi.window_rect(int(handle))
+        box = Rect(int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+    except TargetNotFound:
+        box = Rect(0, 0, 0, 0)
+    control = Control(handle=int(handle), class_name=winapi.class_name(int(handle)),
+                      text=winapi.window_text(int(handle)), rect=box,
+                      visible=winapi.window_visible(int(handle)),
+                      enabled=winapi.window_enabled(int(handle)))
+    node = _control_node(control)
+    node["handle"] = int(handle)
+    return node

@@ -19,10 +19,16 @@ fallback, and the receipt records which source answered.
 from __future__ import annotations
 
 import os
+import threading
 from typing import Any, Dict, List, Optional
 
-#: A handful of control-type ids, named. The full list is enormous; these are the
-#: ones a caller reasons about, and anything else keeps its number.
+#: Control-type ids, named. Verified 2026-12-22 against the Windows SDK's
+#: UIAutomationClient.idl (module UIA_ControlTypeIds), which is the definition
+#: UIAutomationClient.h is generated from. They are consecutive from 50000, and the
+#: earlier version of this table was off by one from 50012 onward - ProgressBar is
+#: 50012, not 50013 - which read a progress bar as a radio button and a window as a
+#: split button. A wrong id here is not a cosmetic bug: the classification decides
+#: whether a control can be activated from its role.
 CONTROL_TYPES: Dict[int, str] = {
     50000: "button",
     50001: "calendar",
@@ -36,40 +42,68 @@ CONTROL_TYPES: Dict[int, str] = {
     50009: "menu",
     50010: "menubar",
     50011: "menuitem",
-    50012: "pane",
-    50013: "progressbar",
-    50014: "radiobutton",
-    50015: "scrollbar",
-    50016: "slider",
-    50017: "spinner",
-    50018: "statusbar",
-    50019: "tab",
-    50020: "tabitem",
-    50021: "text",
-    50022: "toolbar",
-    50023: "tooltip",
-    50024: "tree",
-    50025: "treeitem",
-    50026: "custom",
-    50027: "group",
-    50028: "thumb",
-    50029: "datagrid",
-    50030: "dataitem",
-    50031: "document",
-    50032: "splitbutton",
-    50033: "window",
-    50034: "titlebar",
+    50012: "progressbar",
+    50013: "radiobutton",
+    50014: "scrollbar",
+    50015: "slider",
+    50016: "spinner",
+    50017: "statusbar",
+    50018: "tab",
+    50019: "tabitem",
+    50020: "text",
+    50021: "toolbar",
+    50022: "tooltip",
+    50023: "tree",
+    50024: "treeitem",
+    50025: "custom",
+    50026: "group",
+    50027: "thumb",
+    50028: "datagrid",
+    50029: "dataitem",
+    50030: "document",
+    50031: "splitbutton",
+    50032: "window",
+    50033: "pane",
+    50034: "header",
+    50035: "headeritem",
+    50036: "table",
+    50037: "titlebar",
+    50038: "separator",
+    50039: "semanticzoom",
+    50040: "appbar",
 }
 
-#: Pattern availability properties, by the name the result reports.
+#: Pattern availability properties, by the name the result reports. Verified
+#: 2026-12-22 against UIAutomationClient.idl (module UIA_PropertyIds). Three of these
+#: were wrong before: expand_collapse was 30024 (UIA_FrameworkIdPropertyId, a string,
+#: always truthy), text was 30042 (UIA_IsTransformPatternAvailablePropertyId) and
+#: value was 30045 (which is not a property at all). A wrong id here does not fail
+#: loudly - it answers a different question - so each one is named with its constant.
 PATTERN_PROPERTIES: Dict[str, int] = {
-    "invoke": 30031,
-    "value": 30045,
-    "selection_item": 30036,
-    "toggle": 30041,
-    "expand_collapse": 30024,
-    "text": 30042,
+    "invoke": 30031,           # UIA_IsInvokePatternAvailablePropertyId
+    "value": 30043,            # UIA_IsValuePatternAvailablePropertyId
+    "selection_item": 30036,   # UIA_IsSelectionItemPatternAvailablePropertyId
+    "toggle": 30041,           # UIA_IsTogglePatternAvailablePropertyId
+    "expand_collapse": 30028,  # UIA_IsExpandCollapsePatternAvailablePropertyId
+    "text": 30040,             # UIA_IsTextPatternAvailablePropertyId
+    "legacy": 30090,           # UIA_IsLegacyIAccessiblePatternAvailablePropertyId
 }
+
+#: UIA_IsDialogPropertyId, verified against the automation-element property table
+#: (30174). It says whether a window *is* a dialog; it says nothing about which of
+#: its buttons is the default, and there is no UIA property that does.
+IS_DIALOG_PROPERTY_ID = 30174
+
+#: UIA_LegacyIAccessibleStatePropertyId (30096), the MSAA state word a provider
+#: exposes through the LegacyIAccessible pattern. STATE_SYSTEM_DEFAULT (0x100) in it
+#: means "the default button in a window" - supporting evidence, not the dialog
+#: manager's answer, and never used on its own to call a target identified.
+LEGACY_STATE_PROPERTY_ID = 30096
+STATE_SYSTEM_DEFAULT = 0x00000100
+
+
+#: One automation object per thread; see :func:`_automation`.
+_THREAD_STATE = threading.local()
 
 
 def available_reason() -> Optional[str]:
@@ -149,7 +183,7 @@ def focused() -> Dict[str, Any]:
             "source": "uia"}
 
 
-def _element(element: Any) -> Dict[str, Any]:
+def _element(element: Any, *, focused: bool = True) -> Dict[str, Any]:
     """One element's metadata, in the shape the classification reads."""
     return {
         "role": CONTROL_TYPES.get(_int(getattr(element, "CurrentControlType", 0)), "unknown"),
@@ -158,34 +192,46 @@ def _element(element: Any) -> Dict[str, Any]:
         "rect": _rect(element),
         "enabled": bool(getattr(element, "CurrentIsEnabled", True)),
         "visible": not bool(getattr(element, "CurrentIsOffscreen", False)),
-        "focused": True,
+        "focused": bool(focused),
         "patterns": _patterns(element),
-        # UIA_IsDefaultPropertyId: the control a dialog's Enter would activate. A
-        # provider that does not expose it leaves this False, which the classification
-        # reads as "no default known" and treats as a question when buttons exist.
-        "default": _is_default(element),
         "children": [],
     }
 
 
-def _is_default(element: Any) -> bool:
-    try:
-        if bool(getattr(element, "CurrentIsDefault", False)):
-            return True
-    except Exception:  # noqa: BLE001 - a provider that refuses says nothing
-        pass
-    try:
-        return bool(element.GetCurrentPropertyValue(30016))  # UIA_IsDefaultPropertyId
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def _automation() -> Any:
-    """A CUIAutomation object, generating the comtypes interface on first use."""
+    """A CUIAutomation object for this thread, in an apartment this module owns.
+
+    COM has to be initialised per thread before any automation object is created on
+    it, and a client that skips that step gets one of two failure modes: a
+    ``CoInitialize has not been called`` error, or - worse - a silent reuse of
+    whatever apartment the host thread happens to be in. ``comtypes`` initialises the
+    importing thread, but that is an implementation detail of the package and not a
+    contract this layer should lean on, so the call is made explicitly here. It is
+    idempotent and reference counted: calling it twice on one thread is one
+    initialisation.
+
+    One automation object is cached per thread. A CUIAutomation is an apartment-bound
+    COM object: sharing one across threads would marshal every call or fail, and
+    creating one per call leaks the provider tree for as long as the process lives.
+    Per-thread caching gives each thread an object it may legally use, and the object
+    goes away with the thread.
+    """
+    import comtypes
     import comtypes.client
+
+    initialise = getattr(comtypes, "CoInitialize", None)
+    if initialise is not None:
+        initialise()  # STA on this thread; idempotent and reference counted
+    cached = getattr(_THREAD_STATE, "automation", None)
+    if cached is not None:
+        return cached
     from comtypes.gen import UIAutomationClient as UIA  # type: ignore[import-not-found]
 
-    return comtypes.client.CreateObject(UIA.CUIAutomation, interface=UIA.IUIAutomation)
+    created = comtypes.client.CreateObject(UIA.CUIAutomation,
+                                           interface=UIA.IUIAutomation)
+    _THREAD_STATE.automation = created
+    return created
+
 
 
 def _node(element: Any, automation: Any, *, depth: int, max_depth: int) -> Dict[str, Any]:
@@ -247,3 +293,83 @@ def _int(value: Any) -> int:
         return int(value)
     except (TypeError, ValueError):
         return 0
+
+
+def dialog_flag(handle: int) -> Dict[str, Any]:
+    """Whether this window is a dialog, from ``UIA_IsDialogPropertyId`` (30174).
+
+    Three answers, kept apart: True, False, and None for "could not be asked". A
+    window that is not a dialog has no dialog default for Enter to reach, and a
+    window nobody could ask about is a question - so the difference between False and
+    None is the difference between "no target" and "unknown".
+    """
+    reason = available_reason()
+    if reason:
+        return {"available": False, "dialog": None, "reason": reason}
+    try:
+        automation = _automation()
+        element = automation.ElementFromHandle(int(handle))
+        value = element.GetCurrentPropertyValue(IS_DIALOG_PROPERTY_ID)
+    except Exception as exc:  # noqa: BLE001 - a provider that refuses is a fact
+        return {"available": False, "dialog": None,
+                "reason": f"the dialog property could not be read: {exc}"}
+    return {"available": True, "dialog": bool(value), "reason": ""}
+
+
+def legacy_default(handle: int, max_depth: int = 6) -> Dict[str, Any]:
+    """The control a provider reports as the window's default button.
+
+    This is supporting evidence and is labelled as such by the caller: it is the
+    provider's MSAA state (``STATE_SYSTEM_DEFAULT``, 0x100) surfacing through the
+    LegacyIAccessible pattern, not the dialog manager's ``DM_GETDEFID`` answer. It is
+    the only evidence available for a dialog that is not a classic Win32 dialog, and
+    it is used there and nowhere it would override the dialog manager.
+
+    Two controls claiming the default is an ambiguity, so the count is returned and
+    the caller refuses to pick between them.
+    """
+    reason = available_reason()
+    if reason:
+        return {"available": False, "default": None, "count": 0, "reason": reason}
+    try:
+        automation = _automation()
+        element = automation.ElementFromHandle(int(handle))
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "default": None, "count": 0,
+                "reason": f"the window has no automation provider: {exc}"}
+
+    found: List[Dict[str, Any]] = []
+
+    def walk(node_element: Any, depth: int) -> None:
+        if depth > max_depth or len(found) > 4:
+            return
+        try:
+            supports_legacy = bool(node_element.GetCurrentPropertyValue(
+                PATTERN_PROPERTIES["legacy"]))
+        except Exception:  # noqa: BLE001 - a node that refuses says nothing
+            supports_legacy = False
+        if supports_legacy:
+            try:
+                state = int(node_element.GetCurrentPropertyValue(LEGACY_STATE_PROPERTY_ID))
+            except Exception:  # noqa: BLE001
+                state = 0
+            if state & STATE_SYSTEM_DEFAULT:
+                found.append(_element(node_element, focused=False))
+        try:
+            children = node_element.FindAll(1, automation.CreateTrueCondition())
+            count = int(children.Length)
+        except Exception:  # noqa: BLE001 - a node that will not enumerate is a leaf
+            return
+        for index in range(min(count, 200)):
+            try:
+                walk(children.GetElement(index), depth + 1)
+            except Exception:  # noqa: BLE001
+                continue
+
+    try:
+        walk(element, 0)
+    except Exception as exc:  # noqa: BLE001 - a hung app must not take the agent down
+        return {"available": False, "default": None, "count": 0,
+                "reason": f"the tree could not be walked for the default button: {exc}"}
+    return {"available": True, "default": found[0] if found else None,
+            "count": len(found), "reason": ""}

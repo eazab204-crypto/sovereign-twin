@@ -65,6 +65,24 @@ PROCESS_TERMINATE = 0x0001
 TH32CS_SNAPPROCESS = 0x00000002
 MAX_PATH = 260
 
+#: The dialog manager's message for "which control is the default push button", and
+#: the marker its answer carries in the high word. Both from Winuser.h:
+#: DM_GETDEFID is WM_USER+0 and DC_HASDEFID is 0x534B; the result packs the control id
+#: in the low word and DC_HASDEFID in the high word, and is zero when the dialog has
+#: no default push button. Documented at
+#: https://learn.microsoft.com/en-us/windows/win32/dlgbox/dm-getdefid
+WM_USER = 0x0400
+DM_GETDEFID = WM_USER + 0
+DC_HASDEFID = 0x534B
+#: The identifiers the dialog manager itself uses for the two buttons a dialog is
+#: required to have. Not a default-button answer - only a way to recognise them.
+IDOK = 1
+IDCANCEL = 2
+
+#: SendMessageTimeout flags: return instead of blocking when the window is hung.
+SMTO_ABORTIFHUNG = 0x0002
+SMTO_BLOCK = 0x0001
+
 #: Virtual-key codes for the keys a plan is likely to name. Case-folded lookup.
 VK: Dict[str, int] = {
     "backspace": 0x08, "tab": 0x09, "enter": 0x0D, "return": 0x0D, "shift": 0x10,
@@ -189,6 +207,12 @@ def _libs() -> Dict[str, Any]:
     user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
                                     ctypes.c_int, ctypes.c_int, ctypes.c_uint]
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                           wintypes.LPARAM, wintypes.UINT, wintypes.UINT,
+                                           ctypes.POINTER(ctypes.c_size_t)]
+    user32.SendMessageTimeoutW.restype = wintypes.LPARAM
+    user32.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetDlgItem.restype = wintypes.HWND
     user32.GetCursorPos.argtypes = [ctypes.POINTER(POINT)]
     user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
     user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
@@ -577,3 +601,53 @@ def process_snapshot() -> List[Dict[str, Any]]:
     finally:
         kernel32.CloseHandle(snapshot)
     return entries
+
+
+def send_message_timeout(handle: int, message: int, wparam: int = 0, lparam: int = 0,
+                         *, timeout_ms: int = 250) -> Optional[int]:
+    """Send a window message and give up rather than hang.
+
+    ``SendMessage`` blocks until the target's message loop answers, and a hung
+    application would hang the agent with it. ``SendMessageTimeout`` returns zero
+    after the budget and sets the last error, which is the difference between "the
+    window said zero" and "the window never answered" - two answers this layer must
+    not confuse, because one of them is a fact about the dialog and the other is
+    nothing at all.
+    """
+    result = ctypes.c_size_t(0)
+    answered = _libs()["user32"].SendMessageTimeoutW(
+        wintypes.HWND(int(handle)), int(message), int(wparam), int(lparam),
+        SMTO_ABORTIFHUNG | SMTO_BLOCK, int(timeout_ms), ctypes.byref(result))
+    if not answered:
+        return None
+    return int(result.value)
+
+
+def dialog_default_id(handle: int, *, timeout_ms: int = 250) -> Optional[int]:
+    """The control id of the dialog's default push button, or None when it said none.
+
+    None means the dialog manager answered and there is no default; a raised
+    :class:`HostUnavailable` means it never answered, which is a different thing and
+    is reported as such by the caller.
+    """
+    answer = send_message_timeout(handle, DM_GETDEFID, 0, 0, timeout_ms=timeout_ms)
+    if answer is None:
+        raise HostUnavailable(
+            f"window {handle} did not answer DM_GETDEFID within {timeout_ms} ms")
+    if ((answer >> 16) & 0xFFFF) != DC_HASDEFID:
+        return None
+    return int(answer & 0xFFFF)
+
+
+def dialog_item(handle: int, control_id: int) -> int:
+    """The child window with this dialog control id, or 0 when there is none."""
+    found = _libs()["user32"].GetDlgItem(wintypes.HWND(int(handle)), int(control_id))
+    return int(found or 0)
+
+
+def window_enabled(handle: int) -> bool:
+    return bool(_libs()["user32"].IsWindowEnabled(wintypes.HWND(int(handle))))
+
+
+def window_visible(handle: int) -> bool:
+    return bool(_libs()["user32"].IsWindowVisible(wintypes.HWND(int(handle))))

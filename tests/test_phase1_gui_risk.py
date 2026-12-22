@@ -786,7 +786,7 @@ class TestAKeyCarriesTheKindOfTheControlItWouldActivate(unittest.TestCase):
         expected = gui.context_digest(window_title="", dialog_text="", dialog="",
                                       control=gui.control_identity(self._focused("Save")),
                                       kind=gui.IDENTIFIED_SAFE, destructive=False,
-                                      operation="key.press")
+                                      operation="key.press", selection="0")
         self.assertIn(f"ctx={expected}", key.control)
         click = gui.classify(self._focused("Save"), operation="mouse.click")
         self.assertNotEqual(key.control, click.control)
@@ -883,45 +883,88 @@ class TestASequenceIsJudgedAsASequence(GuiCase):
 
 
 class TestEnterMayActivateTheDefaultButton(GuiCase):
-    """The focused control is not always the control Enter activates."""
+    """The focused control is not always the control Enter activates.
+
+    The default button comes from the dialog manager, not from a flag on a node: the
+    simulated desktop declares what ``DM_GETDEFID`` would answer, exactly as the
+    Windows backend reports it, so these tests exercise the same decision path the
+    real one does.
+
+    The order matters and is the platform's: a focused push button takes Enter itself,
+    and only when the focus is somewhere else does the default button decide. Windows
+    moves the default when the user tabs to another button, which is why the two
+    answers usually agree - and why assuming "the default always wins" would both
+    over-block and misreport.
+    """
 
     def _dialog(self, *, default: str = "Delete", focus: str = "Cancel",
-                default_identifiable: bool = True):
+                default_identifiable: bool = True, dialog: bool = True,
+                conflict: bool = False, declare: bool = True):
         buttons = [self.button("Cancel", x=200, y=500, focused=focus == "Cancel"),
                    self.button(default, x=320, y=500, focused=focus == default)]
-        if default_identifiable:
-            for button in buttons:
-                if button["name"] == default:
-                    button["default"] = True
-        self.controls(self.dialog("Delete this project? This cannot be undone.", *buttons))
+        extra = []
+        if focus == "edit":
+            extra.append(self.button("Notes", x=20, y=100, role="edit", focused=True))
+        handle = self.controls(self.dialog("Delete this project? This cannot be undone.",
+                                           *(buttons + extra)))
+        named = next(button for button in buttons if button["name"] == default)
+        if declare:
+            self.backend.set_enter_target(
+                handle, default=named if default_identifiable else None,
+                dialog=dialog, conflict=conflict)
+        return handle
 
     def _enter(self):
         return self.agent.execute("key.press", {"key": "Enter", "window": self.window})
 
-    def test_focus_on_cancel_with_a_destructive_default_asks(self):
-        self._dialog(default="Delete", focus="Cancel")
+    def test_focus_in_a_text_field_with_a_destructive_default_asks(self):
+        # The focus does not take Enter, so the dialog's default is what it presses -
+        # and that default deletes.
+        self._dialog(default="Delete", focus="edit")
         receipt = self._enter()
         self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
         self.assertIn("default", receipt["approval"]["reason"].lower())
+        self.assertEqual(receipt["gui"]["enter"]["kind"], "dialog_default")
+        self.assertIn("delete", receipt["gui"]["enter"]["effective"])
 
-    def test_focus_in_a_text_field_with_a_destructive_default_asks(self):
-        button = self.button("Delete", x=320, y=500)
-        button["default"] = True
-        self.controls(self.dialog("Delete this project? This cannot be undone.",
-                                  self.button("Cancel", x=200, y=500), button,
-                                  self.button("Notes", x=20, y=100, role="edit",
-                                              focused=True)))
-        receipt = self._enter()
-        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
-
-    def test_focus_on_an_ordinary_control_with_a_harmless_default_does_not_ask(self):
-        self._dialog(default="Save", focus="Cancel")
+    def test_a_focused_push_button_wins_over_a_destructive_default(self):
+        # Enter presses the button the keyboard is on. This is the case that used to
+        # ask, because the old code treated "a default exists" as "the default wins".
+        self._dialog(default="Delete", focus="Cancel")
         receipt = self._enter()
         self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+        enter = receipt["gui"]["enter"]
+        self.assertEqual(enter["kind"], "focused_push_button")
+        self.assertIn("cancel", enter["effective"])
+        self.assertIn("delete", enter["default"])
 
-    def test_a_window_with_buttons_and_no_identifiable_default_asks(self):
-        # The focus is not a button, buttons exist, and nothing says which one Enter
-        # would activate. That is the case that must not pass.
+    def test_a_focused_disabled_button_does_not_take_enter(self):
+        buttons = [self.button("Cancel", x=200, y=500, focused=True, enabled=False),
+                   self.button("Delete", x=320, y=500)]
+        handle = self.controls(self.dialog("Delete this project? This cannot be undone.",
+                                           *buttons))
+        self.backend.set_enter_target(handle, default=buttons[1], dialog=True)
+        receipt = self._enter()
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertEqual(receipt["gui"]["enter"]["kind"], "dialog_default")
+
+    def test_focus_on_an_ordinary_control_with_a_harmless_default_does_not_ask(self):
+        self._dialog(default="Save", focus="edit")
+        receipt = self._enter()
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+        self.assertEqual(receipt["gui"]["enter"]["kind"], "dialog_default")
+
+    def test_a_dialog_with_buttons_and_no_default_asks(self):
+        # The focus is not a button, buttons exist, and the dialog manager names no
+        # default. Nothing says what Enter does there, and that must not pass.
+        self._dialog(default="Delete", focus="edit", default_identifiable=False)
+        receipt = self._enter()
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertIn("default", receipt["approval"]["reason"].lower())
+        self.assertEqual(receipt["gui"]["enter"]["kind"], "unknown")
+
+    def test_a_window_that_cannot_say_what_enter_does_asks(self):
+        # The platform answered nothing at all: no observation was declared.
         self.controls(self.dialog(
             "Delete this project? This cannot be undone.",
             self.button("Delete", x=320, y=500),
@@ -929,7 +972,23 @@ class TestEnterMayActivateTheDefaultButton(GuiCase):
             self.button("Notes", x=20, y=100, role="pane", focused=True)))
         receipt = self._enter()
         self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
-        self.assertIn("default", receipt["approval"]["reason"].lower())
+        self.assertEqual(receipt["gui"]["enter"]["kind"], "unknown")
+        self.assertTrue(receipt["gui"]["enter"]["asks"])
+
+    def test_two_sources_that_disagree_about_the_default_ask(self):
+        self._dialog(default="Delete", focus="edit", conflict=True)
+        receipt = self._enter()
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertIn("disagree", receipt["gui"]["reason"].lower())
+
+    def test_a_window_that_is_not_a_dialog_reaches_no_default(self):
+        # Not a dialog: Enter reaches the focused control and no other. A text field
+        # there is ordinary editing, which is the case over-blocking would break.
+        self._dialog(default="Delete", focus="edit", dialog=False,
+                     default_identifiable=False)
+        receipt = self._enter()
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+        self.assertEqual(receipt["gui"]["enter"]["kind"], "no_activation_target")
 
     def test_a_window_with_no_buttons_does_not_ask(self):
         self.controls({"role": "document", "name": "page", "automation_id": "",
@@ -939,24 +998,44 @@ class TestEnterMayActivateTheDefaultButton(GuiCase):
         receipt = self._enter()
         self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
 
-    def test_a_default_button_that_changes_after_approval_invalidates_it(self):
-        self._dialog(default="Delete", focus="Cancel")
+    def test_a_default_that_disappears_after_approval_is_not_what_was_approved(self):
+        self._dialog(default="Delete", focus="edit")
         asked = self.agent.request_approval("key.press", {"key": "Enter",
                                                           "window": self.window})
-        self._dialog(default="Save", focus="Cancel")
+        # The destructive default is gone by the time the owner answers: the action
+        # that would run is now harmless, so policy allows it on its own - and the
+        # owner's yes, given for a different target, is not what authorised this.
+        self._dialog(default="Save", focus="edit")
         self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
         receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window},
                                      approval_token=asked["token"])
-        # The action is now harmless, so it needs no approval; the old approval is not
-        # spent on it either, and nothing destructive happens.
-        self.assertIn(receipt["status"], (Status.VERIFIED_SUCCESS, Status.DENIED), receipt)
-        self.assertEqual(len(self.backend.window(self.window).keys), 1)
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+        self.assertEqual(receipt["approval"]["approved_by"], "policy")
+        self.assertIn("save", receipt["gui"]["control"])
 
-    def test_the_default_button_is_part_of_the_receipt(self):
-        self._dialog(default="Delete", focus="Cancel")
+    def test_a_default_that_becomes_destructive_after_approval_is_refused(self):
+        self._dialog(default="Save", focus="edit")
+        asked = self.agent.request_approval("key.press", {"key": "Enter",
+                                                          "window": self.window})
+        self._dialog(default="Delete", focus="edit")
+        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window},
+                                     approval_token=asked["token"])
+        self.assertEqual(receipt["status"], Status.DENIED, receipt)
+        self.assertEqual(self.backend.window(self.window).keys, [],
+                         "Enter was sent to a target the owner never approved")
+
+    def test_the_effective_target_is_part_of_the_receipt(self):
+        self._dialog(default="Delete", focus="edit")
         receipt = self._enter()
-        self.assertIn("delete", receipt["gui"]["reason"].lower())
-        self.assertIn("ctx=", receipt["gui"]["control"])
+        gui = receipt["gui"]
+        self.assertIn("delete", gui["reason"].lower())
+        self.assertIn("ctx=", gui["control"])
+        self.assertEqual(gui["enter"]["kind"], "dialog_default")
+        self.assertEqual(gui["enter"]["source"], "dm_getdefid")
+        self.assertTrue(gui["enter"]["reliable"])
+        # The dialog's text is never stored, only digested.
+        self.assertNotIn("cannot be undone", str(gui).lower())
 
 
 class TestWhatClearsTheSelectionState(GuiCase):

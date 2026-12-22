@@ -87,6 +87,10 @@ class _SimWindow:
     #: A control tree for the GUI classification: role, name, automation id, rect,
     #: enabled, patterns, children, and whether a node has the focus.
     gui: List[Dict[str, Any]] = field(default_factory=list)
+    #: What Enter would activate here, as the platform layer would report it. None
+    #: means the simulated desktop cannot say, which is the honest default: a test
+    #: that wants a default button declares one.
+    enter: Optional[Dict[str, Any]] = None
 
     def info(self, process_name: str = "") -> WindowInfo:
         return WindowInfo(handle=self.handle, title=self.title, class_name=self.class_name,
@@ -201,6 +205,37 @@ class SimulatedBackend(HostBackend):
                     "nodes": [], "source": "none"}
         return {"available": True, "reason": "", "source": "simulated",
                 "nodes": [dict(node) for node in window.gui]}
+
+    def set_enter_target(self, handle: int, *, default: Optional[Mapping[str, Any]] = None,
+                         dialog: Optional[bool] = None, available: bool = True,
+                         source: str = "dm_getdefid", dialog_source: str = "class",
+                         conflict: bool = False, reason: str = "") -> None:
+        """Declare what Enter would activate in this window, as Windows would report it.
+
+        ``default`` is the control the dialog manager named. A test that wants "the
+        dialog has buttons but names no default" passes ``default=None`` with
+        ``dialog=True``; a test that wants "nothing could be asked" passes
+        ``available=False``.
+        """
+        self.window(handle).enter = {
+            "available": bool(available), "dialog": dialog,
+            "dialog_source": dialog_source if dialog is not None else "",
+            "default": dict(default) if default else None,
+            "default_source": source if default else "",
+            "conflict": bool(conflict), "reason": str(reason)}
+
+    def enter_target(self, handle: int, *, buttons_present: bool = False) -> Dict[str, Any]:
+        """The declared Enter behaviour, with the buttons the caller counted."""
+        self._call("enter_target", handle=handle, buttons_present=bool(buttons_present))
+        window = self.window(handle)
+        if window.enter is None:
+            return {"available": False, "dialog": None, "dialog_source": "",
+                    "default": None, "default_source": "",
+                    "buttons_present": bool(buttons_present), "conflict": False,
+                    "reason": "this simulated window does not declare what Enter activates"}
+        declared = dict(window.enter)
+        declared["buttons_present"] = bool(buttons_present)
+        return declared
 
     def add_process(self, name: str, *, executable: str = "", parent_pid: int = 0) -> int:
         pid = self._next_pid
