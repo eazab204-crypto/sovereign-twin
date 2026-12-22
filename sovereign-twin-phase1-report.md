@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 113 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 114 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -945,13 +945,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-113 commits, then this document, which is the 114th. Its own sha
+114 commits, then this document, which is the 115th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 114.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 115.
 
 ```
 this commit  The report's numbers are this run's numbers
+e4c96b2 Host agent: model the command Enter sends, and enforce it at the moment of sending
 70bcafa Host agent: the fifth row of the matrix, and the native check for it
 dbac933 Report: stop restating a past run's test count as the current one
 056f5b1 Host agent: Enter falls back to IDOK, and Space gets its own native row

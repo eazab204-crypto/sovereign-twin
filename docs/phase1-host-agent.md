@@ -802,13 +802,14 @@ the receipt records what ran, what it printed and what the check observed.
   `DM_GETDEFID` on a classic dialog and from the MSAA state through the legacy pattern
   elsewhere; a dialog that subclasses its own window procedure, or a provider that
   reports nothing, leaves the answer unknown and Enter asks. A dialog with buttons and
-  no default is treated as unknown rather than assumed inert: Windows' dialog manager
-  sends `IDOK` on Enter in that case, and that is not documented in a form this layer
-  relies on, so it asks instead.
-- **A focused push button takes Enter, and that is deliberate.** Enter on a dialog whose
-  *default* button destroys something, with the focus on Cancel, presses Cancel - which
-  is what Windows does. The receipt records the default that was seen, so the decision
-  is auditable rather than implicit.
+  no default is not inert: Enter sends `IDOK`, so the OK button is the target and is
+  classified like any other. With no OK button either, nothing is named and Enter asks.
+- **Enter presses the default button, and Space presses the focus.** A focused push
+  button does not take Enter from the dialog's default: Enter on a dialog whose default
+  destroys something, with the focus on Cancel, presses the default - which is what
+  Windows does, and what the native suite recorded on a real desktop. The receipt
+  records both the focused control and the target, so the decision is auditable rather
+  than implicit.
 - **A drag that starts in one window and ends in another is refused.** The drag is
   authorised against the window under its start point, and the drop is required to
   land in that same window. Dragging between two applications is therefore not

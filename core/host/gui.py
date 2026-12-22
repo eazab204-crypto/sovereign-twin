@@ -802,6 +802,33 @@ def _walk_nodes(nodes: Any) -> Any:
         yield from _walk_nodes(node.get("children") or ())
 
 
+def buttons_with_dialog(nodes: Sequence[Mapping[str, Any]]) -> list:
+    """Every button in the tree, each carrying the title of the dialog it sits in.
+
+    A button called OK is harmless in a settings dialog and destructive in "Delete
+    project?". The focused element gets that context from :func:`focused_element`; a
+    button the layer names for another reason - the default, or the IDOK fallback - needs
+    it too, or the classification judges the caption alone and calls a destructive
+    confirmation ordinary.
+    """
+    found: list = []
+
+    def walk(items: Sequence[Mapping[str, Any]], dialog: str = "") -> None:
+        for node in items or ():
+            label = dialog
+            if str(node.get("role") or "").casefold() == "window":
+                label = dialog or str(node.get("name") or "")
+            if str(node.get("role") or "").casefold() in ("button", "splitbutton"):
+                copy = dict(node)
+                if label and not copy.get("dialog"):
+                    copy["dialog"] = label
+                found.append(copy)
+            walk(node.get("children") or (), label)
+
+    walk(list(nodes or ()))
+    return found
+
+
 def focused_element(nodes: Sequence[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
     """The node that has the focus, carrying the title of the window it sits in.
 

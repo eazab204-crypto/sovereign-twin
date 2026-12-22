@@ -753,18 +753,17 @@ class TestAnApprovalCoversTheDialogNotJustTheButton(GuiCase):
         self.assertEqual(receipt["status"], Status.DENIED, receipt)
         self.assertEqual(self.backend.window(self.window).keys, [])
 
-    def test_the_approval_is_bound_to_the_window_the_control_and_the_text(self):
-        # What the binding covers, stated as a test: the window, the control Enter would
-        # activate, and the dialog's text. A change to the dialog *node's* own name is
-        # none of those, so it does not invalidate - and saying so is the point, because
-        # this test used to pass only while the target was unidentified and every key
-        # press asked. The destructive text keeps approval genuinely required, so the
-        # binding is what is under test rather than the fail-closed path.
+    def test_a_dialog_title_change_invalidates_the_approval(self):
+        # The dialog a control sits in is part of what an approval covers. The title
+        # changes and the body does not: the owner approved Enter in one dialog, and it
+        # must not carry to another. This expectation was briefly changed to VERIFIED
+        # SUCCESS to match a bug that dropped the dialog context from the target; the
+        # context is carried now, so the refusal is back.
         self._dialog_with("Delete this project? This cannot be undone.",
                           title="Preferences")
         receipt = self._ask_then(lambda: self._dialog_with(
             "Delete this project? This cannot be undone.", title="Delete project"))
-        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+        self.assertEqual(receipt["status"], Status.DENIED, receipt)
 
     def test_a_destructive_text_change_invalidates_the_approval(self):
         self._dialog_with("Delete project? This cannot be undone.")
@@ -933,11 +932,11 @@ class TestEnterMayActivateTheDefaultButton(GuiCase):
     Windows backend reports it, so these tests exercise the same decision path the
     real one does.
 
-    The order matters and is the platform's: a focused push button takes Enter itself,
-    and only when the focus is somewhere else does the default button decide. Windows
-    moves the default when the user tabs to another button, which is why the two
-    answers usually agree - and why assuming "the default always wins" would both
-    over-block and misreport.
+    The order matters and is the platform's: Enter presses the dialog's default button
+    and Space presses the control that has the focus, so a focused push button does not
+    take Enter from the default. With no default at all, Enter sends WM_COMMAND IDOK and
+    the OK button is the target; with no OK button either, nothing is named and the
+    layer asks.
     """
 
     def _dialog(self, *, default: str = "Delete", focus: str = "Cancel",

@@ -1016,7 +1016,7 @@ class TestRealEnterActivation(unittest.TestCase):
         print(f"{'PASS' if ok else 'FAIL'} activation: {name} - {detail}")
 
     def _observe(self, dialog):
-        from core.host import activation, uia
+        from core.host import activation, gui as gui_module, uia
         from core.host.win32 import WindowsBackend
 
         backend = WindowsBackend()
@@ -1033,7 +1033,10 @@ class TestRealEnterActivation(unittest.TestCase):
         reported = backend.enter_target(dialog.handle, buttons_present=True)
         target = activation.resolve(
             "Enter", (), focused=focused,
-            observation=activation.EnterObservation.from_dict(reported))
+            observation=activation.EnterObservation.from_dict(reported),
+            # The same buttons production passes, so this measures the call production
+            # makes rather than a call it never makes.
+            buttons=gui_module.buttons_with_dialog(tree.get("nodes") or []))
         return target, reported, focused_handle
 
     def _predicted_control(self, dialog, target, reported, focused_handle):
@@ -1326,15 +1329,7 @@ class TestRealEnterActivation(unittest.TestCase):
             dialog.activations.clear()
             dialog.trace.clear()
             sent_at = time.monotonic()
-            from core.host import winapi
-
-            dialog.bring_forward()
-            self._trace_focused_control(dialog)
-            sent = winapi.press_key("space", ())
-            try:
-                dialog.pump(0.6)
-            finally:
-                self._stop_tracing_control(dialog)
+            sent = self._deliver("space", 0.6, dialog)
             self._print_trace(dialog, "B2", sent_at)
             observed = [identifier for identifier, _ in dialog.activations]
             self._report("B2 (Space): Cancel focused, Space activates Cancel",

@@ -6,9 +6,9 @@ that confuses them presses the wrong button:
 * the **focused control** - what the keyboard is on;
 * the **effective Enter activation target** - what the Enter key would actually
   press;
-* the **default push button** - the dialog's declared default, which is not the same
-  thing: Windows gives Enter to a focused push button even when another button is
-  the default, and a dialog can have buttons and no default at all;
+* the **default push button** - the dialog's declared default, which is what Enter
+  presses: a focused push button does not take Enter from it, because Space is what
+  presses the focused button, and a dialog can have buttons and no default at all;
 * the **dialog context** - which dialog, if any, both of them live in;
 * **unknown or ambiguous** - the state where the platform would not say, which is a
   question and never a pass.
@@ -297,6 +297,14 @@ def resolve(key: Any, modifiers: Tuple[str, ...] = (), *,
         reason="nothing was asked about this window's Enter behaviour")
     role = _role(focused)
     dialog_title = str(window_title or "")
+
+    if seen.conflict:
+        # Two sources that each claim to know, disagreeing, is not a fact. This is
+        # checked before any target is named, so an ambiguous default cannot be turned
+        # into a confident answer by which branch happens to run first.
+        return _unknown(focused, seen, reason=(
+            "the dialog manager and the accessibility provider disagree about which "
+            "button is the default, so the control Enter would activate is ambiguous"))
 
     if focused is not None and role in PUSH_BUTTON_ROLES and _enabled(focused):
         # A push button with the focus does not take Enter. In a dialog Enter presses the
