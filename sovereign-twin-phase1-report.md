@@ -85,7 +85,7 @@ destructive, so every one goes to the owner, and a refused verb is `DENIED` at t
 door rather than after the question.
 
 **5. Report reconciled** with the branch as it stands: 21 commits relative to
-`3fc4ab6`, 1869 tests, 117 Windows skips, CI run 50989361349, the capability matrix
+`3fc4ab6`, 1869 tests, 117 Windows skips, CI run 50990458260, the capability matrix
 regenerated from `risk.py`, and local acceptance coverage stated per capability in
 section F.
 
@@ -127,14 +127,14 @@ would be over-gated rather than under-gated.
 
 ## E. CI
 
-Run 50989361349 on `8839fee`:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/50989361349
+Run 50990458260 on `73a08f6`:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/50990458260
 
 | Job | Result | Tests |
 | --- | --- | --- |
 | Python 3.10 (ubuntu-latest) | success | `Ran 1869 tests`, `OK (skipped=28)` |
 | Python 3.11 (ubuntu-latest) | success | `Ran 1869 tests`, `OK (skipped=28)` |
-| Windows 3.10 (windows-latest) | success | `Ran 1869 tests in 171.510s`, `OK (skipped=117)` |
+| Windows 3.10 (windows-latest) | success | `Ran 1869 tests in 151.197s`, `OK (skipped=117)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
 Skips on the Windows runner: 117, every one with a written reason. The printed reason
