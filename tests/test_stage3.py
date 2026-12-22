@@ -1676,6 +1676,9 @@ class TestStage3Wiring(Stage3Mixin, unittest.TestCase):
         """
         settings = self.make_settings()
         system = build_system(settings)
+        # Registered after make_settings, so it runs before that temp folder is
+        # removed: Windows will not delete a folder with a database still open in it.
+        self.addCleanup(system["close"])
         names = [tool.name for tool in system["orchestrator"].core_tools]
         self.assertEqual(
             names,
@@ -1686,25 +1689,32 @@ class TestStage3Wiring(Stage3Mixin, unittest.TestCase):
 
     def test_a_github_token_registers_the_github_tool(self):
         settings = self.make_settings(github_token="ghp_x")
-        names = [tool.name for tool in build_system(settings)["orchestrator"].core_tools]
+        system = build_system(settings)
+        self.addCleanup(system["close"])
+        names = [tool.name for tool in system["orchestrator"].core_tools]
         self.assertIn("github", names)
 
     def test_gmail_paths_register_the_gmail_tool(self):
         settings = self.make_settings(
             gmail_credentials_path="/tmp/credentials.json", gmail_token_path="/tmp/token.json"
         )
-        names = [tool.name for tool in build_system(settings)["orchestrator"].core_tools]
+        system = build_system(settings)
+        self.addCleanup(system["close"])
+        names = [tool.name for tool in system["orchestrator"].core_tools]
         self.assertIn("gmail", names)
 
     def test_the_docker_backend_registers_the_container_sandbox(self):
         settings = self.make_settings(sandbox_backend="docker")
-        names = [tool.name for tool in build_system(settings)["orchestrator"].core_tools]
+        system = build_system(settings)
+        self.addCleanup(system["close"])
+        names = [tool.name for tool in system["orchestrator"].core_tools]
         self.assertIn("docker_sandbox", names)
         self.assertIn("code_sandbox", names)
 
     def test_telegram_without_configuration_refuses_to_start(self):
         settings = self.make_settings()
         system = build_system(settings)
+        self.addCleanup(system["close"])
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
             code = run_telegram(system)

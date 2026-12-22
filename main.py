@@ -124,6 +124,11 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
                               tools={name: tool for name, tool in brain_tools.items() if tool is not None},
                               memory_home=memory_home, skills=skills)
     orchestrator.brain = brain
+    # The closers live in their own list rather than being reached through the
+    # dict: a close() that captured the system would make the system reference
+    # itself, and a reference cycle is collected whenever the collector feels like
+    # it - which is after a Windows test has already tried to delete the folder.
+    closers: list = []
     system = {
         "settings": settings,
         "redactor": redactor,
@@ -140,17 +145,17 @@ def build_system(settings: Settings, session_id: str = "default") -> Dict[str, A
         "tool_errors": tool_errors,
         # Anything wired later - a gate, a runtime - registers its own close here,
         # so releasing the system releases what it created too.
-        "_closers": [],
+        "_closers": closers,
     }
     # Release what this call opened. A long-running console holds these for its
     # whole life, which is right; a caller that builds the system for one job - a
     # test, a one-shot command - has to be able to let go, or Windows cannot
     # remove the folder underneath it.
-    system["close"] = lambda: _close_system(system, memory, sandbox)
+    system["close"] = lambda: _close_system(closers, memory, sandbox)
     return system
 
 
-def _close_system(system: Dict[str, Any], memory: Any, sandbox: Any) -> None:
+def _close_system(closers: list, memory: Any, sandbox: Any) -> None:
     for part in (memory, sandbox):
         closer = getattr(part, "close", None)
         if callable(closer):
@@ -158,12 +163,12 @@ def _close_system(system: Dict[str, Any], memory: Any, sandbox: Any) -> None:
                 closer()
             except Exception:  # noqa: BLE001 - closing twice is not an error
                 pass
-    for closer in list(system.get("_closers") or []):
+    for closer in list(closers):
         try:
             closer()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - closing twice is not an error
             pass
-    system["_closers"] = []
+    del closers[:]
 
 
 def _build_connector_clients(settings: Settings, redactor: Any) -> tuple:
