@@ -261,3 +261,197 @@ class TestTheBackendReportsWhatItSaw(unittest.TestCase):
         self.assertEqual(reported["default"]["name"], "OK")
         self.assertEqual(reported["default_source"], "dm_getdefid")
         self.assertTrue(reported["buttons_present"])
+
+
+class TestTheComApartmentLifecycle(unittest.TestCase):
+    """Who initialises the apartment, who gives it back, and how many times.
+
+    The bug this replaces: `_automation()` called `comtypes.CoInitialize()` on every
+    call, including the ones that found a cached object, and comtypes discards the
+    HRESULT - so it could not tell "now initialised" from "already was", and nothing
+    gave an apartment back on a worker thread this module had initialised itself.
+
+    These tests use a fake ole32 and a fake comtypes, so they prove the *decision*:
+    one initialisation per thread, one matching uninitialise, no initialisation when
+    the apartment already exists, a refusal in a multi-threaded apartment, and no
+    cached object after any failure. They do not prove COM itself - that is the native
+    suite's business, and it is listed as not run.
+    """
+
+    def setUp(self):
+        from core.host import uia as uia_module
+
+        self.uia = uia_module
+        self.calls = {"coinitialize": 0, "couninitialize": 0, "created": 0}
+        self.apartment = ["none"]
+        self.init_result = [uia_module.S_OK]
+        self.create_fails = [False]
+        self.threads = []
+
+        self.addCleanup(self._restore)
+        self._saved = (uia_module._on_windows, uia_module._apartment_type,
+                       uia_module._coinitialize_ex, uia_module._co_uninitialize)
+        uia_module._on_windows = lambda: True
+        uia_module._apartment_type = lambda: (self.apartment[0],
+                                              uia_module.S_OK if self.apartment[0] != "none"
+                                              else uia_module.CO_E_NOTINITIALIZED)
+        uia_module._coinitialize_ex = self._coinitialize
+        uia_module._co_uninitialize = self._couninitialize
+        self.uia._THREAD_STATE = __import__("threading").local()
+
+        import sys
+        import types
+
+        fake_comtypes = types.ModuleType("comtypes")
+        fake_client = types.ModuleType("comtypes.client")
+        fake_client.CreateObject = self._create
+        fake_gen = types.ModuleType("comtypes.gen")
+        fake_uia = types.ModuleType("comtypes.gen.UIAutomationClient")
+        fake_uia.CUIAutomation = object()
+        fake_uia.IUIAutomation = object()
+        # `import comtypes.client` needs the attribute on the parent package too.
+        fake_comtypes.client = fake_client
+        fake_comtypes.gen = fake_gen
+        fake_gen.UIAutomationClient = fake_uia
+        self._saved_modules = {name: sys.modules.get(name) for name in
+                               ("comtypes", "comtypes.client", "comtypes.gen",
+                                "comtypes.gen.UIAutomationClient")}
+        sys.modules.update({"comtypes": fake_comtypes,
+                            "comtypes.client": fake_client,
+                            "comtypes.gen": fake_gen,
+                            "comtypes.gen.UIAutomationClient": fake_uia})
+
+    def _coinitialize(self, flags=None):
+        self.calls["coinitialize"] += 1
+        code = self.init_result[0]
+        if code == self.uia.S_OK:
+            self.apartment[0] = "sta"
+        return code
+
+    def _couninitialize(self):
+        self.calls["couninitialize"] += 1
+        self.apartment[0] = "none"
+
+    def _create(self, *args, **kwargs):
+        if self.create_fails[0]:
+            raise OSError("the automation object could not be created")
+        self.calls["created"] += 1
+        return object()
+
+    def _restore(self):
+        import sys
+
+        (self.uia._on_windows, self.uia._apartment_type,
+         self.uia._coinitialize_ex, self.uia._co_uninitialize) = self._saved
+        for name, module in self._saved_modules.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+        self.uia._THREAD_STATE = __import__("threading").local()
+
+    def test_the_first_call_initialises_once_and_the_next_ones_do_not(self):
+        first = self.uia._automation()
+        second = self.uia._automation()
+        third = self.uia._automation()
+        self.assertIs(first, second)
+        self.assertIs(second, third)
+        self.assertEqual(self.calls["coinitialize"], 1,
+                         "the apartment was initialised more than once on one thread")
+        self.assertEqual(self.calls["created"], 1)
+
+    def test_an_apartment_that_already_exists_is_used_and_never_uninitialised(self):
+        self.apartment[0] = "sta"   # comtypes' import already did it
+        self.uia._automation()
+        self.assertEqual(self.calls["coinitialize"], 0,
+                         "this module initialised an apartment it did not need to")
+        self.uia.release_thread()
+        self.assertEqual(self.calls["couninitialize"], 0,
+                         "this module uninitialised an apartment it does not own")
+
+    def test_an_apartment_this_module_initialised_is_given_back_once(self):
+        self.uia._automation()
+        self.assertEqual(self.calls["coinitialize"], 1)
+        self.uia.release_thread()
+        self.uia.release_thread()
+        self.assertEqual(self.calls["couninitialize"], 1,
+                         "the uninitialise does not match the initialise")
+
+    def test_a_multi_threaded_apartment_is_refused_rather_than_downgraded(self):
+        self.apartment[0] = "mta"
+        with self.assertRaises(Exception) as caught:
+            self.uia._automation()
+        self.assertIn("multi-threaded", str(caught.exception))
+        self.assertEqual(self.calls["created"], 0)
+        self.assertEqual(self.calls["coinitialize"], 0)
+
+    def test_a_changed_mode_is_a_refusal_not_a_success(self):
+        self.init_result[0] = self.uia.RPC_E_CHANGED_MODE
+        with self.assertRaises(Exception) as caught:
+            self.uia._automation()
+        self.assertIn("RPC_E_CHANGED_MODE", str(caught.exception))
+        self.assertEqual(self.calls["created"], 0)
+        # And the failure left nothing behind: the next attempt tries again.
+        self.init_result[0] = self.uia.S_OK
+        self.assertIsNotNone(self.uia._automation())
+        self.assertEqual(self.calls["coinitialize"], 2)
+
+    def test_s_false_means_somebody_else_owns_it(self):
+        self.init_result[0] = self.uia.S_FALSE
+        self.uia._automation()
+        self.uia.release_thread()
+        self.assertEqual(self.calls["couninitialize"], 0,
+                         "S_FALSE means the apartment was not this module's to give back")
+
+    def test_a_failed_creation_caches_nothing_and_retries(self):
+        self.create_fails[0] = True
+        with self.assertRaises(Exception):
+            self.uia._automation()
+        self.create_fails[0] = False
+        self.assertIsNotNone(self.uia._automation())
+        self.assertEqual(self.calls["created"], 1)
+
+    def test_two_threads_get_two_apartments_and_two_objects(self):
+        import threading
+
+        seen = {}
+
+        def work(name):
+            try:
+                seen[name] = self.uia._automation()
+                seen[name + "-state"] = (self.uia._state().owned,
+                                         self.uia.ensure_apartment()[1])
+            finally:
+                self.uia.release_thread()
+
+        first = threading.Thread(target=work, args=("a",))
+        second = threading.Thread(target=work, args=("b",))
+        first.start(); first.join(10)
+        second.start(); second.join(10)
+        self.assertIsNot(seen.get("a"), seen.get("b"))
+        self.assertEqual(self.calls["created"], 2)
+        # Each thread initialised its own apartment and gave it back.
+        self.assertEqual(self.calls["coinitialize"], 2)
+        self.assertEqual(self.calls["couninitialize"], 2)
+
+    def test_the_main_threads_state_is_not_the_workers(self):
+        import threading
+
+        self.uia._automation()
+        main_state = self.uia._state()
+        other = {}
+
+        def work():
+            other["same"] = self.uia._state() is main_state
+            self.uia.release_thread()
+
+        thread = threading.Thread(target=work)
+        thread.start(); thread.join(10)
+        self.assertFalse(other.get("same"), "two threads share one apartment record")
+
+    def test_an_unknown_apartment_fails_closed(self):
+        self.uia._apartment_type = lambda: ("unknown", 0x80004005)
+        with self.assertRaises(Exception) as caught:
+            self.uia._automation()
+        self.assertIn("could not be determined", str(caught.exception))
+        self.assertEqual(self.calls["created"], 0)

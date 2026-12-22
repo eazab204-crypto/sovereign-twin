@@ -488,7 +488,10 @@ def main() -> int:
         print(f"SKIP uia acceptance: {_reason()}")
         return 2
     loader = unittest.TestLoader()
-    suite = loader.loadTestsFromTestCase(TestRealUiAutomation)
+    suite = unittest.TestSuite([
+        loader.loadTestsFromTestCase(TestRealUiAutomation),
+        loader.loadTestsFromTestCase(TestRealEnterActivation),
+    ])
     result = unittest.TextTestRunner(verbosity=0).run(suite)
     failures = len(result.failures) + len(result.errors)
     ran = result.testsRun
@@ -502,3 +505,270 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---------------------------------------------------------------- activation
+#: WM_COMMAND and the notifications a button sends, from Winuser.h.
+WM_COMMAND = 0x0111
+WM_SETFOCUS = 0x0007
+BN_CLICKED = 0
+ID_DELETE = 200
+
+
+class ActivationDialog:
+    """A real dialog that records which control Windows actually activated.
+
+    The point of this class is that nothing here calls the layer's resolver or
+    invokes a button's callback. It creates a native dialog, the test gives a control
+    the focus, and then **real keyboard input** - ``SendInput``, the same call the
+    product uses - is delivered to the foreground window. The dialog procedure
+    records the ``WM_COMMAND`` Windows sends, which is Windows saying which control
+    it activated.
+    """
+
+    def __init__(self, *, default: str = "OK", destructive: bool = False):
+        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.activations = []
+        self.focus_events = []
+        self.user32.CreateDialogIndirectParamW.argtypes = [
+            wintypes.HINSTANCE, ctypes.c_void_p, wintypes.HWND, ctypes.c_void_p,
+            wintypes.LPARAM]
+        self.user32.CreateDialogIndirectParamW.restype = wintypes.HWND
+        self.user32.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
+        self.user32.GetDlgItem.restype = wintypes.HWND
+        self.user32.SetFocus.argtypes = [wintypes.HWND]
+        self.user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        self.user32.SetActiveWindow.argtypes = [wintypes.HWND]
+        self.user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
+                                             wintypes.WPARAM, wintypes.LPARAM]
+        self.user32.SendMessageW.restype = ctypes.c_ssize_t
+        self.user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        self.user32.DestroyWindow.argtypes = [wintypes.HWND]
+        self.kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+
+        def proc(hwnd, message, wparam, lparam):
+            if message == WM_COMMAND:
+                # LOWORD(wParam) is the control id, HIWORD(wParam) the notification.
+                self.activations.append((int(wparam) & 0xFFFF, (int(wparam) >> 16) & 0xFFFF))
+                return 1
+            if message == WM_SETFOCUS:
+                self.focus_events.append(int(wparam))
+                return 0
+            return 0
+
+        self.proc = _keep_alive(_WNDPROC(proc))
+        title = "Delete this project?" if destructive else "Save your work"
+        items = [
+            _item(-1, 0x0082, title, 10, 10, 300, 20, WS_CHILD | WS_VISIBLE | SS_LEFT),
+            _item(100, 0x0081, "", 10, 40, 300, 22,
+                  WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL),
+            _item(ID_DELETE if destructive else IDOK, 0x0080,
+                  "Delete" if destructive else "OK", 30, 150, 80, 26,
+                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON),
+            _item(IDCANCEL, 0x0080, "Cancel", 130, 150, 80, 26,
+                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON),
+            _item(IDOK if destructive else ID_DELETE, 0x0080,
+                  "OK" if destructive else "Delete", 230, 150, 80, 26,
+                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON),
+        ]
+        self.default_control_id = ID_DELETE if destructive else IDOK
+        raw = _template(title, items)
+        self.template = ctypes.create_string_buffer(raw, len(raw))
+        self.handle = int(self.user32.CreateDialogIndirectParamW(
+            self.kernel32.GetModuleHandleW(None),
+            ctypes.cast(self.template, ctypes.c_void_p), None, self.proc, 0) or 0)
+        if not self.handle:
+            raise OSError(f"the dialog could not be created: {ctypes.get_last_error()}")
+        self.user32.ShowWindow(wintypes.HWND(self.handle), SW_SHOW)
+        time.sleep(0.3)
+
+    def control(self, identifier: int) -> int:
+        return int(self.user32.GetDlgItem(wintypes.HWND(self.handle), identifier) or 0)
+
+    def bring_forward(self) -> bool:
+        self.user32.ShowWindow(wintypes.HWND(self.handle), SW_SHOW)
+        self.user32.SetForegroundWindow(wintypes.HWND(self.handle))
+        self.user32.SetActiveWindow(wintypes.HWND(self.handle))
+        time.sleep(0.15)
+        return True
+
+    def focus(self, identifier: int) -> bool:
+        self.bring_forward()
+        return bool(self.user32.SetFocus(wintypes.HWND(self.control(identifier))))
+
+    def default_id(self) -> int:
+        answer = int(self.user32.SendMessageW(wintypes.HWND(self.handle), 0x0400, 0, 0))
+        if ((answer >> 16) & 0xFFFF) != 0x534B:
+            return 0
+        return answer & 0xFFFF
+
+    def close(self) -> None:
+        if self.handle:
+            self.user32.DestroyWindow(wintypes.HWND(self.handle))
+            self.handle = 0
+
+
+@unittest.skipIf(_reason(), _reason() or "")
+class TestRealEnterActivation(unittest.TestCase):
+    """What Windows activates, compared with what the layer predicted.
+
+    Every scenario follows the same shape: observe, predict, deliver real Enter
+    through ``SendInput``, read the ``WM_COMMAND`` the dialog received, compare. The
+    prediction is never fed to the dialog and the dialog never calls the resolver, so
+    an agreement is evidence about Windows rather than about this code.
+
+    Scope, stated because it matters: this proves a classic Win32 ``#32770`` dialog
+    with standard buttons. It says nothing about a custom-drawn dialog, a provider
+    that lies, or a third-party application.
+    """
+
+    def _report(self, name: str, ok: bool, detail: str) -> None:
+        print(f"{'PASS' if ok else 'FAIL'} activation: {name} - {detail}")
+
+    def _predict(self, dialog: ActivationDialog):
+        from core.host import activation, uia
+        from core.host.win32 import WindowsBackend
+
+        backend = WindowsBackend()
+        tree = backend.gui_tree(dialog.handle)
+        focused = None
+        for node in tree.get("nodes") or []:
+            if node.get("focused"):
+                focused = node
+        if focused is None:
+            focused = (uia.focused() or {}).get("element")
+        reported = backend.enter_target(dialog.handle, buttons_present=True)
+        return activation.resolve(
+            "Enter", (), focused=focused,
+            observation=activation.EnterObservation.from_dict(reported)), reported
+
+    def _press_enter(self) -> None:
+        from core.host import winapi
+
+        winapi.press_key("enter", ())
+        time.sleep(0.4)
+
+    def test_a_edit_focused_activates_the_default_button(self):
+        dialog = ActivationDialog(default="OK")
+        try:
+            self.assertTrue(dialog.focus(100), "the edit could not be focused")
+            target, reported = self._predict(dialog)
+            dialog.activations.clear()
+            self._press_enter()
+            observed = [identifier for identifier, _ in dialog.activations]
+            self._report("A: edit focused, Enter activates the default",
+                         target.kind == "dialog_default" and observed == [IDOK],
+                         f"predicted {target.kind} {target.control.get('name') if target.control else None}, "
+                         f"observed {observed}, DM_GETDEFID {reported.get('default_source')}")
+            self.assertEqual(target.kind, "dialog_default")
+            self.assertEqual(observed, [IDOK])
+        finally:
+            dialog.close()
+
+    def test_b_cancel_focused_activates_cancel(self):
+        dialog = ActivationDialog(default="OK")
+        try:
+            self.assertTrue(dialog.focus(IDCANCEL), "Cancel could not be focused")
+            target, _ = self._predict(dialog)
+            dialog.activations.clear()
+            self._press_enter()
+            observed = [identifier for identifier, _ in dialog.activations]
+            self._report("B: Cancel focused, Enter activates Cancel",
+                         target.kind == "focused_push_button" and observed == [IDCANCEL],
+                         f"predicted {target.kind}, observed {observed}")
+            self.assertEqual(target.kind, "focused_push_button")
+            self.assertEqual(observed, [IDCANCEL])
+        finally:
+            dialog.close()
+
+    def test_c_windows_moves_the_default_when_focus_moves(self):
+        # The claim the resolver's order rests on: tabbing to another push button
+        # makes that button the default, so the dialog manager's answer changes.
+        dialog = ActivationDialog(default="OK")
+        try:
+            dialog.focus(100)
+            before = dialog.default_id()
+            self.assertTrue(dialog.focus(IDCANCEL), "Cancel could not be focused")
+            after = dialog.default_id()
+            target, reported = self._predict(dialog)
+            dialog.activations.clear()
+            self._press_enter()
+            observed = [identifier for identifier, _ in dialog.activations]
+            self._report("C: the default follows the focus to another button",
+                         observed == [IDCANCEL],
+                         f"DM_GETDEFID {before} -> {after}, predicted {target.kind}, "
+                         f"observed {observed}")
+            self.assertEqual(observed, [IDCANCEL])
+            self.assertEqual(target.kind, "focused_push_button")
+        finally:
+            dialog.close()
+
+    def test_d_a_destructive_default_is_activated_and_classified(self):
+        from core.host import activation, gui
+
+        dialog = ActivationDialog(destructive=True)
+        try:
+            self.assertTrue(dialog.focus(100), "the edit could not be focused")
+            target, _ = self._predict(dialog)
+            judged = gui.classify_key("Enter", focused=None, activation=target)
+            dialog.activations.clear()
+            self._press_enter()
+            observed = [identifier for identifier, _ in dialog.activations]
+            self._report("D: a destructive default is activated and asks",
+                         observed == [ID_DELETE] and judged.destructive and judged.asks,
+                         f"observed {observed}, kind {judged.kind}, asks {judged.asks}")
+            self.assertEqual(observed, [ID_DELETE])
+            self.assertTrue(judged.destructive)
+            self.assertTrue(judged.asks)
+        finally:
+            dialog.close()
+
+    def test_e_a_harmless_default_does_not_ask(self):
+        from core.host import gui
+
+        dialog = ActivationDialog(default="OK")
+        try:
+            self.assertTrue(dialog.focus(100), "the edit could not be focused")
+            target, _ = self._predict(dialog)
+            judged = gui.classify_key("Enter", focused=None, activation=target)
+            dialog.activations.clear()
+            self._press_enter()
+            observed = [identifier for identifier, _ in dialog.activations]
+            self._report("E: a harmless default activates and does not ask",
+                         observed == [IDOK] and not judged.asks,
+                         f"observed {observed}, asks {judged.asks}")
+            self.assertEqual(observed, [IDOK])
+            self.assertFalse(judged.asks)
+        finally:
+            dialog.close()
+
+    def test_f_a_dialog_that_is_gone_before_activation_fails_closed(self):
+        from core.host import activation
+        from core.host.win32 import WindowsBackend
+
+        dialog = ActivationDialog(default="OK")
+        handle = dialog.handle
+        dialog.close()
+        time.sleep(0.2)
+        reported = WindowsBackend().enter_target(handle, buttons_present=True)
+        target = activation.resolve(
+            "Enter", (), focused=None,
+            observation=activation.EnterObservation.from_dict(reported))
+        self._report("F: a destroyed dialog has no default and Enter asks",
+                     reported.get("default") is None and target.asks,
+                     f"available {reported.get('available')}, kind {target.kind}")
+        self.assertIsNone(reported.get("default"))
+        self.assertTrue(target.asks)
+
+    def test_f_an_invalid_handle_fails_closed(self):
+        from core.host import activation
+        from core.host.win32 import WindowsBackend
+
+        reported = WindowsBackend().enter_target(0, buttons_present=True)
+        target = activation.resolve(
+            "Enter", (), focused=None,
+            observation=activation.EnterObservation.from_dict(reported))
+        self._report("F: an invalid handle asks rather than assumes",
+                     target.asks, f"kind {target.kind}")
+        self.assertTrue(target.asks)

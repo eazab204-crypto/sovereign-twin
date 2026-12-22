@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import os
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+from core.host.errors import HostUnavailable
 
 #: Control-type ids, named. Verified 2026-12-22 against the Windows SDK's
 #: UIAutomationClient.idl (module UIA_ControlTypeIds), which is the definition
@@ -102,8 +104,194 @@ LEGACY_STATE_PROPERTY_ID = 30096
 STATE_SYSTEM_DEFAULT = 0x00000100
 
 
-#: One automation object per thread; see :func:`_automation`.
+#: One automation object and one apartment flag per thread; see :func:`_automation`.
 _THREAD_STATE = threading.local()
+
+#: COM apartment constants, from combaseapi.h / objbase.h. Named here because the
+#: module talks to ole32 directly rather than through comtypes for the one call whose
+#: result it has to see.
+COINIT_APARTMENTTHREADED = 0x2
+S_OK = 0
+S_FALSE = 1
+RPC_E_CHANGED_MODE = -2147417850   # 0x80010106
+CO_E_NOTINITIALIZED = -2147221008  # 0x800401F0
+APTTYPE_STA = 0
+APTTYPE_MTA = 1
+APTTYPE_NA = 2
+APTTYPE_MAINSTA = 3
+
+
+class _ThreadApartment:
+    """What this module knows about one thread's COM apartment.
+
+    ``owned`` means *this module* made the successful ``CoInitializeEx`` call on this
+    thread and therefore owes exactly one ``CoUninitialize``. An apartment somebody
+    else created - ``comtypes`` at import time, a host application, a test harness -
+    is used and not owned, and this module never uninitialises it.
+    """
+
+    def __init__(self) -> None:
+        self.owned = False
+        self.automation: Any = None
+        self.reason = ""
+
+    def __del__(self) -> None:  # pragma: no cover - runs at thread exit
+        """Give the apartment back when the thread that owns it goes away.
+
+        CPython clears a thread's ``threading.local`` storage when the thread ends,
+        which drops this object and runs this method on that thread - the only thread
+        allowed to call ``CoUninitialize`` for it. A thread that dies without Python
+        running its cleanup (a C thread, ``os._exit``) leaks one reference count for
+        the life of the process; that is stated in the document rather than papered
+        over, and ``release_thread()`` is the explicit form for code that wants to be
+        certain.
+        """
+        try:
+            self.release()
+        except Exception:  # noqa: BLE001 - a cleanup that fails must not raise at exit
+            pass
+
+    def release(self) -> None:
+        """Drop the automation object and give back an apartment this module owns."""
+        self.automation = None
+        if not self.owned:
+            return
+        self.owned = False
+        _co_uninitialize()
+
+
+def _state() -> _ThreadApartment:
+    state = getattr(_THREAD_STATE, "apartment", None)
+    if state is None:
+        state = _ThreadApartment()
+        _THREAD_STATE.apartment = state
+    return state
+
+
+def _on_windows() -> bool:
+    """Separate so a test can ask the lifecycle questions on any platform."""
+    return os.name == "nt"
+
+
+def _ole32() -> Any:
+    import ctypes
+
+    return ctypes.WinDLL("ole32", use_last_error=True)
+
+
+def _coinitialize_ex(flags: int = COINIT_APARTMENTTHREADED) -> int:
+    """``CoInitializeEx(NULL, flags)``, returning the HRESULT rather than hiding it.
+
+    ``comtypes.CoInitialize()`` cannot be used for this: it calls ``CoInitializeEx``
+    and discards the result, so a caller cannot tell ``S_OK`` (this call created the
+    apartment and owes an uninitialise) from ``S_FALSE`` (somebody else already had)
+    or from ``RPC_E_CHANGED_MODE`` (the thread is in the other apartment model). Those
+    three need different handling, so the call is made here where its result is
+    visible.
+    """
+    import ctypes
+
+    result = _ole32().CoInitializeEx(None, int(flags))
+    return int(result)
+
+
+def _co_uninitialize() -> None:
+    import ctypes
+
+    _ole32().CoUninitialize()
+
+
+def _apartment_type() -> Tuple[str, int]:
+    """This thread's apartment: ``sta``, ``mta``, ``none`` or ``unknown``.
+
+    ``CoGetApartmentType`` is the API that answers "is this thread initialised, and
+    how" without changing anything. It is available from Windows 8. When it cannot be
+    called at all the answer is ``unknown`` and the caller fails closed rather than
+    assuming either state.
+    """
+    if not _on_windows():
+        return "none", CO_E_NOTINITIALIZED
+    try:
+        import ctypes
+
+        kind = ctypes.c_int(-1)
+        qualifier = ctypes.c_int(-1)
+        result = int(_ole32().CoGetApartmentType(ctypes.byref(kind),
+                                                 ctypes.byref(qualifier)))
+    except Exception:  # noqa: BLE001 - an API that is not there is a fact
+        return "unknown", 0
+    if result == CO_E_NOTINITIALIZED:
+        return "none", result
+    if result != S_OK:
+        return "unknown", result
+    if kind.value in (APTTYPE_STA, APTTYPE_MAINSTA):
+        return "sta", result
+    if kind.value == APTTYPE_MTA:
+        return "mta", result
+    if kind.value == APTTYPE_NA:
+        return "neutral", result
+    return "unknown", result
+
+
+def ensure_apartment() -> Tuple[bool, str]:
+    """Make sure this thread has a single-threaded apartment, and say who owns it.
+
+    The policy, in one place, because getting it wrong unbalances COM's reference
+    count or hands an apartment-bound object to a thread that may not use it:
+
+    * **already STA** - use it, own nothing, never uninitialise it. ``comtypes``
+      initialises the thread that imports it, so on the common path this is the
+      branch that runs and this module makes no COM call at all;
+    * **MTA or neutral** - do not use UI Automation here. An STA object created in a
+      multi-threaded apartment is a different object with different rules, and the
+      honest answer is a reason rather than a quiet downgrade;
+    * **not initialised** - ``CoInitializeEx`` once, and only the result ``S_OK``
+      makes this module the owner that owes the matching ``CoUninitialize``.
+      ``S_FALSE`` means somebody else got there first (own nothing);
+      ``RPC_E_CHANGED_MODE`` means the thread changed apartment between the check and
+      the call, which is a refusal, not a success.
+    """
+    if not _on_windows():
+        return False, "UI Automation is a Windows API; this is not Windows"
+    state = _state()
+    if state.automation is not None:
+        return True, state.reason or "already initialised on this thread"
+    kind, result = _apartment_type()
+    if kind == "sta":
+        state.reason = "the apartment was already initialised on this thread"
+        return True, state.reason
+    if kind in ("mta", "neutral"):
+        named = "multi-threaded" if kind == "mta" else "neutral"
+        state.reason = (f"this thread is in a {named} apartment, and UI Automation is "
+                        "used only from a single-threaded one")
+        return False, state.reason
+    if kind == "unknown":
+        state.reason = (f"this thread's COM apartment could not be determined "
+                        f"(CoGetApartmentType returned 0x{result & 0xFFFFFFFF:08X})")
+        return False, state.reason
+    code = _coinitialize_ex()
+    if code == S_OK:
+        state.owned = True
+        state.reason = "the apartment was initialised by this module"
+        return True, state.reason
+    if code == S_FALSE:
+        state.reason = "the apartment was initialised elsewhere first"
+        return True, state.reason
+    if code == RPC_E_CHANGED_MODE:
+        state.reason = ("the thread changed to another apartment model between the "
+                        "check and CoInitializeEx (RPC_E_CHANGED_MODE)")
+        return False, state.reason
+    state.reason = f"CoInitializeEx failed with 0x{code & 0xFFFFFFFF:08X}"
+    return False, state.reason
+
+
+def release_thread() -> None:
+    """Give back an apartment this module owns, and forget the cached object.
+
+    Called by a thread that is about to end, and by the tests that prove the balance.
+    Safe to call more than once, and safe on a thread this module does not own.
+    """
+    _state().release()
 
 
 def available_reason() -> Optional[str]:
@@ -199,39 +387,41 @@ def _element(element: Any, *, focused: bool = True) -> Dict[str, Any]:
 
 
 def _automation() -> Any:
-    """A CUIAutomation object for this thread, in an apartment this module owns.
+    """A CUIAutomation object for this thread, in an apartment this module can name.
 
-    COM has to be initialised per thread before any automation object is created on
-    it, and a client that skips that step gets one of two failure modes: a
-    ``CoInitialize has not been called`` error, or - worse - a silent reuse of
-    whatever apartment the host thread happens to be in. ``comtypes`` initialises the
-    importing thread, but that is an implementation detail of the package and not a
-    contract this layer should lean on, so the call is made explicitly here. It is
-    idempotent and reference counted: calling it twice on one thread is one
-    initialisation.
+    Two things were wrong with the previous version and both were real. It called
+    ``comtypes.CoInitialize()`` on **every** call, including the ones that found a
+    cached object - and ``comtypes`` discards the HRESULT, so the call could not tell
+    "this thread is now initialised" from "it already was" and the reference count
+    drifted. And it never gave an apartment back on a worker thread that this module
+    had initialised itself.
 
-    One automation object is cached per thread. A CUIAutomation is an apartment-bound
-    COM object: sharing one across threads would marshal every call or fail, and
-    creating one per call leaks the provider tree for as long as the process lives.
-    Per-thread caching gives each thread an object it may legally use, and the object
-    goes away with the thread.
+    Now: the apartment is established once per thread by :func:`ensure_apartment`,
+    which is the only place that calls ``CoInitializeEx`` and which records whether
+    this module owes the matching ``CoUninitialize``; the object is created once and
+    cached per thread, because a ``CUIAutomation`` is apartment-bound and sharing one
+    across threads would marshal every call or fail; and a creation failure caches
+    nothing, so a later attempt retries against the same apartment.
+
+    Checked against ``comtypes``' own source rather than its documentation: its
+    ``__init__`` calls ``CoInitializeEx()`` at import time for the importing thread
+    only, ``CoInitialize()`` is that same call with the apartment-threaded flag, and
+    both discard the HRESULT. That is why this module does not rely on comtypes for
+    the decision.
     """
-    import comtypes
+    ok, reason = ensure_apartment()
+    if not ok:
+        raise HostUnavailable(reason)
+    state = _state()
+    if state.automation is not None:
+        return state.automation
     import comtypes.client
-
-    initialise = getattr(comtypes, "CoInitialize", None)
-    if initialise is not None:
-        initialise()  # STA on this thread; idempotent and reference counted
-    cached = getattr(_THREAD_STATE, "automation", None)
-    if cached is not None:
-        return cached
     from comtypes.gen import UIAutomationClient as UIA  # type: ignore[import-not-found]
 
     created = comtypes.client.CreateObject(UIA.CUIAutomation,
                                            interface=UIA.IUIAutomation)
-    _THREAD_STATE.automation = created
+    state.automation = created
     return created
-
 
 
 def _node(element: Any, automation: Any, *, depth: int, max_depth: int) -> Dict[str, Any]:

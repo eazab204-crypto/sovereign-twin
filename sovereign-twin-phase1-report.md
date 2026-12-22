@@ -228,6 +228,52 @@ Windows tree kill that is a tree walk rather than a job object; a hung driver ca
 abandoned on a daemon thread; a window title that names a shell only by coincidence
 would be over-gated rather than under-gated.
 
+## C2. This round: the COM lifecycle, and Enter proved by Windows
+
+**Finding A - the apartment.** The defect was real: `_automation()` called
+`comtypes.CoInitialize()` on every call, including cache hits, and never gave an
+apartment back on a worker thread this module had initialised. `comtypes` discards the
+HRESULT of that call, so `S_OK`, `S_FALSE` and `RPC_E_CHANGED_MODE` were
+indistinguishable to the caller. Checked against `comtypes/__init__.py` itself
+(2026-12-22): `CoInitialize()` is `CoInitializeEx(COINIT_APARTMENTTHREADED)`, and the
+result of `ole32.CoInitializeEx` is dropped on the floor.
+
+`ensure_apartment()` now decides, once per thread, from `CoGetApartmentType` and a
+direct `ole32.CoInitializeEx` whose HRESULT it reads: use an existing STA and own
+nothing; refuse an MTA or neutral apartment with a reason; initialise when nothing has,
+owning the matching `CoUninitialize` only on `S_OK`; treat `S_FALSE` as somebody else's
+apartment and `RPC_E_CHANGED_MODE` as a refusal. The object is created once per thread
+and cached there; a creation failure caches nothing. `release_thread()` gives back
+exactly one apartment and only one this module owns.
+
+Ten unit tests prove the decision against a fake ole32 and a fake comtypes: one
+initialisation per thread across repeated calls, one matching uninitialise, none when
+the apartment already exists, a refusal in an MTA, `RPC_E_CHANGED_MODE` refused and
+retried, `S_FALSE` not owned, a failed creation retried, two threads with two
+apartments, and the main thread's record not shared with a worker's. They prove the
+decision, not COM.
+
+**Finding B - Enter, proved by Windows.** The native suite now settles the claim the
+design rests on. `ActivationDialog` is a real `#32770` dialog with an edit, an OK, a
+Cancel and a configurable default, whose dialog procedure records the `WM_COMMAND` it
+receives. Each scenario observes, predicts, then delivers **real Enter through
+`SendInput`** - the same call the product uses - and compares the prediction with the
+activation Windows reported. Nothing in that path calls the resolver or invokes a
+button's callback.
+
+| Scenario | Predicted | What Windows did | Ran |
+| --- | --- | --- | --- |
+| A edit focused, OK is default | `dialog_default` -> OK | not run | no |
+| B Cancel focused | `focused_push_button` -> Cancel | not run | no |
+| C default follows focus to Cancel | `focused_push_button` -> Cancel | not run | no |
+| D destructive default, focus in the edit | `dialog_default` -> Delete, asks | not run | no |
+| E harmless default | `dialog_default` -> OK, does not ask | not run | no |
+| F destroyed dialog / invalid handle | unknown, asks | not run | no |
+
+Every one of those rows says **not run**, because they need an interactive Windows
+desktop and no such desktop exists on a hosted runner. That is the whole point of the
+round and it is also its limit: the tests are written and the evidence is missing.
+
 ## D2. The security acceptance gate
 
 Filled in with evidence, not asserted. "Met" means a named check proves it here;
@@ -243,8 +289,8 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 6 | ordinary text editing preserved | met | select-all then Delete and Backspace in an edit execute without asking; Delete without a select-all too |
 | 7 | selection invalidation verified | met | focus, window, process, dialog, click, drag, typing, expiry and unknown focus each have a test that asserts the decision |
 | 8 | approval bound to the activation target and context | met | the selection is in the digest; an approval for one target is `DENIED` on another; a changed default after approval is `DENIED` |
-| 9 | COM lifecycle reviewed and tested | **unmet** | explicit per-thread `CoInitialize`, one automation object per thread, unit-tested for the per-thread shape; the apartment itself has only been exercised by the native suite, which has not run |
-| 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 15 checks against a native `#32770` dialog; skips on every CI job with its reason |
+| 9 | COM lifecycle reviewed and tested | **partly met** | the design and its ten decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source; the apartment itself has only been exercised by the native suite, which has not run |
+| 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 22 checks: 15 against native windows and dialogs, 7 that deliver real Enter and compare the activation Windows reported; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
 | 12 | full CI matrix passes | met | run 51063511132 on `fdf4d0d`: all four jobs success, `Ran 2042 tests`, Linux `OK (skipped=46)` twice, Windows `OK (skipped=132)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |

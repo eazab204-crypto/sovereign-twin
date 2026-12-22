@@ -323,23 +323,58 @@ a future correction from memory fails there:
 | `STATE_SYSTEM_DEFAULT` | 0x100 | Object State Constants |
 | `DM_GETDEFID` / `DC_HASDEFID` | 0x0400 / 0x534B | DM_GETDEFID message |
 
-### COM, and why comtypes stays optional
+### COM: who initialises the apartment, and who gives it back
 
-The automation client is `comtypes`, and it stays an optional Windows dependency. It is
-a Windows-only package with a generated type library, and a project that installs on
-Linux cannot require it. The decision, made once and written in `requirements.txt`:
+The automation client is `comtypes`, and it stays an optional Windows dependency: a
+Windows-only package with a generated type library cannot be required by a project that
+installs on Linux. What changed in this round is the lifecycle around it, because the
+old one was wrong in two ways.
 
-* **with comtypes**: the thread that calls is initialised explicitly
-  (`comtypes.CoInitialize`, STA, idempotent), one `CUIAutomation` is cached **per
-  thread** - an apartment-bound object shared across threads either marshals every
-  call or fails - and the tree, the focused element, the dialog flag and the legacy
-  default are read through it;
-* **without comtypes**: `available_reason()` says so, the Win32 child windows answer,
-  and nothing in the receipt calls that equivalent to full UI Automation. Without a
-  focus source, Enter, Space and Delete ask in any window where nothing could be
-  identified, and the receipt's `gui.source` is `win32` or `none` rather than `uia`;
-* the tests assert the first bullet's shape (one object per thread, a second thread
-  getting its own) and the second bullet's honesty (a reason, never a silent pass).
+**The defect.** `_automation()` called `comtypes.CoInitialize()` on every call,
+including the ones that found a cached object, and never gave an apartment back on a
+thread this module had initialised itself. `comtypes` cannot report whether that call
+did anything: checked against its own source (`comtypes/__init__.py`, read 2026-12-22),
+`CoInitialize()` is `CoInitializeEx(COINIT_APARTMENTTHREADED)`, which calls
+`ole32.CoInitializeEx` and **discards the HRESULT**. `S_OK` (this call created the
+apartment and owes an uninitialise), `S_FALSE` (somebody else already had) and
+`RPC_E_CHANGED_MODE` (the thread is in the other apartment model) are three different
+facts, and none of them reached the caller.
+
+**The design, in one place.** `ensure_apartment()` is the only code that initialises:
+
+* **already single-threaded** - use it, own nothing, never uninitialise it. This is the
+  common path: `comtypes` initialises the thread that imports it, at import time, for
+  that thread only, so on the main thread this module makes no COM call at all;
+* **multi-threaded or neutral** - do not use UI Automation on this thread. An
+  apartment-bound object created in an MTA is a different object with different rules,
+  and the honest answer is a reason, not a quiet downgrade;
+* **not initialised** - `CoInitializeEx` once, through `ole32` directly so the HRESULT
+  is visible. Only `S_OK` makes this module the owner that owes the matching
+  `CoUninitialize`; `S_FALSE` means somebody else got there first; `RPC_E_CHANGED_MODE`
+  is a refusal, never a success; any other failure is reported with its code;
+* **undeterminable** - `CoGetApartmentType` is what answers "is this thread
+  initialised, and how" without changing anything. If it cannot be called, the answer
+  is `unknown` and the call fails closed.
+
+The object is created once per thread and cached there, because a `CUIAutomation` is
+apartment-bound and sharing one across threads would marshal every call or fail. A
+creation failure caches nothing, so the next attempt retries against the same
+apartment. `release_thread()` gives back exactly one apartment, only one this module
+owns, and it is what the tests call to prove the balance.
+
+**The limits.** A thread that ends without Python running its cleanup - a C thread,
+`os._exit`, a thread killed mid-call - leaks one reference count for the life of the
+process; `comtypes`' own `atexit` shutdown still runs at exit. Nothing here makes UI
+Automation work from a multi-threaded apartment, and nothing tries to: the refusal is
+the design. The lifecycle is proved by unit tests against a fake `ole32` and a fake
+`comtypes` - one initialisation per thread, one matching uninitialise, no initialisation
+when the apartment exists, a refusal in an MTA, no cached object after any failure, and
+two threads getting two apartments - and by the native suite, which exercises the real
+apartment on a real desktop. The native half has not run; see section 9.
+
+**Without comtypes** the Win32 child windows answer, and nothing in the receipt calls
+that equivalent to full UI Automation: `gui.source` says `win32` or `none`, and Enter,
+Space and Delete ask where nothing could be identified.
 
 What it reads, exactly, and what it does not. It reads the control's role, its name,
 its automation id, its box, whether it is enabled, and the text and title of the dialog
@@ -515,7 +550,7 @@ document will not let them run together.
 | --- | --- | --- | --- |
 | 1 | automated CI results | the logic: classification, activation resolution, approvals, digests, sequences, the facade, the identifiers | Linux 3.10, Linux 3.11, Windows 3.10 and the Docker build, on every push |
 | 2 | stand-in tests | the decision path, given what the platform reports: that an unknown target asks, that a stale state is not believed, that a failure cannot fall through to safe. **Never** what Windows returns | the same runs |
-| 3 | real interactive Windows integration | what `IUIAutomation`, `DM_GETDEFID` and the dialog manager actually return for a native dialog this suite creates | `tests/test_phase1_uia_windows.py`, on the owner's desktop. **Not run in CI** |
+| 3 | real interactive Windows integration | what `IUIAutomation`, `DM_GETDEFID` and the dialog manager actually return for a native dialog this suite creates, **and which control Windows actually activates** when real Enter arrives | `tests/test_phase1_uia_windows.py`, on the owner's desktop. **Not run in CI** |
 | 4 | local acceptance by the owner | that the layer works on his machine, through `scripts/host_acceptance.py` | his laptop, by him. No result is claimed here until he gives one |
 | 5 | known limitations | what none of the above proves | section 10 |
 
@@ -527,8 +562,24 @@ focus. It skips there with that reason, and a skip is not a pass anywhere.
 
 The local suite creates a real `#32770` dialog with `CreateDialogIndirectParamW` and a
 plain window, moves the focus between its controls, and compares what the layer reports
-with what the dialog manager and `GetFocusedElement` say. It prints one line per check
-and one verdict:
+with what the dialog manager and `GetFocusedElement` say.
+
+It also settles the question the whole design rests on - does Windows activate the
+control the resolver names? - by asking Windows instead of itself. A dialog with an
+edit, an OK, a Cancel and a configurable default records the `WM_COMMAND` it receives;
+the test observes, predicts, then delivers **real Enter through `SendInput`**, the same
+call the product makes, and compares the prediction with the activation the dialog
+recorded. Nothing in that path calls the resolver or invokes a button's callback, so an
+agreement is evidence about Windows. Six scenarios: edit focused with a default button;
+Cancel focused; the default following the focus when it moves to another button; a
+destructive default with the focus elsewhere; a harmless default; and the failure cases
+- a dialog destroyed before activation, an invalid handle, and information the platform
+could not supply - each of which must fail closed.
+
+Scope: a classic Win32 dialog with standard buttons. It says nothing about a
+custom-drawn dialog, a provider that lies about its role, or a third-party application.
+
+It prints one line per check and one verdict:
 
 ```bash
 python -m tests.test_phase1_uia_windows        # PASS/FAIL per check, then VERDICT
