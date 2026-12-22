@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 94 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 96 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -617,6 +617,39 @@ They count the COM calls rather than trusting a flag: removing the `CoUninitiali
 `release_thread()` makes 3 of them fail, which is how the table was checked before it was
 written down.
 
+**The sixth run: what the delivery record said, and what it did not.** The binding fix
+worked - all 7 activation scenarios ran and produced the record for the first time. It
+reads: `sent 2`, `requested 2`, `foreground_before/after` both the dialog, `focused`
+the edit, `dispatched 7`, no activation. `SendInput` accepted both events, so injection
+is not the failure, and `last_error` 87 is stale and proves nothing about it.
+
+The record also reported `dialog_thread 12036` against `injecting_thread 10480`, which
+looked like the dialog living on another thread. It was not: `GetWindowThreadProcessId`
+returns the owning thread and writes the owning *process* through its out parameter, and
+the harness read the out parameter. 12036 is the process id. The record now separates
+them, and carries the thread id from each of the 5 points a keyboard scenario has to
+agree on: the call to `CreateDialogIndirectParamW`, the dialog procedure, `PeekMessage`,
+`DispatchMessage`, and `SendInput` itself. That is the number the next run produces, and
+the claim it will settle - that creation, the pump and the procedure are one thread -
+is not made here in advance.
+
+What the same record did establish is a defect the harness had all along: the pump
+dispatched 7 messages and the dialog did nothing with them. A modeless dialog created
+with `CreateDialogIndirectParamW` has no message loop, and its keyboard behaviour - Enter
+pressing the default button, Tab moving the focus - lives in `IsDialogMessage`, not in
+`DefDlgProc`. The pump now calls it for every message, counts what it handled, and the
+delivery record carries that count beside `dispatched`. Without it a key can be injected,
+dispatched to the right window on the right thread, and produce no activation at all,
+which is the shape of every Enter and Tab scenario so far.
+
+**Test H was a fixture defect, and the fixture now proves itself.** The detail line said
+`manager default 1, source 'dm_getdefid'`, so that dialog really did have a default:
+Windows gives a fresh dialog a default button whether or not one carries
+`BS_DEFPUSHBUTTON`. The fixture now clears it with `DM_SETDEFID` and the scenario asserts
+`default_id() == 0` before it asserts anything about the resolver, so a fixture that
+quietly has a default fails as a fixture rather than passing as a resolver result. The
+positive case - a dialog with a real default - keeps its own test.
+
 ## D2. The security acceptance gate
 
 Filled in with evidence, not asserted. "Met" means a named check proves it here;
@@ -635,9 +668,9 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | met here, native unrun | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, run once on real Windows, **failed, fixed, not re-run** | `tests/test_phase1_uia_windows.py`, 32 checks: 15 against native windows and dialogs, 9 activation methods of which 7 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51168545295 on `70918c7` (code `7983ec5`): all 4 jobs success, `Ran 2100 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
+| 12 | full CI matrix passes | met | run 51171003448 on `76744d7`: all 4 jobs success, `Ran 2100 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51168545295 on `70918c7`: `Ran 2100 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2100 green locally; README counts machine-checked |
+| 14 | no regressions | met | run 51171003448 on `76744d7`: `Ran 2100 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2100 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: PARTIALLY VERIFIED - REMAINING NATIVE VERIFICATION PENDING.** Item 9 is partly
@@ -658,27 +691,24 @@ by `scripts/phase1_numbers.py` rather than typed here.
 
 ## E. CI
 
-Run 51168545295 on `70918c7`, whose code commit is `7983ec5` - the commit that carries
-the fixes, the tests and the check this report describes:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51168545295
+Run 51171003448 on `76744d7`, the commit that carries the code, the tests and the check
+this report describes:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51171003448
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `OK (skipped=65)` |
-| Python 3.11 (ubuntu-latest) | success | `OK (skipped=65)` |
-| Windows 3.10 (windows-latest) | success | `OK (skipped=151)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 2100 tests in 109.753s`, `OK (skipped=65)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 2100 tests in 102.363s`, `OK (skipped=65)` |
+| Windows 3.10 (windows-latest) | success | `Ran 2100 tests in 179.054s`, `OK (skipped=151)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
-That run executed the suite as it stood at `7983ec5`. 2 binding tests were added
-after it - the `GetCurrentThreadId` regression and the check that parses the harness -
-so the suite in this commit is larger than the run's, and the next run is the one that
-proves them. The skip counts are unchanged because both new tests run everywhere.
+Every commit after `76744d7` on this branch changes documentation only, and this command
+is the proof: `git diff --stat 76744d7..HEAD` lists `sovereign-twin-phase1-report.md`
+and nothing else.
 
-Every commit after `7983ec5` on this branch changes documentation only, and this command
-is the proof: `git diff --stat 7983ec5..HEAD` lists `sovereign-twin-phase1-report.md`
-and nothing else. A document cannot contain the id of the run that builds the commit
-carrying it, so the run cited is the one on the last commit that changes code, and the
-diff above is what makes that citation honest.
+A document cannot contain the id of the run that builds the commit carrying it, so the
+run cited is the one on the last commit that changes code, and the diff above is what
+makes that citation honest.
 
 65 skips on Linux, 151 on Windows. 32 of them are the native checks -
 UI Automation, real Enter activation, the real COM apartment - and they skip on every
@@ -855,13 +885,15 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-94 commits, then this document, which is the 95th. Its own sha
+96 commits, then this document, which is the 97th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 95.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 97.
 
 ```
 this commit  The report's numbers are this run's numbers
+76744d7 Host agent: bind GetCurrentThreadId from kernel32, and prove the COM ledger
+70918c7 Report: regenerate the commit list and count at the code commit
 7983ec5 Host agent: bound the UIA queue, keep a custom dialog's default, regenerate the numbers
 29eccd8 Host agent: UIA on its own STA thread, and input delivery that says what happened
 ad4b9f0 Section E cites the run on the commit that carries the pump and the apartment work

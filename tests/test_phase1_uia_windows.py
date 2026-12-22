@@ -220,6 +220,8 @@ class NativeDialog:
         ]
         raw = _template(title, items)
         self.template = ctypes.create_string_buffer(raw, len(raw))
+        self.kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+        self.creation_thread = int(self.kernel32.GetCurrentThreadId())
         self.handle = int(self.user32.CreateDialogIndirectParamW(
             self.kernel32.GetModuleHandleW(None),
             ctypes.cast(self.template, ctypes.c_void_p), None, self.proc, 0) or 0)
@@ -676,6 +678,13 @@ class ActivationDialog:
         self.commands = []         # every WM_COMMAND, notifications included
         self.focused_id = 0        # the control the test last focused
         self.attached = False      # whether bring_forward attached the input queues
+        self.trace = []            # every message the dialog procedure received
+        self.pump_thread = 0       # the thread the last pump ran on
+        self.creation_thread = 0   # the thread that created the dialog
+        self.proc_thread = 0       # the thread the dialog procedure first ran on
+        self.peek_thread = 0       # the thread that called PeekMessage
+        self.dispatch_thread = 0   # the thread that called DispatchMessage
+        self.navigated = 0         # messages IsDialogMessage handled as dialog input
         self.dispatched = 0        # how many messages the last pump dispatched
         self.focus_events = []
         self.user32.CreateDialogIndirectParamW.argtypes = [
@@ -697,8 +706,18 @@ class ActivationDialog:
         self.keys = []
 
         def proc(hwnd, message, wparam, lparam):
-            if message in (WM_KEYDOWN, WM_CHAR):
-                self.keys.append((message, int(wparam)))
+            thread = int(self.kernel32.GetCurrentThreadId())
+            if not self.proc_thread:
+                self.proc_thread = thread
+            if len(self.trace) < 400:
+                self.trace.append({"at": round(time.monotonic(), 4),
+                                   "thread": thread,
+                                   "hwnd": int(hwnd or 0),
+                                   "msg": int(message),
+                                   "wparam": int(wparam or 0),
+                                   "lparam": int(lparam or 0)})
+            if message in (WM_KEYDOWN, WM_CHAR, WM_SYSKEYDOWN):
+                self.keys.append((message, int(wparam), thread))
                 return 0
             if message == WM_COMMAND:
                 # LOWORD(wParam) is the control id, HIWORD(wParam) the notification. A
@@ -737,6 +756,13 @@ class ActivationDialog:
         ]
         self.default_control_id = 0 if no_default else (
             ID_DELETE if destructive else IDOK)
+        DM_SETDEFID = 0x0401
+        if no_default:
+            # Windows gives a fresh dialog a default button whether or not one carries
+            # BS_DEFPUSHBUTTON, so a fixture that only omits the style still answers
+            # DM_GETDEFID with the first push button. Clearing it is what makes the
+            # dialog genuinely have none, and the fixture proves it below.
+            self.user32.SendMessageW(wintypes.HWND(self.handle), DM_SETDEFID, 0, 0)
         raw = _template(title, items)
         self.template = ctypes.create_string_buffer(raw, len(raw))
         self.handle = int(self.user32.CreateDialogIndirectParamW(
@@ -847,13 +873,29 @@ class ActivationDialog:
         """
         message = wintypes.MSG()
         dispatched = 0
+        navigated = 0
+        self.pump_thread = int(self.kernel32.GetCurrentThreadId())
         end = time.monotonic() + float(seconds)
         while time.monotonic() < end:
+            self.peek_thread = int(self.kernel32.GetCurrentThreadId())
             while self.user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
+                # A modeless dialog created with CreateDialogIndirectParamW has no
+                # message loop of its own, and its keyboard behaviour - Enter pressing
+                # the default button, Tab moving the focus - lives in IsDialogMessage,
+                # not in DefDlgProc. Without this the keys arrive, are dispatched, and
+                # do nothing: no WM_COMMAND, no focus change, exactly what the sixth
+                # run recorded.
+                if self.user32.IsDialogMessageW(wintypes.HWND(self.handle),
+                                                ctypes.byref(message)):
+                    navigated += 1
+                    dispatched += 1
+                    continue
+                self.dispatch_thread = int(self.kernel32.GetCurrentThreadId())
                 self.user32.TranslateMessage(ctypes.byref(message))
                 self.user32.DispatchMessageW(ctypes.byref(message))
                 dispatched += 1
             time.sleep(0.02)
+        self.navigated = navigated
         # "no message arrived" and "messages arrived and nothing was dispatched" are
         # different failures, and this number is what tells them apart.
         self.dispatched = dispatched
@@ -968,6 +1010,38 @@ class TestRealEnterActivation(unittest.TestCase):
                 "caption": caption,
                 "kind": getattr(target, "kind", "")}
 
+    MESSAGE_NAMES = {0x0100: "WM_KEYDOWN", 0x0101: "WM_KEYUP", 0x0102: "WM_CHAR",
+                     0x0104: "WM_SYSKEYDOWN", 0x0105: "WM_SYSKEYUP",
+                     0x0111: "WM_COMMAND", 0x0110: "WM_INITDIALOG",
+                     0x0007: "WM_SETFOCUS", 0x0008: "WM_KILLFOCUS",
+                     0x0006: "WM_ACTIVATE", 0x0086: "WM_NCACTIVATE",
+                     0x000f: "WM_PAINT", 0x001c: "WM_ACTIVATEAPP",
+                     0x0046: "WM_WINDOWPOSCHANGED"}
+
+    def _print_trace(self, dialog, label: str, since: float = 0.0) -> None:
+        """Print the dialog's message timeline, and what each entry proves.
+
+        A count says something happened; a timeline says what, in what order, on which
+        thread, and whether it followed the injection. The three things that look alike
+        from outside - a key arriving, a button being activated by it, and a control
+        notification - are separated by message id and notification code, and the
+        entries before the injection are shown so nothing is credited to the key.
+        """
+        print(f"TRACE {label}: the dialog procedure, in order")
+        for entry in dialog.trace:
+            name = self.MESSAGE_NAMES.get(entry["msg"], f"0x{entry['msg']:04X}")
+            extra = ""
+            if entry["msg"] == WM_COMMAND:
+                notification = (entry["wparam"] >> 16) & 0xFFFF
+                extra = (f" id {entry['wparam'] & 0xFFFF} "
+                         f"notification 0x{notification:04X}")
+            elif entry["msg"] in (0x0100, 0x0101, 0x0102):
+                extra = f" vk 0x{entry['wparam']:02X} lparam 0x{entry['lparam']:08X}"
+            after = "after the injection" if entry["at"] >= since else "before it"
+            print(f"  t+{entry['at']:.4f} thread {entry['thread']} "
+                  f"hwnd {entry['hwnd']} {name}{extra} ({after})")
+        print(f"TRACE {label}: end")
+
     def _thread_facts(self, dialog) -> dict:
         """The thread that owns the dialog and the thread doing the injecting.
 
@@ -981,11 +1055,25 @@ class TestRealEnterActivation(unittest.TestCase):
                                                     ctypes.POINTER(wintypes.DWORD)]
         user32.GetWindowThreadProcessId.restype = wintypes.DWORD
         owner = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(wintypes.HWND(dialog.handle), ctypes.byref(owner))
-        return {"dialog_thread": int(owner.value),
-                # kernel32 owns this one; asking user32 for it raises AttributeError on
-                # Windows, which is how every activation scenario became an error.
-                "injecting_thread": int(dialog.kernel32.GetCurrentThreadId())}
+        # The return value is the thread that owns the window; the out parameter is the
+        # process. Reading the wrong one made the sixth run's record look like the dialog
+        # lived on another thread, which is the opposite of what it says.
+        dialog_thread = int(user32.GetWindowThreadProcessId(
+            wintypes.HWND(dialog.handle), ctypes.byref(owner)) or 0)
+        # kernel32 owns this one; asking user32 for it raises AttributeError on Windows,
+        # which is how every activation scenario became an error.
+        dialog.kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+        return {"dialog_thread": dialog_thread,
+                "dialog_process": int(owner.value),
+                "creation_thread": int(dialog.creation_thread),
+                "proc_thread": int(dialog.proc_thread),
+                "peek_thread": int(dialog.peek_thread),
+                "dispatch_thread": int(dialog.dispatch_thread),
+                "pump_thread": int(dialog.pump_thread),
+                "injecting_thread": int(dialog.kernel32.GetCurrentThreadId()),
+                # SendInput records the thread that called it, inside the call.
+                "send_thread": int(__import__("core.host.winapi", fromlist=["x"])
+                                   .last_send.get("thread", 0))}
 
     def _foreground_handle(self, dialog) -> int:
         dialog.user32.GetForegroundWindow.restype = wintypes.HWND
@@ -1014,6 +1102,7 @@ class TestRealEnterActivation(unittest.TestCase):
         if dialog is not None:
             dialog.pump(0.6)
             self.last_delivery["dispatched"] = int(dialog.dispatched)
+            self.last_delivery["navigated"] = int(dialog.navigated)
         else:
             time.sleep(0.4)
         return sent
@@ -1041,6 +1130,7 @@ class TestRealEnterActivation(unittest.TestCase):
         if dialog is not None:
             dialog.pump(0.4)
             self.last_delivery["dispatched"] = int(dialog.dispatched)
+            self.last_delivery["navigated"] = int(dialog.navigated)
         else:
             time.sleep(0.3)
         return sent
@@ -1053,7 +1143,10 @@ class TestRealEnterActivation(unittest.TestCase):
             predicted, caption = self._predicted_control(dialog, target, reported,
                                                          focused_handle)
             dialog.activations.clear()
+            dialog.trace.clear()
+            sent_at = time.monotonic()
             self._deliver_enter(dialog)
+            self._print_trace(dialog, "A", sent_at)
             observed = [identifier for identifier, _ in dialog.activations]
             self._report("A: edit focused, Enter activates the predicted default",
                          observed == [predicted] and predicted == IDOK,

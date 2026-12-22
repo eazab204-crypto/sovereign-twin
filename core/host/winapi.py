@@ -187,7 +187,8 @@ USER32_FUNCTIONS = frozenset({
     "AttachThreadInput", "CreateDialogIndirectParamW", "CreateWindowExW",
     "DefDlgProcW", "DefWindowProcW", "DestroyWindow", "DispatchMessageW",
     "GetDlgCtrlID", "GetDlgItem", "GetFocus", "GetForegroundWindow", "GetWindowTextW",
-    "GetWindowThreadProcessId", "IsWindow", "IsWindowVisible", "MessageBoxW",
+    "GetWindowThreadProcessId", "IsDialogMessageW", "IsWindow", "IsWindowVisible",
+    "MessageBoxW",
     "PeekMessageW", "PostMessageW", "RegisterClassW", "SendMessageW", "SendMessageTimeoutW",
     "SetActiveWindow", "SetFocus", "SetForegroundWindow", "SetWindowPos", "ShowWindow",
     "TranslateMessage", "GetWindowRect", "GetClientRect", "GetClassNameW",
@@ -433,7 +434,7 @@ def set_cursor_position(x: int, y: int) -> bool:
 #: after it. Read straight after the call because any other API call in between can
 #: overwrite the thread's last error, which would make the recorded code a fact about
 #: something else.
-last_send: Dict[str, Any] = {"sent": 0, "requested": 0, "error": 0}
+last_send: Dict[str, Any] = {"sent": 0, "requested": 0, "error": 0, "thread": 0}
 
 
 def _send(inputs: Sequence[INPUT]) -> int:
@@ -442,9 +443,12 @@ def _send(inputs: Sequence[INPUT]) -> int:
         last_send.update({"sent": 0, "requested": 0, "error": 0})
         return 0
     array = (INPUT * len(inputs))(*inputs)
+    kernel32 = _libs()["kernel32"]
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    thread = int(kernel32.GetCurrentThreadId())
     sent = int(_libs()["user32"].SendInput(len(inputs), array, ctypes.sizeof(INPUT)) or 0)
     last_send.update({"sent": sent, "requested": len(inputs),
-                      "error": int(ctypes.get_last_error())})
+                      "error": int(ctypes.get_last_error()), "thread": thread})
     return sent
 
 
