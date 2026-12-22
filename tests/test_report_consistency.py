@@ -44,7 +44,11 @@ class TestTheDocumentsAgreeWithTheCode(unittest.TestCase):
         numbers = _numbers_module()
         data = numbers.numbers()
         self.assertGreater(data["tests"], 2000)
-        self.assertEqual(data["native"], data["per_module"]["test_phase1_uia_windows.py"])
+        # The native count is the three classes that need a desktop, not every test
+        # in the module: the comparison tests in that file run everywhere.
+        self.assertEqual(data["native"], 32)
+        self.assertLessEqual(data["native"],
+                             data["per_module"]["test_phase1_uia_windows.py"])
         self.assertGreaterEqual(data["enter_scenarios"], 8)
         # None means this checkout cannot see the base commit (a shallow CI clone);
         # the check reports that rather than pretending the branch is empty.

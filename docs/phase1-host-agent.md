@@ -615,7 +615,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2075 tests, no network
+python -m unittest discover -s tests -t .          # 2080 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance
 python scripts/host_acceptance.py --simulated      # no desktop needed
 ```

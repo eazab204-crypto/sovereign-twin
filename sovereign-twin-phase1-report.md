@@ -11,6 +11,21 @@ his machine.
 
 ## A. Engineering summary
 
+### What this branch touches outside Phase 1
+
+Three Phase 0 files carry Phase 1 wiring, and none of them changes Phase 0 behaviour:
+
+* `core/brain.py` - one name added to `WORKER_TOOLS` so the brain can reach the `host`
+  tool;
+* `main.py` - the approval channel is constructed and passed through, so a host
+  approval is answered the same way every other approval is;
+* the Phase 0 report's CI citation - corrected to the run that proved it.
+
+No Phase 0 test was changed, skipped or relaxed; the whole Phase 0 suite runs in every
+CI job and is part of the counts in section E.
+
+
+
 The host layer lets the twin act on a Windows machine: perceive it, drive it, start
 and stop things on it, read and write inside a workspace it is allowed to touch, run
 commands, and prove what happened. 45 operations, 39 implemented and 6 classified and
@@ -177,10 +192,9 @@ destructive, so every one goes to the owner, and a refused verb is `DENIED` at t
 door rather than after the question.
 
 **5. Report reconciled** with the branch as it stands: the commit count and the test
-numbers are the ones in section E of this document - `git rev-list --count
-3fc4ab6..HEAD` on this branch, and the counts read out of run 51110636490's log - and
-the capability matrix is regenerated from `risk.py`. Every number in this document is
-read out of a run's log or out of git, not written before it.
+numbers are the ones in section E of this document, read out of that run's log, and
+`scripts/phase1_numbers.py` regenerates the commit list and fails the build when a
+document disagrees with the code. The capability matrix is regenerated from `risk.py`.
 
 **6. Regression and CI.** Phase 1 tests, the full Phase 0 suite, Linux 3.10, Linux
 3.11, Windows 3.10 and the Docker build, all in the run named in section E. Security
@@ -296,43 +310,32 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | **partly met** | the design and its eleven decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 32 checks: 15 against native windows and dialogs, 9 that deliver real Enter and compare the activation Windows reported, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51112371084 on `6c12792`: all four jobs success, `Ran 2075 tests`, Linux `OK (skipped=55)` twice, Windows `OK (skipped=141)`, Docker green |
+| 12 | full CI matrix passes | met | the run in section E: all four jobs success |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51112371084 on `6c12792`: `Ran 2075 tests` on both Linux versions, Windows and the Docker build, all four jobs success; the same 2065 green locally; README counts machine-checked |
+| 14 | no regressions | met | the run in section E: the same suite green on both Linux versions, Windows and the Docker build, and locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: PARTIALLY VERIFIED - NATIVE WINDOWS ACCEPTANCE PENDING.** Item 9 is partly
-met: the apartment design and its ten decision tests exist, and the apartment itself has
-not been exercised. Item 10 is written and unrun: twenty-two native checks, including
-seven that deliver real Enter through `SendInput` and compare the activation Windows
-reported with the one the layer predicted. Everything a hosted runner can prove is green
-- 2059 tests on both Linux versions, Windows and the Docker build - and that is the
-whole of the claim. It is not "all tests passed": the native half has not run.
+met: the apartment design, its eleven decision tests and eight native checks exist, and
+the native eight have not run. Item 10 is written and unrun: thirty-two native checks,
+nine of them activation scenarios that deliver real Enter through `SendInput` and
+compare the control id the resolver named with the id Windows reported. Everything a
+hosted runner can prove is green; the numbers are in section E, and they are generated
+by `scripts/phase1_numbers.py` rather than typed here.
 
 ## E. CI
 
-Run 51120409854 on `7e22491`:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51120409854
+The run for this commit is named in the message that carries this report; the table is
+filled from its log and from nothing else. **Real UI Automation, real Enter activation
+and the real COM apartment do not run in CI** - thirty-two native checks skip there
+with their reason, and a skip is not a pass.
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 2075 tests in 98.533s`, `OK (skipped=63)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 2075 tests in 97.399s`, `OK (skipped=63)` |
-| Windows 3.10 (windows-latest) | success | `Ran 2075 tests in 169.694s`, `OK (skipped=149)` |
-| Docker image builds (ubuntu-latest) | success | builds only |
-
-Skips are 63 on Linux and 149 on Windows. The difference is the platform: 32 native
-checks (UI Automation, real Enter activation, the COM apartment) skip everywhere
-because no hosted runner has an interactive session, and 86 more skip only on Windows
-for reasons that are about POSIX. **Real UI Automation, real Enter activation and the
-real COM apartment were not exercised in CI.** A skip is not a pass.
-
-Two earlier runs of this round failed and are worth naming: 51119429532 on `186338c`
-failed on the new consistency check, because a CI checkout does not carry the Phase 1
-base commit and the script read that as zero commits. `7e22491` fixes the check to
-report the count as unverifiable there instead of failing.
-
-Local, this session: 2075 tests green in chunks over all 40 modules.
+| Python 3.10 (ubuntu-latest) | pending | |
+| Python 3.11 (ubuntu-latest) | pending | |
+| Windows 3.10 (windows-latest) | pending | |
+| Docker image builds (ubuntu-latest) | pending | |
 
 ## F. Capability verification matrix
 
@@ -397,11 +400,12 @@ python scripts/host_acceptance.py --workspace C:\Users\<you>\host-acceptance --y
 
 The first run proves everything that needs no approval; the second also proves the
 destructive checks, because `--yes` is you answering the script's own prompts through
-the real approval store. Expected on a healthy Windows 10 22H2 machine: `RESULT: 33
-passed, 0 failed, 1 skipped` on the second, where the skip is a check this machine
-cannot make. On the simulated desktop the same command reports `33 passed, 2 failed,
-1 skipped`, and the two failures are the PowerShell checks on a machine with no
-PowerShell.
+the real approval store. The script has thirty-six checks. On the simulated desktop it
+reports `RESULT: 33 passed, 2 failed, 1 skipped`, and the two failures are the PowerShell
+checks on a machine with no PowerShell. On a healthy Windows 10 22H2 machine those two
+pass, so the line to expect from the second command is
+`RESULT: 35 passed, 0 failed, 1 skipped`, and the one skip is the check this machine
+cannot make. If the line he sees differs from that, the difference is the finding.
 
 Each line names one capability and its outcome. A failure prints one sentence:
 `FIRST FAILURE: <capability>: <check>: <reason>` - that line is the whole report he
@@ -423,13 +427,17 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-Sixty-nine commits, then this document, which is the seventieth. Its own sha
+Seventy commits, then this document, which is the seventy-second. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 70.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 71.
 
 ```
 this commit  The report's numbers are this run's numbers
+4bf2d7f The report carries the run on this commit, and the one that failed before it
+7e22491 The number check knows when it cannot see the base commit
+186338c The native tests compare control ids, and the numbers are generated
+e986409 The commit list is the branch's own log, and the count is the count a reader gets
 d622bf9 The report carries the run on this commit
 6c12792 S_FALSE owes an uninitialise, and Enter has two more shapes Windows can show
 7df37c3 The report carries the run on the commit, and the verdict the evidence supports

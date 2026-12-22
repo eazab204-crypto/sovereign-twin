@@ -77,6 +77,10 @@ SS_LEFT = 0x00000000
 SW_SHOW = 5
 IDOK = 1
 IDCANCEL = 2
+ID_DELETE = 200
+WM_COMMAND = 0x0111
+WM_SETFOCUS = 0x0007
+BN_CLICKED = 0
 
 if ON_WINDOWS:
     #: The dialog's own window procedure. Returning 0 (FALSE) for every message hands
@@ -200,6 +204,14 @@ class NativeDialog:
         buffer = ctypes.create_unicode_buffer(256)
         self.user32.GetWindowTextW(wintypes.HWND(int(handle)), buffer, 256)
         return buffer.value or ""
+
+    def control_id_by_caption(self, caption: str) -> int:
+        """The id of the dialog control whose caption is this, or 0."""
+        wanted = str(caption or "").strip().casefold()
+        for identifier in (100, IDOK, IDCANCEL, ID_DELETE):
+            if wanted and self.control_text(self.control(identifier)).strip().casefold() == wanted:
+                return identifier
+        return 0
 
     def focused_control_id(self) -> int:
         """The control Windows itself says has the keyboard focus."""
@@ -600,6 +612,14 @@ class ActivationDialog:
         self.user32.GetWindowTextW(wintypes.HWND(int(handle)), buffer, 256)
         return buffer.value or ""
 
+    def control_id_by_caption(self, caption: str) -> int:
+        """The id of the dialog control whose caption is this, or 0."""
+        wanted = str(caption or "").strip().casefold()
+        for identifier in (100, IDOK, IDCANCEL, ID_DELETE):
+            if wanted and self.control_text(self.control(identifier)).strip().casefold() == wanted:
+                return identifier
+        return 0
+
     def focused_control_id(self) -> int:
         """The control Windows itself says has the keyboard focus."""
         self.user32.GetFocus.restype = wintypes.HWND
@@ -616,6 +636,40 @@ class ActivationDialog:
         if self.handle:
             self.user32.DestroyWindow(wintypes.HWND(self.handle))
             self.handle = 0
+
+
+def predicted_control(target, dialog, reported):
+    """The id and caption of the control the **resolver** says Enter would press.
+
+    The id is derived from the control the resolver named - ``target.control`` - and
+    not from the platform's own answer to a different question. That distinction is
+    the whole point: reading ``reported["default"]["control_id"]`` compares the
+    platform with itself, and a resolver that returned the right kind and the wrong
+    control would still pass.
+
+    Three sources for the id, in order, all keyed to the resolver's answer:
+
+    * the node's own ``control_id`` (the dialog manager sets it on the default button);
+    * the node's native handle, through ``GetDlgCtrlID``;
+    * the caption of the node, matched against the dialog's controls.
+
+    A node that carries none of those yields 0, which no activation equals - so an
+    unidentifiable prediction fails the comparison rather than passing it.
+    """
+    if target is None or target.asks:
+        return None, ""
+    node = dict(target.control or {})
+    caption = str(node.get("name") or "")
+    if not node:
+        return None, caption
+    identifier = int(node.get("control_id") or 0)
+    if not identifier:
+        handle = int(node.get("handle") or 0)
+        if handle:
+            identifier = dialog.control_id_of(handle)
+    if not identifier and caption:
+        identifier = dialog.control_id_by_caption(caption)
+    return int(identifier or 0), caption
 
 
 @unittest.skipIf(_reason(), _reason() or "")
@@ -662,21 +716,7 @@ class TestRealEnterActivation(unittest.TestCase):
         return target, reported, focused_handle
 
     def _predicted_control(self, dialog, target, reported, focused_handle):
-        """The id and caption of the control the resolver says Enter would press."""
-        if target is None or target.asks:
-            return None, ""
-        if target.kind == "dialog_default":
-            node = reported.get("default") or {}
-            identifier = int(node.get("control_id") or 0)
-            if not identifier:
-                handle = int(node.get("handle") or 0)
-                identifier = dialog.control_id_of(handle) if handle else 0
-            return identifier, str(node.get("name") or "")
-        if target.kind == "focused_push_button":
-            if not focused_handle:
-                return 0, ""
-            return dialog.control_id_of(focused_handle), dialog.control_text(focused_handle)
-        return None, ""
+        return predicted_control(target, dialog, reported)
 
     def _deliver_enter(self) -> None:
         from core.host import winapi
@@ -1062,3 +1102,77 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+class TestTheComparisonIsOfTheResolversAnswer(unittest.TestCase):
+    """The mutation the reviewer used, as a test that runs everywhere.
+
+    A comparison that reads the platform's own answer proves the platform agrees with
+    itself. These two tests change only `target.control` - keeping the kind, keeping
+    everything else - and require the predicted id to change with it. They are the
+    reason the native scenarios can be trusted to fail when the resolver names the
+    wrong control.
+    """
+
+    class _Dialog:
+        def __init__(self, captions):
+            self.captions = dict(captions)
+
+        def control_id_of(self, handle):
+            return {111: IDOK, 222: IDCANCEL, 333: ID_DELETE}.get(int(handle), 0)
+
+        def control_id_by_caption(self, caption):
+            for identifier, text in self.captions.items():
+                if str(text).casefold() == str(caption or "").casefold():
+                    return identifier
+            return 0
+
+    def test_a_node_with_a_control_id_is_read_from_the_node(self):
+        from core.host import activation
+
+        target = activation.ActivationTarget(
+            kind=activation.FROM_DIALOG_DEFAULT,
+            control={"name": "Delete", "control_id": ID_DELETE})
+        identifier, caption = predicted_control(target, self._Dialog({}), {})
+        self.assertEqual((identifier, caption), (ID_DELETE, "Delete"))
+
+    def test_a_node_with_a_handle_is_read_through_its_handle(self):
+        from core.host import activation
+
+        target = activation.ActivationTarget(
+            kind=activation.FROM_FOCUS, control={"name": "Cancel", "handle": 222})
+        identifier, _ = predicted_control(target, self._Dialog({}), {})
+        self.assertEqual(identifier, IDCANCEL)
+
+    def test_a_node_with_only_a_caption_is_matched_to_the_dialog(self):
+        from core.host import activation
+
+        dialog = self._Dialog({IDOK: "OK", IDCANCEL: "Cancel"})
+        target = activation.ActivationTarget(kind=activation.FROM_FOCUS,
+                                             control={"name": "Cancel"})
+        identifier, _ = predicted_control(target, dialog, {})
+        self.assertEqual(identifier, IDCANCEL)
+
+    def test_mutating_only_the_named_control_changes_the_prediction(self):
+        # The reviewer's mutation: same kind, same platform observation, a different
+        # control. The prediction must follow the resolver, not the platform.
+        from core.host import activation
+
+        dialog = self._Dialog({IDOK: "OK", ID_DELETE: "Delete"})
+        reported = {"default": {"name": "OK", "control_id": IDOK}}
+        honest = activation.ActivationTarget(
+            kind=activation.FROM_DIALOG_DEFAULT,
+            control={"name": "OK", "control_id": IDOK})
+        mutated = activation.ActivationTarget(
+            kind=activation.FROM_DIALOG_DEFAULT,
+            control={"name": "Delete", "control_id": ID_DELETE})
+        self.assertEqual(predicted_control(honest, dialog, reported)[0], IDOK)
+        self.assertEqual(predicted_control(mutated, dialog, reported)[0], ID_DELETE)
+        self.assertNotEqual(predicted_control(honest, dialog, reported)[0],
+                            predicted_control(mutated, dialog, reported)[0])
+
+    def test_a_target_that_asks_predicts_nothing(self):
+        from core.host import activation
+
+        target = activation.ActivationTarget(kind=activation.UNKNOWN)
+        self.assertEqual(predicted_control(target, self._Dialog({}), {}), (None, ""))

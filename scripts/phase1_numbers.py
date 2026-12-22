@@ -39,12 +39,29 @@ def test_counts() -> dict:
             for path in sorted((ROOT / "tests").glob("test_*.py"))}
 
 
+NATIVE_CLASSES = ("class TestRealUiAutomation", "class TestRealComApartment",
+                  ACTIVATION_CLASS)
+
+
+def _class_body(source: str, header: str) -> str:
+    start = source.index(header)
+    ends = [source.find("\n@unittest", start), source.find("\nclass ", start + 10),
+            source.find("\ndef ", start + 10)]
+    ends = [end for end in ends if end != -1]
+    return source[start:min(ends)] if ends else source[start:]
+
+
 def enter_scenarios() -> int:
     source = (ROOT / "tests" / NATIVE).read_text(encoding="utf-8")
-    start = source.index(ACTIVATION_CLASS)
-    end = source.index("\n@unittest", start)
-    body = source[start:end]
-    return len(re.findall(r"^\s+def test_", body, flags=re.M)) - 0, body.count("self._deliver_enter()")
+    body = _class_body(source, ACTIVATION_CLASS)
+    return len(re.findall(r"^\s+def test_", body, flags=re.M)), body.count("self._deliver_enter()")
+
+
+def native_checks() -> int:
+    """The checks that need a Windows desktop - not every test in the file."""
+    source = (ROOT / "tests" / NATIVE).read_text(encoding="utf-8")
+    return sum(len(re.findall(r"^\s+def test_", _class_body(source, header), flags=re.M))
+               for header in NATIVE_CLASSES)
 
 
 def commits():
@@ -66,11 +83,54 @@ def commits():
     return int(text) if text.isdigit() else None
 
 
+def commit_list():
+    """Every commit on the branch since the base, newest first, or None."""
+    try:
+        result = subprocess.run(["git", "log", "--pretty=%h %s", f"{BASE}..HEAD"],
+                                cwd=ROOT, capture_output=True, text=True)
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    return [line for line in result.stdout.splitlines() if line.strip()]
+
+
+def write_report(data) -> int:
+    """Rewrite the report's commit list and count from git, rather than by hand."""
+    report = ROOT / "sovereign-twin-phase1-report.md"
+    text = report.read_text(encoding="utf-8")
+    listing = commit_list()
+    if listing is None:
+        print("cannot read the branch's commits in this checkout")
+        return 1
+    block = "```\n" + "\n".join(
+        ["this commit  The report's numbers are this run's numbers"] + listing) + "\n```"
+    start = text.index("```\nthis commit")
+    end = text.index("```", start + 3) + 3
+    text = text[:start] + block + text[end:]
+    words = {61: "Sixty-one", 62: "Sixty-two", 63: "Sixty-three", 64: "Sixty-four",
+             65: "Sixty-five", 66: "Sixty-six", 67: "Sixty-seven", 68: "Sixty-eight",
+             69: "Sixty-nine", 70: "Seventy", 71: "Seventy-one", 72: "Seventy-two"}
+    commits = len(listing)
+    ordinal = {61: "sixty-second", 62: "sixty-third", 63: "sixty-fourth",
+               64: "sixty-fifth", 65: "sixty-sixth", 66: "sixty-seventh",
+               67: "sixty-eighth", 68: "sixty-ninth", 69: "seventieth",
+               70: "seventy-first", 71: "seventy-second", 72: "seventy-third"}
+    if commits + 1 in words:
+        text = re.sub(r"[A-Z][a-z-]+ commits, then this document, which is the [a-z-]+,?\.",
+                      f"{words[commits]} commits, then this document, which is the "
+                      f"{ordinal[commits + 1]}.", text, count=1)
+    text = re.sub(r"on this branch gets \d+\.", f"on this branch gets {commits + 1}.", text)
+    report.write_text(text, encoding="utf-8")
+    print(f"wrote {commits} commits and the list into the report")
+    return 0
+
+
 def numbers() -> dict:
     counts = test_counts()
     scenarios, delivers = enter_scenarios()
     return {"tests": sum(counts.values()), "per_module": counts,
-            "native": counts.get(NATIVE, 0), "enter_scenarios": scenarios,
+            "native": native_checks(), "enter_scenarios": scenarios,
             "send_input_calls": delivers, "commits": commits()}
 
 
@@ -99,6 +159,29 @@ def check() -> int:
             problems.append(f"report: 'gets {stated}' commits, but git says "
                             f"{data['commits']} (or {data['commits'] + 1} once this "
                             "commit lands)")
+    listing = commit_list()
+    if listing:
+        block_start = report.find("```\nthis commit")
+        if block_start == -1:
+            problems.append("report: no generated commit list")
+        else:
+            block = report[block_start:report.index("```", block_start + 3)]
+            stated_shas = re.findall(r"^([0-9a-f]{7}) ", block, flags=re.M)
+            if stated_shas != [line.split(" ")[0] for line in listing]:
+                missing = [line.split(" ")[0] for line in listing
+                           if line.split(" ")[0] not in stated_shas]
+                problems.append(f"report: the commit list is not the branch's log; "
+                                f"missing {missing[:5]}")
+
+    section_e = report[report.index("## E. CI"):report.index("## F.")]
+    run_ids = set(re.findall(r"runs/(\d+)", section_e))
+    gate_rows = re.findall(r"^\| (?:12|14) \|.*$", report, flags=re.M)
+    for row in gate_rows:
+        cited = set(re.findall(r"run (\d+)", row))
+        if cited and cited != run_ids:
+            problems.append(f"report: a gate row cites run {sorted(cited)} while section E "
+                            f"cites {sorted(run_ids)}")
+
     for stated in re.findall(r"(\d+) checks: (\d+) against native windows and dialogs, "
                              r"(\d+) that deliver real Enter", report):
         total, native_checks, enter_checks = (int(part) for part in stated)
@@ -130,7 +213,11 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Phase 1 numbers")
     parser.add_argument("--check", action="store_true",
                         help="fail if a document disagrees with the code")
+    parser.add_argument("--write", action="store_true",
+                        help="rewrite the report's commit list and count from git")
     args = parser.parse_args(argv)
+    if args.write:
+        return write_report(numbers())
     if args.check:
         return check()
     data = numbers()
