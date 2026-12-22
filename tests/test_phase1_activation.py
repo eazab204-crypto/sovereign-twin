@@ -106,6 +106,24 @@ class TestTheIdentifiersAreTheSdkValues(unittest.TestCase):
             self.assertEqual(struct.unpack("<H", template[8:10])[0], 1,
                              "the control count is a WORD")
 
+        with self.subTest(guard="the native tests call methods that exist"):
+            # Two failures on real Windows were of this shape: a test called
+            # ActivationDialog.focused_handle, which had been added to the other dialog
+            # class, and a missing method is an AttributeError at run time on the only
+            # machine that can run it. The names are checked here instead.
+            from tests.test_phase1_uia_windows import ActivationDialog, TestRealComApartment
+
+            for name in ("focus", "focused_handle", "focused_control_id", "default_id",
+                         "control_id_of", "control_text", "control_id_by_caption",
+                         "bring_forward", "foreground", "pump", "close"):
+                self.assertTrue(hasattr(ActivationDialog, name),
+                                f"ActivationDialog has no {name}()")
+            # Every COM test has to own the apartment it needs and restore it.
+            self.assertTrue(hasattr(TestRealComApartment, "setUp"),
+                            "the COM tests share the process's apartment state")
+            self.assertTrue(hasattr(TestRealComApartment, "_clean_thread"),
+                            "the COM tests assume the thread they get starts uninitialised")
+
         with self.subTest(guard="the generated comtypes module is imported in one place"):
             import inspect
             from pathlib import Path

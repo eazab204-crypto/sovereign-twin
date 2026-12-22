@@ -383,10 +383,23 @@ class TestRealUiAutomation(unittest.TestCase):
         seen = {}
 
         def work():
+            # The interpreter initialises COM for the threads it creates, so this thread
+            # may already have an apartment; the test establishes the one it needs and
+            # gives the thread back the one it had.
+            kind, _ = uia._apartment_type()
+            dropped = 0
+            while kind in ("sta", "mta") and dropped < 8:
+                uia._co_uninitialize()
+                dropped += 1
+                kind, _ = uia._apartment_type()
             try:
                 seen["object"] = uia._automation()
             except Exception as exc:  # noqa: BLE001 - the reason is the result
                 seen["error"] = str(exc)
+            finally:
+                uia.release_thread()
+                for _ in range(dropped):
+                    uia._coinitialize_ex()
 
         thread = threading.Thread(target=work)
         thread.start()
@@ -548,10 +561,18 @@ class TestRealUiAutomation(unittest.TestCase):
         tree = uia.tree(0)
         self._report("a window that does not exist is not reported as a tree",
                      not tree.get("available"), tree.get("reason") or "available")
-        reported = WindowsBackend().enter_target(0, buttons_present=True)
+        self.assertFalse(tree.get("available"))
+        # The backend refuses to answer for a window that is not there, and the
+        # decision above it asks. Same shape as the invalid-handle scenario.
+        from core.host.errors import TargetNotFound
+
+        with self.assertRaises(TargetNotFound):
+            WindowsBackend().enter_target(0, buttons_present=True)
         target = activation.resolve(
             "Enter", (), focused=None,
-            observation=activation.EnterObservation.from_dict(reported))
+            observation=activation.EnterObservation(
+                available=False, buttons_present=True,
+                reason="there is no window with handle 0"))
         self._report("nothing could be asked, so Enter is not assumed safe",
                      target.asks, f"{target.kind}")
         self.assertTrue(target.asks)
@@ -563,12 +584,22 @@ class TestRealUiAutomation(unittest.TestCase):
         handle = doomed.handle
         doomed.close()
         time.sleep(0.2)
-        reported = WindowsBackend().enter_target(handle, buttons_present=True)
-        self._report("a dialog that is gone reports no default rather than a stale one",
-                     reported.get("default") is None,
-                     f"available={reported.get('available')} "
-                     f"reason={reported.get('reason')!r}")
-        self.assertIsNone(reported.get("default"))
+        # The backend refuses a handle that no longer names a window; what must not
+        # happen is a stale default reported as if the dialog were still there.
+        from core.host.errors import TargetNotFound
+
+        with self.assertRaises(TargetNotFound):
+            WindowsBackend().enter_target(handle, buttons_present=True)
+        from core.host import activation
+
+        target = activation.resolve(
+            "Enter", (), focused=None,
+            observation=activation.EnterObservation(
+                available=False, buttons_present=True,
+                reason=f"there is no window with handle {handle}"))
+        self._report("a dialog that is gone is refused, and the decision asks",
+                     target.asks, f"kind {target.kind}")
+        self.assertTrue(target.asks)
 
     def test_the_legacy_state_never_contradicts_the_dialog_manager(self):
         from core.host import uia
@@ -696,11 +727,37 @@ class ActivationDialog:
                 return identifier
         return 0
 
-    def focused_control_id(self) -> int:
-        """The control Windows itself says has the keyboard focus."""
+    def focused_handle(self) -> int:
+        """The window handle Windows itself says has the keyboard focus."""
         self.user32.GetFocus.restype = wintypes.HWND
-        focused = int(self.user32.GetFocus() or 0)
+        return int(self.user32.GetFocus() or 0)
+
+    def focused_control_id(self) -> int:
+        """The control id of the focused window, as the dialog manager numbers it."""
+        focused = self.focused_handle()
         return self.control_id_of(focused) if focused else 0
+
+    def foreground(self) -> bool:
+        """Whether this dialog is the window the input queue will deliver keys to."""
+        self.user32.GetForegroundWindow.restype = wintypes.HWND
+        return int(self.user32.GetForegroundWindow() or 0) == int(self.handle)
+
+    def pump(self, seconds: float = 0.5) -> None:
+        """Dispatch this thread's messages, so the dialog procedure actually runs.
+
+        A dialog created with ``CreateDialogIndirectParamW`` has a window procedure but
+        no message loop of its own: ``WM_COMMAND`` is only delivered when the thread
+        pumps. Without this the dialog records no activation at all, and every scenario
+        reads "observed []" against a correct prediction - which is what the first
+        Windows runs showed.
+        """
+        message = wintypes.MSG()
+        end = time.monotonic() + float(seconds)
+        while time.monotonic() < end:
+            while self.user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
+                self.user32.TranslateMessage(ctypes.byref(message))
+                self.user32.DispatchMessageW(ctypes.byref(message))
+            time.sleep(0.02)
 
     def default_id(self) -> int:
         answer = int(self.user32.SendMessageW(wintypes.HWND(self.handle), 0x0400, 0, 0))
@@ -812,17 +869,27 @@ class TestRealEnterActivation(unittest.TestCase):
                 "caption": caption,
                 "kind": getattr(target, "kind", "")}
 
-    def _deliver_enter(self) -> None:
+    def _deliver_enter(self, dialog=None) -> None:
         from core.host import winapi
 
+        if dialog is not None:
+            dialog.bring_forward()
         winapi.press_key("enter", ())
-        time.sleep(0.4)
+        if dialog is not None:
+            dialog.pump(0.6)
+        else:
+            time.sleep(0.4)
 
-    def _deliver_tab(self) -> None:
+    def _deliver_tab(self, dialog=None) -> None:
         from core.host import winapi
 
+        if dialog is not None:
+            dialog.bring_forward()
         winapi.press_key("tab", ())
-        time.sleep(0.3)
+        if dialog is not None:
+            dialog.pump(0.4)
+        else:
+            time.sleep(0.3)
 
     def test_a_edit_focused_activates_the_predicted_default(self):
         dialog = ActivationDialog(default="OK")
@@ -832,12 +899,12 @@ class TestRealEnterActivation(unittest.TestCase):
             predicted, caption = self._predicted_control(dialog, target, reported,
                                                          focused_handle)
             dialog.activations.clear()
-            self._deliver_enter()
+            self._deliver_enter(dialog)
             observed = [identifier for identifier, _ in dialog.activations]
             self._report("A: edit focused, Enter activates the predicted default",
                          observed == [predicted] and predicted == IDOK,
                          f"predicted id {predicted} ({caption!r}), observed {observed}, "
-                         f"kind {target.kind}")
+                         f"kind {target.kind}, dialog foreground {dialog.foreground()}")
             self.assertEqual(predicted, IDOK)
             self.assertEqual(observed, [predicted])
         finally:
@@ -851,7 +918,7 @@ class TestRealEnterActivation(unittest.TestCase):
             predicted, caption = self._predicted_control(dialog, target, reported,
                                                          focused_handle)
             dialog.activations.clear()
-            self._deliver_enter()
+            self._deliver_enter(dialog)
             observed = [identifier for identifier, _ in dialog.activations]
             self._report("B: Cancel focused, Enter activates the predicted control",
                          observed == [predicted] and predicted == IDCANCEL,
@@ -874,10 +941,10 @@ class TestRealEnterActivation(unittest.TestCase):
         try:
             self.assertTrue(dialog.focus(100), "the edit could not be focused")
             before = self._state(dialog)
-            self._deliver_tab()
+            self._deliver_tab(dialog)
             after = self._state(dialog)
             dialog.activations.clear()
-            self._deliver_enter()
+            self._deliver_enter(dialog)
             observed = [identifier for identifier, _ in dialog.activations]
             focus_moved = before["focus"] != after["focus"]
             default_changed = before["default"] != after["default"]
@@ -917,7 +984,7 @@ class TestRealEnterActivation(unittest.TestCase):
                                                          focused_handle)
             judged = gui.classify_key("Enter", focused=None, activation=target)
             dialog.activations.clear()
-            self._deliver_enter()
+            self._deliver_enter(dialog)
             observed = [identifier for identifier, _ in dialog.activations]
             self._report("D: the destructive default Windows pressed is the one judged",
                          observed == [predicted] and predicted == ID_DELETE
@@ -941,7 +1008,7 @@ class TestRealEnterActivation(unittest.TestCase):
                                                    focused_handle)
             judged = gui.classify_key("Enter", focused=None, activation=target)
             dialog.activations.clear()
-            self._deliver_enter()
+            self._deliver_enter(dialog)
             observed = [identifier for identifier, _ in dialog.activations]
             self._report("E: the harmless default Windows pressed is the one judged",
                          observed == [predicted] and not judged.asks,
@@ -958,7 +1025,7 @@ class TestRealEnterActivation(unittest.TestCase):
             self.assertTrue(dialog.focus(100), "the multiline edit could not be focused")
             target, reported, focused_handle = self._observe(dialog)
             dialog.activations.clear()
-            self._deliver_enter()
+            self._deliver_enter(dialog)
             observed = [identifier for identifier, _ in dialog.activations]
             self._report("G: a multiline edit keeps Enter and no button is pressed",
                          target.kind == "focused_text_control" and observed == []
@@ -976,7 +1043,7 @@ class TestRealEnterActivation(unittest.TestCase):
             self.assertTrue(dialog.focus(100), "the edit could not be focused")
             target, reported, focused_handle = self._observe(dialog)
             dialog.activations.clear()
-            self._deliver_enter()
+            self._deliver_enter(dialog)
             observed = [identifier for identifier, _ in dialog.activations]
             self._report("H: no default is a question, and Windows' answer is recorded",
                          target.kind == "unknown" and target.asks,
@@ -995,13 +1062,18 @@ class TestRealEnterActivation(unittest.TestCase):
         handle = dialog.handle
         dialog.close()
         time.sleep(0.2)
-        reported = WindowsBackend().enter_target(handle, buttons_present=True)
+        from core.host.errors import TargetNotFound
+
+        with self.assertRaises(TargetNotFound):
+            WindowsBackend().enter_target(handle, buttons_present=True)
         target = activation.resolve(
             "Enter", (), focused=None,
-            observation=activation.EnterObservation.from_dict(reported))
-        self._report("F: a destroyed dialog has no default and Enter asks",
-                     reported.get("default") is None and target.asks,
-                     f"available {reported.get('available')}, kind {target.kind}")
+            observation=activation.EnterObservation(
+                available=False, buttons_present=True,
+                reason=f"there is no window with handle {handle}"))
+        self._report("F: a destroyed dialog is refused, and Enter asks",
+                     target.asks, f"kind {target.kind}")
+        self.assertTrue(target.asks)
         self.assertIsNone(reported.get("default"))
         self.assertTrue(target.asks)
 
@@ -1040,6 +1112,46 @@ class TestRealComApartment(unittest.TestCase):
     def _report(self, name: str, ok: bool, detail: str) -> None:
         print(f"{'PASS' if ok else 'FAIL'} com: {name} - {detail}")
 
+    def setUp(self):
+        from core.host import uia
+
+        self.apartment_before = uia._apartment_type()[0]
+        self.addCleanup(self._restore_main_thread)
+
+    def _restore_main_thread(self):
+        from core.host import uia
+
+        if uia._state().owned:
+            uia.release_thread()
+        self.assertEqual(uia._apartment_type()[0], self.apartment_before,
+                         "this test left the main thread in another apartment")
+
+    def _clean_thread(self, work):
+        """Run `work` on a thread this test puts into a known apartment and restores.
+
+        A fresh thread is not guaranteed to start uninitialised: the interpreter
+        initialises COM for the threads it creates, so a test that assumes "none" and
+        finds "sta" is testing the environment rather than the module. This drops what
+        the thread inherited, runs the test from "none", and gives the thread back the
+        apartment it had.
+        """
+        from core.host import uia
+
+        def run():
+            kind, _ = uia._apartment_type()
+            dropped = 0
+            while kind in ("sta", "mta") and dropped < 8:
+                uia._co_uninitialize()
+                dropped += 1
+                kind, _ = uia._apartment_type()
+            try:
+                return work()
+            finally:
+                for _ in range(dropped):
+                    uia._coinitialize_ex()
+
+        return self._thread(run)
+
     def _thread(self, work):
         import threading
 
@@ -1074,7 +1186,7 @@ class TestRealComApartment(unittest.TestCase):
             after, _ = uia._apartment_type()
             return before, ok, owned, after, reason
 
-        seen = self._thread(work)
+        seen = self._clean_thread(work)
         self.assertNotIn("error", seen, seen.get("error"))
         before, ok, owned, after, reason = seen["result"]
         self._report("a fresh thread initialises once and gives the apartment back",
@@ -1098,7 +1210,7 @@ class TestRealComApartment(unittest.TestCase):
             gone, _ = uia._apartment_type()
             return first, second, kind, remaining, gone
 
-        seen = self._thread(work)
+        seen = self._clean_thread(work)
         self.assertNotIn("error", seen, seen.get("error"))
         first, second, kind, remaining, gone = seen["result"]
         self._report("S_FALSE is a successful call that still holds a reference",
@@ -1167,8 +1279,8 @@ class TestRealComApartment(unittest.TestCase):
     def test_two_threads_get_two_objects_and_never_share_one(self):
         from core.host import uia
 
-        one = self._thread(lambda: uia._automation())
-        two = self._thread(lambda: uia._automation())
+        one = self._clean_thread(lambda: uia._automation())
+        two = self._clean_thread(lambda: uia._automation())
         self.assertNotIn("error", one, one.get("error"))
         self.assertNotIn("error", two, two.get("error"))
         self._report("two worker threads get two automation objects",
@@ -1185,7 +1297,7 @@ class TestRealComApartment(unittest.TestCase):
             return {"kind": kind, "owned": uia._state().owned}
 
         seen, reason = assert_a_finished_thread_leaves_this_thread_untouched(
-            self, uia, lambda: self._thread(work))
+            self, uia, lambda: self._clean_thread(work))
         self._report("a finished thread leaves this thread's apartment usable", True,
                      f"worker {seen['result']}, main thread reason {reason!r}")
 

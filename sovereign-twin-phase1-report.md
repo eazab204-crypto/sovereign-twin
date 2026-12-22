@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 88 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 89 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -476,6 +476,45 @@ pulled after the native suite had already begun, so it measured `834ea22`, where
 exists in exactly one place, `_uiautomation_client()`, and a Linux test now reads the
 package and fails if a generated comtypes module is imported anywhere else.
 
+## C6. The third real Windows run
+
+With the dialogs building, the native suite ran 32 checks on the owner's laptop and
+reported 18 passed, 14 failed. Every failure is one of four causes, and none of them is
+a weak assertion.
+
+**1. The real Enter never reached the dialog.** Five scenarios predicted a control and
+observed nothing. The cause is the harness: a dialog created with
+`CreateDialogIndirectParamW` has a window procedure but no message loop, and nothing in
+the test pumped the thread's messages, so the `WM_COMMAND` the dialog procedure records
+was never delivered. `ActivationDialog.pump()` now dispatches the thread's messages after
+every delivery and after creation, each delivery brings the dialog forward first, and the
+failure line reports whether the dialog was the foreground window at the time - so if the
+input still does not arrive, the next run says which of the two it was.
+
+**2. The COM tests depended on the apartment they were given.** A fresh thread is not
+guaranteed to start uninitialised: the interpreter initialises COM for the threads it
+creates, so a test that asserted "this thread starts at none" and found "sta" was testing
+the environment, and a test that found the main thread in an MTA failed everything after
+it. `TestRealComApartment` now has a `setUp` that records the main thread's apartment and
+a cleanup that gives back anything the module took and asserts the apartment is what it
+was, and a `_clean_thread()` helper that drops what a worker thread inherited, runs the
+check from a known state, and restores what it dropped. No test depends on alphabetical
+order any more.
+
+**3. A method that did not exist.** Scenario C called `ActivationDialog.focused_handle`,
+which had been added to the other dialog class. It exists on both now, and a Linux test
+asserts that every method the scenarios call is on the class, so a missing one is a
+failure here rather than an AttributeError on the only machine that can run the suite.
+
+**4. 3 checks expected a report from a backend that refuses.** The same decision as
+the invalid handle: the backend raises `TargetNotFound` for a window that is not there,
+and the decision above it asks. Every call site now asserts the refusal and the asking
+decision rather than expecting an observation the backend never returns.
+
+None of this is verified here. The pump, the foreground requirement and the apartment
+handling need a real desktop, and the next run on the owner's machine is what will say
+whether the Enter now arrives.
+
 ## D2. The security acceptance gate
 
 Filled in with evidence, not asserted. "Met" means a named check proves it here;
@@ -709,13 +748,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-88 commits, then this document, which is the 89th. Its own sha
+89 commits, then this document, which is the 90th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 89.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 90.
 
 ```
 this commit  The report's numbers are this run's numbers
+231581d Test the join: a refusing backend becomes an asking decision
 da80d64 The native dialogs could not be built, and one check asserted the wrong contract
 41681d5 Say what the launch check actually does: a copy, not a protected binary
 fe6fc83 Section E cites the run on the code commit, Windows included
