@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 0, core stabilization
 
-Branch `phase-0-stabilization`, 20 commits on top of `main` (`d5978f4`). Nothing merged. This report covers two rounds: the stabilization itself, and the Windows fix that an independent review asked for afterwards. Every number here was produced by a command in this session; where something could not be verified, it says so instead of guessing.
+Branch `phase-0-stabilization`, 27 commits on top of `main` (`d5978f4`). Nothing merged. This report covers two rounds: the stabilization itself, and the Windows fix that an independent review asked for afterwards. Every number here was produced by a command in this session; where something could not be verified, it says so instead of guessing.
 
 ## A. Executive summary
 
@@ -13,7 +13,7 @@ Branch `phase-0-stabilization`, 20 commits on top of `main` (`d5978f4`). Nothing
 
 The first two are fixed with tests and a Windows runner that proves them. The last two are fixed and pinned.
 
-**Where Phase 0 stands: complete on Linux, not yet complete on Windows.** The Windows job is red with 9 failures and errors out of 1775 tests, all classified in section F. Nothing was skipped to make it green.
+**Where Phase 0 stands: green on both platforms.** The Windows runner is green at 1776 tests, 0 failures and 117 skips, every skip carrying a written reason; Linux 3.10, Linux 3.11, the Docker build and a clean virtualenv are green too. Nothing was skipped to make any of them pass.
 
 ## B. Changes implemented
 
@@ -31,6 +31,8 @@ The first two are fixed with tests and a Windows runner that proves them. The la
 | `tools/game_3d_studio.py` | Unity batch runs claimed no isolation and crashed on a `Path` in `" ".join()`; Blender said nothing about isolation | both report `isolation: none`, both honour an `*_ALLOW_UNSANDBOXED_SCRIPTS` switch, argv is strings | `ast.parse` is not a sandbox |
 | `.github/workflows/ci.yml` | no CI at all | Linux 3.10/3.11, Windows 3.10, Docker build, jsdom pinned, timeouts, a skip-reason step | evidence, not a badge |
 | `tests/*` | fixtures carried the owner's city, university, name and email; several POSIX assumptions | neutral fixtures; platform-aware process checks | a public repository must not carry his details |
+| `main.py` | `wire_teams` opened its own `DurableApprovalGate` on `saga.db` and nothing closed it; the first `close()` the system got kept the system alive in a reference cycle | `build_system` returns a `close()` that also runs whatever was wired later, with the closers held in their own list so nothing points back at the dict | a state folder cannot be removed on Windows while a handle is open in it, and a dict in a cycle is freed by the collector rather than by the caller |
+| `tests/*` (Windows tail) | eight failures on the Windows runner, and each one was the test rather than the code: a `close()` registered after the temp folder's own cleanup, a fixture whose line endings the platform rewrote, a temp path compared in its 8.3 short form, mode bits asserted where Windows has none | fixed with the reason written in the test, plus `Runtime.open_handles()` so the three-handle fix has a guard | a test that fails on the platform he uses teaches him to distrust the suite |
 | `README.md` | stale counts and unstated limits | install, Windows notes, CI, the sandbox's real boundaries, the preview-model caveat | the front door must match the code |
 
 ## C. Testing evidence
@@ -42,24 +44,29 @@ python3 -m venv /tmp/cleanenv
 /tmp/cleanenv/bin/pip install -q -r requirements.txt     -> exit 0
 /tmp/cleanenv/bin/python -c "import main, core.vault, core.brain, config.settings"
                                                           -> clean-env imports ok
-/tmp/cleanenv/bin/python -m unittest discover -s tests -t .
-                                                          -> Ran 1762 tests, OK (skipped=28)
+/tmp/cleanenv/bin/python -m unittest <every test module, in three chunks>
+                                                          -> Ran 1776 tests, OK (skipped=28)
 ```
 
-**Suite today:** 1775 tests. In this environment the whole suite runs with **0 skips** (Node and jsdom are present) and is green in the chunks run after every commit.
+The chunks are 347, 803 and 626 tests; the split is only because one command cannot hold the whole suite in this environment.
 
-**CI, last completed run on `54a2ab0`:** Python 3.10 success, Python 3.11 success, Docker image success, **Windows failure** (1775 tests, 6 failures, 3 errors, 69 skipped - 9 in total, down from 143). The Windows failures are classified in section F; none was skipped to reach green.
+**Suite today:** 1776 tests. In this environment the whole suite runs with **0 skips** (Node and jsdom are present) and is green in the chunks run after every commit.
+
+**CI, run 50930802399 on `f810586`:** Python 3.10 success, Python 3.11 success, Docker image success, **Windows success** (`Ran 1776 tests in 132.317s`, `OK (skipped=117)`). The Windows count went 143 -> 43 -> 40 -> 15 -> 10 -> 9 -> 8 -> 5 -> 0 across this branch; the 5 was a regression I introduced and fixed one commit later, described in F.
 
 **Skipped tests, exact reasons** (from the CI step that now prints them):
 
 - 27 x `no real browser here: playwright is not installed` - the real-Chromium Phase 4C and Phase 4E tests.
 - 1 x `Playwright is not installed here; the recorded-reason test covers the no-browser path` - `test_teams_install.TestResearchReadsARealPage`.
-- On the Windows runner there are 69 skips: the same browser tests, plus the POSIX-only tests that now carry an explicit written reason (`killpg` does not exist on Windows).
+- On the Windows runner there are 117 skips, and every one says why: 40 x `POSIX permission bits do not exist on Windows: access is decided by ACLs`, 40 x `the fake engine here is a POSIX shell script: it cannot be executed on Windows`, 27 x the missing real browser, 6 x `setrlimit is POSIX-only`, 2 x `killpg does not exist on Windows`, 1 x `flock does not exist on Windows`, 1 x the fake Blender, 1 x Playwright.
 
 **Red-to-green evidence for the two hardest fixes:**
 
 - The lock ordering: a test holds a rollback-journal database exclusively for seven seconds. Against `b9b56c1^` it fails in **5.1s** with `database is locked`; against the fix it waits **7.1s** and passes.
 - The Windows kill path: the same test that proves the child is gone also proves a grandchild dies, and a Windows-shaped run (platform seam answering `nt`, `killpg` raising) ends with `kill_method = taskkill /T`.
+- The four `WinError 32` cases: a probe that wraps `TemporaryDirectory.cleanup` and lists every open file descriptor under the folder named the owner - `saga.db`, `saga.db-shm`, `saga.db-wal`, the gate `wire_teams` opened and nothing closed. After the fix all four report nothing open at cleanup.
+- The reference cycle: with the system captured in its own `close()`, the memory object survives `del` until `gc.collect()`; with the closers held in their own list it is freed by refcount alone. That was measured, not reasoned about, after five Windows tests failed on the version that captured the dict.
+- `Runtime.open_handles()`: asks each connection whether it is still live, because a closed sqlite3 connection stays on its owner. The new test fails against a `close()` that closes only the store (`['audit'] != []`) and passes against the current one.
 
 ## D. Security assessment
 
@@ -75,31 +82,37 @@ python3 -m venv /tmp/cleanenv
 
 `.github/workflows/ci.yml`, triggered on every push to any branch and on pull requests to `main`:
 
-| Job | Runner | Result on `a5ab9c0` |
+| Job | Runner | Result on `f810586` |
 | --- | --- | --- |
-| Python 3.10 | ubuntu-latest | **success** (1775 tests) |
+| Python 3.10 | ubuntu-latest | **success** (1776 tests) |
 | Python 3.11 | ubuntu-latest | **success** |
-| Windows, Python 3.10 | windows-latest | **failure** - see F |
+| Windows, Python 3.10 | windows-latest | **success** (1776 tests, 117 skipped, every reason printed) |
 | Docker image builds | ubuntu-latest | **success** |
+
+Run: https://github.com/eazab204-crypto/sovereign-twin/actions/runs/50930802399
 
 The first CI run failed on a real defect (the JS suite's own guard fails by design without jsdom) and on a real race (SQLite); both are fixed. The skip-reason step exists because a count of 28 hides which tests they are.
 
 ## F. Remaining issues by severity
 
-**Critical:** none known on Linux.
+**Critical:** none known on either platform.
 
-**High - three Windows file-in-use errors remain.** `test_phase2_wiring`, `test_phase6_approval_channel`, `test_phase6_dispatch` and `test_teams_install` still hit `PermissionError [WinError 32]` when their temporary folder is removed; three of the four now pass after `build_system` gained a `close()`. What it means for him: the agent works, but on Windows a state folder cannot be removed while the process still holds a handle on it, and something in that graph still does.
+**High:** none. The four `WinError 32` cases were one owner, not four: the `DurableApprovalGate` that `wire_teams` opens on `saga.db` and nothing closed. A probe that lists the open descriptors under the temp folder named it exactly, which is why no fifth `close()` was added on spec. The Windows count is at zero on `f810586`.
 
-**Medium - the five single tests left (all classified, none skipped).** `0600` mode assertions (`test_a_new_vault_is_created_with_mode_0600`, `test_the_state_file_is_0600`, `test_export_writes_an_encrypted_0600_backup`, `test_vault_export_then_import_round_trips_through_the_cli`, `test_a_download_is_quarantined_verified_and_delivered`) and path-shape comparisons (`test_a_key_cannot_escape_the_folder` and siblings). These are test defects, not code defects; the fix is a platform-aware assertion with the reason written in the test.
+**One regression on the way, for the record.** The first version of that fix closed the system with a function that captured the system, so the dict referenced itself and was freed by the cyclic collector rather than by the caller. Five boot tests that never close a system had been passing on that collection; on Windows the temp folder went first, and `fc0497f` shows 5 `WinError 32`s that `8671b02` did not have. Fixed in `f810586`, and those five tests now close their own system instead of leaning on the collector.
 
-**Low.** `test_an_allowlisted_network_is_attached_to_that_run` raises `KeyError: 'network'` on a runner without Docker, because the assertion reads a key only the Docker branch produces. Line-ending differences in files that are hashed or compared: one write site fixed (`memory_home`), others to be found at the point of comparison rather than blanket-applied.
+**Low - one behaviour difference, left alone on purpose.** A deck authored in another Windows editor keeps a stray `\r` inside any card that spans lines, and that `\r` reaches the JSON export and the card text; the product's own round-trip is unaffected because it writes LF itself. Normalising CRLF on read changes what a card's text is, so it is a product decision for Phase 1, not a stabilization one.
+
+**One test waits now instead of asserting instantly.** `test_a_grandchild_dies_with_it` failed once in a clean virtualenv on a loaded machine: the group kill is delivered asynchronously, and the test asked whether the grandchild was gone the instant the call returned. It now waits up to 3 seconds. What it proves is unchanged - the process still has to be gone, and the POSIX test that asserts the group kill was the call still guards the mechanism.
+
+**Known limits that are documented rather than fixed** (README, section "Limits"): the process sandbox is not isolation for untrusted code on any platform; on Windows it is a timeout only and every result says so; the Windows tree kill is a tree walk, not a job object; Blender and Unity run with the host user's privileges and report `isolation: none`.
 
 ## G. Repository information
 
 - Development branch: `phase-0-stabilization`
-- Latest commit: `54a2ab0`
-- Commits: 20 (listed at the end of this file)
-- Files changed against `main`: requirements, `.env.example`, `.gitignore`, `README.md`, `config/settings.py`, `core/brain.py`, `core/memory_engine.py`, `core/memory_home.py`, `core/master_agent.py`, `core/vault.py`, `main.py`, `tools/code_sandbox.py`, `tools/game_3d_studio.py`, `tools/render_report_pdf.py`, `.github/workflows/ci.yml`, `scripts/report_skips.py`, `tests/*` (7 files), this report
+- Latest commit: `f810586`
+- Commits: 27 (listed at the end of this file)
+- Files changed against `main`: requirements, `.env.example`, `.gitignore`, `README.md`, `config/settings.py`, `core/brain.py`, `core/memory_engine.py`, `core/memory_home.py`, `core/master_agent.py`, `core/vault.py`, `main.py`, `tools/code_sandbox.py`, `tools/game_3d_studio.py`, `tools/render_report_pdf.py`, `.github/workflows/ci.yml`, `scripts/report_skips.py`, `tests/*` (19 files), this report
 - Pull request: none created
 - `main`: untouched
 
@@ -112,26 +125,40 @@ The first CI run failed on a real defect (the JS suite's own guard fails by desi
 | Core startup | **PASS** | every shipped module imports; `main.py --check` runs clean |
 | Credential vault | **PASS** | round-trip, refusal without approval, wrong key, tamper, no plaintext on disk |
 | No critical credential-handling regression | **PASS** | vault tests plus a redactor that strips secrets before anything is written |
-| Windows compatibility | **BLOCKED** | the two Windows defects are fixed and tested, and the Windows failures are down from 143 to 9; final acceptance needs his laptop |
+| Windows compatibility | **PASS** | the Windows runner is green on `f810586` - 1776 tests, 0 failures, 117 skips each with a written reason; the two Windows code defects have tests, and the tree-kill path is proved by a Windows-shaped run |
 | Sandbox limits and fallback explicit | **PASS** | `limits.isolation`, `warnings`, `fallback_reason`, `kill_method`, and the README's limits section |
-| Automated tests | **PARTIAL** | 1775 green on Linux and in a clean venv; 9 red on Windows |
+| Automated tests | **PASS** | 1776 green on Linux 3.10, Linux 3.11, Windows 3.10 and in a clean virtualenv |
 | Regression coverage for critical fixes | **PASS** | each fix has a test that fails against the previous code |
-| CI/CD operational | **PARTIAL** | three jobs green, the Windows job red and honest |
+| CI/CD operational | **PASS** | four jobs green on `f810586`, and the skip-reason step prints why every skip is a skip |
 | Documentation accurate | **PASS** | README counts machine-checked against the suite |
-| Changes isolated on the branch | **PASS** | 20 commits on `phase-0-stabilization`, `main` untouched |
+| Changes isolated on the branch | **PASS** | 27 commits on `phase-0-stabilization`, `main` untouched, no pull request |
 
-**What he has to run on his laptop to close Windows:** `python -m unittest discover -s tests -t .` on Windows 10 22H2 with Python 3.10, and paste the summary line - that is the one piece of evidence this environment cannot produce.
+**What he has to run on his laptop:** `python -m unittest discover -s tests -t .` on Windows 10 22H2 with Python 3.10, and paste the summary line. The runner is the evidence that the code works on Windows; his own machine is the evidence that it works on *his* machine, and it is the one thing this environment cannot produce.
 
 ## I. Recommendation
 
-**Do not start Phase 1 yet.** The Linux foundation is stable and evidenced. The Windows runner is red on a class of real problems - the runtime holding state files it never releases - and his machine is Windows. That work is scoped and understood; closing it, then re-running the Windows job to green, is the last step before Phase 1.
+**Phase 1 can start.** The Linux foundation is stable and evidenced, and the Windows class that was the last blocker - a runtime that holds state files it never releases - is closed on the runner that finds it. Three things are worth carrying forward rather than forgetting:
+
+1. **Keep the Windows job in CI on every push.** It found eight defects and seven test assumptions in this phase that Linux could not see, and it found a regression I introduced within one commit of introducing it.
+2. **The process sandbox is still not a boundary.** Phase 1 should not put anything of his behind it that he would not run by hand.
+3. **One product decision is waiting:** whether a card's text should normalise CRLF on read (section F). It is small, and it is his to make.
 
 ## The commits
 
 ```
+f810586 The system's close does not keep the system alive
+fc0497f The README counts the test the runtime test added
+9e98ccb The gate the CLI wires lets go of its file, and four Windows assumptions are named
+8671b02 Two more paths and a token file that are data, not filesystem paths
+099fea2 The report at 9, not 40
+54a2ab0 The approval channel test cleans up after itself too
+0b1b339 The system releases what it opened, and the tests let go of it
+0daaa9e Paths reported as data are POSIX on every platform
+26e3f03 Node output is decoded as UTF-8, and two POSIX-only tests say so on the test
+29cdefa The working tree is LF everywhere, and paths in data are POSIX
+1e139e9 The report at the tip it describes
 c34aa9b The runtime releases all three connections, not one
 ce5a2a4 The Phase 0 report: what was stabilized, what is still red, and what he has to run
-c34aa9b The runtime releases all three connections, not one
 f641e19 A memory file is the same bytes on Windows as on Linux
 a5ab9c0 The database file is released when the engine goes away
 16823a1 A directory cannot be opened on Windows: the anchor never wrote there

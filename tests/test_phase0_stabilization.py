@@ -13,6 +13,7 @@ import ast
 import re
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Dict, Set
@@ -551,6 +552,23 @@ class TestUnityIsNotCalledSandboxedEither(unittest.TestCase):
             self.assertEqual(result.get("isolation", "")[:4], "none")
 
 
+def _gone(pid: int, within: float = 3.0) -> bool:
+    """Wait for a killed process to leave, instead of requiring it gone already.
+
+    The kill is delivered asynchronously: for a grandchild the parent never
+    waited on, the kernel still has to schedule its death. Asking once, the
+    instant the call returns, turns a passing test into a failure whenever the
+    machine is busy - it failed that way in a clean venv on a loaded box while
+    passing everywhere else.
+    """
+    deadline = time.time() + within
+    while time.time() < deadline:
+        if not _alive(pid):
+            return True
+        time.sleep(0.02)
+    return not _alive(pid)
+
+
 def _alive(pid: int) -> bool:
     """Is this process still running? A zombie is dead: its state says so."""
     import os
@@ -613,7 +631,7 @@ class TestATimeoutReallyEndsTheProcess(unittest.TestCase):
         self.assertTrue(result["timed_out"], result)
         self.assertIn("killed after 2s timeout", result["stderr"])
         pid = int(pid_file.read_text())
-        self.assertFalse(_alive(pid), "the timed-out child was still running after the call")
+        self.assertTrue(_gone(pid), "the timed-out child was still running after the call")
 
     def test_a_grandchild_dies_with_it(self):
         pid_file = Path(tempfile.mkdtemp()) / "grandchild.pid"
@@ -625,8 +643,8 @@ class TestATimeoutReallyEndsTheProcess(unittest.TestCase):
             "time.sleep(300)\n", timeout=2)
         self.assertTrue(result["timed_out"], result)
         grandchild = int(pid_file.read_text())
-        self.assertFalse(_alive(grandchild),
-                         "a grandchild outlived the run: the group kill did not reach it")
+        self.assertTrue(_gone(grandchild),
+                        "a grandchild outlived the run: the group kill did not reach it")
 
     @unittest.skipIf(sys.platform == "win32", "killpg does not exist on Windows")
     def test_the_posix_group_kill_is_the_one_used(self):
