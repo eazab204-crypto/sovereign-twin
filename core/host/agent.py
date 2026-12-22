@@ -1,0 +1,549 @@
+"""The facade: one method that runs an action and proves what happened.
+
+Every caller - the ``host`` tool, a script, a test, a future specialised agent -
+goes through :meth:`WindowsHostAgent.execute`. That method is the lifecycle the
+brief draws in section 11, in order:
+
+    receive -> validate -> classify -> check paths -> check permission ->
+    ask for approval if needed -> execute -> observe -> verify -> record -> return
+
+and its return value is an :class:`~core.host.receipts.ActionReceipt`, as a
+dictionary, whatever happened. A refusal is a receipt. A timeout is a receipt. An
+approval that has not arrived yet is a receipt with the token to wait on. Nothing
+in this file raises out to the caller for an ordinary failure, because a caller
+that has to catch six exception types to learn what happened will start catching
+them all with ``except Exception`` and stop reading.
+
+The single door is enforced here as well as in the policy: the drivers below
+take a :class:`~core.host.policy.Grant` and call ``consume`` before touching
+anything. There is no public way to run an operation without one, and a forged
+object that merely looks like a grant fails the ``isinstance`` check before its
+``consume`` is ever called. The security suite tests exactly that, with ``None``
+and with a duck-typed impostor.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+
+from core.host import risk as risk_module
+from core.host import verify as verify_module
+from core.host.backend import HostBackend, Rect
+from core.host.commands import CommandRunner, CommandResult
+from core.host.errors import (
+    ApprovalRequired,
+    HostError,
+    HostUnavailable,
+    InvalidArgument,
+    OperationTimeout,
+    PolicyDenied,
+    ProtectedPath,
+    TargetNotFound,
+    VerificationFailed,
+)
+from core.host.filesystem import FileSystemEngine
+from core.host.policy import Grant, HostPolicy, binding_for
+from core.host.processes import ProcessManager
+from core.host.receipts import ActionReceipt, ReceiptLog, Status
+from core.secrets import SecretRedactor
+
+
+class WindowsHostAgent:
+    """Perception, input, windows, files, commands and processes, with proof."""
+
+    def __init__(
+        self,
+        backend: HostBackend,
+        policy: HostPolicy,
+        *,
+        filesystem: Optional[FileSystemEngine] = None,
+        commands: Optional[CommandRunner] = None,
+        processes: Optional[ProcessManager] = None,
+        receipts: Optional[ReceiptLog] = None,
+        evidence_dir: Any = None,
+        redactor: Optional[SecretRedactor] = None,
+        clock: Callable[[], float] = time.time,
+        retries: int = 1,
+    ) -> None:
+        self.backend = backend
+        self.policy = policy
+        self.fs = filesystem or FileSystemEngine(policy.paths, clock=clock)
+        self.commands = commands or CommandRunner(redactor=redactor, clock=clock)
+        self.procs = processes or ProcessManager(backend, clock=clock)
+        self.redactor = redactor
+        self.clock = clock
+        self.retries = max(0, int(retries))
+        self.evidence_dir = Path(evidence_dir) if evidence_dir else None
+        if self.evidence_dir is not None:
+            self.evidence_dir.mkdir(parents=True, exist_ok=True)
+        self.receipts = receipts or ReceiptLog(
+            (self.evidence_dir or Path.cwd()) / "host-receipts.jsonl", redactor=redactor, clock=clock)
+
+    # ------------------------------------------------------------- reading
+    def capabilities(self) -> Dict[str, Any]:
+        return {
+            "host": self.backend.name,
+            "platform": self.backend.platform,
+            "interactive": self.backend.interactive,
+            "limitations": list(self.backend.limitations),
+            "operations": self.policy.capabilities(),
+            "unimplemented": risk_module.unimplemented(),
+        }
+
+    def session(self) -> Dict[str, Any]:
+        return self.backend.session_info()
+
+    def receipts_for(self, limit: int = 20) -> List[Dict[str, Any]]:
+        return self.receipts.read(limit=limit)
+
+    def request_approval(self, operation: str, parameters: Optional[Mapping[str, Any]] = None,
+                         *, requester: str = "agent", ttl_s: Optional[float] = None) -> Dict[str, Any]:
+        return self.policy.request_approval(operation, dict(parameters or {}),
+                                            requester=requester, ttl_s=ttl_s)
+
+    # ------------------------------------------------------------ the door
+    def execute(self, operation: str, parameters: Optional[Mapping[str, Any]] = None, *,
+                requester: str = "agent",
+                approval_token: Optional[str] = None) -> Dict[str, Any]:
+        params = dict(parameters or {})
+        receipt = ActionReceipt(operation=str(operation), parameters=params,
+                                requester=requester, host=self.backend.name,
+                                started_at=self.clock())
+        try:
+            spec = self.policy.classify(operation)
+            receipt.risk = spec.risk
+        except HostError as exc:
+            return self._finish(receipt, Status.FAILED, error=exc)
+        try:
+            authorization = self.policy.authorize(operation, params, requester=requester,
+                                                  approval_token=approval_token)
+        except ApprovalRequired as exc:
+            receipt.approval = {"required": True, "granted": False,
+                                "pending_token": exc.detail.get("pending_token", ""),
+                                "digest": exc.detail.get("digest", ""),
+                                "reason": exc.message}
+            return self._finish(receipt, Status.APPROVAL_REQUIRED, error=exc)
+        except PolicyDenied as exc:
+            receipt.approval = {"required": True, "granted": False, "reason": exc.message}
+            return self._finish(receipt, Status.DENIED, error=exc)
+        except HostError as exc:
+            return self._finish(receipt, Status.FAILED, error=exc)
+
+        grant = authorization.grant
+        receipt.approval = {"required": authorization.approval_required, "granted": True,
+                            "grant_id": grant.grant_id if grant else "",
+                            "approved_by": grant.approved_by if grant else ""}
+        attempts = 0
+        while True:
+            attempts += 1
+            try:
+                result = self._perform(operation, params, grant)
+            except OperationTimeout as exc:
+                return self._finish(receipt, Status.TIMED_OUT, error=exc)
+            except PolicyDenied as exc:
+                return self._finish(receipt, Status.DENIED, error=exc)
+            except (TargetNotFound, InvalidArgument, ProtectedPath, HostUnavailable) as exc:
+                if self._can_retry(spec, attempts):
+                    grant = self._reauthorize(operation, params, requester)
+                    continue
+                return self._finish(receipt, Status.FAILED, error=exc)
+            except HostError as exc:
+                if self._can_retry(spec, attempts):
+                    grant = self._reauthorize(operation, params, requester)
+                    continue
+                return self._finish(receipt, Status.FAILED, error=exc)
+            except Exception as exc:  # noqa: BLE001 - a driver bug is a failed action
+                return self._finish(receipt, Status.FAILED,
+                                    error=HostError(f"{type(exc).__name__}: {exc}"))
+            break
+
+        receipt.result = result
+        receipt.finished_at = self.clock()
+        checks = verify_module.verify(operation, params, result, backend=self.backend,
+                                      fs=self.fs, procs=self.procs)
+        for check in checks:
+            receipt.add_check(check.name, check.ok, check.detail)
+        self._collect_evidence(operation, params, result, receipt)
+        status = Status.VERIFIED_SUCCESS if checks and all(check.ok for check in checks) \
+            else Status.EXECUTED_UNVERIFIED
+        if not checks:
+            receipt.add_warning("no verification is defined for this operation")
+        if receipt.duration_ms > int(spec.timeout_s * 1000):
+            receipt.add_warning(f"the action took {receipt.duration_ms} ms, over its "
+                                f"{int(spec.timeout_s)} s budget")
+        return self._finish(receipt, status)
+
+    # ---------------------------------------------------------- internals
+    def _reauthorize(self, operation: str, params: Mapping[str, Any], requester: str) -> Grant:
+        authorization = self.policy.authorize(operation, dict(params), requester=requester)
+        if authorization.grant is None:
+            raise PolicyDenied(f"{operation}: no grant on a retry")
+        return authorization.grant
+
+    def _can_retry(self, spec: risk_module.Operation, attempts: int) -> bool:
+        """Retry only what cannot make a second change by happening twice."""
+        return bool(spec.idempotent) and attempts <= self.retries
+
+    def _finish(self, receipt: ActionReceipt, status: str,
+                error: Optional[BaseException] = None) -> Dict[str, Any]:
+        receipt.status = status
+        if not receipt.finished_at:
+            receipt.finished_at = self.clock()
+        if error is not None:
+            receipt.error = (error.as_dict() if isinstance(error, HostError)
+                             else {"kind": "error", "message": f"{type(error).__name__}: {error}",
+                                   "detail": {}})
+        payload = self.receipts.append(receipt)
+        return payload
+
+    def _collect_evidence(self, operation: str, params: Mapping[str, Any],
+                          result: Mapping[str, Any], receipt: ActionReceipt) -> None:
+        if operation == "screen.capture" and params.get("path"):
+            receipt.add_evidence(str(params["path"]))
+        if operation.startswith("cmd.") and self.evidence_dir is not None:
+            stem = f"{receipt.action_id}-{operation.replace('.', '-')}"
+            for stream in ("stdout", "stderr"):
+                text = str(result.get(stream) or "")
+                if len(text) > 4000:
+                    path = self.evidence_dir / f"{stem}.{stream}.txt"
+                    path.write_text(text, encoding="utf-8")
+                    receipt.add_evidence(str(path))
+
+    def _require_grant(self, grant: Any, operation: str,
+                       parameters: Mapping[str, Any]) -> None:
+        """Spend the grant, or refuse. The only place a driver is entered."""
+        if not isinstance(grant, Grant):
+            raise PolicyDenied(
+                f"{operation}: this driver runs only with a Grant minted by the policy; "
+                f"it was handed {type(grant).__name__}")
+        grant.consume(operation, parameters)
+
+    def _timeout_call(self, operation: str, timeout_s: float,
+                      call: Callable[[], Any]) -> Any:
+        """Run one driver call under a wall-clock budget.
+
+        A Win32 call that hangs cannot be cancelled from Python, so the thread is
+        abandoned and the receipt says so. That is a real limit, not a detail:
+        the alternative is a facade that hangs with it.
+        """
+        box: Dict[str, Any] = {}
+
+        def run() -> None:
+            try:
+                box["value"] = call()
+            except BaseException as exc:  # noqa: BLE001 - re-raised in the caller's thread
+                box["error"] = exc
+
+        thread = threading.Thread(target=run, name=f"host-{operation}", daemon=True)
+        thread.start()
+        thread.join(max(0.05, float(timeout_s)))
+        if thread.is_alive():
+            raise OperationTimeout(
+                f"{operation} did not finish inside {timeout_s} s; the call was abandoned "
+                "and may still be running in the operating system",
+                detail={"operation": operation, "timeout_s": float(timeout_s),
+                        "abandoned_thread": True})
+        if "error" in box:
+            raise box["error"]
+        return box.get("value")
+
+    # ------------------------------------------------------------- drivers
+    def _perform(self, operation: str, params: Mapping[str, Any], grant: Any) -> Dict[str, Any]:
+        """Run one operation. Every branch begins by spending the grant."""
+        self._require_grant(grant, operation, params)
+        handler = self._HANDLERS.get(operation)
+        if handler is None:
+            raise PolicyDenied(f"{operation} is classified but has no implementation")
+        spec = risk_module.OPERATIONS[operation]
+        return self._timeout_call(operation, spec.timeout_s, lambda: handler(self, params))
+
+    # -- perception
+    def _screen_capture(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        window = params.get("window")
+        monitor = params.get("monitor")
+        region = params.get("region")
+        capture = self.backend.capture(
+            rect=Rect.from_any(region) if region is not None else None,
+            monitor=int(monitor) if monitor is not None else None,
+            window=int(window) if window is not None else None)
+        path = Path(self.policy.paths.check_write(params["path"]).path)
+        if not path.parent.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(capture.png)
+        return {"path": str(path), "width": capture.width, "height": capture.height,
+                "bytes": len(capture.png), "source": capture.source,
+                "rect": capture.rect.as_dict() if capture.rect else None}
+
+    def _screen_monitors(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        monitors = self.backend.monitors()
+        return {"monitors": [item.as_dict() for item in monitors], "count": len(monitors)}
+
+    def _desktop_state(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        windows = self.backend.list_windows(visible_only=True)
+        active = self.backend.active_window()
+        return {"monitors": [item.as_dict() for item in self.backend.monitors()],
+                "windows": [item.as_dict() for item in windows],
+                "window_count": len(windows),
+                "active": active.as_dict() if active else None,
+                "session": self.backend.session_info()}
+
+    def _window_list(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        windows = self.backend.list_windows(visible_only=bool(params.get("visible_only", True)))
+        if params.get("process_id") is not None:
+            windows = [item for item in windows if item.process_id == int(params["process_id"])]
+        if params.get("title_contains"):
+            needle = str(params["title_contains"]).casefold()
+            windows = [item for item in windows if needle in item.title.casefold()]
+        return {"windows": [item.as_dict() for item in windows], "count": len(windows)}
+
+    def _window_active(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        active = self.backend.active_window()
+        return {"window": active.as_dict() if active else None}
+
+    def _window_inspect(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        handle = int(params["window"])
+        source = str(params.get("source") or "auto")
+        info = self.backend.window_info(handle)
+        tree = {"available": False, "reason": "not requested", "nodes": []}
+        if source in ("auto", "uia"):
+            tree = self.backend.uia_tree(handle, int(params.get("max_depth", 4) or 4))
+        controls = [item.as_dict() for item in self.backend.children(handle)] \
+            if source in ("auto", "win32") else []
+        if source == "win32":
+            tree = {"available": True, "reason": "", "nodes": [], "source": "win32"}
+        return {"window": info.as_dict(), "source": tree.get("source") or source,
+                "available": bool(tree.get("available")), "reason": tree.get("reason", ""),
+                "nodes": tree.get("nodes") or [], "controls": controls,
+                "control_count": len(controls)}
+
+    # -- input
+    def _mouse_move(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        self.backend.move_mouse(int(params["x"]), int(params["y"]))
+        return {"x": int(params["x"]), "y": int(params["y"])}
+
+    def _mouse_click(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        self.backend.click(int(params["x"]), int(params["y"]),
+                           button=str(params.get("button") or "left"),
+                           double=bool(params.get("double", False)))
+        return {"x": int(params["x"]), "y": int(params["y"]),
+                "button": str(params.get("button") or "left"),
+                "double": bool(params.get("double", False))}
+
+    def _mouse_scroll(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        self.backend.scroll(int(params["x"]), int(params["y"]), int(params["clicks"]))
+        return {"x": int(params["x"]), "y": int(params["y"]), "clicks": int(params["clicks"])}
+
+    def _mouse_drag(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        self.backend.drag(int(params["from_x"]), int(params["from_y"]),
+                          int(params["to_x"]), int(params["to_y"]))
+        return {"from_x": int(params["from_x"]), "from_y": int(params["from_y"]),
+                "to_x": int(params["to_x"]), "to_y": int(params["to_y"])}
+
+    def _key_press(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        modifiers = [str(item) for item in (params.get("modifiers") or [])]
+        self.backend.press_key(str(params["key"]), modifiers)
+        return {"key": str(params["key"]), "modifiers": modifiers, "keys_sent": 1}
+
+    def _key_hotkey(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        keys = [str(item) for item in (params.get("keys") or [])]
+        if not keys:
+            raise InvalidArgument("a hotkey needs at least one key")
+        self.backend.press_key(keys[-1], keys[:-1])
+        return {"keys": keys, "keys_sent": 1}
+
+    def _text_type(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        text = str(params["text"])
+        sent = int(self.backend.type_text(text, interval_ms=int(params.get("interval_ms", 0) or 0)))
+        return {"text": text, "characters_sent": sent, "characters": len(text)}
+
+    # -- windows and applications
+    def _window_focus(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        self.backend.focus_window(int(params["window"]))
+        return {"window": int(params["window"])}
+
+    def _window_show(self, params: Mapping[str, Any], state: str) -> Dict[str, Any]:
+        self.backend.show_window(int(params["window"]), state)
+        return {"window": int(params["window"]), "state": state}
+
+    def _window_minimize(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self._window_show(params, "minimize")
+
+    def _window_maximize(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self._window_show(params, "maximize")
+
+    def _window_restore(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self._window_show(params, "restore")
+
+    def _window_move(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        info = self.backend.window_info(int(params["window"]))
+        self.backend.move_window(int(params["window"]), int(params["x"]), int(params["y"]),
+                                 info.rect.width, info.rect.height)
+        return {"window": int(params["window"]), "x": int(params["x"]), "y": int(params["y"])}
+
+    def _window_resize(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        info = self.backend.window_info(int(params["window"]))
+        self.backend.move_window(int(params["window"]), info.rect.left, info.rect.top,
+                                 int(params["width"]), int(params["height"]))
+        return {"window": int(params["window"]), "width": int(params["width"]),
+                "height": int(params["height"])}
+
+    def _window_close(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        closed = self.backend.close_window(
+            int(params["window"]), force=bool(params.get("force", False)),
+            timeout_s=float(params.get("timeout_s", 5.0) or 5.0))
+        return {"window": int(params["window"]), "closed": bool(closed),
+                "forced": bool(params.get("force", False))}
+
+    def _app_list(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        windows = self.backend.list_windows(visible_only=bool(params.get("visible_only", True)))
+        by_pid: Dict[int, List[Dict[str, Any]]] = {}
+        for item in windows:
+            by_pid.setdefault(item.process_id, []).append(item.as_dict())
+        apps = [{"process_id": pid, "process_name": items[0].get("process_name", ""),
+                 "windows": items} for pid, items in sorted(by_pid.items())]
+        return {"apps": apps, "count": len(apps), "processes": [{"pid": pid} for pid in apps]}
+
+    def _app_launch(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        arguments = params.get("arguments") or []
+        if isinstance(arguments, str):
+            arguments = [arguments]
+        pid = int(self.backend.launch(str(params["executable"]),
+                                      [str(item) for item in arguments],
+                                      str(params.get("cwd") or "")))
+        return {"pid": pid, "executable": str(params["executable"]),
+                "arguments": [str(item) for item in arguments]}
+
+    def _app_close(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        result = self.procs.terminate(int(params["process_id"]),
+                                      force=bool(params.get("force", False)),
+                                      timeout_s=float(params.get("timeout_s", 5.0) or 5.0))
+        return dict(result)
+
+    # -- filesystem
+    def _fs_list(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self.fs.list_dir(params["path"], limit=params.get("limit"))
+
+    def _fs_stat(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self.fs.stat(params["path"])
+
+    def _fs_exists(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self.fs.exists(params["path"])
+
+    def _fs_read(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self.fs.read_text(params["path"], max_bytes=params.get("max_bytes"))
+
+    def _fs_mkdir(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self.fs.mkdir(params["path"], parents=bool(params.get("parents", False)))
+
+    def _fs_write(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self.fs.write_text(params["path"], params["content"],
+                                  create_parents=bool(params.get("create_parents", False)),
+                                  encoding=str(params.get("encoding") or "utf-8"))
+
+    def _fs_append(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self.fs.append_text(params["path"], params["content"])
+
+    def _fs_copy(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self.fs.copy(params["source"], params["destination"],
+                            overwrite=bool(params.get("overwrite", False)))
+
+    def _fs_move(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self.fs.move(params["source"], params["destination"],
+                            overwrite=bool(params.get("overwrite", False)))
+
+    def _fs_rename(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self.fs.rename(params["path"], params["name"])
+
+    def _fs_delete(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self.fs.delete(params["path"], recursive=bool(params.get("recursive", False)))
+
+    # -- commands and processes
+    def _cmd_powershell(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        result = self.commands.run_powershell(str(params["command"]),
+                                              timeout_s=float(params.get("timeout_s", 120) or 120),
+                                              cwd=str(params.get("cwd") or ""))
+        return result.as_dict()
+
+    def _cmd_cmd(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        result = self.commands.run_cmd(str(params["command"]),
+                                       timeout_s=float(params.get("timeout_s", 120) or 120),
+                                       cwd=str(params.get("cwd") or ""))
+        return result.as_dict()
+
+    def _proc_list(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self.procs.list(name_contains=params.get("name_contains"))
+
+    def _proc_inspect(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self.procs.inspect(params["process_id"])
+
+    def _proc_terminate(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        return self.procs.terminate(int(params["process_id"]),
+                                    force=bool(params.get("force", False)),
+                                    timeout_s=float(params.get("timeout_s", 5.0) or 5.0))
+
+    _HANDLERS: Dict[str, Callable[["WindowsHostAgent", Mapping[str, Any]], Dict[str, Any]]] = {
+        "screen.capture": _screen_capture,
+        "screen.monitors": _screen_monitors,
+        "desktop.state": _desktop_state,
+        "window.list": _window_list,
+        "window.active": _window_active,
+        "window.inspect": _window_inspect,
+        "mouse.move": _mouse_move,
+        "mouse.click": _mouse_click,
+        "mouse.scroll": _mouse_scroll,
+        "mouse.drag": _mouse_drag,
+        "key.press": _key_press,
+        "key.hotkey": _key_hotkey,
+        "text.type": _text_type,
+        "window.focus": _window_focus,
+        "window.minimize": _window_minimize,
+        "window.maximize": _window_maximize,
+        "window.restore": _window_restore,
+        "window.move": _window_move,
+        "window.resize": _window_resize,
+        "window.close": _window_close,
+        "app.list": _app_list,
+        "app.launch": _app_launch,
+        "app.close": _app_close,
+        "fs.list": _fs_list,
+        "fs.stat": _fs_stat,
+        "fs.exists": _fs_exists,
+        "fs.read": _fs_read,
+        "fs.mkdir": _fs_mkdir,
+        "fs.write": _fs_write,
+        "fs.append": _fs_append,
+        "fs.copy": _fs_copy,
+        "fs.move": _fs_move,
+        "fs.rename": _fs_rename,
+        "fs.delete": _fs_delete,
+        "cmd.powershell": _cmd_powershell,
+        "cmd.cmd": _cmd_cmd,
+        "proc.list": _proc_list,
+        "proc.inspect": _proc_inspect,
+        "proc.terminate": _proc_terminate,
+    }
+
+
+def agent_from_settings(settings: Any, *, backend: Optional[HostBackend] = None,
+                        gate: Any = None, audit: Any = None,
+                        redactor: Optional[SecretRedactor] = None) -> WindowsHostAgent:
+    """Build the host agent the runtime uses, from settings and the existing gate."""
+    from core.host.backend import default_backend
+    from core.host.commands import runner_from_settings
+    from core.host.policy import policy_from_settings
+
+    chosen = backend or default_backend()
+    policy = policy_from_settings(settings, gate=gate, audit=audit,
+                                  platform=chosen.platform)
+    evidence = Path(str(getattr(settings, "host_evidence_dir", "")
+                        or (Path(str(getattr(settings, "outputs_dir", "."))) / "host-evidence")))
+    return WindowsHostAgent(
+        chosen, policy,
+        commands=runner_from_settings(settings, redactor=redactor),
+        evidence_dir=evidence,
+        redactor=redactor,
+        retries=int(getattr(settings, "host_retries", 1) or 0),
+    )
