@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 92 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 94 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -748,13 +748,15 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-92 commits, then this document, which is the 93rd. Its own sha
+94 commits, then this document, which is the 95th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 93.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 95.
 
 ```
 this commit  The report's numbers are this run's numbers
+7983ec5 Host agent: bound the UIA queue, keep a custom dialog's default, regenerate the numbers
+29eccd8 Host agent: UIA on its own STA thread, and input delivery that says what happened
 ad4b9f0 Section E cites the run on the commit that carries the pump and the apartment work
 c9a396e Two leftovers the Linux run could not see
 5bb2e73 Pump the dialog's messages, own the apartment, and fix the method that was missing
