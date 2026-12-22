@@ -56,6 +56,27 @@ class TestTheInputCheckClosesTheWindowItOpened(unittest.TestCase):
                                    "controls": []}}
             return {"status": Status.VERIFIED_SUCCESS, "result": {}}
 
+    def test_an_exception_on_the_way_still_closes_the_window(self):
+        # The close used to sit on each return path, so anything that raised between
+        # the launch and the close left the window on his desktop.
+        from core.host import acceptance
+
+        class _Raising(TestTheInputCheckClosesTheWindowItOpened._Agent):
+            def execute(self, operation, parameters=None, *, approval_token=None, **kwargs):
+                if operation == "window.focus":
+                    raise RuntimeError("the desktop went away")
+                return super().execute(operation, parameters,
+                                       approval_token=approval_token, **kwargs)
+
+        agent = _Raising("notepad.exe")
+        results = acceptance.check_input(agent, Path(tempfile.mkdtemp()),
+                                        allow_destructive=False)
+        self.assertIn("window.close", agent.calls,
+                      "an exception left the window the check opened on the desktop")
+        self.assertEqual(results[-1].name, "the test window is closed")
+        self.assertTrue(any(r.status == acceptance.FAILED and r.name == "the check ran to the end"
+                            for r in results), [r.line() for r in results])
+
     def test_a_window_that_is_not_the_one_opened_is_left_closed(self):
         # The application came back under another process name. The check must not
         # type into it - and must not walk away leaving it open either.

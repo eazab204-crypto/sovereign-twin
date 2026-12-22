@@ -134,15 +134,34 @@ def check_input(agent: Any, workspace: Path, *, allow_destructive: bool) -> List
 
     The rule the checks follow: never type into a window that was not opened here.
     The application is launched by this function, its handle is the only one used,
-    and it is closed at the end whatever happened. Text is proved by reading the
-    control back, not by trusting the number of characters the API says it sent.
+    and it is closed at the end whatever happened - including an exception on the
+    way, which is why the close is in a ``finally`` and not on each return path.
+    Text is proved by reading the control back, not by trusting the number of
+    characters the API says it sent.
     """
     results: List[Result] = []
+    opened: Dict[str, Any] = {"handle": None}
+    try:
+        _input_checks(agent, workspace, allow_destructive=allow_destructive,
+                      results=results, opened=opened)
+    except Exception as exc:  # noqa: BLE001 - a check reports, it does not raise
+        results.append(_no("2 input", "the check ran to the end",
+                           f"{type(exc).__name__}: {exc}"))
+    finally:
+        if opened["handle"] is not None:
+            _close_test_window(agent, int(opened["handle"]), allow_destructive, results)
+    return results
+
+
+def _input_checks(agent: Any, workspace: Path, *, allow_destructive: bool,
+                  results: List[Result], opened: Dict[str, Any]) -> None:
+    """The body of the input check. The caller closes whatever this opened."""
     launched = _run(agent, "app.launch", {"executable": "notepad.exe"})
     if launched.get("status") != Status.VERIFIED_SUCCESS:
         message = (launched.get("error") or {}).get("message") or launched.get("status")
-        return [_no("2 input", "a test window can be opened",
-                    f"no controlled window to type into: {message}", launched)]
+        results.append(_no("2 input", "a test window can be opened",
+                           f"no controlled window to type into: {message}", launched))
+        return
     pid = int((launched.get("result") or {}).get("pid") or 0)
     results.append(_ok("2 input", "a test window is opened and owned by this run",
                        f"pid {pid}", launched))
@@ -158,9 +177,11 @@ def check_input(agent: Any, workspace: Path, *, allow_destructive: bool) -> List
     if window is None:
         results.append(_no("2 input", "its window can be identified",
                            f"no window for pid {pid}; nothing was typed anywhere"))
-        return results
-    # From here on the window this check opened is closed however the rest goes.
+        return
     handle = int(window["handle"])
+    # From here on the caller closes the window this check opened, however the rest
+    # of the check goes.
+    opened["handle"] = handle
     info = _run(agent, "window.inspect", {"window": handle})
     process = ((info.get("result") or {}).get("window") or {}).get("process_name", "")
     if process and process.casefold() != "notepad.exe":
@@ -168,8 +189,9 @@ def check_input(agent: Any, workspace: Path, *, allow_destructive: bool) -> List
                              f"the window belongs to {process}, not to the application this "
                              "check opened; refusing to type into it"))
         # The window this check opened is still open, and leaving it open because a
-        # check was skipped is how a desktop fills with Notepads.
-        return _close_test_window(agent, handle, allow_destructive, results)
+        # check was skipped is how a desktop fills with Notepads. The caller closes
+        # it on the way out.
+        return
     results.append(_ok("2 input", "its window is identified and focused", f"handle {handle}"))
 
     focused = _run(agent, "window.focus", {"window": handle})
@@ -211,7 +233,7 @@ def check_input(agent: Any, workspace: Path, *, allow_destructive: bool) -> List
         results.append(_skip("2 input", "typing reaches the application",
                              f"{typed.get('status')}: "
                              f"{(typed.get('error') or {}).get('message', '')}".strip()))
-        return _close_test_window(agent, handle, allow_destructive, results)
+        return
 
     # The proof: the application says what it holds, not the API that sent it.
     controls = _run(agent, "window.inspect", {"window": handle})
@@ -229,7 +251,6 @@ def check_input(agent: Any, workspace: Path, *, allow_destructive: bool) -> List
                    if text in received else
                    _no("2 input", "the application reports the text it received",
                        f"the window does not hold {text!r}; it holds {received[:60]!r}"))
-    return _close_test_window(agent, handle, allow_destructive, results)
 
 
 def _close_test_window(agent: Any, handle: int, allow_destructive: bool,
