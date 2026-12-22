@@ -162,7 +162,7 @@ Stated, not hidden, because a wrong "closed" is worse than an honest gap.
 python -m unittest discover -s tests -v
 ```
 
-All 2065 tests run offline - no network and no API keys. One failure is expected and documented:
+All 2075 tests run offline - no network and no API keys. One failure is expected and documented:
 the JavaScript suite runs in real Node against jsdom, and on a machine that has
 Node but not jsdom, `TestNodeReallyRuns` fails on purpose rather than skipping
 quietly, so a missing dependency cannot look like a pass. The full listing of
@@ -308,6 +308,7 @@ sovereign-twin/
 ├── tests/
 │   ├── test_stage1.py       core: 66 unit tests
 │   ├── test_stage2.py       studio + creative director: 80 unit tests
+│   ├── test_report_consistency.py the documents' numbers are produced from the code and git, not typed: 2 unit tests
 │   ├── test_review_fixes.py code-review fixes: 44 unit tests
 │   ├── test_stage3.py       connectors, container sandbox, daemon: 108 unit tests
 │   ├── test_phase4a.py      vault, redactor, approval gate: 61 unit tests
@@ -324,7 +325,7 @@ sovereign-twin/
 │   ├── test_phase1_gui_risk.py what a click or a keystroke would land on: 90 unit tests
 │   ├── test_phase1_activation.py which control Enter would activate, and the identifiers it reads: 38 unit tests
 │   ├── test_phase1_sequence.py Ctrl+A then Delete, as one action, across the fourteen cases: 24 unit tests
-│   ├── test_phase1_uia_windows.py real UI Automation on a real desktop: 24 unit tests (local only: skipped unless Windows with comtypes)
+│   ├── test_phase1_uia_windows.py real UI Automation on a real desktop: 32 unit tests (local only: skipped unless Windows with comtypes)
 │   ├── test_phase4d.py    the three canonical workflows: 28 unit tests
 │   ├── test_phase4d_cli.py the workflow CLI: 28 unit tests
 │   ├── test_phase4e_01.py pinned connector transport, pinned download fetch, pinned browser launch, state lock, approval rehydration, 49 unit tests
@@ -960,7 +961,7 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-2065 tests, no network and no API keys: 66 for the core, 67 for the Windows host layer, 35 for the operations, 11 for the acceptance checks, 90 for the GUI target classification, 38 for which control Enter would activate, the identifiers it reads and the COM apartment, 24 for the select-all-then-delete sequences, 24 for real UI Automation and real Enter activation against native windows (local only: they skip unless the machine is Windows with comtypes and an interactive desktop)
+2075 tests, no network and no API keys: 66 for the core, 67 for the Windows host layer, 35 for the operations, 11 for the acceptance checks, 90 for the GUI target classification, 38 for which control Enter would activate, the identifiers it reads and the COM apartment, 24 for the select-all-then-delete sequences, 32 for real UI Automation, real Enter activation and the COM apartment against native windows (local only: they skip unless the machine is Windows with comtypes and an interactive desktop)
 (the operation table, the path rules, the single door, approvals, the facade on a
 simulated desktop, the command policy, receipts and the hostile attempts), 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 61 for the
@@ -972,7 +973,7 @@ Wave-2 machinery, the named roots, education and office, 57 for the marketing an
 business teams, the handoff and the saga that runs it, 28 for the run log, summarisation and ranked retrieval, 11 for the approval
 channel the daemon now feeds, 13 for the syntax-tree code map and the tool that
 reaches it, 24 for tiered routing, the tier's model and the critic that reads the goal, 11 for the
-planner dispatching a team, 16 for multi-hop research and cross-checked claims, 20 for every team installing, the lazy browser client, the roots the teams are dispatched with and the dispatches through the wired tool, 53 for the planner driving the browser, 30 for his memory folder, 8 for the written procedures, 21 for the join that carries them into a turn, and 33 for the Phase 0 foundation (dependencies, configuration, imports, the vault and the sandbox's honesty), and
+planner dispatching a team, 16 for multi-hop research and cross-checked claims, 20 for every team installing, the lazy browser client, the roots the teams are dispatched with and the dispatches through the wired tool, 53 for the planner driving the browser, 30 for his memory folder, 8 for the written procedures, 21 for the join that carries them into a turn, 2 for the documents' numbers, and 33 for the Phase 0 foundation (dependencies, configuration, imports, the vault and the sandbox's honesty), and
 62 that execute the in-page JavaScript in Node against jsdom or
 a purpose-built stub - those 62 skip on a machine with no Node or no jsdom, and
 `TestNodeReallyRuns` fails rather than skips when Node is there and jsdom is not.

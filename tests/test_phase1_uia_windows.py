@@ -189,6 +189,24 @@ class NativeDialog:
         self.user32.SetActiveWindow(wintypes.HWND(self.handle))
         return bool(self.user32.SetFocus(wintypes.HWND(self.control(identifier))))
 
+    def control_id_of(self, handle: int) -> int:
+        """The dialog control id of a child window, as the dialog manager numbers it."""
+        self.user32.GetDlgCtrlID.argtypes = [wintypes.HWND]
+        self.user32.GetDlgCtrlID.restype = ctypes.c_int
+        return int(self.user32.GetDlgCtrlID(wintypes.HWND(int(handle))) or 0)
+
+    def control_text(self, handle: int) -> str:
+        self.user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        buffer = ctypes.create_unicode_buffer(256)
+        self.user32.GetWindowTextW(wintypes.HWND(int(handle)), buffer, 256)
+        return buffer.value or ""
+
+    def focused_control_id(self) -> int:
+        """The control Windows itself says has the keyboard focus."""
+        self.user32.GetFocus.restype = wintypes.HWND
+        focused = int(self.user32.GetFocus() or 0)
+        return self.control_id_of(focused) if focused else 0
+
     def default_id(self) -> int:
         """What the dialog manager itself says the default button is."""
         answer = int(self.user32.SendMessageW(wintypes.HWND(self.handle), 0x0400, 0, 0))
@@ -484,39 +502,6 @@ class TestRealUiAutomation(unittest.TestCase):
         self.assertTrue(tree.get("source"))
 
 
-def main() -> int:
-    """Run every check, print one line each, and print a single verdict."""
-    if _reason():
-        print(f"SKIP uia acceptance: {_reason()}")
-        return 2
-    loader = unittest.TestLoader()
-    suite = unittest.TestSuite([
-        loader.loadTestsFromTestCase(TestRealUiAutomation),
-        loader.loadTestsFromTestCase(TestRealEnterActivation),
-    ])
-    result = unittest.TextTestRunner(verbosity=0).run(suite)
-    failures = len(result.failures) + len(result.errors)
-    ran = result.testsRun
-    print()
-    print(f"VERDICT: {ran - failures}/{ran} checks passed, {failures} failed, "
-          f"{len(result.skipped)} skipped")
-    print("This is local acceptance on an interactive Windows desktop. It is not a CI "
-          "result and it says nothing about any other machine.")
-    return 0 if failures == 0 else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
-
-
-# ---------------------------------------------------------------- activation
-#: WM_COMMAND and the notifications a button sends, from Winuser.h.
-WM_COMMAND = 0x0111
-WM_SETFOCUS = 0x0007
-BN_CLICKED = 0
-ID_DELETE = 200
-
-
 class ActivationDialog:
     """A real dialog that records which control Windows actually activated.
 
@@ -603,6 +588,24 @@ class ActivationDialog:
         self.bring_forward()
         return bool(self.user32.SetFocus(wintypes.HWND(self.control(identifier))))
 
+    def control_id_of(self, handle: int) -> int:
+        """The dialog control id of a child window, as the dialog manager numbers it."""
+        self.user32.GetDlgCtrlID.argtypes = [wintypes.HWND]
+        self.user32.GetDlgCtrlID.restype = ctypes.c_int
+        return int(self.user32.GetDlgCtrlID(wintypes.HWND(int(handle))) or 0)
+
+    def control_text(self, handle: int) -> str:
+        self.user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        buffer = ctypes.create_unicode_buffer(256)
+        self.user32.GetWindowTextW(wintypes.HWND(int(handle)), buffer, 256)
+        return buffer.value or ""
+
+    def focused_control_id(self) -> int:
+        """The control Windows itself says has the keyboard focus."""
+        self.user32.GetFocus.restype = wintypes.HWND
+        focused = int(self.user32.GetFocus() or 0)
+        return self.control_id_of(focused) if focused else 0
+
     def default_id(self) -> int:
         answer = int(self.user32.SendMessageW(wintypes.HWND(self.handle), 0x0400, 0, 0))
         if ((answer >> 16) & 0xFFFF) != 0x534B:
@@ -617,22 +620,27 @@ class ActivationDialog:
 
 @unittest.skipIf(_reason(), _reason() or "")
 class TestRealEnterActivation(unittest.TestCase):
-    """What Windows activates, compared with what the layer predicted.
+    """What Windows activates, compared with the exact control the layer predicted.
 
-    Every scenario follows the same shape: observe, predict, deliver real Enter
-    through ``SendInput``, read the ``WM_COMMAND`` the dialog received, compare. The
-    prediction is never fed to the dialog and the dialog never calls the resolver, so
-    an agreement is evidence about Windows rather than about this code.
+    Every scenario follows the same shape: observe, predict, deliver real Enter through
+    ``SendInput``, read the ``WM_COMMAND`` the dialog received, and compare **the
+    control ids** - not the category. A test that only checks "the resolver said
+    dialog_default" proves the resolver's opinion; comparing the id the resolver named
+    with the id Windows reported proves the claim.
 
-    Scope, stated because it matters: this proves a classic Win32 ``#32770`` dialog
-    with standard buttons. It says nothing about a custom-drawn dialog, a provider
-    that lies, or a third-party application.
+    The predicted control's id comes from the platform rather than from the prediction's
+    wording: the dialog manager's answer carries the control id for a default button,
+    and ``GetDlgCtrlID(GetFocus())`` gives the id of the focused push button. The
+    activated id is what the dialog's own window procedure recorded.
+
+    Scope: a classic Win32 ``#32770`` dialog with standard controls. It says nothing
+    about a custom-drawn dialog, a provider that lies, or a third-party application.
     """
 
     def _report(self, name: str, ok: bool, detail: str) -> None:
         print(f"{'PASS' if ok else 'FAIL'} activation: {name} - {detail}")
 
-    def _predict(self, dialog: ActivationDialog):
+    def _observe(self, dialog):
         from core.host import activation, uia
         from core.host.win32 import WindowsBackend
 
@@ -642,90 +650,133 @@ class TestRealEnterActivation(unittest.TestCase):
         for node in tree.get("nodes") or []:
             if node.get("focused"):
                 focused = node
+        focused_handle = 0
         if focused is None:
-            focused = (uia.focused() or {}).get("element")
+            found = uia.focused() or {}
+            focused = found.get("element")
+            focused_handle = int(found.get("window_handle") or 0)
         reported = backend.enter_target(dialog.handle, buttons_present=True)
-        return activation.resolve(
+        target = activation.resolve(
             "Enter", (), focused=focused,
-            observation=activation.EnterObservation.from_dict(reported)), reported
+            observation=activation.EnterObservation.from_dict(reported))
+        return target, reported, focused_handle
 
-    def _press_enter(self) -> None:
+    def _predicted_control(self, dialog, target, reported, focused_handle):
+        """The id and caption of the control the resolver says Enter would press."""
+        if target is None or target.asks:
+            return None, ""
+        if target.kind == "dialog_default":
+            node = reported.get("default") or {}
+            identifier = int(node.get("control_id") or 0)
+            if not identifier:
+                handle = int(node.get("handle") or 0)
+                identifier = dialog.control_id_of(handle) if handle else 0
+            return identifier, str(node.get("name") or "")
+        if target.kind == "focused_push_button":
+            if not focused_handle:
+                return 0, ""
+            return dialog.control_id_of(focused_handle), dialog.control_text(focused_handle)
+        return None, ""
+
+    def _deliver_enter(self) -> None:
         from core.host import winapi
 
         winapi.press_key("enter", ())
         time.sleep(0.4)
 
-    def test_a_edit_focused_activates_the_default_button(self):
+    def _deliver_tab(self) -> None:
+        from core.host import winapi
+
+        winapi.press_key("tab", ())
+        time.sleep(0.3)
+
+    def test_a_edit_focused_activates_the_predicted_default(self):
         dialog = ActivationDialog(default="OK")
         try:
             self.assertTrue(dialog.focus(100), "the edit could not be focused")
-            target, reported = self._predict(dialog)
+            target, reported, focused_handle = self._observe(dialog)
+            predicted, caption = self._predicted_control(dialog, target, reported,
+                                                         focused_handle)
             dialog.activations.clear()
-            self._press_enter()
+            self._deliver_enter()
             observed = [identifier for identifier, _ in dialog.activations]
-            self._report("A: edit focused, Enter activates the default",
-                         target.kind == "dialog_default" and observed == [IDOK],
-                         f"predicted {target.kind} {target.control.get('name') if target.control else None}, "
-                         f"observed {observed}, DM_GETDEFID {reported.get('default_source')}")
-            self.assertEqual(target.kind, "dialog_default")
-            self.assertEqual(observed, [IDOK])
+            self._report("A: edit focused, Enter activates the predicted default",
+                         observed == [predicted] and predicted == IDOK,
+                         f"predicted id {predicted} ({caption!r}), observed {observed}, "
+                         f"kind {target.kind}")
+            self.assertEqual(predicted, IDOK)
+            self.assertEqual(observed, [predicted])
         finally:
             dialog.close()
 
-    def test_b_cancel_focused_activates_cancel(self):
+    def test_b_cancel_focused_activates_the_predicted_button(self):
         dialog = ActivationDialog(default="OK")
         try:
             self.assertTrue(dialog.focus(IDCANCEL), "Cancel could not be focused")
-            target, _ = self._predict(dialog)
+            target, reported, focused_handle = self._observe(dialog)
+            predicted, caption = self._predicted_control(dialog, target, reported,
+                                                         focused_handle)
             dialog.activations.clear()
-            self._press_enter()
+            self._deliver_enter()
             observed = [identifier for identifier, _ in dialog.activations]
-            self._report("B: Cancel focused, Enter activates Cancel",
-                         target.kind == "focused_push_button" and observed == [IDCANCEL],
-                         f"predicted {target.kind}, observed {observed}")
-            self.assertEqual(target.kind, "focused_push_button")
-            self.assertEqual(observed, [IDCANCEL])
+            self._report("B: Cancel focused, Enter activates the predicted control",
+                         observed == [predicted] and predicted == IDCANCEL,
+                         f"predicted id {predicted} ({caption!r}), observed {observed}, "
+                         f"kind {target.kind}")
+            self.assertEqual(predicted, IDCANCEL)
+            self.assertEqual(observed, [predicted])
         finally:
             dialog.close()
 
-    def test_c_windows_moves_the_default_when_focus_moves(self):
-        # The claim the resolver's order rests on: tabbing to another push button
-        # makes that button the default, so the dialog manager's answer changes.
+    def test_c_real_tab_navigation_moves_the_default_and_the_prediction(self):
+        # Real Tab through SendInput, not SetFocus: the claim is about what a person
+        # tabbing to another button causes. The default is read from the dialog manager
+        # before and after, and the prediction is compared with the real activation
+        # whatever the default did.
         dialog = ActivationDialog(default="OK")
         try:
-            dialog.focus(100)
-            before = dialog.default_id()
-            self.assertTrue(dialog.focus(IDCANCEL), "Cancel could not be focused")
-            after = dialog.default_id()
-            target, reported = self._predict(dialog)
+            self.assertTrue(dialog.focus(100), "the edit could not be focused")
+            before_default = dialog.default_id()
+            before_focus = dialog.focused_control_id()
+            self._deliver_tab()
+            after_default = dialog.default_id()
+            after_focus = dialog.focused_control_id()
+            target, reported, focused_handle = self._observe(dialog)
+            predicted, caption = self._predicted_control(dialog, target, reported,
+                                                         focused_handle)
             dialog.activations.clear()
-            self._press_enter()
+            self._deliver_enter()
             observed = [identifier for identifier, _ in dialog.activations]
-            self._report("C: the default follows the focus to another button",
-                         observed == [IDCANCEL],
-                         f"DM_GETDEFID {before} -> {after}, predicted {target.kind}, "
-                         f"observed {observed}")
-            self.assertEqual(observed, [IDCANCEL])
-            self.assertEqual(target.kind, "focused_push_button")
+            self._report(
+                "C: real Tab moves focus, the default follows, the prediction holds",
+                observed == [predicted] and predicted == after_focus,
+                f"focus {before_focus} -> {after_focus}, DM_GETDEFID "
+                f"{before_default} -> {after_default}, predicted id {predicted} "
+                f"({caption!r}), observed {observed}, kind {target.kind}")
+            self.assertEqual(observed, [predicted])
         finally:
             dialog.close()
 
-    def test_d_a_destructive_default_is_activated_and_classified(self):
-        from core.host import activation, gui
+    def test_d_a_destructive_default_is_activated_and_asks(self):
+        from core.host import gui
 
         dialog = ActivationDialog(destructive=True)
         try:
             self.assertTrue(dialog.focus(100), "the edit could not be focused")
-            target, _ = self._predict(dialog)
+            target, reported, focused_handle = self._observe(dialog)
+            predicted, caption = self._predicted_control(dialog, target, reported,
+                                                         focused_handle)
             judged = gui.classify_key("Enter", focused=None, activation=target)
             dialog.activations.clear()
-            self._press_enter()
+            self._deliver_enter()
             observed = [identifier for identifier, _ in dialog.activations]
-            self._report("D: a destructive default is activated and asks",
-                         observed == [ID_DELETE] and judged.destructive and judged.asks,
-                         f"observed {observed}, kind {judged.kind}, asks {judged.asks}")
-            self.assertEqual(observed, [ID_DELETE])
-            self.assertTrue(judged.destructive)
+            self._report("D: the destructive default Windows pressed is the one judged",
+                         observed == [predicted] and predicted == ID_DELETE
+                         and judged.destructive and judged.asks,
+                         f"predicted id {predicted} ({caption!r}), observed {observed}, "
+                         f"kind {judged.kind}, asks {judged.asks}")
+            self.assertEqual(predicted, ID_DELETE)
+            self.assertEqual(observed, [predicted])
             self.assertTrue(judged.asks)
         finally:
             dialog.close()
@@ -736,33 +787,34 @@ class TestRealEnterActivation(unittest.TestCase):
         dialog = ActivationDialog(default="OK")
         try:
             self.assertTrue(dialog.focus(100), "the edit could not be focused")
-            target, _ = self._predict(dialog)
+            target, reported, focused_handle = self._observe(dialog)
+            predicted, _ = self._predicted_control(dialog, target, reported,
+                                                   focused_handle)
             judged = gui.classify_key("Enter", focused=None, activation=target)
             dialog.activations.clear()
-            self._press_enter()
+            self._deliver_enter()
             observed = [identifier for identifier, _ in dialog.activations]
-            self._report("E: a harmless default activates and does not ask",
-                         observed == [IDOK] and not judged.asks,
-                         f"observed {observed}, asks {judged.asks}")
-            self.assertEqual(observed, [IDOK])
+            self._report("E: the harmless default Windows pressed is the one judged",
+                         observed == [predicted] and not judged.asks,
+                         f"predicted id {predicted}, observed {observed}, "
+                         f"asks {judged.asks}")
+            self.assertEqual(observed, [predicted])
             self.assertFalse(judged.asks)
         finally:
             dialog.close()
 
     def test_g_a_multiline_edit_takes_enter_itself(self):
-        # Windows inserts a newline in a multiline edit and never presses the default.
-        # A resolver that treats every non-button focus as "the default gets it" is
-        # wrong here, and this is the scenario that says so.
         dialog = ActivationDialog(default="OK", multiline=True)
         try:
             self.assertTrue(dialog.focus(100), "the multiline edit could not be focused")
-            target, reported = self._predict(dialog)
+            target, reported, focused_handle = self._observe(dialog)
             dialog.activations.clear()
-            self._press_enter()
+            self._deliver_enter()
             observed = [identifier for identifier, _ in dialog.activations]
-            self._report("G: a multiline edit keeps Enter, no button is pressed",
-                         target.kind == "focused_text_control" and observed == [],
-                         f"predicted {target.kind}, observed {observed}, "
+            self._report("G: a multiline edit keeps Enter and no button is pressed",
+                         target.kind == "focused_text_control" and observed == []
+                         and not target.asks,
+                         f"kind {target.kind}, observed {observed}, "
                          f"style source {reported.get('focused_takes_enter_source')!r}")
             self.assertEqual(target.kind, "focused_text_control")
             self.assertEqual(observed, [])
@@ -770,20 +822,16 @@ class TestRealEnterActivation(unittest.TestCase):
             dialog.close()
 
     def test_h_buttons_with_no_default_are_not_guessed_at(self):
-        # Every button is a plain BS_PUSHBUTTON, so the dialog manager names no
-        # default. What Windows does with Enter here is not something this layer
-        # claims to know: it asks. The observed activation is printed either way.
         dialog = ActivationDialog(default="OK", no_default=True)
         try:
             self.assertTrue(dialog.focus(100), "the edit could not be focused")
-            target, reported = self._predict(dialog)
+            target, reported, focused_handle = self._observe(dialog)
             dialog.activations.clear()
-            self._press_enter()
+            self._deliver_enter()
             observed = [identifier for identifier, _ in dialog.activations]
-            self._report("H: buttons with no default are a question, not a guess",
+            self._report("H: no default is a question, and Windows' answer is recorded",
                          target.kind == "unknown" and target.asks,
-                         f"predicted {target.kind} (asks {target.asks}), "
-                         f"DM_GETDEFID {reported.get('default_source')!r}, "
+                         f"kind {target.kind}, asks {target.asks}, "
                          f"Windows activated {observed}")
             self.assertEqual(target.kind, "unknown")
             self.assertTrue(target.asks)
@@ -819,3 +867,198 @@ class TestRealEnterActivation(unittest.TestCase):
         self._report("F: an invalid handle asks rather than assumes",
                      target.asks, f"kind {target.kind}")
         self.assertTrue(target.asks)
+
+
+@unittest.skipIf(_reason(), _reason() or "")
+class TestRealComApartment(unittest.TestCase):
+    """The apartment rules, checked against ole32 rather than against a fake.
+
+    The unit tests prove the decision; these prove the facts the decision is made
+    from, on a real COM implementation: what an uninitialised thread looks like, what
+    an existing apartment looks like, that a second successful call returns S_FALSE
+    and still holds a reference, that an STA call from an MTA thread returns
+    RPC_E_CHANGED_MODE, and that the module's own initialisation is balanced once.
+    """
+
+    def _report(self, name: str, ok: bool, detail: str) -> None:
+        print(f"{'PASS' if ok else 'FAIL'} com: {name} - {detail}")
+
+    def _thread(self, work):
+        import threading
+
+        seen = {}
+
+        def run():
+            try:
+                seen["result"] = work()
+            except Exception as exc:  # noqa: BLE001 - the reason is the result
+                seen["error"] = f"{type(exc).__name__}: {exc}"
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join(30)
+        return seen
+
+    def test_an_existing_apartment_is_used_and_not_owned(self):
+        from core.host import uia
+
+        kind, _ = uia._apartment_type()
+        ok, reason = uia.ensure_apartment()
+        self._report("this thread already has an apartment and the module owns none",
+                     ok and not uia._state().owned and kind in ("sta", "mta"),
+                     f"kind {kind}, owned {uia._state().owned}, reason {reason!r}")
+        self.assertTrue(ok)
+
+    def test_an_uninitialised_thread_is_initialised_and_balanced_once(self):
+        from core.host import uia
+
+        def work():
+            before, _ = uia._apartment_type()
+            ok, reason = uia.ensure_apartment()
+            owned = uia._state().owned
+            uia.release_thread()
+            after, _ = uia._apartment_type()
+            return before, ok, owned, after, reason
+
+        seen = self._thread(work)
+        self.assertNotIn("error", seen, seen.get("error"))
+        before, ok, owned, after, reason = seen["result"]
+        self._report("a fresh thread initialises once and gives the apartment back",
+                     before == "none" and ok and owned and after == "none",
+                     f"{before} -> owned={owned} -> {after} ({reason})")
+        self.assertEqual(before, "none")
+        self.assertEqual(after, "none")
+
+    def test_a_second_successful_call_returns_s_false_and_holds_a_reference(self):
+        from core.host import uia
+
+        def work():
+            first = uia._coinitialize_ex()
+            second = uia._coinitialize_ex()
+            kind, _ = uia._apartment_type()
+            state = uia._state()
+            state.owned = True          # the reference the module owes for its call
+            uia.release_thread()        # gives that one back
+            remaining, _ = uia._apartment_type()
+            uia._co_uninitialize()      # the reference the first call took
+            gone, _ = uia._apartment_type()
+            return first, second, kind, remaining, gone
+
+        seen = self._thread(work)
+        self.assertNotIn("error", seen, seen.get("error"))
+        first, second, kind, remaining, gone = seen["result"]
+        self._report("S_FALSE is a successful call that still holds a reference",
+                     first == 0 and second == 1 and kind == "sta" and remaining == "sta"
+                     and gone == "none",
+                     f"first 0x{first & 0xFFFFFFFF:08X}, "
+                     f"second 0x{second & 0xFFFFFFFF:08X}, after one release "
+                     f"{remaining}, after both {gone}")
+        self.assertEqual(second, 1, "the second call did not return S_FALSE")
+        self.assertEqual(remaining, "sta",
+                         "one release dropped an apartment that was still held")
+        self.assertEqual(gone, "none")
+
+    def test_a_multi_threaded_apartment_is_refused(self):
+        from core.host import uia
+
+        def work():
+            code = int(uia._ole32().CoInitializeEx(None, 0x0))  # COINIT_MULTITHREADED
+            kind, _ = uia._apartment_type()
+            ok, reason = uia.ensure_apartment()
+            uia._co_uninitialize()
+            return code, kind, ok, reason
+
+        seen = self._thread(work)
+        self.assertNotIn("error", seen, seen.get("error"))
+        code, kind, ok, reason = seen["result"]
+        self._report("an MTA thread is refused with a reason",
+                     code == 0 and kind == "mta" and not ok,
+                     f"CoInitializeEx 0x{code & 0xFFFFFFFF:08X}, kind {kind}, ok {ok}, "
+                     f"reason {reason!r}")
+        self.assertEqual(kind, "mta")
+        self.assertFalse(ok)
+
+    def test_an_sta_call_from_an_mta_thread_is_rpc_e_changed_mode(self):
+        from core.host import uia
+
+        def work():
+            uia._ole32().CoInitializeEx(None, 0x0)   # this thread becomes an MTA
+            code = uia._coinitialize_ex()            # an STA call cannot change it
+            uia._co_uninitialize()
+            return code
+
+        seen = self._thread(work)
+        self.assertNotIn("error", seen, seen.get("error"))
+        code = seen["result"]
+        self._report("an STA call from an MTA thread returns RPC_E_CHANGED_MODE",
+                     code == uia.RPC_E_CHANGED_MODE,
+                     f"0x{code & 0xFFFFFFFF:08X}, expected "
+                     f"0x{uia.RPC_E_CHANGED_MODE & 0xFFFFFFFF:08X}")
+        self.assertEqual(code, uia.RPC_E_CHANGED_MODE)
+
+    def test_repeated_access_reuses_one_object_and_leaves_the_apartment_alone(self):
+        from core.host import uia
+
+        first = uia._automation()
+        kind_before, _ = uia._apartment_type()
+        second = uia._automation()
+        third = uia._automation()
+        kind_after, _ = uia._apartment_type()
+        self._report("repeated access reuses one object and leaves the apartment alone",
+                     first is second and second is third and kind_before == kind_after,
+                     f"same object {first is third}, apartment {kind_before} -> "
+                     f"{kind_after}")
+        self.assertIs(first, third)
+
+    def test_two_threads_get_two_objects_and_never_share_one(self):
+        from core.host import uia
+
+        one = self._thread(lambda: uia._automation())
+        two = self._thread(lambda: uia._automation())
+        self.assertNotIn("error", one, one.get("error"))
+        self.assertNotIn("error", two, two.get("error"))
+        self._report("two worker threads get two automation objects",
+                     one["result"] is not two["result"],
+                     f"{id(one['result'])} vs {id(two['result'])}")
+        self.assertIsNot(one["result"], two["result"])
+
+    def test_a_thread_that_ends_leaves_this_thread_untouched(self):
+        from core.host import uia
+
+        def work():
+            uia._automation()
+            return uia._state().owned
+
+        seen = self._thread(work)
+        self.assertNotIn("error", seen, seen.get("error"))
+        ok, _ = uia.ensure_apartment()
+        self._report("a finished thread leaves this thread's apartment usable",
+                     ok and not seen["result"],
+                     f"worker owned {seen['result']}, main thread usable {ok}")
+        self.assertTrue(ok)
+
+
+def main() -> int:
+    """Run every check, print one line each, and print a single verdict."""
+    if _reason():
+        print(f"SKIP uia acceptance: {_reason()}")
+        return 2
+    loader = unittest.TestLoader()
+    suite = unittest.TestSuite([
+        loader.loadTestsFromTestCase(TestRealUiAutomation),
+        loader.loadTestsFromTestCase(TestRealComApartment),
+        loader.loadTestsFromTestCase(TestRealEnterActivation),
+    ])
+    result = unittest.TextTestRunner(verbosity=0).run(suite)
+    failures = len(result.failures) + len(result.errors)
+    ran = result.testsRun
+    print()
+    print(f"VERDICT: {ran - failures}/{ran} checks passed, {failures} failed, "
+          f"{len(result.skipped)} skipped")
+    print("This is local acceptance on an interactive Windows desktop. It is not a CI "
+          "result and it says nothing about any other machine.")
+    return 0 if failures == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

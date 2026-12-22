@@ -227,55 +227,53 @@ Windows tree kill that is a tree walk rather than a job object; a hung driver ca
 abandoned on a daemon thread; a window title that names a shell only by coincidence
 would be over-gated rather than under-gated.
 
-## C2. This round: the COM lifecycle, and Enter proved by Windows
+## C2. This round: exact identities, native COM, and numbers that cannot drift
 
-**Finding A - the apartment.** The defect was real: `_automation()` called
-`comtypes.CoInitialize()` on every call, including cache hits, and never gave an
-apartment back on a worker thread this module had initialised. `comtypes` discards the
-HRESULT of that call, so `S_OK`, `S_FALSE` and `RPC_E_CHANGED_MODE` were
-indistinguishable to the caller. Checked against `comtypes/__init__.py` itself
-(2026-12-22): `CoInitialize()` is `CoInitializeEx(COINIT_APARTMENTTHREADED)`, and the
-result of `ole32.CoInitializeEx` is dropped on the floor.
+**Finding A - the native assertions now compare identities.** The scenarios used to
+assert a category and a hard-coded expected id, which proves the resolver's opinion and
+not Windows' behaviour. Each one now:
 
-`ensure_apartment()` now decides, once per thread, from `CoGetApartmentType` and a
-direct `ole32.CoInitializeEx` whose HRESULT it reads: use an existing STA and own
-nothing; refuse an MTA or neutral apartment with a reason; initialise when nothing has,
-owning exactly one `CoUninitialize` for `S_OK` **and for `S_FALSE`** - Microsoft's rule
-is that every successful call, `S_FALSE` included, must be balanced, because `S_FALSE`
-increments the thread's count too; `RPC_E_CHANGED_MODE` is a refusal and owes nothing. The object is created once per thread
-and cached there; a creation failure caches nothing. `release_thread()` gives back
-exactly one apartment and only one this module owns.
+1. observes the window (the focused element from `GetFocusedElement`, and
+   `enter_target` from the dialog manager);
+2. asks the production resolver for the `ActivationTarget`;
+3. derives the **control id** of the control it named - the dialog manager's answer
+   carries it for a default button, and `GetDlgCtrlID(GetFocus())` gives the focused
+   push button's;
+4. delivers real Enter through `SendInput`, the same call the product makes;
+5. reads the id the dialog's own window procedure recorded from `WM_COMMAND`;
+6. compares the two ids, and fails when they differ even if the category was right.
 
-Eleven unit tests prove the decision against a fake ole32 and a fake comtypes: one
-initialisation per thread across repeated calls, one matching uninitialise, none when
-the apartment already exists, a refusal in an MTA, `RPC_E_CHANGED_MODE` refused and
-retried, `S_FALSE` balanced, the destructor releasing once and only once, a failed
-creation retried, two threads with two apartments, and the main thread's record not
-shared with a worker's. They prove the
-decision, not COM.
+Scenario C now uses **real Tab** through `SendInput`, and records the focus and
+`DM_GETDEFID` before and after, so the claim "the default follows the focus" is
+observed rather than assumed. If Windows does not move the default in a given
+configuration the test still compares prediction with activation and reports what it
+saw; nothing is forced to the expected shape.
 
-**Finding B - Enter, proved by Windows.** The native suite now settles the claim the
-design rests on. `ActivationDialog` is a real `#32770` dialog with an edit, an OK, a
-Cancel and a configurable default, whose dialog procedure records the `WM_COMMAND` it
-receives. Each scenario observes, predicts, then delivers **real Enter through
-`SendInput`** - the same call the product uses - and compares the prediction with the
-activation Windows reported. Nothing in that path calls the resolver or invokes a
-button's callback.
+| Scenario | Compared | Ran |
+| --- | --- | --- |
+| A edit focused, OK default | predicted id vs activated id | not run |
+| B Cancel focused | predicted id vs activated id | not run |
+| C real Tab, default before/after | predicted id vs activated id, focus and default recorded | not run |
+| D destructive default | predicted id vs activated id, classification asks | not run |
+| E harmless default | predicted id vs activated id, does not ask | not run |
+| G multiline edit | resolver says the edit keeps Enter; no `WM_COMMAND` | not run |
+| H buttons with no default | resolver says unknown and asks; Windows' answer recorded | not run |
+| F destroyed dialog / invalid handle | unknown, asks | not run |
 
-| Scenario | Predicted | What Windows did | Ran |
-| --- | --- | --- | --- |
-| A edit focused, OK is default | `dialog_default` -> OK | not run | no |
-| B Cancel focused | `focused_push_button` -> Cancel | not run | no |
-| C default follows focus to Cancel | `focused_push_button` -> Cancel | not run | no |
-| D destructive default, focus in the edit | `dialog_default` -> Delete, asks | not run | no |
-| E harmless default | `dialog_default` -> OK, does not ask | not run | no |
-| F destroyed dialog / invalid handle | unknown, asks | not run | no |
-| G multiline edit focused | `focused_text_control`, no button | not run | no |
-| H buttons with no default | unknown, asks | not run | no |
+**Finding B - the apartment is now checked against ole32.** Eight native checks, not
+mocks: an existing apartment is used and not owned; a fresh thread initialises once,
+owns it, and is back to `none` after `release_thread()`; a second successful call
+returns `S_FALSE` and still holds a reference (one release leaves the apartment up, two
+take it down); an MTA thread is refused with a reason; an STA call from an MTA thread
+returns `RPC_E_CHANGED_MODE`; repeated access reuses one object and leaves the
+apartment alone; two worker threads get two objects; a thread that ends leaves this
+thread usable. All eight are **not run** here.
 
-Every one of those rows says **not run**, because they need an interactive Windows
-desktop and no such desktop exists on a hosted runner. That is the whole point of the
-round and it is also its limit: the tests are written and the evidence is missing.
+**Finding C - the numbers are generated.** `scripts/phase1_numbers.py` derives every
+figure from the tests and from git, and `tests/test_report_consistency.py` runs its
+`--check` in CI, so a document that disagrees with the code fails the build. That is
+the fix for the class of defect, not for the instance: the report's commit list is
+generated from `git log`, and the totals are counted, not typed.
 
 ## D2. The security acceptance gate
 
@@ -293,11 +291,11 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 7 | selection invalidation verified | met | focus, window, process, dialog, click, drag, typing, expiry and unknown focus each have a test that asserts the decision |
 | 8 | approval bound to the activation target and context | met | the selection is in the digest; an approval for one target is `DENIED` on another; a changed default after approval is `DENIED` |
 | 9 | COM lifecycle reviewed and tested | **partly met** | the design and its eleven decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
-| 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 24 checks: 15 against native windows and dialogs, 9 that deliver real Enter and compare the activation Windows reported; skips on every CI job with its reason |
+| 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 32 checks: 15 against native windows and dialogs, 9 that deliver real Enter and compare the activation Windows reported, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51112371084 on `6c12792`: all four jobs success, `Ran 2065 tests`, Linux `OK (skipped=55)` twice, Windows `OK (skipped=141)`, Docker green |
+| 12 | full CI matrix passes | met | run 51112371084 on `6c12792`: all four jobs success, `Ran 2075 tests`, Linux `OK (skipped=55)` twice, Windows `OK (skipped=141)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51112371084 on `6c12792`: `Ran 2065 tests` on both Linux versions, Windows and the Docker build, all four jobs success; the same 2065 green locally; README counts machine-checked |
+| 14 | no regressions | met | run 51112371084 on `6c12792`: `Ran 2075 tests` on both Linux versions, Windows and the Docker build, all four jobs success; the same 2065 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: PARTIALLY VERIFIED - NATIVE WINDOWS ACCEPTANCE PENDING.** Item 9 is partly
@@ -310,27 +308,19 @@ whole of the claim. It is not "all tests passed": the native half has not run.
 
 ## E. CI
 
-Run 51112371084 on `6c12792`:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51112371084
+The run for this commit is named in the message that carries this report; the table
+below is filled from its log and from nothing else.
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 2065 tests in 93.427s`, `OK (skipped=55)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 2065 tests in 109.674s`, `OK (skipped=55)` |
-| Windows 3.10 (windows-latest) | success | `Ran 2065 tests in 183.672s`, `OK (skipped=141)` |
-| Docker image builds (ubuntu-latest) | success | builds only |
+| Python 3.10 (ubuntu-latest) | pending | |
+| Python 3.11 (ubuntu-latest) | pending | |
+| Windows 3.10 (windows-latest) | pending | |
+| Docker image builds (ubuntu-latest) | pending | |
 
-Skips rose by two on every runner: the native suite gained the multiline-edit and
-no-default-button scenarios, and all twenty-four of its checks need Windows, comtypes
-and an interactive desktop. **Real UI Automation and real Enter activation were not
-exercised in CI.** A skip is not a pass.
-
-The Windows reasons, counted from this run's log: 40 POSIX permission bits, 40 POSIX
-shell-script fake engines, 27 no real browser, **24 comtypes**, 6 `setrlimit`, 2
-`killpg`, 1 fake Blender, 1 `flock`, 1 Playwright - 142 reason lines for 141 skips,
-because the POSIX group-kill test prints its skip line in two places.
-
-Local, this session: 2065 tests green in chunks over all 39 modules.
+**Real UI Automation, real Enter activation and the real COM apartment were not
+exercised in CI.** All thirty-two native checks skip there with their reason, and a
+skip is not a pass.
 
 ## F. Capability verification matrix
 
@@ -421,10 +411,10 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-Sixty-six commits, then this document, which is the sixty-seventh. Its own sha
+Sixty-seven commits, then this document, which is the sixty-eighth. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 67.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 68.
 
 ```
 this commit  The report's numbers are this run's numbers

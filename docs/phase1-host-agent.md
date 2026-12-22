@@ -580,13 +580,24 @@ It also settles the question the whole design rests on - does Windows activate t
 control the resolver names? - by asking Windows instead of itself. A dialog with an
 edit, an OK, a Cancel and a configurable default records the `WM_COMMAND` it receives;
 the test observes, predicts, then delivers **real Enter through `SendInput`**, the same
-call the product makes, and compares the prediction with the activation the dialog
-recorded. Nothing in that path calls the resolver or invokes a button's callback, so an
-agreement is evidence about Windows. Six scenarios: edit focused with a default button;
-Cancel focused; the default following the focus when it moves to another button; a
-destructive default with the focus elsewhere; a harmless default; and the failure cases
-- a dialog destroyed before activation, an invalid handle, and information the platform
-could not supply - each of which must fail closed.
+call the product makes, and compares **the control id the resolver named with the id
+the dialog recorded** - not the category. A category assertion proves the resolver's
+opinion; the id comparison proves the claim. Nothing in that path calls the resolver or
+invokes a button's callback.
+
+Scenarios: edit focused with a default button; Cancel focused; **real Tab** navigation,
+with the focus and `DM_GETDEFID` recorded before and after, so "the default follows the
+focus" is observed rather than assumed; a destructive default with the focus elsewhere;
+a harmless default; a multiline edit, where Windows keeps Enter and no button is
+pressed; a dialog whose buttons carry no default, where the resolver asks and Windows'
+answer is recorded rather than predicted; and the failure cases - a dialog destroyed
+before activation, an invalid handle, and information the platform could not supply.
+
+The apartment is checked against ole32 by eight more native checks: an existing
+apartment used and not owned, a fresh thread initialised and given back, `S_FALSE`
+holding a reference that one release leaves in place and two take down, an MTA refused,
+`RPC_E_CHANGED_MODE` observed on a real apartment change, repeated access reusing one
+object, two threads with two objects, and a finished thread leaving this one usable.
 
 Scope: a classic Win32 dialog with standard buttons. It says nothing about a
 custom-drawn dialog, a provider that lies about its role, or a third-party application.
@@ -604,7 +615,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2042 tests, no network
+python -m unittest discover -s tests -t .          # 2075 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance
 python scripts/host_acceptance.py --simulated      # no desktop needed
 ```
