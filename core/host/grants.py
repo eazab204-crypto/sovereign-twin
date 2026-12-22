@@ -99,22 +99,25 @@ def mint(authorization: Any, *, operation: str, digest: str = "",
             f"{operation} cannot be dispatched: a grant is minted from a policy "
             f"decision, and {type(authorization).__name__} is not one",
             operation=operation, presented=authorization)
-    if authorization.seal is not policy._DECISION:
+    record = policy.decision_record(getattr(authorization, "decision_id", ""))
+    if record is None:
         _refuse(
-            f"{operation} cannot be dispatched: the decision is not the policy's own "
-            "(it carries no seal), so it is a decision somebody wrote rather than one "
-            "the policy made",
+            f"{operation} cannot be dispatched: the policy has no record of this "
+            "decision, so it is a decision somebody wrote rather than one the policy "
+            "made",
             operation=operation, presented=authorization)
-    if not authorization.allowed:
+    if not record["allowed"]:
         _refuse(
             f"{operation} cannot be dispatched: the policy refused it "
             f"({authorization.reason})",
             operation=operation, presented=authorization)
-    if (str(authorization.operation) != str(operation)
-            and (str(authorization.operation), str(operation)) not in SAME_ACT):
+    # The recorded operation is the authority, not the object's field: an object edited
+    # after the decision was made cannot widen what it authorises.
+    if (str(record["operation"]) != str(operation)
+            and (str(record["operation"]), str(operation)) not in SAME_ACT):
         _refuse(
             f"{operation} cannot be dispatched: the decision was made for "
-            f"{authorization.operation!r}",
+            f"{record['operation']!r}",
             operation=operation, presented=authorization)
     token = secrets.token_hex(16)
     grant = InputGrant(operation=str(operation), token=token,
@@ -185,27 +188,32 @@ def dispatch(grant: Optional[InputGrant], *, operation: str, digest: str = "",
             _OPEN.pop(live.token, None)
 
 
-def require_open(grant: Optional[InputGrant]) -> InputGrant:
+def require_open(grant: Optional[InputGrant], *, operation: str) -> InputGrant:
     """The check the event insertion makes: is this grant inside a live dispatch?
 
     This is the boundary itself. It is called by the one function that inserts events,
     so a path that reaches the input queue by any other route has nothing open and is
-    refused, whether or not it holds a fresh grant it never opened. The lease carries
-    the operation it was opened for; it does not take one here, because the sender does
-    not decide what the action is - the entry point already did, when it opened it.
+    refused, whether or not it holds a fresh grant it never opened. The operation the
+    sender is making has to be the operation the lease was opened for, so a lease opened
+    for a key press cannot type, click or drag.
     """
     if not isinstance(grant, InputGrant):
         _refuse(
-            "input.send was refused: the dispatcher requires a grant, and none was "
+            f"{operation} was refused: the dispatcher requires a grant, and none was "
             "presented (holding the backend is not permission to send input)",
-            operation="input.send", presented=grant)
+            operation=operation, presented=grant)
     with _LOCK:
         live = _OPEN.get(grant.token)
     if live is None:
         _refuse(
             f"input.send was refused: the grant opened for {grant.operation!r} is not "
             "inside a dispatch (spent, never opened, or already closed)",
-            operation="input.send", presented=grant)
+            operation=operation, presented=grant)
+    if live.operation != str(operation):
+        _refuse(
+            f"{operation} was refused: the open lease was opened for "
+            f"{live.operation!r}",
+            operation=operation, presented=grant)
     return live
 
 

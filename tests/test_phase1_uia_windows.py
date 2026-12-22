@@ -38,6 +38,8 @@ import time
 import unittest
 from ctypes import wintypes
 
+from tests import decisions
+
 ON_WINDOWS = sys.platform == "win32"
 
 
@@ -176,15 +178,13 @@ def _item(identifier: int, klass: int, text: str, x: int, y: int, cx: int, cy: i
 
 
 def _harness_decision(operation: str):
-    """The harness's own decision.
+    """The harness's own decision, recorded by the policy.
 
     The native suite drives a real desktop on purpose, so it says what it is doing in
-    the same form the policy uses. It is not a bypass: production code has no route to
-    construct one of these without the policy deciding.
+    the same form the policy uses, and the policy records it. It is not a bypass:
+    production code has no helper like this one, and it lives in the test tree.
     """
-    from core.host import policy as policy_module
-    return Authorization(operation=operation, risk="guarded", allowed=True,
-                         reason="the native harness means to press this key")
+    return decisions.decision(operation)
 
 class GUITHREADINFO(ctypes.Structure):
     """What a thread believes about its own windows, from GetGUIThreadInfo."""
@@ -495,7 +495,7 @@ class TestRealUiAutomation(unittest.TestCase):
                      f"{flag}")
 
     def test_the_dialog_manager_names_the_default_button(self):
-        from core.host import grants, winapi
+        from core.host import grants
 
         named = self.dialog.default_id()
         self._report("DM_GETDEFID answers with the default button's id",

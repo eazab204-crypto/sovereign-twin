@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 120 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 121 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -291,7 +291,7 @@ would not distinguish.
 | H buttons with no default | resolver says unknown and asks; Windows' answer recorded | not run |
 | F destroyed dialog / invalid handle | unknown, asks | not run |
 
-**Finding B - the apartment is now checked against ole32.** 8 native checks, not
+**Finding B - the apartment is now checked against ole32.** 8 apartment checks, not
 mocks: an existing apartment is used and not owned; a fresh thread initialises once,
 owns it, and is back to `none` after `release_thread()`; a second successful call
 returns `S_FALSE` and still holds a reference (one release leaves the apartment up, two
@@ -577,7 +577,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2154 tests
+None of this is verified on his machine yet. It is verified where it can be: 2160 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -730,14 +730,20 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | met here, native unrun | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, run once on real Windows, **failed, fixed, not re-run** | `tests/test_phase1_uia_windows.py`, 34 checks: 15 against native windows and dialogs, 11 activation methods of which 8 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51176900550 on `cf487a0`: all 4 jobs success, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green. The test total that run printed is in its own log; it is not repeated here as today's count, because the suite has grown since |
+| 12 | full CI matrix passes | met for `cf487a0`, not for the tip | run 51176900550 on `cf487a0`: all 4 jobs success, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green. That is a run behind this tip by the whole boundary round, and the tip has no completed run of its own; the claim here is about that commit, not about today's tree |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
 | 14 | no regressions | met | run 51176900550 on `cf487a0`: all 4 jobs success on both Linux versions, Windows and the Docker build; the suite green locally in chunks; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
+**The tip of this branch has not been through a CI checkout.** Every run cited in this
+report was cancelled by the next push before its jobs finished, except the runs named as
+successes on their own shas, which are earlier commits than the tip. So nothing here is
+evidence about the tip's own build: it is evidence about the code, run locally, and about
+earlier commits, run in CI.
+
 **Verdict: PARTIALLY VERIFIED - REMAINING NATIVE VERIFICATION PENDING.** Item 9 is partly
 met as far as a hosted runner can prove it: the apartment design, its 11 decision
-tests and 8 native checks exist, and the native eight have not run. Item 10 is written
+tests and 8 apartment checks exist, and the native eight have not run. Item 10 is written
 and unrun: 34 native checks, 11 activation methods, 8 of which deliver real Enter through
 `SendInput` and compare the control id the resolver named with the id Windows reported.
 The other two methods press no key: one takes a dialog destroyed before activation, one
@@ -803,7 +809,10 @@ Everything that is not closed is listed as not approved rather than described as
 | a caller that reaches `_send` itself with a fresh grant it never opened | `GrantRefused`: a lease must be open | `_send` -> `grants.require_open` |
 | a second `SendInput` under another function name | the sweep test fails: `SendInput` is reached from a single function | `tests/test_phase1_input_boundary.py` |
 | a grant replayed after its dispatch, or used for another operation, or expired | refused, and the attempt spends it | `grants.require`, `grants.require_open` |
-| a hand-built decision object | refused: the decision carries a seal only `policy.py` names | `grants.mint` |
+| a hand-built decision object | refused: it has no record in the policy, and a seal alone is not enough | `grants.mint` |
+| a real decision edited after it was made | refused: `Authorization` is frozen, and the mint reads the policy's record of the operation rather than the object's field | `grants.mint`, `policy.decision_record` |
+| a decision rebuilt with `object.__new__` and the seal set by hand | refused: there is no record for its id | `grants.mint` |
+| a lease opened for one operation used to send another | refused: the send names its operation and the lease must match it | `grants.require_open` |
 | an import of the Win32 layer from outside `core/host` | refused by the structural sweep over `core/` and `scripts/` imports | `tests/test_phase1_input_boundary.py` |
 | a refusal nobody hears about | every refusal is recorded before it is raised, with the operation and the reason | `grants._refuse`, `grants.refusals()` |
 
@@ -814,16 +823,20 @@ this report does not call the boundary complete while they stand:
 | --- | --- | --- |
 | a caller that imports `ctypes` and calls `SendInput` itself | Python cannot stop code in its own process from calling the OS | a separate process boundary or an OS-level hook; not attempted |
 | naming `policy._DECISION` to seal a hand-built decision | the seal is a module attribute; Python has no private names | a process boundary between the policy and the dispatcher |
+| `getattr(user32, "SendInput")` and `g = user32.SendInput` | the sweep refuses the name outside `_send`, but a caller who builds the call from strings or an alias in its own module is not stopped by that | an OS-level hook; not attempted |
+| `importlib.import_module("core.host.winapi")` | the import sweep reads string arguments too, so this one is caught; `__import__` with a computed name is not | a process boundary |
 | `command_id` on the grant | it is carried and checked when a caller passes one; the two dispatch sites do not pass one, so it is a record, not an enforcement | compute the command id at dispatch time in `agent.py` and pass it |
 | the target digest at the two dispatch sites | the digest is bound at approval and re-checked by `_revalidate_target`, but the grant does not carry it into `_send` | pass the digest into `grants.mint` at both sites and check it in the lease |
-| the native harness's decision | the harness is the approval path for its own presses, and it says so | nothing; it is a test, and it is labelled as one |
+| the native harness's decision | the harness asks the policy to record a decision for its own presses, through `tests/decisions.py`, which is in the test tree | nothing; it is a test helper, and production code has none |
 | the simulated backend's own key lists | they are ordinary Python attributes | not a production path; the real backend has no such lists |
 
-So the honest statement is this: every path that exists in this tree goes through one
-check, and the check is at the call that inserts the events. A caller who is willing to
-leave the tree - `ctypes`, a private name, the interpreter - can still reach the machine.
-That is the ceiling of a boundary written in the same process as the code it guards, and
-it is why the row above says not approved instead of met.
+The honest statement is narrower than "the boundary holds". Every route this tree
+contains goes through one check, at the call that inserts the events, and each route has
+a test that fails when it stops being true. That is not the same as saying a caller
+cannot get past it: a caller willing to leave the tree - `ctypes`, a private name, the
+interpreter, a computed import - can still reach the machine. The rows above say so
+rather than certifying them, and the ceiling is the one this design has: the check and
+the code it guards live in the same process.
 
 ## E. CI
 
@@ -864,7 +877,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2154 tests green in chunks over all 43 modules.
+Local, this session: 2160 tests green in chunks over all 44 modules.
 
 ## F. Capability verification matrix
 
@@ -1019,13 +1032,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-120 commits, then this document, which is the 121st. Its own sha
+121 commits, then this document, which is the 122nd. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 121.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 122.
 
 ```
 this commit  The report's numbers are this run's numbers
+506f734 Numbers at the tip: the boundary round's own counts
 aa24982 The boundary drawn against the code, with what is still open marked not approved
 ad196de Four properties, each with a test that fails when it breaks, and seven holes closed
 e3bede6 The boundary moves to the function that inserts the events

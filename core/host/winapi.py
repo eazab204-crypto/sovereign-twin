@@ -441,7 +441,7 @@ def set_cursor_position(x: int, y: int) -> bool:
 last_send: Dict[str, Any] = {"sent": 0, "requested": 0, "error": 0, "thread": 0}
 
 
-def _send(inputs: Sequence[INPUT], *, grant: Any = None) -> int:
+def _send(inputs: Sequence[INPUT], *, grant: Any = None, operation: str = "") -> int:
     """Send one sequence atomically. Returns how many events the OS accepted.
 
     This is the one function that inserts events, so this is where the boundary is: a
@@ -449,7 +449,7 @@ def _send(inputs: Sequence[INPUT], *, grant: Any = None) -> int:
     built. Keys, typed text, clicks and drags all arrive through this call, so guarding
     it guards all of them.
     """
-    grants.require_open(grant)
+    grants.require_open(grant, operation=operation)
     if not inputs:
         last_send.update({"sent": 0, "requested": 0, "error": 0})
         return 0
@@ -495,13 +495,14 @@ def click(x: int, y: int, *, button: str = "left", double: bool = False,
     # before any part of the action has happened.
     with grants.dispatch(grant, operation="mouse.click"):
         set_cursor_position(x, y)
-        _send(sequence, grant=grant)
+        _send(sequence, grant=grant, operation="mouse.click")
 
 
 def scroll(x: int, y: int, clicks: int, *, grant: Any = None) -> None:
     with grants.dispatch(grant, operation="mouse.scroll"):
         set_cursor_position(x, y)
-        _send([_mouse_input(MOUSEEVENTF_WHEEL, data=int(clicks) * 120)], grant=grant)
+        _send([_mouse_input(MOUSEEVENTF_WHEEL, data=int(clicks) * 120)], grant=grant,
+              operation="mouse.scroll")
 
 
 def drag(from_x: int, from_y: int, to_x: int, to_y: int, *, grant: Any = None) -> None:
@@ -509,7 +510,7 @@ def drag(from_x: int, from_y: int, to_x: int, to_y: int, *, grant: Any = None) -
         set_cursor_position(from_x, from_y)
         _send([_mouse_input(MOUSEEVENTF_LEFTDOWN),
                _mouse_input(MOUSEEVENTF_MOVE, dx=int(to_x - from_x), dy=int(to_y - from_y)),
-               _mouse_input(MOUSEEVENTF_LEFTUP)], grant=grant)
+               _mouse_input(MOUSEEVENTF_LEFTUP)], grant=grant, operation="mouse.drag")
 
 
 def vk_for(name: str) -> int:
@@ -539,7 +540,7 @@ def press_key(name: str, modifiers: Sequence[str] = (), *, grant: Any = None) ->
     sequence.append(_key_input(key_vk, up=True))
     sequence.extend(_key_input(vk, up=True) for vk in reversed(modifier_vks))
     with grants.dispatch(grant, operation="key.press"):
-        return int(_send(sequence, grant=grant))
+        return int(_send(sequence, grant=grant, operation="key.press"))
 
 
 def type_text(text: str, *, interval_ms: int = 0, grant: Any = None) -> int:
@@ -564,7 +565,7 @@ def _type_text_locked(text: str, sent: int, *, interval_ms: int = 0,
         else:
             events = [_key_input(0, scan=code, unicode=True)]
             ups = [_key_input(0, scan=code, unicode=True, up=True)]
-        if _send(events + ups, grant=grant) == len(events) + len(ups):
+        if _send(events + ups, grant=grant, operation="text.type") == len(events) + len(ups):
             sent += 1
         if interval_ms:
             import time as _time

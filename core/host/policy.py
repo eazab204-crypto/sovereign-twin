@@ -40,7 +40,7 @@ from __future__ import annotations
 import hashlib
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from core.approval import ActionBinding, ApprovalGate, DurableApprovalGate
@@ -347,10 +347,53 @@ def binding_for(operation_name: str, parameters: Mapping[str, Any],
 #: forgery, and it makes the attempt deliberate and visible.
 _DECISION = object()
 
+#: What the policy actually decided, by decision id. A grant is minted from this record,
+#: not from the object handed in, so an object that has been edited, subclassed or
+#: rebuilt says nothing about what was authorised.
+_DECISIONS: Dict[str, Dict[str, Any]] = {}
+_DECISIONS_LOCK = threading.Lock()
 
-@dataclass
+
+def _seal_decision(decision: Authorization) -> Authorization:
+    """Seal a decision and record what it authorised, returning the sealed object."""
+    import uuid
+
+    decision_id = uuid.uuid4().hex
+    with _DECISIONS_LOCK:
+        _DECISIONS[decision_id] = {"operation": str(decision.operation),
+                                   "allowed": bool(decision.allowed),
+                                   "risk": str(decision.risk)}
+    return replace(decision, seal=_DECISION, decision_id=decision_id)
+
+
+def decision_record(decision_id: str) -> Optional[Dict[str, Any]]:
+    """What the policy recorded for this decision, if it made it."""
+    with _DECISIONS_LOCK:
+        record = _DECISIONS.get(str(decision_id))
+    return dict(record) if record is not None else None
+
+
+def register_test_decision(decision: Authorization) -> Authorization:
+    """Record a decision made outside ``authorize``. Internal: for test support only.
+
+    It exists so tests and the native harness can state a decision in the policy's own
+    form without standing up a gate. It is not a route into a grant on its own - a grant
+    still needs a recorded decision whose operation matches - and it is named as internal
+    rather than as an API, because anything that calls it is deciding on the owner's
+    behalf, which only the policy is allowed to do.
+    """
+    return _seal_decision(decision)
+
+
+@dataclass(frozen=True)
 class Authorization:
-    """What the policy decided, before the action runs."""
+    """What the policy decided, before the action runs.
+
+    Frozen on purpose: a decision that can be edited after it is made is not a decision,
+    it is a suggestion. The values a grant is minted from are the ones recorded in
+    ``_DECISIONS`` when this object was made, not the ones it carries when it is read,
+    so editing the object - which the freeze makes impossible anyway - could not widen it.
+    """
 
     operation: str
     risk: str
@@ -361,6 +404,8 @@ class Authorization:
     approval_required: bool = False
     #: Set by this module when it makes a decision; empty on anything built by hand.
     seal: Any = field(default=None, repr=False, compare=False)
+    #: The policy's own record of this decision, and the only thing a grant is minted from.
+    decision_id: str = ""
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -372,19 +417,6 @@ class Authorization:
             "grant_id": self.grant.grant_id if self.grant else "",
             "approval_token_reference": self.approval_token_reference,
         }
-
-
-def decision_for_tests(operation: str, *, allowed: bool = True,
-                       risk: str = "guarded") -> Authorization:
-    """A sealed decision, for tests that need one without a policy and a gate.
-
-    It is here rather than in each test file so there is one place that knows how a
-    decision is marked, and so the marking is the policy's own rather than a literal a
-    test invented. Production code has no reason to call it; a caller who does is
-    deliberately asking the policy for a decision nobody made.
-    """
-    return Authorization(operation=str(operation), risk=str(risk), allowed=bool(allowed),
-                         reason="decision made for a test", seal=_DECISION)
 
 
 class HostPolicy:
@@ -436,14 +468,13 @@ class HostPolicy:
                                 approval_token=approval_token, dry_run=True)
         except HostError as exc:
             operation = risk_module.OPERATIONS.get(str(operation_name))
-            return Authorization(
+            return _seal_decision(Authorization(
                 operation=str(operation_name),
                 risk=operation.risk if operation else "",
                 allowed=False,
                 reason=str(exc),
                 approval_required=isinstance(exc, ApprovalRequired),
-                seal=_DECISION,
-            )
+            ))
 
     # ------------------------------------------------------------ writing
     def authorize(self, operation_name: str, parameters: Mapping[str, Any], *,
@@ -574,9 +605,8 @@ class HostPolicy:
                                    else None).digest(),
                 risk=operation.risk, approved_by="policy", issued_at=self.clock(),
                 target=input_target if _is_input(operation.name) else None)
-            return Authorization(operation=operation.name, risk=operation.risk,
-                                 allowed=True, reason=reason, grant=grant,
-                                 seal=_DECISION)
+            return _seal_decision(Authorization(operation=operation.name, risk=operation.risk,
+                                         allowed=True, reason=reason, grant=grant))
 
         binding = binding_for(operation.name, parameters,
                               target=input_target if _is_input(operation.name) else None)
@@ -601,9 +631,10 @@ class HostPolicy:
             mint=_MINT, operation=operation.name, digest=binding.digest(),
             risk=operation.risk, approved_by="owner", issued_at=self.clock(),
             target=input_target if _is_input(operation.name) else None)
-        return Authorization(operation=operation.name, risk=operation.risk, allowed=True,
-                             reason=f"approved by the owner ({reason})", grant=grant,
-                             approval_required=True, seal=_DECISION)
+        return _seal_decision(Authorization(operation=operation.name, risk=operation.risk,
+                                     allowed=True,
+                                     reason=f"approved by the owner ({reason})",
+                                     grant=grant, approval_required=True))
 
     def _needs_approval(self, operation: Operation, parameters: Mapping[str, Any]) -> Any:
         if operation.risk in risk_module.APPROVAL_ALWAYS:

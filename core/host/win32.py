@@ -40,7 +40,7 @@ from core.host.backend import (
     Rect,
     WindowInfo,
 )
-from core.host.errors import HostUnavailable, InvalidArgument, TargetNotFound
+from core.host.errors import HostError, HostUnavailable, InvalidArgument, TargetNotFound
 
 #: How long a window close is given before the caller is told it did not close.
 CLOSE_TIMEOUT_S = 5.0

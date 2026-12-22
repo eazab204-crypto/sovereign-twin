@@ -221,6 +221,26 @@ def check(report_text=None, document_text=None, readme_text=None) -> int:
             if int(stated) != data["tests"]:
                 problems.append(f"{name}: '{stated} tests, no network' but the suite has "
                                 f"{data['tests']}")
+        # The headline claims, wherever they sit. A count that is edited without the
+        # suite moving - "2154" to "2150" - used to pass, because only the two phrases
+        # above were compared. These catch the numbers a reader actually trusts.
+        for stated in re.findall(r"(\d+) native checks", text):
+            if int(stated) != data["native"]:
+                problems.append(f"{name}: '{stated} native checks' but there are "
+                                f"{data['native']}")
+        for stated in re.findall(r"(\d+) tests (?:green|run offline)", text):
+            if int(stated) != data["tests"]:
+                problems.append(f"{name}: '{stated} tests' but the suite has "
+                                f"{data['tests']}")
+        for stated in re.findall(r"verified where it can be: (\d+) tests", text):
+            if int(stated) != data["tests"]:
+                problems.append(f"{name}: 'verified where it can be: {stated} tests' but "
+                                f"the suite has {data['tests']}")
+        for stated in re.findall(r"over all (\d+) modules", text):
+            modules = len(list((ROOT / "tests").glob("test_*.py")))
+            if int(stated) != modules:
+                problems.append(f"{name}: 'over all {stated} modules' but there are "
+                                f"{modules}")
 
     for stated in re.findall(r"rev-list --count 3fc4ab6..HEAD\S* on this branch gets (\d+)",
                              report):

@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 from core.host import grants, winapi
+from tests import decisions
 from core.host.simulated import SimulatedBackend
 
 HOST = Path(__file__).resolve().parent.parent / "core" / "host"
@@ -61,10 +62,8 @@ def _spends_a_grant(node, method="require"):
 
 
 def _authorisation(operation):
-    """A decision, as the policy makes one, for tests that need a real grant."""
-    from core.host import policy as policy_module
-    return Authorization(operation=operation, risk="guarded", allowed=True,
-                         reason="test decision")
+    """A decision the policy has recorded, for a test that needs a real grant."""
+    return decisions.decision(operation)
 
 
 class TestEverySendingFunctionDemandsAGrant(unittest.TestCase):
@@ -150,6 +149,25 @@ class TestEverySendingFunctionDemandsAGrant(unittest.TestCase):
                 self.assertTrue(minted,
                                 f"{name} calls backend.{method} without minting a grant")
 
+    def test_SendInput_cannot_be_reached_by_another_name(self):
+        # `getattr(user32, "SendInput")` and `g = user32.SendInput; g(...)` are the same
+        # door as `user32.SendInput(...)`. The name is only allowed inside `_send`.
+        offenders = []
+        for path in sorted(HOST.glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.FunctionDef) or node.name == "_send":
+                    continue
+                for child in ast.walk(node):
+                    if isinstance(child, ast.Constant) and child.value == "SendInput":
+                        offenders.append(f"{path.name}:{node.name} names SendInput")
+                    if (isinstance(child, ast.Attribute) and child.attr == "SendInput"
+                            and not isinstance(getattr(child, "ctx", None), ast.Load)):
+                        offenders.append(f"{path.name}:{node.name} reads SendInput")
+        self.assertEqual(offenders, [],
+                         "SendInput is reached outside the boundary function: "
+                         f"{offenders}")
+
     def test_nothing_outside_the_host_layer_can_reach_an_input_primitive(self):
         # Structural, not textual: any import of the winapi module from outside
         # core/host, under any spelling, is a route to the primitives. Aliasing and
@@ -171,6 +189,15 @@ class TestEverySendingFunctionDemandsAGrant(unittest.TestCase):
                     for imported in names:
                         if imported.startswith("core.host.winapi"):
                             offenders.append(f"{path}: imports {imported}")
+                    # A string is a route too: importlib.import_module and __import__
+                    # take the module name as data, where no import statement appears.
+                    if isinstance(node, ast.Call):
+                        for argument in node.args:
+                            if (isinstance(argument, ast.Constant)
+                                    and isinstance(argument.value, str)
+                                    and argument.value.startswith("core.host.winapi")):
+                                offenders.append(
+                                    f"{path}: imports {argument.value} by name")
         self.assertEqual(offenders, [],
                          "these modules import the input layer directly: "
                          f"{offenders}")

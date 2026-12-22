@@ -16,14 +16,14 @@ import unittest
 from pathlib import Path
 
 from core.host import grants, winapi
-from core.host import policy as policy_module
+from tests import decisions
 from core.host.simulated import SimulatedBackend
 
 HOST = Path(__file__).resolve().parent.parent / "core" / "host"
 
 
 def decision(operation="key.press", *, allowed=True):
-    return policy_module.decision_for_tests(operation, allowed=allowed)
+    return decisions.decision(operation, allowed=allowed)
 
 
 class TestNoBypass(unittest.TestCase):
@@ -45,7 +45,7 @@ class TestNoBypass(unittest.TestCase):
                          f"SendInput is reached from more than one place: {senders}")
         source = (HOST / "winapi.py").read_text(encoding="utf-8")
         body = source[source.index("def _send("):source.index("def _mouse_input(")]
-        self.assertIn("grants.require_open(grant)", body,
+        self.assertIn("grants.require_open(grant, operation=operation)", body,
                       "_send reaches SendInput without checking a grant")
         # And the check comes before the array is built, not after the events are queued.
         self.assertLess(body.index("require_open"), body.index("SendInput"),
@@ -91,6 +91,33 @@ class TestCapabilityNotPosition(unittest.TestCase):
         with self.assertRaises(grants.GrantRefused):
             grants.mint(forged, operation="key.press")
         self.assertEqual(SimulatedBackend().calls, [])
+
+    def test_a_decision_cannot_be_edited_after_the_policy_made_it(self):
+        # The reviewer's bypass: a real allowed decision, with its operation rewritten
+        # to something else, used to mint. The decision is frozen, and the mint reads
+        # the policy's record rather than the object, so neither route works.
+        import dataclasses
+
+        real = decisions.decision("window.list")
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            real.operation = "key.press"
+        widened = dataclasses.replace(real, operation="key.press")
+        with self.assertRaises(grants.GrantRefused):
+            grants.mint(widened, operation="key.press")
+
+    def test_a_decision_rebuilt_around_the_seal_mints_nothing(self):
+        # object.__new__ skips the dataclass, so the seal can be set by hand. Without a
+        # record in the policy it still buys nothing.
+        from core.host import policy
+        rebuilt = object.__new__(policy.Authorization)
+        object.__setattr__(rebuilt, "operation", "key.press")
+        object.__setattr__(rebuilt, "risk", "low_risk")
+        object.__setattr__(rebuilt, "allowed", True)
+        object.__setattr__(rebuilt, "reason", "")
+        object.__setattr__(rebuilt, "seal", policy._DECISION)
+        object.__setattr__(rebuilt, "decision_id", "")
+        with self.assertRaises(grants.GrantRefused):
+            grants.mint(rebuilt, operation="key.press")
 
     def test_the_same_act_pairs_cannot_be_widened_at_runtime(self):
         with self.assertRaises(AttributeError):
@@ -150,7 +177,7 @@ class TestTheLeaseItself(unittest.TestCase):
         grant = grants.mint(decision("text.type"), operation="text.type")
         with grants.dispatch(grant, operation="text.type") as live:
             for _ in range(5):
-                sent.append(grants.require_open(grant).token)
+                sent.append(grants.require_open(grant, operation="text.type").token)
         self.assertEqual(len(set(sent)), 1, "the lease changed under the dispatch")
         self.assertEqual(sent[0], live.token)
 
@@ -160,14 +187,14 @@ class TestTheLeaseItself(unittest.TestCase):
             with grants.dispatch(grant, operation="key.press"):
                 raise RuntimeError("the driver failed mid-dispatch")
         with self.assertRaises(grants.GrantRefused):
-            grants.require_open(grant)
+            grants.require_open(grant, operation="key.press")
 
     def test_a_second_use_after_the_dispatch_is_refused(self):
         grant = grants.mint(decision(), operation="key.press")
         with grants.dispatch(grant, operation="key.press"):
             pass
         with self.assertRaises(grants.GrantRefused):
-            grants.require_open(grant)
+            grants.require_open(grant, operation="key.press")
 
     def test_a_nested_dispatch_with_the_same_grant_is_refused(self):
         grant = grants.mint(decision(), operation="key.press")
