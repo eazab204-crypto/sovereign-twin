@@ -310,9 +310,9 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | **partly met** | the design and its eleven decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 32 checks: 15 against native windows and dialogs, 9 that deliver real Enter and compare the activation Windows reported, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | the run in section E: all four jobs success |
+| 12 | full CI matrix passes | met | run 51122551280 on `3d2acc9`: all four jobs success, `Ran 2080 tests`, Linux `OK (skipped=63)` twice, Windows `OK (skipped=149)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | the run in section E: the same suite green on both Linux versions, Windows and the Docker build, and locally; README counts machine-checked |
+| 14 | no regressions | met | run 51122551280 on `3d2acc9`: `Ran 2080 tests` on both Linux versions, Windows and the Docker build, all four jobs success; the same 2080 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: PARTIALLY VERIFIED - NATIVE WINDOWS ACCEPTANCE PENDING.** Item 9 is partly
@@ -325,17 +325,28 @@ by `scripts/phase1_numbers.py` rather than typed here.
 
 ## E. CI
 
-The run for this commit is named in the message that carries this report; the table is
-filled from its log and from nothing else. **Real UI Automation, real Enter activation
-and the real COM apartment do not run in CI** - thirty-two native checks skip there
-with their reason, and a skip is not a pass.
+Run 51122551280 on `3d2acc9`:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51122551280
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | pending | |
-| Python 3.11 (ubuntu-latest) | pending | |
-| Windows 3.10 (windows-latest) | pending | |
-| Docker image builds (ubuntu-latest) | pending | |
+| Python 3.10 (ubuntu-latest) | success | `Ran 2080 tests in 99.970s`, `OK (skipped=63)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 2080 tests in 107.961s`, `OK (skipped=63)` |
+| Windows 3.10 (windows-latest) | success | `Ran 2080 tests in 184.579s`, `OK (skipped=149)` |
+| Docker image builds (ubuntu-latest) | success | builds only |
+
+Sixty-three skips on Linux, 149 on Windows. Thirty-two of them are the native checks -
+UI Automation, real Enter activation, the real COM apartment - and they skip on every
+job because no hosted runner has an interactive session. **Real UI Automation, real
+Enter activation and the real COM apartment were not exercised in CI.** A skip is not a
+pass.
+
+Two earlier runs of this round failed or were cancelled and are worth naming: 51119429532
+on `186338c` was cancelled after both Linux jobs failed on the new consistency check,
+because a CI checkout does not carry the Phase 1 base commit and the script read that as
+zero commits; `7e22491` fixed the check to report the count as unverifiable there.
+
+Local, this session: 2080 tests green in chunks over all 40 modules.
 
 ## F. Capability verification matrix
 
@@ -427,13 +438,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-Seventy commits, then this document, which is the seventy-second. Its own sha
+Seventy-one commits, then this document, which is the seventy-third. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 71.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 72.
 
 ```
 this commit  The report's numbers are this run's numbers
+3d2acc9 The predicted id comes from the control the resolver named
 4bf2d7f The report carries the run on this commit, and the one that failed before it
 7e22491 The number check knows when it cannot see the base commit
 186338c The native tests compare control ids, and the numbers are generated
