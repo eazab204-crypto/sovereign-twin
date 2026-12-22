@@ -1,0 +1,290 @@
+# Phase 1: the Windows host agent
+
+The layer that lets Sovereign Twin act on a Windows machine - look at it, type
+into it, start and stop things on it, read and write files in a workspace it is
+allowed to touch, run commands, and prove what happened.
+
+This document says what is implemented, what is tested, what is only true on a
+real desktop, and what is a known limit. Where it says "verified", the check that
+proves it is named. Nothing here claims more than the code does.
+
+## 1. What it is, and what it is not
+
+**It is** an execution layer with one entry point, a risk grade on every
+operation, an approval for anything that changes the machine, a receipt for every
+action, and a verifier that reads the world back instead of trusting the return
+value.
+
+**It is not a sandbox.** The command runner's refusal list is a *policy*, not
+isolation: a PowerShell command that the list does not name can do anything the
+account can do. Nothing of his should be behind this layer that he would not run
+by hand. The same sentence is in the code, in the README and here, because
+"PowerShell execution" reads like isolation unless it is said in the same breath.
+
+**It is not a general-purpose automation agent.** Phase 1 is the foundation. No
+software engineering, no Unity, no Blender, no video editing, no project
+management. Those come later and reuse these interfaces.
+
+## 2. Architecture
+
+```
+                     host tool (tools/host_tool.py)
+                     the only thing a model reaches
+                                 |
+                                 v
+              WindowsHostAgent (core/host/agent.py)      <- the lifecycle
+        validate -> classify -> check paths -> check command
+                 -> permission -> approval -> execute
+                 -> observe -> verify -> record -> return
+                    |            |             |
+                    v            v             v
+             HostPolicy     drivers        verify.py
+           (core/host/policy.py)  |        (reads the world back)
+                    |             |
+                    |       filesystem.py   commands.py   processes.py
+                    |             |             |
+                    v             v             v
+                 Grant      HostBackend (backend.py)
+                    |             |
+                    |      win32.py / simulated.py
+                    v             |
+            DurableApprovalGate   winapi.py (ctypes, no new dependency)
+            (core/approval.py)    uia.py (comtypes, optional)
+```
+
+The rule that holds across the package: **nothing reports success it did not
+observe.** A driver says what it submitted; the facade says what it then checked;
+the receipt says which of the six statuses that produced.
+
+### The modules
+
+| Module | What it owns |
+| --- | --- |
+| `risk.py` | every operation, its grade, its parameters, what proves it worked |
+| `paths.py` | the workspace allowlist, protected prefixes, credential names, normalisation |
+| `policy.py` | classification, the single door, the `Grant`, approvals |
+| `receipts.py` | the six statuses, checks, the redacted append-only log |
+| `backend.py` | the seam: what a host must answer, whatever the platform |
+| `win32.py` + `winapi.py` | the real machine: ctypes bindings, GDI capture, SendInput |
+| `uia.py` | the UI Automation tree, when `comtypes` is installed |
+| `simulated.py` | a deterministic desktop, so the layer has tests on Linux |
+| `filesystem.py` | the allowlisted filesystem engine |
+| `commands.py` | PowerShell and CMD, with a policy, a timeout and a tree kill |
+| `processes.py` | inspection and controlled termination |
+| `agent.py` | the facade and the lifecycle |
+| `verify.py` | one set of checks per operation |
+| `acceptance.py` | the eight acceptance groups, as functions |
+
+## 3. Install and dependencies
+
+Nothing new is required. The layer is `ctypes` on Windows and the standard
+library everywhere else.
+
+| Dependency | Needed for | Why it is not a hard dependency |
+| --- | --- | --- |
+| `comtypes` | the UI Automation tree | Windows-only, needs a type-library generation step at install; without it the agent reads the Win32 control tree instead and the receipt says which source answered |
+| Pillow | already a project dependency | used to encode a capture as PNG |
+
+Evaluated and not used: `pywin32` (a large wheel for calls `ctypes` reaches
+directly), `pyautogui` (pulls in a screenshot stack and adds its own failure
+modes), `pywinauto` (a second automation model on top of the one already here),
+`mss` (GDI through `ctypes` needs no package), `psutil` (the Toolhelp snapshot is
+one call and avoids a dependency that must match the interpreter's ABI).
+
+## 4. Configuration
+
+All through the existing settings object and `.env`:
+
+| Setting | Default | What it decides |
+| --- | --- | --- |
+| `HOST_BACKEND` | `auto` | `auto` is this machine (and refuses off Windows); `simulated` is the in-memory desktop |
+| `HOST_WORKSPACE_ROOTS` | empty | extra directories the agent may write in, besides the workspace |
+| `HOST_ALLOW_READ_OUTSIDE` | false | whether a read may leave the allowlist |
+| `HOST_ALLOW_NETWORK_PATHS` | false | UNC paths |
+| `HOST_MIN_DELETE_DEPTH` | 2 | how far below a root a delete may land |
+| `HOST_ALLOW_INPUT` | true | whether input injection is allowed at all |
+| `HOST_ALLOW_PRIVILEGED` | false | elevation, registry, services, disk: there is no code path that turns this on in Phase 1 |
+| `HOST_MAX_RISK` | `sensitive` | the ceiling; anything above is refused |
+| `HOST_ALLOWED_EXECUTABLES` | empty | if set, `app.launch` may only start these |
+| `HOST_EVIDENCE_DIR` | `workspace/outputs/host-evidence` | where receipts and captures go |
+| `HOST_COMMAND_MAX_TIMEOUT_S` | 600 | the hard ceiling on a command's run time |
+| `HOST_ALLOW_ENCODED_COMMANDS` | false | encoded commands are refused, and decoded and scanned when allowed |
+
+## 5. The permission model
+
+Every operation has one of six grades: `read_only`, `low_risk`, `moderate_risk`,
+`destructive`, `privileged`, `sensitive`.
+
+- `read_only` and `low_risk` run without asking.
+- `moderate_risk` runs without asking **inside** the workspace, and asks when it
+  leaves it (or always, if `HOST_REQUIRE_APPROVAL_FOR_MODERATE` is set).
+- `destructive` always asks: deleting, closing a window, terminating a process,
+  **running a shell command**, **a hotkey**, **typing**.
+- `privileged` and `sensitive` are classified, refused, and not implemented.
+
+### The single door, honestly
+
+`HostPolicy` is the only thing that mints a `Grant`. A grant is bound to one
+action by a digest over the operation, the discriminating parameters and the
+path, is spent once, and is claimed by exactly one driver call. Every driver takes
+a grant and refuses `None`, a duck-typed impostor, a grant for another operation,
+an unspent grant and a grant that was already used.
+
+**What that does and does not protect against.** It is a guard against a mistake
+in the product's own call path: a driver reached without a decision, a grant
+reused across two actions, an operation slipping past classification. It is
+**not** a boundary against code running in the same process: anything that can
+import `core.host.policy` can forge a grant with `object.__new__` or shadow the
+module, and no in-process design prevents that. The in-product caller is the
+`host` tool, where a model passes arguments and never objects.
+
+### Approvals
+
+A destructive action is authorised by spending a token from the existing
+`DurableApprovalGate`: the owner is asked once, the yes is a row in `saga.db`,
+spending it is one `UPDATE` that matches only an approved, unexpired, unconsumed
+row for the *same* digest, and every issue, grant, deny and spend is in the same
+hash-chained audit log as everything else the twin does. The `host` tool can ask
+for an approval and has no way to grant one.
+
+## 6. The tool
+
+One tool, `host`, registered with the runtime and reachable by any planner:
+
+```python
+{"action": "fs.write", "parameters": {"path": "notes.txt", "content": "hello"}}
+{"action": "window.list", "parameters": {}}
+{"action": "request_approval", "parameters": {"operation": "fs.delete",
+                                              "parameters": {"path": "notes.txt"}}}
+{"action": "fs.delete", "parameters": {"path": "notes.txt"}, "approval_token": "<token>"}
+```
+
+It also answers `capabilities` (the whole operation table) and `session` (what
+kind of session this is). Every call returns the receipt: status, checks,
+evidence, error, and a sentence for the planner.
+
+## 7. The six statuses
+
+| Status | Means |
+| --- | --- |
+| `VERIFIED_SUCCESS` | it ran and the expected state was observed |
+| `EXECUTED_UNVERIFIED` | it ran and the check could not be made |
+| `FAILED` | it did not run, or it ran and the check said no |
+| `TIMED_OUT` | it started and did not finish inside its budget |
+| `DENIED` | policy refused it |
+| `APPROVAL_REQUIRED` | the owner has to say yes; the receipt carries the token |
+
+## 8. Capability matrix
+
+45 operations. `no` in the implemented column means the operation is classified,
+refused, and has no code path.
+
+| Operation | Risk | Implemented | What proves it |
+| --- | --- | --- | --- |
+| `app.close` | destructive | yes | the process is gone, or the receipt says it is still running |
+| `app.launch` | low_risk | yes | the process exists after the launch, and its window was seen when a window was requested |
+| `app.list` | read_only | yes | every process id in the result is still running |
+| `cmd.cmd` | destructive | yes | the process exited, its output was captured, and its exit code is the one in the receipt |
+| `cmd.elevated` | privileged | **no** | the command runs in an elevated token and the token's integrity level reads back as high |
+| `cmd.powershell` | destructive | yes | the process exited, its output was captured, and its exit code is the one in the receipt |
+| `credential.read` | sensitive | **no** | nothing: a read of credential material has no verification that makes it acceptable |
+| `desktop.state` | read_only | yes | the active window, when there is one, is in the window list |
+| `disk.operate` | privileged | **no** | the volume's geometry and file system read back as the ones that were requested |
+| `fs.append` | moderate_risk | yes | the file grew by exactly the bytes appended and ends with them |
+| `fs.copy` | moderate_risk | yes | the destination exists and its digest equals the source's |
+| `fs.delete` | destructive | yes | the path does not exist afterwards |
+| `fs.exists` | read_only | yes | the answer is the filesystem's own |
+| `fs.list` | read_only | yes | the listing matches a second read of the directory |
+| `fs.mkdir` | low_risk | yes | the directory exists and is a directory |
+| `fs.move` | moderate_risk | yes | the source is gone and the destination has the source's digest |
+| `fs.read` | read_only | yes | the bytes read back hash to the digest in the result |
+| `fs.rename` | moderate_risk | yes | the old name is gone and the new one has the same digest |
+| `fs.stat` | read_only | yes | the size and digest are read from the file itself |
+| `fs.write` | moderate_risk | yes | the file exists and its digest equals the digest of the bytes sent |
+| `key.hotkey` | destructive | yes | the combination was delivered with every modifier held |
+| `key.press` | low_risk | yes | the window that was asked for is still the foreground window and the key was delivered to it |
+| `mouse.click` | low_risk | yes | the pointer is at the coordinate and the click was delivered to the window under it |
+| `mouse.drag` | low_risk | yes | the pointer ends at the destination |
+| `mouse.move` | low_risk | yes | the pointer reads back at the requested coordinate |
+| `mouse.scroll` | low_risk | yes | the pointer is at the coordinate before the wheel turns |
+| `proc.inspect` | read_only | yes | the process is still running and its start time matches |
+| `proc.list` | read_only | yes | every pid in the result is still running |
+| `proc.terminate` | destructive | yes | the process is gone from a second read of the process list |
+| `registry.write` | privileged | **no** | the value reads back from the key with the data that was written |
+| `screen.capture` | read_only | yes | the PNG exists, decodes, and its size matches the requested area |
+| `screen.monitors` | read_only | yes | the list is non-empty and every rectangle has a positive area |
+| `service.control` | privileged | **no** | the service's state reads back as the state that was requested |
+| `system.config` | privileged | **no** | the setting reads back with the value that was requested |
+| `text.type` | destructive | yes | the typed text is reported as delivered, and the count of characters sent matches the string |
+| `window.active` | read_only | yes | the handle matches a second read of the foreground window |
+| `window.close` | destructive | yes | the window is gone, or the receipt says it refused to close |
+| `window.focus` | moderate_risk | yes | the foreground window reads back as the requested handle |
+| `window.inspect` | read_only | yes | the window still exists and the node count is what was returned |
+| `window.list` | read_only | yes | every returned handle is still a window |
+| `window.maximize` | low_risk | yes | the window reports maximized |
+| `window.minimize` | low_risk | yes | the window reports minimized |
+| `window.move` | moderate_risk | yes | the window rectangle reads back at the requested position |
+| `window.resize` | moderate_risk | yes | the window rectangle reads back at the requested size |
+| `window.restore` | low_risk | yes | the window reports neither minimized nor maximized |
+
+## 9. Testing
+
+```bash
+python -m unittest discover -s tests -t .          # 1836 tests, no network
+python scripts/host_acceptance.py --workspace C:\host-acceptance
+python scripts/host_acceptance.py --simulated      # no desktop needed
+```
+
+What the suite covers: the operation table, the path rules (traversal, sibling
+prefixes, UNC, protected prefixes, credential names, alternate data streams,
+symlinks out of the workspace), the single door and its refusals, approvals
+against a real `DurableApprovalGate`, the facade on a simulated desktop, the
+command policy (every encoded spelling, the refusal list, the approval verbs),
+receipts and redaction, the tool adapter, and the acceptance groups.
+
+What the suite cannot cover: **a real desktop.** A hosted Windows runner has no
+interactive session, so screen capture, input injection and window activation
+are only ever exercised against the simulated backend there. That is why
+`scripts/host_acceptance.py` exists and why its results name the backend.
+
+### Which acceptance groups a runner can prove, and which only his laptop can
+
+| Group | What it checks | Proven in CI? |
+| --- | --- | --- |
+| 1 perception | monitors, capture to a file, the active window | **No.** Capture and the active window are a real desktop. CI exercises the code against the simulated backend only. |
+| 2 input | the pointer moves and reads back | **No.** Input injection needs an interactive session. Simulated in CI. |
+| 3 applications | launch, find the window, focus, minimise, restore, close | **Partly.** Launch and process inspection are real on any Windows; focus, minimise, restore and close need a window on a desktop. Simulated in CI. |
+| 4 filesystem | create, write, read, rename, copy, move, delete in the workspace | **Yes.** Real files, real digests, on both platforms. |
+| 5 commands | PowerShell and CMD, exit codes, timeouts, tree cleanup | **Yes on Windows**, for the real shell; skipped on Linux with the reason. |
+| 6 security | every refusal: traversal, credentials, refused verbs, elevation, approval | **Yes.** These are policy decisions and they are the same on every platform. |
+| 7 orchestration | the `host` tool answers with a receipt | **Yes.** |
+| 8 reliability | the session says what kind of session this is | **Yes.** |
+
+So: groups 4, 6, 7 and 8 are proved by CI on both platforms; group 5 is proved by
+CI on Windows; groups 1, 2 and most of 3 are **local acceptance** - they are what
+`scripts/host_acceptance.py` is for, and a green CI run says nothing about them.
+
+## 10. Known limitations
+
+- **The command policy is a policy, not a sandbox.** It names families of verbs it
+  refuses (elevation, registry, services, disk, network configuration, account
+  creation, software installation, power state, shadow copies, event logs) and
+  families it asks about (deletion, process termination, `git push`). It does
+  **not** cover: .NET calls such as `[IO.File]::Delete`, `Register-ScheduledTask`,
+  `wmic process call create`, `certutil -urlcache`, registry writes through
+  `Set-ItemProperty -Path Registry::...`, parameter abbreviations other than the
+  encoded-command family, or a program it does not know that does the same thing.
+- **A click is low risk, and a click into a terminal is a way to run a command
+  that never went through the shell gate.** Requiring the owner's yes for every
+  click would make the layer useless for the work it exists to do, so it is
+  documented instead of gated.
+- **The Windows tree kill is a tree walk**, not a job object: a grandchild that
+  re-parents first can survive.
+- **UI Automation needs `comtypes`**; without it the Win32 control tree is read
+  instead, and the receipt says which.
+- **A driver call that hangs is abandoned on a daemon thread** after its timeout;
+  the thread can outlive the receipt. The receipt says `abandoned_thread`.
+- **8.3 short names and trailing spaces** in a path are normalised where this
+  process can see the disk; a path that does not exist yet is compared through
+  its nearest existing ancestor.
+- **The grant is a mistake guard, not an in-process boundary** (section 5).

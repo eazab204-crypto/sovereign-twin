@@ -127,6 +127,19 @@ Each of these is a test, not an intention.
 
 ---
 
+## Phase 1: the Windows host agent
+
+The layer that lets the twin act on a Windows machine - perception, input, windows,
+applications, files, commands and processes - with a risk grade on every operation,
+an approval before anything changes, a receipt for every action and a verifier that
+reads the world back. It is **not a sandbox**: the command layer is a policy, not
+isolation. Read [docs/phase1-host-agent.md](docs/phase1-host-agent.md) before you
+rely on it.
+
+`python scripts/host_acceptance.py --workspace C:\host-acceptance` prints one line
+per capability on a Windows machine; `--simulated` runs the same checks with no
+desktop.
+
 ## The known limits
 
 Stated, not hidden, because a wrong "closed" is worse than an honest gap.
