@@ -292,12 +292,12 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 6 | ordinary text editing preserved | met | select-all then Delete and Backspace in an edit execute without asking; Delete without a select-all too |
 | 7 | selection invalidation verified | met | focus, window, process, dialog, click, drag, typing, expiry and unknown focus each have a test that asserts the decision |
 | 8 | approval bound to the activation target and context | met | the selection is in the digest; an approval for one target is `DENIED` on another; a changed default after approval is `DENIED` |
-| 9 | COM lifecycle reviewed and tested | **partly met** | the design and its ten decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source; the apartment itself has only been exercised by the native suite, which has not run |
-| 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 22 checks: 15 against native windows and dialogs, 7 that deliver real Enter and compare the activation Windows reported; skips on every CI job with its reason |
+| 9 | COM lifecycle reviewed and tested | **partly met** | the design and its eleven decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
+| 10 | real Windows UI Automation suite implemented | written, **not run** | `tests/test_phase1_uia_windows.py`, 24 checks: 15 against native windows and dialogs, 9 that deliver real Enter and compare the activation Windows reported; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51110636490 on `b02413d`: all four jobs success, `Ran 2059 tests`, Linux `OK (skipped=53)` twice, Windows `OK (skipped=139)`, Docker green |
+| 12 | full CI matrix passes | met | run 51112371084 on `6c12792`: all four jobs success, `Ran 2065 tests`, Linux `OK (skipped=55)` twice, Windows `OK (skipped=141)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51110636490 on `b02413d`: `Ran 2059 tests` on both Linux versions, Windows and the Docker build, all four jobs success; the same 2059 green locally; README counts machine-checked |
+| 14 | no regressions | met | run 51112371084 on `6c12792`: `Ran 2065 tests` on both Linux versions, Windows and the Docker build, all four jobs success; the same 2065 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: PARTIALLY VERIFIED - NATIVE WINDOWS ACCEPTANCE PENDING.** Item 9 is partly
@@ -310,27 +310,27 @@ whole of the claim. It is not "all tests passed": the native half has not run.
 
 ## E. CI
 
-Run 51110636490 on `b02413d`:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51110636490
+Run 51112371084 on `6c12792`:
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51112371084
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 2059 tests in 109.086s`, `OK (skipped=53)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 2059 tests in 118.545s`, `OK (skipped=53)` |
-| Windows 3.10 (windows-latest) | success | `Ran 2059 tests in 189.831s`, `OK (skipped=139)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 2065 tests in 93.427s`, `OK (skipped=55)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 2065 tests in 109.674s`, `OK (skipped=55)` |
+| Windows 3.10 (windows-latest) | success | `Ran 2065 tests in 183.672s`, `OK (skipped=141)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
-Skips rose by seven on every runner: the native suite's Enter-activation scenarios went
-from fifteen checks to twenty-two, and all twenty-two need Windows, comtypes and an
-interactive desktop. **Real UI Automation and real Enter activation were not exercised
-in CI.** A skip is not a pass.
+Skips rose by two on every runner: the native suite gained the multiline-edit and
+no-default-button scenarios, and all twenty-four of its checks need Windows, comtypes
+and an interactive desktop. **Real UI Automation and real Enter activation were not
+exercised in CI.** A skip is not a pass.
 
-The Windows reasons, counted from this run's log - 140 reason lines for 139 skips,
-because the POSIX group-kill test prints its skip line in two places: 40 POSIX
-permission bits, 40 POSIX shell-script fake engines, 27 no real browser, **22
-comtypes**, 6 `setrlimit`, 2 `killpg`, 1 fake Blender, 1 `flock`, 1 Playwright.
+The Windows reasons, counted from this run's log: 40 POSIX permission bits, 40 POSIX
+shell-script fake engines, 27 no real browser, **24 comtypes**, 6 `setrlimit`, 2
+`killpg`, 1 fake Blender, 1 `flock`, 1 Playwright - 142 reason lines for 141 skips,
+because the POSIX group-kill test prints its skip line in two places.
 
-Local, this session: 2059 tests green in chunks over all 39 modules.
+Local, this session: 2065 tests green in chunks over all 39 modules.
 
 ## F. Capability verification matrix
 
@@ -424,10 +424,11 @@ against one, and the acceptance command above is how it will be proved.
 Sixty-three commits, then this document, which is the sixty-fourth. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 64.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 66.
 
 ```
 this commit  The report's numbers are this run's numbers
+6c12792 S_FALSE owes an uninitialise, and Enter has two more shapes Windows can show
 b02413d The apartment has one owner per thread, and Enter is proved by SendInput
 d51417a The report cites the run on the commit the branch is at
 fdf4d0d The three nits, and the one constant a published table could not check
