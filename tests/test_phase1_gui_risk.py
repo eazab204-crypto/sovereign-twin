@@ -1228,3 +1228,43 @@ class TestTheDefaultButtonComesFromTheDialogManager(unittest.TestCase):
         self.assertEqual(reported["default_source"], "uia_legacy_state")
         target = self._kind(reported)
         self.assertEqual(target.kind, activation.FROM_DIALOG_DEFAULT)
+
+
+class TestEnterIsKeptOnlyWhenTheControlAsksForIt(unittest.TestCase):
+    """ES_MULTILINE is not enough; Windows gives Enter away without ES_WANTRETURN.
+
+    The native suite recorded a multiline edit whose Enter reached the default button,
+    and the layer had predicted the edit would keep it. The style word decides it, and
+    these tests check both styles in the word rather than the one that looked sufficient.
+    """
+
+    def _style(self, style):
+        from unittest import mock
+
+        from core.host import winapi
+
+        with mock.patch.object(winapi, "is_window", return_value=True), \
+             mock.patch.object(winapi, "_libs",
+                               return_value={"user32": mock.Mock(
+                                   GetWindowLongW=mock.Mock(return_value=style))}):
+            return winapi.control_is_multiline(42)
+
+    def test_a_multiline_edit_that_wants_return_keeps_enter(self):
+        from core.host import winapi
+
+        self.assertTrue(self._style(winapi.ES_MULTILINE | winapi.ES_WANTRETURN))
+
+    def test_a_multiline_edit_without_want_return_gives_enter_away(self):
+        from core.host import winapi
+
+        self.assertFalse(self._style(winapi.ES_MULTILINE),
+                         "a multiline edit without ES_WANTRETURN keeps Enter, and "
+                         "Windows hands it to the default button instead")
+
+    def test_a_single_line_edit_with_want_return_still_gives_enter_away(self):
+        from core.host import winapi
+
+        self.assertFalse(self._style(winapi.ES_WANTRETURN))
+
+    def test_a_control_with_neither_style_does_not_keep_enter(self):
+        self.assertFalse(self._style(0))

@@ -174,6 +174,20 @@ def _item(identifier: int, klass: int, text: str, x: int, y: int, cx: int, cy: i
     return _pad(body)
 
 
+class GUITHREADINFO(ctypes.Structure):
+    """What a thread believes about its own windows, from GetGUIThreadInfo."""
+
+    _fields_ = [("cbSize", wintypes.DWORD),
+                ("flags", wintypes.DWORD),
+                ("hwndActive", wintypes.HWND),
+                ("hwndFocus", wintypes.HWND),
+                ("hwndCapture", wintypes.HWND),
+                ("hwndMenuOwner", wintypes.HWND),
+                ("hwndMoveSize", wintypes.HWND),
+                ("hwndCaret", wintypes.HWND),
+                ("rcCaret", wintypes.RECT)]
+
+
 def _template(title: str, items) -> bytes:
     """A DLGTEMPLATE with a menu-less, class-less dialog and its controls."""
     # DLGTEMPLATE is a DWORD style, a DWORD extended style, a WORD control count and
@@ -675,7 +689,8 @@ class ActivationDialog:
     last_delivery = {}      # the same, plus the windows and threads it happened in
 
     def __init__(self, *, default: str = "OK", destructive: bool = False,
-                 no_default: bool = False, multiline: bool = False):
+                 no_default: bool = False, multiline: bool = False,
+                 want_return: bool = True):
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self.activations = []      # BN_CLICKED only: a button was pressed
@@ -755,7 +770,8 @@ class ActivationDialog:
                   # Windows hands Enter to the default button however multiline the edit
                   # is, which is what scenario G recorded: the fixture was wrong, not the
                   # resolver's rule about a focused text control.
-                  | (ES_MULTILINE | ES_WANTRETURN | WS_VSCROLL if multiline else 0)),
+                  | (ES_MULTILINE | WS_VSCROLL | (ES_WANTRETURN if want_return else 0)
+                     if multiline else 0)),
             _item(ID_DELETE if destructive else IDOK, 0x0080,
                   "Delete" if destructive else "OK", 30, 150, 80, 26,
                   WS_CHILD | WS_VISIBLE | WS_TABSTOP
@@ -1144,6 +1160,25 @@ class TestRealEnterActivation(unittest.TestCase):
                 "send_thread": int(__import__("core.host.winapi", fromlist=["x"])
                                    .last_send.get("thread", 0))}
 
+    def _gui_thread_focus(self, dialog) -> dict:
+        """The focus as the dialog's own thread records it, not as we assume it.
+
+        ``GetFocus`` answers for the calling thread; ``GetGUIThreadInfo`` answers for a
+        thread by id, which is the only way to see what the dialog's thread believes has
+        the keyboard focus at the moment the key is injected.
+        """
+        user32 = dialog.user32
+        user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
+        user32.GetGUIThreadInfo.restype = wintypes.BOOL
+        info = GUITHREADINFO()
+        info.cbSize = ctypes.sizeof(GUITHREADINFO)
+        thread = int(dialog.dialog_thread)
+        if not thread or not user32.GetGUIThreadInfo(wintypes.DWORD(thread),
+                                                     ctypes.byref(info)):
+            return {"thread_focus": 0, "thread_active": 0}
+        return {"thread_focus": int(info.hwndFocus or 0),
+                "thread_active": int(info.hwndActive or 0)}
+
     def _foreground_handle(self, dialog) -> int:
         dialog.user32.GetForegroundWindow.restype = wintypes.HWND
         return int(dialog.user32.GetForegroundWindow() or 0)
@@ -1169,10 +1204,14 @@ class TestRealEnterActivation(unittest.TestCase):
                               "dialog": int(dialog.handle) if dialog is not None else 0,
                               "focused": dialog.focused_handle() if dialog is not None else 0,
                               "focus_id": dialog.focused_control_id() if dialog is not None else 0,
+                              "focus_before": (self._gui_thread_focus(dialog)
+                                               if dialog is not None else {}),
                               **(self._thread_facts(dialog) if dialog is not None else {})}
         if dialog is not None:
             dialog.pump(0.6)
             self._stop_tracing_control(dialog)
+            self.last_delivery["focus_after"] = self._gui_thread_focus(dialog)
+            self.last_delivery["focus_id_after"] = int(dialog.focused_control_id())
             self.last_delivery["dispatched"] = int(dialog.dispatched)
             self.last_delivery["navigated"] = int(dialog.navigated)
         else:
@@ -1199,6 +1238,8 @@ class TestRealEnterActivation(unittest.TestCase):
                               "dialog": int(dialog.handle) if dialog is not None else 0,
                               "focused": dialog.focused_handle() if dialog is not None else 0,
                               "focus_id": dialog.focused_control_id() if dialog is not None else 0,
+                              "focus_before": (self._gui_thread_focus(dialog)
+                                               if dialog is not None else {}),
                               **(self._thread_facts(dialog) if dialog is not None else {})}
         if dialog is not None:
             dialog.pump(0.4)
@@ -1360,6 +1401,31 @@ class TestRealEnterActivation(unittest.TestCase):
                          f"style source {reported.get('focused_takes_enter_source')!r}")
             self.assertEqual(target.kind, "focused_text_control")
             self.assertEqual(observed, [])
+        finally:
+            dialog.close()
+
+    def test_g2_a_multiline_edit_without_want_return_gives_enter_away(self):
+        """Windows' behaviour, not the layer's: one style bit decides it.
+
+        G and G2 differ by ES_WANTRETURN alone, so the pair says which style Windows
+        reads. The layer's own rule is a separate check, in
+        tests/test_phase1_gui_risk.py, and it is a policy test rather than a platform
+        one.
+        """
+        dialog = ActivationDialog(default="OK", multiline=True, want_return=False)
+        try:
+            self.assertTrue(dialog.focus(100), "the multiline edit could not be focused")
+            target, reported, focused_handle = self._observe(dialog)
+            dialog.activations.clear()
+            dialog.trace.clear()
+            sent_at = time.monotonic()
+            self._deliver_enter(dialog)
+            self._print_trace(dialog, "G2", sent_at)
+            observed = [identifier for identifier, _ in dialog.activations]
+            self._report("G2: Windows gives Enter to the default without ES_WANTRETURN",
+                         observed == [IDOK],
+                         f"observed {observed}, kind {target.kind}, "
+                         f"delivery {self.last_delivery}")
         finally:
             dialog.close()
 

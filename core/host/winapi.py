@@ -43,6 +43,7 @@ SW_SHOWMAXIMIZED = 3
 SW_RESTORE = 9
 GWL_STYLE = -16
 ES_MULTILINE = 0x0004
+ES_WANTRETURN = 0x00001000
 WS_VISIBLE = 0x10000000
 WS_DISABLED = 0x08000000
 SRCCOPY = 0x00CC0020
@@ -189,6 +190,7 @@ USER32_FUNCTIONS = frozenset({
     "GetDlgCtrlID", "GetDlgItem", "GetFocus", "GetForegroundWindow", "GetWindowTextW",
     "GetWindowThreadProcessId", "IsDialogMessageW", "IsWindow", "IsWindowVisible",
     "SetWindowLongPtrW", "SetWindowLongW", "CallWindowProcW", "GetKeyState",
+    "GetGUIThreadInfo",
     "MessageBoxW",
     "PeekMessageW", "PostMessageW", "RegisterClassW", "SendMessageW", "SendMessageTimeoutW",
     "SetActiveWindow", "SetFocus", "SetForegroundWindow", "SetWindowPos", "ShowWindow",
@@ -713,14 +715,19 @@ def window_visible(handle: int) -> bool:
 
 
 def control_is_multiline(handle: int) -> bool:
-    """Does this control carry ES_MULTILINE, so Enter inserts a newline?
+    """Does this control keep Enter for itself, so a newline is inserted?
 
-    Read from the control's own window style rather than guessed from its role: an
-    edit box and a multiline edit box are the same role, and they treat Enter
-    differently. Only an edit control can have this style, so a handle that is not one
-    answers False.
+    Read from the control's own window style rather than guessed from its role: an edit
+    box and a multiline edit box are the same role, and they treat Enter differently.
+
+    ``ES_MULTILINE`` alone is not enough. A multiline edit in a dialog hands Enter to
+    the default button unless it also carries ``ES_WANTRETURN``, so a rule that stopped
+    at ``ES_MULTILINE`` would predict "the edit keeps Enter" for a control that gives it
+    away - which is what the native suite recorded before the fixture was corrected.
+    Both styles, or the answer is no. Only an edit control can have them, so a handle
+    that is not one answers False.
     """
     if not is_window(int(handle)):
         return False
     style = int(_libs()["user32"].GetWindowLongW(wintypes.HWND(int(handle)), GWL_STYLE) or 0)
-    return bool(style & ES_MULTILINE)
+    return bool(style & ES_MULTILINE) and bool(style & ES_WANTRETURN)
