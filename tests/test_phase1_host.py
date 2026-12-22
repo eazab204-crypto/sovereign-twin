@@ -34,7 +34,7 @@ from core.host.errors import (
 from core.host.filesystem import FileSystemEngine
 from core.host.paths import PathPolicy
 from core.host.policy import Grant, HostPolicy, binding_for
-from core.host.receipts import ReceiptLog, Status
+from core.host.receipts import ActionReceipt, ReceiptLog, Status
 from core.host.simulated import SimulatedBackend, simulated_host
 
 ON_WINDOWS = sys.platform == "win32"
@@ -680,6 +680,69 @@ class TestTheDurableEventMetadata(unittest.TestCase):
         # The epoch fields are untouched, and the duration still adds up.
         self.assertGreater(receipt["started_at"], 0)
         self.assertGreaterEqual(receipt["finished_at"], receipt["started_at"])
+
+    def test_the_local_fields_are_the_machines_zone_not_a_label_on_utc(self):
+        # The old code fell back to UTC and wrote "UTC" into a field called local.
+        # That is a wrong fact that looks right. Now the name and the local time are
+        # the machine's, or both are empty and the receipt says why.
+        import datetime as _dt
+
+        from core.host import receipts as receipts_module
+
+        name, local = receipts_module.local_zone()
+        if ON_WINDOWS:
+            self.assertTrue(name, "no zone name on Windows")
+            self.assertNotEqual(name, "UTC",
+                                "the Windows zone was not asked for; UTC is a fallback")
+            expected = _dt.datetime.now(_dt.timezone.utc).astimezone()
+            self.assertEqual(local, expected.isoformat(timespec="seconds"),
+                             "the local time is not the machine's local time")
+        else:
+            self.assertTrue(name or not local, "a local time with no zone name")
+        receipt = ActionReceipt(operation="window.list", started_at=1_700_000_000.0)
+        receipt.stamp(clock=lambda: 1_700_000_000.0)
+        self.assertTrue(receipt.timestamp_utc.endswith("Z"))
+        if local:
+            self.assertTrue(receipt.timestamp_local)
+            self.assertTrue(receipt.timezone)
+        else:
+            self.assertEqual(receipt.timestamp_local, "")
+            self.assertTrue(any("could not be determined" in w for w in receipt.warnings))
+
+    @unittest.skipUnless(ON_WINDOWS, "the Windows zone API exists on Windows")
+    def test_the_windows_zone_is_read_from_the_api_and_not_from_the_environment(self):
+        import os as _os
+
+        from core.host import receipts as receipts_module
+
+        from_api = receipts_module.windows_zone_name()
+        self.assertTrue(from_api, "GetDynamicTimeZoneInformation returned no key")
+        self.assertNotEqual(from_api, "UTC", "the Windows runner is not in UTC; check the API")
+        # A process can set TZ to anything. On Windows it must not decide what the
+        # receipt calls local time.
+        previous = _os.environ.get("TZ")
+        _os.environ["TZ"] = "Asia/Tokyo"
+        try:
+            name, local = receipts_module.local_zone()
+        finally:
+            if previous is None:
+                _os.environ.pop("TZ", None)
+            else:
+                _os.environ["TZ"] = previous
+        self.assertEqual(name, from_api, "TZ overrode the machine's own zone")
+        import datetime as _dt
+
+        self.assertEqual(local, _dt.datetime.now(_dt.timezone.utc).astimezone()
+                         .isoformat(timespec="seconds"))
+
+    def test_a_configured_zone_wins_and_is_not_silently_utc(self):
+        from core.host import receipts as receipts_module
+
+        name, local = receipts_module.local_zone("Africa/Cairo")
+        self.assertEqual(name, "Africa/Cairo")
+        self.assertTrue(local.endswith("+02:00"), local)
+        # A name that does not resolve is not a zone, and is not replaced with UTC.
+        self.assertEqual(receipts_module.local_zone("Not/AZone"), ("", ""))
 
     def test_an_old_receipt_still_parses_and_verifies(self):
         # Written before any of this existed: no timestamp fields at all.

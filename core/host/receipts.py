@@ -36,7 +36,7 @@ try:  # pragma: no cover - the fallback is for a Python without zoneinfo data
 except ImportError:  # pragma: no cover
     ZoneInfo = None  # type: ignore[assignment]
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from core.secrets import SecretRedactor
 
@@ -57,8 +57,48 @@ class Status:
     NOTHING_RAN = (DENIED, APPROVAL_REQUIRED, FAILED)
 
 
-def _local_zone_name() -> str:
-    """The process's own timezone name, or UTC when it cannot be named."""
+def windows_zone_name() -> str:
+    """The machine's own timezone key, asked of Windows rather than of a variable.
+
+    ``TZ`` and ``/etc/localtime`` are POSIX ideas. On Windows the answer comes from
+    ``GetDynamicTimeZoneInformation``, which is what the clock in the corner of the
+    screen is set to: ``TimeZoneKeyName``, for example "Egypt Standard Time". An
+    environment variable is not evidence of the machine's zone - it is a string a
+    process can set - so it is never asked first on Windows.
+    """
+    import os
+
+    if os.name != "nt":
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class SYSTEMTIME(ctypes.Structure):
+            _fields_ = [("wYear", wintypes.WORD), ("wMonth", wintypes.WORD),
+                        ("wDayOfWeek", wintypes.WORD), ("wDay", wintypes.WORD),
+                        ("wHour", wintypes.WORD), ("wMinute", wintypes.WORD),
+                        ("wSecond", wintypes.WORD), ("wMilliseconds", wintypes.WORD)]
+
+        class DYNAMIC_TIME_ZONE_INFORMATION(ctypes.Structure):
+            _fields_ = [("Bias", wintypes.LONG), ("StandardName", wintypes.WCHAR * 32),
+                        ("StandardDate", SYSTEMTIME), ("StandardBias", wintypes.LONG),
+                        ("DaylightName", wintypes.WCHAR * 32), ("DaylightDate", SYSTEMTIME),
+                        ("DaylightBias", wintypes.LONG),
+                        ("TimeZoneKeyName", wintypes.WCHAR * 128),
+                        ("DynamicDaylightTimeDisabled", wintypes.BOOLEAN)]
+
+        info = DYNAMIC_TIME_ZONE_INFORMATION()
+        result = ctypes.windll.kernel32.GetDynamicTimeZoneInformation(ctypes.byref(info))
+        if int(result) == 0xFFFFFFFF:
+            return ""
+        return str(info.TimeZoneKeyName or "").strip()
+    except Exception:  # noqa: BLE001 - a machine without the API has no name to give
+        return ""
+
+
+def _posix_zone_name() -> str:
+    """The zone this process runs in on a POSIX machine, or "" when it cannot be named."""
     import os
 
     name = os.environ.get("TZ", "")
@@ -74,7 +114,53 @@ def _local_zone_name() -> str:
                 return target.split("zoneinfo/", 1)[1]
     except OSError:
         pass
-    return "UTC"
+    return ""
+
+
+def local_zone(timezone_name: str = "") -> Tuple[str, str]:
+    """The zone's name and this machine's local time in it, or ("", "") when unknown.
+
+    The order is deliberate. A configured name wins, because a deployment that says
+    which zone it is in is the authority on its own timezone. On Windows the machine
+    is asked, and the local wall clock comes from the operating system, which is the
+    only thing that knows about daylight saving for that moment. On POSIX the zone
+    comes from ``TZ`` or ``/etc/localtime``.
+
+    What it does not do: fall back to UTC and call it local. A receipt that says
+    ``timezone: UTC`` on a machine in Cairo is a wrong fact that looks right, and a
+    memory service reading it has no way to tell. When the zone cannot be named, the
+    name and the local time are both empty and the receipt says so in a warning.
+    """
+    from datetime import datetime, timezone as _timezone
+
+    moment = datetime.now(_timezone.utc)
+    if timezone_name:
+        try:
+            zone = ZoneInfo(timezone_name)
+        except Exception:  # noqa: BLE001 - a name that does not resolve is not a zone
+            return "", ""
+        return timezone_name, moment.astimezone(zone).isoformat(timespec="seconds")
+    import os
+
+    if os.name == "nt":
+        name = windows_zone_name()
+        if name:
+            # The operating system converts, so daylight saving is its business and
+            # the offset is the one the machine is actually on.
+            return name, moment.astimezone().isoformat(timespec="seconds")
+    name = _posix_zone_name()
+    if name:
+        try:
+            zone = ZoneInfo(name)
+        except Exception:  # noqa: BLE001
+            return "", ""
+        return name, moment.astimezone(zone).isoformat(timespec="seconds")
+    return "", ""
+
+
+def _local_zone_name() -> str:
+    """The zone name for this machine, or "" when it cannot be determined."""
+    return local_zone()[0]
 
 
 @dataclass(frozen=True)
@@ -125,14 +211,15 @@ class ActionReceipt:
         started = float(self.started_at or clock())
         moment = datetime.fromtimestamp(started, tz=timezone.utc)
         self.timestamp_utc = moment.isoformat(timespec="seconds").replace("+00:00", "Z")
-        name = timezone_name or _local_zone_name()
-        try:
-            zone = ZoneInfo(name) if name else timezone.utc
-        except Exception:  # noqa: BLE001 - an unknown zone falls back to UTC, and says so
-            zone = timezone.utc
-            name = "UTC"
+        # The local fields are the machine's local time and its zone name, or they
+        # are empty and the receipt says why. Never UTC wearing a local label.
+        name, local = local_zone(timezone_name)
         self.timezone = name
-        self.timestamp_local = moment.astimezone(zone).isoformat(timespec="seconds")
+        self.timestamp_local = local
+        if not local:
+            self.warnings.append(
+                "the local time zone could not be determined on this machine, so "
+                "timestamp_local and timezone are empty; timestamp_utc is unaffected")
 
     # ------------------------------------------------------------ helpers
     @property

@@ -217,6 +217,10 @@ class Settings(BaseModel):
     browser_viewport: str = "1280x800"
     browser_locale: str = "en-US"
     browser_timezone: str = "UTC"
+    #: The zone the machine running the host agent is in, when a deployment wants to
+    #: state it rather than have it read from the operating system. Empty means "ask
+    #: the machine": the Windows API on Windows, TZ or /etc/localtime elsewhere.
+    host_timezone: str = ""
     browser_proxy: str = ""
     browser_user_agent: str = ""
     browser_action_timeout_ms: int = 15000
@@ -449,6 +453,7 @@ class Settings(BaseModel):
             "browser_viewport": _env_str("BROWSER_VIEWPORT", "1280x800") or "1280x800",
             "browser_locale": _env_str("BROWSER_LOCALE", "en-US") or "en-US",
             "browser_timezone": _env_str("BROWSER_TIMEZONE", "UTC") or "UTC",
+            "host_timezone": _env_str("HOST_TIMEZONE", "") or "",
             "browser_proxy": _env_str("BROWSER_PROXY", ""),
             "browser_user_agent": _env_str("BROWSER_USER_AGENT", ""),
             "browser_action_timeout_ms": _env_int("BROWSER_ACTION_TIMEOUT_MS", 15000),
