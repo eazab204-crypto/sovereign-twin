@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 90 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 91 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -533,9 +533,9 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | met here, native unrun | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, run once on real Windows, **failed, fixed, not re-run** | `tests/test_phase1_uia_windows.py`, 32 checks: 15 against native windows and dialogs, 9 activation methods of which 7 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51155086306 on `55b821f`: all 4 jobs success, `Ran 2080 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
+| 12 | full CI matrix passes | met | run 51162176048 on `c9a396e`: all 4 jobs success, `Ran 2080 tests`, Linux `OK (skipped=65)` twice, Windows `OK (skipped=151)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51155086306 on `55b821f`: `Ran 2080 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2080 green locally; README counts machine-checked |
+| 14 | no regressions | met | run 51162176048 on `c9a396e`: `Ran 2080 tests` on both Linux versions, Windows and the Docker build, all 4 jobs success; the same 2080 green locally; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: PARTIALLY VERIFIED - REMAINING NATIVE VERIFICATION PENDING.** Item 9 is partly
@@ -556,19 +556,19 @@ by `scripts/phase1_numbers.py` rather than typed here.
 
 ## E. CI
 
-Run 51155086306 on `55b821f`, the commit that carries the code, the tests and the check
+Run 51162176048 on `c9a396e`, the commit that carries the code, the tests and the check
 this report describes:
-https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51155086306
+https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51162176048
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 2080 tests in 114.570s`, `OK (skipped=65)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 2080 tests in 119.097s`, `OK (skipped=65)` |
-| Windows 3.10 (windows-latest) | success | `Ran 2080 tests in 154.099s`, `OK (skipped=151)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 2080 tests in 104.460s`, `OK (skipped=65)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 2080 tests in 101.885s`, `OK (skipped=65)` |
+| Windows 3.10 (windows-latest) | success | `Ran 2080 tests in 177.301s`, `OK (skipped=151)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
-Every commit after `55b821f` on this branch changes documentation only, and this command
-is the proof: `git diff --stat 55b821f..HEAD` lists `sovereign-twin-phase1-report.md`
+Every commit after `c9a396e` on this branch changes documentation only, and this command
+is the proof: `git diff --stat c9a396e..HEAD` lists `sovereign-twin-phase1-report.md`
 and nothing else. A document cannot contain the id of the run that builds the commit
 carrying it, so the run cited is the one on the last commit that changes code, and the
 diff above is what makes that citation honest.
@@ -748,13 +748,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-90 commits, then this document, which is the 91st. Its own sha
+91 commits, then this document, which is the 92nd. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 91.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 92.
 
 ```
 this commit  The report's numbers are this run's numbers
+c9a396e Two leftovers the Linux run could not see
 5bb2e73 Pump the dialog's messages, own the apartment, and fix the method that was missing
 231581d Test the join: a refusing backend becomes an asking decision
 da80d64 The native dialogs could not be built, and one check asserted the wrong contract
