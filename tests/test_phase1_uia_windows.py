@@ -49,12 +49,20 @@ except Exception:  # noqa: BLE001
 
 
 def _reason() -> str:
+    """Why these checks cannot run here, asked of the layer that would run them.
+
+    Not just "is comtypes importable": a machine where comtypes imports and its type
+    library cannot be generated has no UI Automation either, and the honest answer is
+    the layer's own reason rather than an error in the first check that touches it.
+    """
     if not ON_WINDOWS:
         return "UI Automation is a Windows API; this is not Windows"
     if not HAVE_COMTYPES:
         return ("comtypes is not installed, so the automation client is not available: "
                 "`pip install comtypes` on the machine that runs the acceptance")
-    return ""
+    from core.host import uia
+
+    return uia.available_reason() or ""
 
 
 # ---------------------------------------------------------------- native windows

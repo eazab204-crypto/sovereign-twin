@@ -631,14 +631,23 @@ def run(agent: Any, workspace: Path, *, allow_destructive: bool = False,
     for key, label, call in groups:
         if only and key not in only:
             continue
+        produced: List[Result] = []
         try:
-            produced = call()
+            produced = list(call())
         except Exception as exc:  # noqa: BLE001 - one broken group must not hide the rest
-            # The failure takes the group's first planned name, so a raising group
-            # reports the same number of checks as a working one; a row of its own
-            # would push the total past the planned count.
-            first = (PLANNED.get(label) or ["the group ran"])[0]
-            produced = [_no(label, first, f"{type(exc).__name__}: {exc}")]
+            # What the group did produce is kept, and the failure takes the first
+            # planned name it never reached, so no check that passed is relabelled as a
+            # failure and the total stays at the planned count. The detail says which
+            # row this is.
+            planned = PLANNED.get(label) or ["the group ran"]
+            seen = {item.name for item in produced}
+            name = next((item for item in planned if item not in seen), planned[-1])
+            failure = _no(label, name,
+                          f"the group failed after {len(seen)} checks, so this row is the "
+                          f"group's failure and not this check's outcome: "
+                          f"{type(exc).__name__}: {exc}")
+            produced = (produced + [failure] if name not in seen
+                        else produced[:-1] + [failure])
         results.extend(_complete(label, produced))
     return results
 
