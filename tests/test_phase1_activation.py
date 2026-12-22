@@ -66,9 +66,12 @@ class TestTheIdentifiersAreTheSdkValues(unittest.TestCase):
         self.assertEqual(uia.PATTERN_PROPERTIES["legacy"], 30090)
 
     def test_30016_is_not_a_default_button_property(self):
-        # The defect this round exists for: 30016 is IsControlElement.
-        self.assertEqual(30016, 30016)  # named below, so the claim is readable
-        self.assertNotIn("30016", set(uia.PATTERN_PROPERTIES.values()))
+        # The defect this round exists for: 30016 is UIA_IsControlElementPropertyId.
+        # The module must not read it as anything else, and must not carry a
+        # default-button reader at all - there is no property for one.
+        self.assertNotIn(30016, set(uia.PATTERN_PROPERTIES.values()))
+        self.assertNotIn(30016, {uia.IS_DIALOG_PROPERTY_ID,
+                                 uia.LEGACY_STATE_PROPERTY_ID})
         self.assertFalse(hasattr(uia, "_is_default"),
                          "the invented default-button reader is back")
 

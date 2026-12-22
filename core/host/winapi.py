@@ -66,11 +66,15 @@ TH32CS_SNAPPROCESS = 0x00000002
 MAX_PATH = 260
 
 #: The dialog manager's message for "which control is the default push button", and
-#: the marker its answer carries in the high word. Both from Winuser.h:
-#: DM_GETDEFID is WM_USER+0 and DC_HASDEFID is 0x534B; the result packs the control id
-#: in the low word and DC_HASDEFID in the high word, and is zero when the dialog has
-#: no default push button. Documented at
-#: https://learn.microsoft.com/en-us/windows/win32/dlgbox/dm-getdefid
+#: the marker its answer carries in the high word. The result packs the control id in
+#: the low word and DC_HASDEFID in the high word, and is zero when the dialog has no
+#: default push button. Documented at
+#: https://learn.microsoft.com/en-us/windows/win32/dlgbox/dm-getdefid, which gives
+#: DM_GETDEFID as (WM_USER+0) but does not print DC_HASDEFID's number: that value
+#: (0x534B) is from the SDK header, Winuser.h, and is the one constant in this file a
+#: published table could not be checked against. If it were wrong the high-word test
+#: would never match, every dialog would report no default, and the classification
+#: would ask - the failure direction is closed, not open.
 WM_USER = 0x0400
 DM_GETDEFID = WM_USER + 0
 DC_HASDEFID = 0x534B

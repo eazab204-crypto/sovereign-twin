@@ -248,7 +248,7 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
 | 12 | full CI matrix passes | met | run 51060077758 on `a4a637e`: all four jobs success, `Ran 2042 tests`, Linux `OK (skipped=46)` twice, Windows `OK (skipped=132)`, Docker green |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met locally, CI pending | 2042 tests green in five chunks over all 39 modules; README counts machine-checked |
+| 14 | no regressions | met | run 51060077758 on `a4a637e`: `Ran 2042 tests` on both Linux versions, Windows and the Docker build, all four jobs success; the same 2042 green locally in five chunks over all 39 modules; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **Verdict: NOT ACCEPTED.** Items 9 and 10 are open: the real UI Automation path has

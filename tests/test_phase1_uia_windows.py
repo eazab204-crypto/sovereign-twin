@@ -22,7 +22,10 @@ What is asserted, and against what:
   Windows rather than against its own reasoning;
 * the effective Enter target is checked by *asking Windows which control has the
   focus* after the test moves it, not by trusting the layer's opinion;
-* a control that Windows activates is compared with the control the layer named.
+* a control that Windows activates is compared with the control the layer named;
+* the COM apartment is exercised for real - initialisation, one automation object per
+  thread, a second thread getting its own - which is item 9 of the security
+  acceptance gate, and the item a hosted runner cannot fill at all.
 """
 
 from __future__ import annotations
