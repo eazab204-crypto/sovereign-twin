@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 118 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 120 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1019,13 +1019,15 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-118 commits, then this document, which is the 119th. Its own sha
+120 commits, then this document, which is the 121st. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 119.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 121.
 
 ```
 this commit  The report's numbers are this run's numbers
+aa24982 The boundary drawn against the code, with what is still open marked not approved
+ad196de Four properties, each with a test that fails when it breaks, and seven holes closed
 e3bede6 The boundary moves to the function that inserts the events
 22c3297 The dispatcher demands a grant, and only the approval path mints one
 bca1965 Host agent: a security regression set for the destructive confirmation, and the gap it found
