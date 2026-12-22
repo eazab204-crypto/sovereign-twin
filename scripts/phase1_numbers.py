@@ -176,18 +176,30 @@ def check(report_text=None, document_text=None, readme_text=None) -> int:
             problems.append(f"report: 'gets {stated}' commits, but git says "
                             f"{data['commits']} (or {data['commits'] + 1} once this "
                             "commit lands)")
-    header = report[:report.index("## A.")]
-    if data["commits"] is not None:
-        for stated in re.findall(r"(\d+) commits", header):
-            # The header counts the branch before the commit that carries this document,
-            # the same number the generated list's own sentence states; when that
-            # sentence is absent, the branch count or one less is acceptable.
-            allowed = ({document_position} if document_position is not None
-                       else {data["commits"], data["commits"] - 1})
-            if int(stated) not in allowed:
-                problems.append(f"report header: '{stated} commits' but git says "
-                                f"{data['commits']} commits on the branch, one of which "
-                                "is this document")
+    # The report states how many commits precede the one that carries it, twice: in the
+    # header and in the sentence above the generated list. Those two must agree with no
+    # git at all, because a shallow CI checkout cannot count the branch and a check that
+    # goes quiet there is the defect this round is fixing.
+    sentence = re.search(r"(\d+) commits, then this document, which is the (\d+)"
+                         r"(?:st|nd|rd|th)", report)
+    if sentence is None:
+        problems.append("report: no 'N commits, then this document, which is the Mth' "
+                        "sentence")
+    else:
+        document_position = int(sentence.group(1))
+        if int(sentence.group(2)) != document_position + 1:
+            problems.append(f"report: '{document_position} commits, then this document, "
+                            f"which is the {sentence.group(2)}...' does not add up")
+        for stated in re.findall(r"(\d+) commits", report[:report.index("## A.")]):
+            if int(stated) != document_position:
+                problems.append(f"report header: '{stated} commits' but the list's own "
+                                f"sentence says {document_position} commits precede this "
+                                "document")
+        if data["commits"] is not None and document_position not in (
+                data["commits"], data["commits"] - 1):
+            problems.append(f"report: '{document_position} commits, then this document' "
+                            f"but git says {data['commits']} commits on the branch, one of "
+                            "which is this document")
 
     listing = commit_list()
     if listing:
@@ -211,19 +223,6 @@ def check(report_text=None, document_text=None, readme_text=None) -> int:
         if cited and cited != run_ids:
             problems.append(f"report: a gate row cites run {sorted(cited)} while section E "
                             f"cites {sorted(run_ids)}")
-
-    for stated, following in re.findall(r"(\d+) commits, then this document, which is the "
-                                       r"(\d+)(?:st|nd|rd|th)", report):
-        document_position = int(stated)
-        if int(following) != int(stated) + 1:
-            problems.append(f"report: '{stated} commits, then this document, which is the "
-                            f"{following}...' does not add up")
-        # The sentence counts the commits before the one that carries the document:
-        # equal to the branch count until that commit lands, one less after it.
-        if data["commits"] is not None and int(stated) not in (data["commits"],
-                                                               data["commits"] - 1):
-            problems.append(f"report: '{stated} commits, then this document' but git says "
-                            f"{data['commits']}")
 
     number_word = (
         r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"

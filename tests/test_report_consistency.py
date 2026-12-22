@@ -90,7 +90,28 @@ class TestTheDocumentsAgreeWithTheCode(unittest.TestCase):
                           "Seventy-one commits, then this document", report, count=1),
                    "count in words")
 
+        with self.subTest(mutation="an ordinal that does not follow the count"):
+            refuse(re.sub(r"which is the \d+(?:st|nd|rd|th)", "which is the 9th", report,
+                          count=1), "does not add up")
+
+        with self.subTest(mutation="header count in a checkout that cannot see the branch"):
+            # CI checks out shallow, so the header is compared with the list's own
+            # sentence there rather than with git. That comparison must still refuse.
+            mutated = re.sub(r"\d+ commits on top of the Phase 0 tip",
+                             "56 commits on top of the Phase 0 tip", report, count=1)
+            real_commits, real_list = numbers.commits, numbers.commit_list
+            numbers.commits = lambda: None
+            numbers.commit_list = lambda: None
+            try:
+                code, output = _check(numbers, report_text=mutated)
+            finally:
+                numbers.commits, numbers.commit_list = real_commits, real_list
+            self.assertEqual(code, 1, "a shallow checkout accepted a wrong header count")
+            self.assertIn("precede this document", output)
+
         with self.subTest(mutation="commit count that disagrees with git"):
+            if numbers.numbers()["commits"] is None:
+                self.skipTest("this checkout cannot count the branch's commits")
             refuse(re.sub(
                 r"\d+ commits, then this document, which is the \d+(?:st|nd|rd|th)",
                 "5 commits, then this document, which is the 6th", report, count=1),

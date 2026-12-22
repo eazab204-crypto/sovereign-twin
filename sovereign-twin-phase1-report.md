@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 73 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 74 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -472,13 +472,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-73 commits, then this document, which is the 74th. Its own sha
+74 commits, then this document, which is the 75th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 74.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 75.
 
 ```
 this commit  The report's numbers are this run's numbers
+0f8d108 The word guard sees the noun apart from the number, and vague quantities
 2065f59 The drift check passes on a full clone at the tip, and sees counts in words
 fbe7c4b The report carries the run on this commit, with the list and count generated
 3d2acc9 The predicted id comes from the control the resolver named
