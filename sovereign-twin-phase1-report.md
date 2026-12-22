@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 78 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 79 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -360,19 +360,21 @@ with no apartment fails the first one.
 **Defect B - `test_a_thread_that_ends_leaves_this_thread_untouched`.** It reported the
 worker's ownership and the main thread's usability and asserted only `ok`. Now, through
 `assert_a_finished_thread_leaves_this_thread_untouched`, it asserts that the worker
-produced a result, that the worker no longer owns an apartment when its thread has
-ended, that the worker changed neither this thread's apartment model nor its ownership,
-and that this thread's apartment is usable afterwards.
+produced a result, that the worker held a COM apartment of its own while its thread was
+alive (a worker that never initialised one proves nothing about a worker's cleanup), that
+the worker changed neither this thread's apartment model nor its ownership, and that this
+thread's apartment is still usable afterwards.
 
 **The proof that the assertions bite.** Both helpers take the module as a parameter, and
 `tests/test_phase1_activation.py` drives them with apartments that are wrong in one way
 each: ownership claimed by the module, no apartment before the call, ownership before
-the call, a refusal, a multi-threaded apartment; and for the worker, a worker that still
-owns, a worker that died, a worker with no result, a worker that changes this thread's
-ownership, and one that changes its apartment model. Each case asserts not only that an
-assertion failed but that the *named* one failed. Removing the ownership assertion from
-the helper fails the suite (`AssertionError: AssertionError not raised`), and so does
-removing the ownership comparison from the isolation helper. These run on Linux, so the
+the call, a refusal, a multi-threaded apartment; and for the worker, one that never held
+an apartment, one that did not initialise its own, one that died, one with no result, one
+that changes this thread's ownership, and one that changes its apartment model. Each case
+asserts not only that an assertion failed but that the *named* one failed. Deleting an
+assertion from a helper fails the suite with `AssertionError: AssertionError not raised` -
+shown for the ownership assertion, for the worker-held-an-apartment assertion, and for
+the ownership comparison in the isolation helper. These run on Linux, so the
 proof is part of every CI job rather than waiting for the owner's machine.
 
 ## D2. The security acceptance gate
@@ -587,13 +589,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-78 commits, then this document, which is the 79th. Its own sha
+79 commits, then this document, which is the 80th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 79.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 80.
 
 ```
 this commit  The report's numbers are this run's numbers
+3fc2482 The two COM acceptance tests assert every claim they print
 189a57e Section E cites the run on the commit that carries the code, and the guard says what it misses
 6bf1380 Three Enter counts instead of one, and a Tab scenario that records what Windows did
 8c4d2ad Section E cites the run on the last commit that changes code

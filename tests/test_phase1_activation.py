@@ -558,19 +558,23 @@ class TestTheComApartmentLifecycle(unittest.TestCase):
         from tests.test_phase1_uia_windows import (
             assert_a_finished_thread_leaves_this_thread_untouched)
 
-        def worker_returning(result):
-            return lambda: {"result": result}
+        def worker_returning(record):
+            return lambda: {"result": record}
 
         def worker_that_errors():
             return {"error": "RuntimeError: the worker thread died"}
 
         honest = _ApartmentStand(owned=False)
         assert_a_finished_thread_leaves_this_thread_untouched(
-            self, honest, worker_returning(False))
+            self, honest, worker_returning({"kind": "sta", "owned": True}))
 
         broken = {
-            "the worker thread's apartment was still owned after the thread ended":
-                (_ApartmentStand(owned=False), worker_returning(True)),
+            "the worker thread never held a COM apartment":
+                (_ApartmentStand(owned=False),
+                 worker_returning({"kind": "none", "owned": True})),
+            "the worker thread did not initialise an apartment of its own":
+                (_ApartmentStand(owned=False),
+                 worker_returning({"kind": "sta", "owned": False})),
             "the worker thread died":
                 (_ApartmentStand(owned=False), worker_that_errors),
             "the worker thread produced no result":
@@ -589,13 +593,13 @@ class TestTheComApartmentLifecycle(unittest.TestCase):
         def worker_changing_ownership():
             def run():
                 shared.owned = True
-                return {"result": False}
+                return {"result": {"kind": "sta", "owned": True}}
             return run
 
         def worker_changing_the_model():
             def run():
                 shared.kind = "mta"
-                return {"result": False}
+                return {"result": {"kind": "sta", "owned": True}}
             return run
 
         for expected, run in (

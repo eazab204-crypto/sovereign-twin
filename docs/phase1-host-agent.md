@@ -621,8 +621,8 @@ python -m tests.test_phase1_uia_windows        # PASS/FAIL/SKIP per check, then 
 ```
 
 The COM checks assert each claim they print rather than asserting only that the call
-succeeded: an apartment that already exists is used and not owned, a worker thread's
-apartment is gone when its thread ends, and neither the worker nor its cleanup changes
+succeeded: an apartment that already exists is used and not owned, a worker thread holds
+an apartment of its own while it runs, and neither the worker nor its cleanup changes
 this thread's apartment or ownership. Each of those invariants has a case in
 `tests/test_phase1_activation.py` that breaks it and asserts the *named* assertion
 fails, so the checks are proved to bite without a Windows machine.

@@ -325,8 +325,14 @@ def check(report_text=None, document_text=None, readme_text=None) -> int:
         r"|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)")
     vague = r"dozen|dozens|couple|half|several|handful|majority|scores"
     quantity = rf"{number_word}|{vague}"
+    # The generated commit list is git's text, not a claim in the report: a commit
+    # subject may say "two tests" without being a number this document states.
+    prose = report
+    block_start = report.find("```\nthis commit")
+    if block_start != -1:
+        prose = report[:block_start] + report[report.index("```", block_start + 3):]
     for match in re.finditer(rf"(?<![\w-])({quantity})\b[^.\n]{{0,40}}?"
-                             r"\b(checks|commits|tests)\b", report, flags=re.I):
+                             r"\b(checks|commits|tests)\b", prose, flags=re.I):
         problems.append(f"report: '{match.group(1)} ... {match.group(2)}' is a count in "
                         "words, which no check can compare; write it as digits")
 

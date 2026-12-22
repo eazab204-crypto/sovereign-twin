@@ -304,15 +304,25 @@ def assert_an_existing_apartment_is_used_and_not_owned(case, uia):
 
 
 def assert_a_finished_thread_leaves_this_thread_untouched(case, uia, run_worker):
-    """The worker's cleanup must not touch this thread, and that is asserted, not printed."""
+    """The worker held an apartment of its own, and its thread left this one untouched.
+
+    `run_worker()` returns the worker thread's own record: `{"kind": ..., "owned": ...}`
+    read on that thread while it is alive. A worker that never initialised an apartment
+    proves nothing about a worker's cleanup, so that is asserted too - it was the state
+    that got past the first version of this check.
+    """
     kind_before, _ = uia._apartment_type()
     owned_before = uia._state().owned
     seen = run_worker()
     case.assertNotIn("error", seen, seen.get("error"))
     case.assertIn("result", seen, "the worker thread produced no result")
-    case.assertFalse(seen["result"],
-                     "the worker thread's apartment was still owned after the thread "
-                     "ended, so its cleanup did not happen on that thread")
+    worker = seen["result"]
+    case.assertIn(worker.get("kind"), ("sta", "mta"),
+                  "the worker thread never held a COM apartment, so this check proves "
+                  "nothing about a worker's cleanup")
+    case.assertTrue(worker.get("owned"),
+                    "the worker thread did not initialise an apartment of its own, so "
+                    "there was nothing for its thread to leave behind")
     case.assertEqual(uia._apartment_type()[0], kind_before,
                      "the worker thread changed this thread's apartment model")
     case.assertEqual(uia._state().owned, owned_before,
@@ -1148,12 +1158,13 @@ class TestRealComApartment(unittest.TestCase):
 
         def work():
             uia._automation()
-            return uia._state().owned
+            kind, _ = uia._apartment_type()
+            return {"kind": kind, "owned": uia._state().owned}
 
         seen, reason = assert_a_finished_thread_leaves_this_thread_untouched(
             self, uia, lambda: self._thread(work))
         self._report("a finished thread leaves this thread's apartment usable", True,
-                     f"worker owned {seen['result']}, main thread reason {reason!r}")
+                     f"worker {seen['result']}, main thread reason {reason!r}")
 
 
 def main() -> int:
