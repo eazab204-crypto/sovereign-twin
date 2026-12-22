@@ -31,3 +31,4 @@ downloads/
 state/
 # His memory: private, outside the tree, never committed.
 memory/
+node_modules/
