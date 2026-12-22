@@ -150,6 +150,10 @@ https://github.com/eazab204-crypto/sovereign-twin/actions/runs/50992867152
 | Windows 3.10 (windows-latest) | success | `Ran 1874 tests in 140.977s`, `OK (skipped=117)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
+The commits after `43eb068` change this document only. Run 50993867507 on `480051f`
+repeats the result with the same numbers: `Ran 1874 tests`, `OK (skipped=30)` on both
+Linux jobs and `OK (skipped=117)` on Windows, Docker green.
+
 Skips on the Windows runner: 117, every one with a written reason. The printed reason
 lines are 40 POSIX permission bits, 40 POSIX shell-script fake engines, 27 missing
 real browser, 6 `setrlimit`, 2 `killpg`, 1 `flock`, 1 fake Blender and 1 Playwright -
