@@ -160,8 +160,24 @@ def _element(element: Any) -> Dict[str, Any]:
         "visible": not bool(getattr(element, "CurrentIsOffscreen", False)),
         "focused": True,
         "patterns": _patterns(element),
+        # UIA_IsDefaultPropertyId: the control a dialog's Enter would activate. A
+        # provider that does not expose it leaves this False, which the classification
+        # reads as "no default known" and treats as a question when buttons exist.
+        "default": _is_default(element),
         "children": [],
     }
+
+
+def _is_default(element: Any) -> bool:
+    try:
+        if bool(getattr(element, "CurrentIsDefault", False)):
+            return True
+    except Exception:  # noqa: BLE001 - a provider that refuses says nothing
+        pass
+    try:
+        return bool(element.GetCurrentPropertyValue(30016))  # UIA_IsDefaultPropertyId
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _automation() -> Any:

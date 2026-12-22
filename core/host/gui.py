@@ -390,7 +390,10 @@ def classify_click(element: Optional[Mapping[str, Any]], *,
 def classify_key(key: Any, modifiers: Sequence[Any] = (), *,
                  focused: Optional[Mapping[str, Any]] = None,
                  window_title: str = "", dialog_text: str = "",
-                 source: str = "uia", operation: str = "key.press") -> GuiTarget:
+                 source: str = "uia", operation: str = "key.press",
+                 selection_expanded: bool = False,
+                 default_button: Optional[Mapping[str, Any]] = None,
+                 buttons_present: bool = False) -> GuiTarget:
     """A keystroke: a key that activates something takes the focus's judgement.
 
     Typing letters into an edit is not an activation and is not touched. Enter and
@@ -404,7 +407,8 @@ def classify_key(key: Any, modifiers: Sequence[Any] = (), *,
     held = tuple(normalise_name(item) for item in modifiers or ())
     if pressed in ("delete", "backspace") and not held:
         return _delete_key(pressed, focused=focused, window_title=window_title,
-                           dialog_text=dialog_text, source=source, operation=operation)
+                           dialog_text=dialog_text, source=source, operation=operation,
+                           selection_expanded=selection_expanded)
     for shortcut_key, shortcut_modifiers in DESTRUCTIVE_SHORTCUTS:
         if pressed == shortcut_key and set(held) == set(shortcut_modifiers):
             return _finish(GuiTarget(identified=True, destructive=True,
@@ -426,6 +430,25 @@ def classify_key(key: Any, modifiers: Sequence[Any] = (), *,
                        window_title=window_title)
     target = classify(focused, window_title=window_title, dialog_text=dialog_text,
                       source=source, operation=operation)
+    if pressed in ("enter", "return"):
+        effective = _effective_enter_target(focused=focused, default_button=default_button,
+                                            buttons_present=buttons_present)
+        if effective is not None:
+            judged = classify(effective[0], window_title=window_title,
+                              dialog_text=dialog_text, source=source,
+                              operation=operation)
+            if judged.destructive or not judged.identified:
+                return _finish(GuiTarget(identified=judged.identified, destructive=True,
+                                         kind=judged.kind,
+                                         reason=(f"{pressed} would activate the dialog's "
+                                                 f"default control, not the focused one: "
+                                                 f"{judged.reason}"),
+                                         source=judged.source, role=judged.role,
+                                         name=judged.name,
+                                         automation_id=judged.automation_id,
+                                         dialog=judged.dialog, control=judged.control),
+                               operation=operation, dialog_text=dialog_text,
+                               window_title=window_title)
     if not target.identified:
         return _finish(GuiTarget(identified=False, destructive=True,
                                  kind=target.kind,
@@ -449,6 +472,75 @@ def classify_key(key: Any, modifiers: Sequence[Any] = (), *,
                              control=target.control),
                    operation=operation, dialog_text=dialog_text,
                    window_title=window_title)
+
+
+#: How long a selection made by Ctrl+A stays relevant. Short on purpose: a selection
+#: the owner made two minutes ago is not the selection Delete would remove now, and a
+#: stale one is worse than none.
+SEQUENCE_TTL_S = 120.0
+
+#: Keys that expand the selection to everything. Ctrl+A is the one every toolkit has.
+SELECT_ALL_KEYS: Tuple[str, ...] = ("a",)
+
+
+@dataclass(frozen=True)
+class KeyState:
+    """What the last keystrokes did, so a sequence can be judged as a sequence.
+
+    Held by the facade, not by this module: the judgement is a function, the memory
+    of what happened is the caller's. It is bounded by a window, a control, a context
+    digest and a lifetime, and every one of those is checked before it is believed.
+    """
+
+    window: int = 0
+    control: str = ""
+    context: str = ""
+    selection_expanded: bool = False
+    at: float = 0.0
+    last_key: str = ""
+
+    def live(self, *, window: int, control: str, context: str, now: float,
+             ttl_s: float = SEQUENCE_TTL_S) -> bool:
+        """Is this state about the same window, control and context, and recent?"""
+        if not self.selection_expanded:
+            return False
+        if int(window) != int(self.window or 0):
+            return False
+        if str(control) != str(self.control or ""):
+            return False
+        if str(context) != str(self.context or ""):
+            return False
+        return (float(now) - float(self.at or 0.0)) <= float(ttl_s)
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {"window": self.window, "control": self.control, "context": self.context,
+                "selection_expanded": self.selection_expanded, "at": self.at,
+                "last_key": self.last_key}
+
+
+def is_select_all(key: Any, modifiers: Sequence[Any] = ()) -> bool:
+    """Ctrl+A, in the spellings a caller might send."""
+    pressed = normalise_name(key)
+    held = {normalise_name(item) for item in modifiers or ()}
+    return pressed in SELECT_ALL_KEYS and "ctrl" in held
+
+
+def next_key_state(previous: Optional[KeyState], key: Any, modifiers: Sequence[Any] = (), *,
+                   window: int, control: str, context: str, now: float) -> KeyState:
+    """The state after one key, or a fresh one when the context has moved on."""
+    pressed = normalise_name(key)
+    held = tuple(normalise_name(item) for item in modifiers or ())
+    base = previous if previous is not None else KeyState()
+    same_place = (int(base.window or 0) == int(window) and
+                  str(base.control or "") == str(control) and
+                  str(base.context or "") == str(context))
+    expanded = base.selection_expanded if same_place else False
+    at = base.at if same_place else 0.0
+    if is_select_all(key, modifiers):
+        expanded, at = True, float(now)
+    return KeyState(window=int(window), control=str(control), context=str(context),
+                    selection_expanded=bool(expanded), at=float(at),
+                    last_key="+".join(list(held) + [pressed]) if held else pressed)
 
 
 def chain_under_point(nodes: Sequence[Mapping[str, Any]], x: int, y: int) -> List[Dict[str, Any]]:
@@ -483,9 +575,50 @@ def chain_under_point(nodes: Sequence[Mapping[str, Any]], x: int, y: int) -> Lis
     return chain
 
 
+def _effective_enter_target(*, focused: Optional[Mapping[str, Any]],
+                            default_button: Optional[Mapping[str, Any]],
+                            buttons_present: bool) -> Optional[Tuple[Optional[Mapping[str, Any]], str]]:
+    """Which control Enter would actually activate, and why.
+
+    Windows activates the dialog's default button when the focus does not take Enter
+    itself. A focused button takes it; a focused text field may take it as a newline
+    or pass it on; anything else passes it to the default. So:
+
+    * the focused control is a button or a menu item - Enter activates that;
+    * the focused control is a text field - ambiguous, and the default button decides
+      when there is one;
+    * anything else - the default button decides.
+
+    When the window has buttons but none of them can be identified as the default, the
+    answer is "cannot be told", which asks. When the window has no buttons at all,
+    there is no default to activate and Enter is ordinary.
+    """
+    role = str((focused or {}).get("role") or "").casefold()
+    focused_is_button = role in ("button", "splitbutton", "menuitem")
+    if focused_is_button and default_button is not None:
+        # The focus is a button and the dialog has a default. Which one Enter takes
+        # depends on the toolkit, and a destructive default makes that ambiguity a
+        # question rather than a guess.
+        if control_identity(focused) == control_identity(default_button):
+            return None
+        return default_button, "the dialog's default button, while the focus is elsewhere"
+    if focused_is_button:
+        # Enter activates the button that has the focus, which is judged by the focus.
+        return None
+    if default_button:
+        return default_button, "the dialog's default button"
+    if buttons_present:
+        # The focus is not a button, buttons exist, and none of them can be identified
+        # as the default: which control Enter would activate cannot be told. That is a
+        # question rather than a pass, and it is the state every Win32-only window is
+        # in, because that tree does not say which button is the default.
+        return ({}, "an unidentifiable default button")
+    return None
+
+
 def _delete_key(pressed: str, *, focused: Optional[Mapping[str, Any]],
                 window_title: str, dialog_text: str, source: str,
-                operation: str) -> GuiTarget:
+                operation: str, selection_expanded: bool = False) -> GuiTarget:
     """The Delete key, judged by what has the focus and what is selected.
 
     Delete is two different keys. In a text field it removes the character after the
@@ -511,10 +644,22 @@ def _delete_key(pressed: str, *, focused: Optional[Mapping[str, Any]],
     common = dict(source=source, role=role, name=name, automation_id=automation_id,
                   dialog=dialog, control=identity)
 
-    if role in TEXT_ROLES:
+    if role == "edit" or (role in TEXT_ROLES and not selection_expanded):
+        # Ctrl+A then Delete in a text field is still text editing: it removes the
+        # text, which is what the field is for. This is the case the sequence rule
+        # must not break. A document area without a select-all is the same.
+        note = " (the whole text, after a select-all)" if selection_expanded else ""
         return done(GuiTarget(identified=True, destructive=False, kind=NON_INTERACTIVE,
                               reason=(f"{pressed} in {name or role!r} edits text at the "
-                                      "caret"), **common))
+                                      f"caret{note}"), **common))
+    if role in TEXT_ROLES and selection_expanded:
+        # A document area is where a canvas application draws. Without a select-all a
+        # Delete there is editing; after one, what it removes is everything the
+        # document holds, which may be every object on the canvas.
+        return done(GuiTarget(identified=True, destructive=True,
+                              kind=IDENTIFIED_DESTRUCTIVE,
+                              reason=(f"{pressed} after a select-all in a {role}, which "
+                                      "selects everything it holds"), **common))
 
     patterns = tuple(str(item) for item in (focused.get("patterns") or ()))
     selected = bool(focused.get("selected")) or "selection_item" in patterns
@@ -525,6 +670,15 @@ def _delete_key(pressed: str, *, focused: Optional[Mapping[str, Any]],
                               kind=IDENTIFIED_DESTRUCTIVE,
                               reason=(f"{pressed} with {name or automation_id!r} focused, "
                                       f"which says {word!r}"), **common))
+    if selection_expanded:
+        # Something expanded the selection in this control - Ctrl+A - and the control
+        # is not a text field, so what Delete removes is the selection, not a
+        # character. A list, a grid, a tree: the selection is objects.
+        return done(GuiTarget(identified=True, destructive=True,
+                              kind=IDENTIFIED_DESTRUCTIVE,
+                              reason=(f"{pressed} after a select-all in "
+                                      f"{name or role or 'this control'}, which selects "
+                                      "everything the control holds"), **common))
     if role in SELECTION_ROLES or selected:
         return done(GuiTarget(identified=True, destructive=True,
                               kind=IDENTIFIED_DESTRUCTIVE,
@@ -560,6 +714,26 @@ def element_under_point(nodes: Sequence[Mapping[str, Any]], x: int, y: int) -> O
         if role not in NON_ACTIVATING_ROLES:
             return node
     return chain[-1] if chain else None
+
+
+def default_button(nodes: Sequence[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The control the dialog's Enter would activate, when the provider says which.
+
+    UI Automation marks it with ``UIA_IsDefaultPropertyId``; the Win32 child tree does
+    not say at all, which is why a Win32-only window with buttons asks rather than
+    assuming there is no default.
+    """
+    for node in _walk_nodes(nodes):
+        if node.get("default") and str(node.get("role") or "").casefold() in (
+                "button", "splitbutton"):
+            return dict(node)
+    return None
+
+
+def _walk_nodes(nodes: Any) -> Any:
+    for node in nodes or ():
+        yield node
+        yield from _walk_nodes(node.get("children") or ())
 
 
 def focused_element(nodes: Sequence[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:

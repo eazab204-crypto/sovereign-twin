@@ -152,6 +152,10 @@ class WindowsHostAgent:
             receipt.risk = spec.risk
         except HostError as exc:
             return self._finish(receipt, Status.FAILED, error=exc)
+        if operation.split(".", 1)[0] in ("mouse", "text"):
+            # A click, a drag or typing changes what is selected, so whatever the keys
+            # had built no longer describes the world.
+            self._forget_sequence()
         input_target = self._input_target(operation, params)
         if input_target and input_target.get("gui"):
             # What the input would land on, in the receipt: which window, which
@@ -294,6 +298,36 @@ class WindowsHostAgent:
             raise box["error"]
         return box.get("value")
 
+    # ------------------------------------------------------- key sequence state
+    def _sequence_state(self) -> Dict[str, Any]:
+        state = getattr(self, "_key_state", None)
+        if state is None:
+            state = {"value": None}
+            self._key_state = state
+        return state
+
+    def _remember_key(self, operation: str, params: Mapping[str, Any], handle: int,
+                      control: str, context: str) -> None:
+        """Record what this key did, so the next one can be judged as a sequence."""
+        now = float(self.clock())
+        key = self._key_of(operation, params)
+        modifiers = params.get("modifiers") or (params.get("keys") or [])[:-1]
+        state = self._sequence_state()
+        state["value"] = gui_module.next_key_state(
+            state["value"], key, tuple(modifiers), window=int(handle),
+            control=str(control), context=str(context), now=now)
+
+    def _selection_expanded(self, handle: int, control: str, context: str) -> bool:
+        state = (self._sequence_state().get("value"))
+        if state is None:
+            return False
+        return state.live(window=int(handle), control=str(control),
+                          context=str(context), now=float(self.clock()))
+
+    def _forget_sequence(self) -> None:
+        """A click, a drag, a scroll or typing ends whatever the keys had built."""
+        self._sequence_state()["value"] = None
+
     # ------------------------------------------------------------- drivers
     def _input_target(self, operation: str, params: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         """Which window an input action would land on, as far as it can be told.
@@ -363,20 +397,38 @@ class WindowsHostAgent:
                 source=source, operation=operation)
             return judged.as_dict()
         element = gui_module.focused_element(nodes)
+        context = gui_module.context_digest(window_title=window_title, dialog_text=dialog,
+                                            control=gui_module.control_identity(element),
+                                            kind="", destructive=False,
+                                            operation=operation)
+        expanded = self._selection_expanded(int(handle),
+                                            gui_module.control_identity(element), context)
+        default_button = gui_module.default_button(nodes)
+        buttons_present = any(str(node.get("role") or "").casefold() in
+                              ("button", "splitbutton")
+                              for node in gui_module._walk_nodes(nodes))
         if element is None and not tree.get("available"):
             judged = gui_module.classify_key(
                 self._key_of(operation, params), tuple(params.get("modifiers") or ()),
                 focused=None, window_title=window_title, dialog_text=dialog,
-                source="none", operation=operation)
+                source="none", operation=operation, selection_expanded=expanded,
+                default_button=default_button, buttons_present=buttons_present)
             payload = judged.as_dict()
             reason = str(tree.get("reason") or "the control tree could not be read")
             payload["reason"] = f"{payload['reason']} ({reason})"
             return payload
-        return gui_module.classify_key(self._key_of(operation, params),
-                                       tuple(params.get("modifiers") or ()),
-                                       focused=element, window_title=window_title,
-                                       dialog_text=dialog, source=source,
-                                       operation=operation).as_dict()
+        judged = gui_module.classify_key(self._key_of(operation, params),
+                                         tuple(params.get("modifiers") or ()),
+                                         focused=element, window_title=window_title,
+                                         dialog_text=dialog, source=source,
+                                         operation=operation, selection_expanded=expanded,
+                                         default_button=default_button,
+                                         buttons_present=buttons_present)
+        payload = judged.as_dict()
+        # Remember this key for the next one, unless it was a click-like input.
+        self._remember_key(operation, params, int(handle),
+                           gui_module.control_identity(element), context)
+        return payload
 
     @staticmethod
     def _key_of(operation: str, params: Mapping[str, Any]) -> str:

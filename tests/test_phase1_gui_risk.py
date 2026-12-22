@@ -795,3 +795,165 @@ class TestAKeyCarriesTheKindOfTheControlItWouldActivate(unittest.TestCase):
         key = gui.classify_key("Enter", focused=None)
         self.assertEqual(key.kind, gui.UNIDENTIFIED)
         self.assertTrue(key.asks)
+
+
+class TestASequenceIsJudgedAsASequence(GuiCase):
+    """Ctrl+A then Delete is one action, not two keys."""
+
+    def _list(self, *, role: str = "listitem", name: str = "report.pdf"):
+        self.controls({"role": role, "name": name, "automation_id": "",
+                       "rect": {"left": 0, "top": 0, "width": 400, "height": 200},
+                       "enabled": True, "visible": True, "patterns": [],
+                       "focused": True, "children": []})
+
+    def _press(self, key: str, modifiers=()):
+        return self.agent.execute("key.press", {"key": key,
+                                                "modifiers": list(modifiers),
+                                                "window": self.window})
+
+    def test_ctrl_a_then_delete_in_a_file_list_asks(self):
+        self._list()
+        first = self._press("a", ["ctrl"])
+        self.assertEqual(first["status"], Status.VERIFIED_SUCCESS, first)
+        second = self._press("Delete")
+        self.assertEqual(second["status"], Status.APPROVAL_REQUIRED, second)
+        self.assertIn("select-all", second["approval"]["reason"].lower())
+
+    def test_ctrl_a_then_delete_in_a_data_grid_asks(self):
+        self._list(role="dataitem", name="Order 1042")
+        self._press("a", ["ctrl"])
+        receipt = self._press("Delete")
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+
+    def test_ctrl_a_then_delete_in_a_text_editor_does_not_ask(self):
+        # The case the rule must not break: select all, delete, type again.
+        self.controls({"role": "edit", "name": "Body", "automation_id": "Body",
+                       "rect": {"left": 0, "top": 0, "width": 400, "height": 200},
+                       "enabled": True, "visible": True, "patterns": ["value"],
+                       "focused": True, "children": []})
+        self._press("a", ["ctrl"])
+        receipt = self._press("Delete")
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+
+    def test_ctrl_a_then_backspace_in_a_file_list_asks(self):
+        self._list()
+        self._press("a", ["ctrl"])
+        receipt = self._press("Backspace")
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+
+    def test_a_click_between_the_keys_clears_the_selection_state(self):
+        # A document area is editing until something selects all of it.
+        self.controls({"role": "document", "name": "canvas", "automation_id": "",
+                       "rect": {"left": 0, "top": 0, "width": 800, "height": 600},
+                       "enabled": True, "visible": True, "patterns": [],
+                       "focused": True, "children": []})
+        self._press("a", ["ctrl"])
+        self.assertEqual(self._press("Delete")["status"], Status.APPROVAL_REQUIRED)
+        # A click moves the selection, so the select-all no longer describes anything.
+        self.agent.execute("mouse.click", {"x": 700, "y": 550})
+        receipt = self._press("Delete")
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+
+    def test_changing_the_control_clears_the_selection_state(self):
+        self._list()
+        self._press("a", ["ctrl"])
+        # Focus moves to a text field: the select-all was about the list.
+        self.controls({"role": "edit", "name": "Filter", "automation_id": "Filter",
+                       "rect": {"left": 0, "top": 0, "width": 400, "height": 30},
+                       "enabled": True, "visible": True, "patterns": ["value"],
+                       "focused": True, "children": []})
+        receipt = self._press("Delete")
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+
+    def test_a_stale_selection_state_is_not_believed(self):
+        from core.host import gui
+
+        state = gui.next_key_state(None, "a", ["ctrl"], window=1, control="c",
+                                   context="x", now=100.0)
+        self.assertTrue(state.live(window=1, control="c", context="x", now=150.0))
+        self.assertFalse(state.live(window=1, control="c", context="x",
+                                    now=100.0 + gui.SEQUENCE_TTL_S + 1))
+        self.assertFalse(state.live(window=2, control="c", context="x", now=150.0))
+
+    def test_an_unidentifiable_focus_after_select_all_still_asks(self):
+        self.backend.add_gui(self.window, [])
+        self._press("a", ["ctrl"])
+        receipt = self._press("Delete")
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+
+
+class TestEnterMayActivateTheDefaultButton(GuiCase):
+    """The focused control is not always the control Enter activates."""
+
+    def _dialog(self, *, default: str = "Delete", focus: str = "Cancel",
+                default_identifiable: bool = True):
+        buttons = [self.button("Cancel", x=200, y=500, focused=focus == "Cancel"),
+                   self.button(default, x=320, y=500, focused=focus == default)]
+        if default_identifiable:
+            for button in buttons:
+                if button["name"] == default:
+                    button["default"] = True
+        self.controls(self.dialog("Delete this project? This cannot be undone.", *buttons))
+
+    def _enter(self):
+        return self.agent.execute("key.press", {"key": "Enter", "window": self.window})
+
+    def test_focus_on_cancel_with_a_destructive_default_asks(self):
+        self._dialog(default="Delete", focus="Cancel")
+        receipt = self._enter()
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertIn("default", receipt["approval"]["reason"].lower())
+
+    def test_focus_in_a_text_field_with_a_destructive_default_asks(self):
+        button = self.button("Delete", x=320, y=500)
+        button["default"] = True
+        self.controls(self.dialog("Delete this project? This cannot be undone.",
+                                  self.button("Cancel", x=200, y=500), button,
+                                  self.button("Notes", x=20, y=100, role="edit",
+                                              focused=True)))
+        receipt = self._enter()
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+
+    def test_focus_on_an_ordinary_control_with_a_harmless_default_does_not_ask(self):
+        self._dialog(default="Save", focus="Cancel")
+        receipt = self._enter()
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+
+    def test_a_window_with_buttons_and_no_identifiable_default_asks(self):
+        # The focus is not a button, buttons exist, and nothing says which one Enter
+        # would activate. That is the case that must not pass.
+        self.controls(self.dialog(
+            "Delete this project? This cannot be undone.",
+            self.button("Delete", x=320, y=500),
+            self.button("Cancel", x=200, y=500),
+            self.button("Notes", x=20, y=100, role="pane", focused=True)))
+        receipt = self._enter()
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertIn("default", receipt["approval"]["reason"].lower())
+
+    def test_a_window_with_no_buttons_does_not_ask(self):
+        self.controls({"role": "document", "name": "page", "automation_id": "",
+                       "rect": {"left": 0, "top": 0, "width": 400, "height": 300},
+                       "enabled": True, "visible": True, "patterns": [],
+                       "focused": True, "children": []})
+        receipt = self._enter()
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+
+    def test_a_default_button_that_changes_after_approval_invalidates_it(self):
+        self._dialog(default="Delete", focus="Cancel")
+        asked = self.agent.request_approval("key.press", {"key": "Enter",
+                                                          "window": self.window})
+        self._dialog(default="Save", focus="Cancel")
+        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window},
+                                     approval_token=asked["token"])
+        # The action is now harmless, so it needs no approval; the old approval is not
+        # spent on it either, and nothing destructive happens.
+        self.assertIn(receipt["status"], (Status.VERIFIED_SUCCESS, Status.DENIED), receipt)
+        self.assertEqual(len(self.backend.window(self.window).keys), 1)
+
+    def test_the_default_button_is_part_of_the_receipt(self):
+        self._dialog(default="Delete", focus="Cancel")
+        receipt = self._enter()
+        self.assertIn("delete", receipt["gui"]["reason"].lower())
+        self.assertIn("ctx=", receipt["gui"]["control"])
