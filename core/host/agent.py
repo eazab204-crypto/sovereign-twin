@@ -39,6 +39,7 @@ from core.host import risk as risk_module
 from core.host import verify as verify_module
 from core.host.backend import HostBackend, Rect
 from core.host.commands import CommandRunner, CommandResult
+from core.host import resources as resources_module
 from core.host.errors import (
     ApprovalRequired,
     HostError,
@@ -84,6 +85,7 @@ class WindowsHostAgent:
         session_id: str = "",
         agent_id: str = "",
         timezone_name: str = "",
+        resources: Optional[Any] = None,
     ) -> None:
         self.backend = backend
         self.policy = policy
@@ -98,6 +100,10 @@ class WindowsHostAgent:
         self.session_id = str(session_id or "")
         self.agent_id = str(agent_id or "")
         self.timezone_name = str(timezone_name or "")
+        # What this agent may spend on a machine that also does the owner's work:
+        # threads it starts and buffers it sizes itself. The default is a budget a 16 GB
+        # laptop carries alongside an editor and a browser.
+        self.resources = resources if resources is not None else resources_module.ResourceGuard()
         self.retries = max(0, int(retries))
         self.evidence_dir = Path(evidence_dir) if evidence_dir else None
         if self.evidence_dir is None:
@@ -351,7 +357,21 @@ class WindowsHostAgent:
                 box["value"] = inherited.run(call)
             except BaseException as exc:  # noqa: BLE001 - re-raised in the caller's thread
                 box["error"] = exc
+            finally:
+                # Released by the thread that took it: a thread stuck in a Win32 call
+                # keeps its slot until it ends, which is the honest accounting.
+                self.resources.release_thread()
 
+        # An abandoned call keeps its thread and its ledger entry, so the number of
+        # them is bounded too: a session that meets many hung calls must stop starting
+        # new ones rather than growing a table of threads nobody can stop.
+        abandoned = getattr(self, "_abandoned", None) or {}
+        if len(abandoned) >= int(self.resources.budget.ledger_size):
+            raise HostUnavailable(
+                f"{len(abandoned)} driver calls have been abandoned and are still "
+                "running in the operating system; no new call is started until they "
+                "end")
+        self.resources.acquire_thread(what=operation)
         thread = threading.Thread(target=run, name=f"host-{operation}", daemon=True)
         thread.start()
         thread.join(max(0.05, float(timeout_s)))

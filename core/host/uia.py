@@ -22,9 +22,11 @@ import os
 import queue
 import threading
 import time
+from collections import deque
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.host.errors import HostUnavailable
+from core.host.resources import DEFAULT_LEDGER_SIZE
 
 #: Control-type ids, named. Verified 2026-12-22 against the Windows SDK's
 #: UIAutomationClient.idl (module UIA_ControlTypeIds), which is the definition
@@ -520,7 +522,10 @@ class _StaWorker:
                 # Inside a call that cannot be interrupted: this thread is gone for good,
                 # and every later request would queue behind it and time out too.
                 self.poisoned = True
+                global _ABANDONED_DROPPED
                 with _ABANDONED_LOCK:
+                    if len(_ABANDONED) == _ABANDONED.maxlen:
+                        _ABANDONED_DROPPED += 1
                     _ABANDONED.append({"name": self.name,
                                        "thread": int(self._thread.ident or 0),
                                        "timeout_s": float(timeout),
@@ -551,14 +556,23 @@ _STA_LOCK = threading.Lock()
 #: Workers that were given up on, with the request that hung them. A thread stuck inside
 #: a Win32 call cannot be stopped from Python, so the honest record is that it exists and
 #: what it was doing; the registry is what makes the state visible instead of silent.
-_ABANDONED: List[Dict[str, Any]] = []
+#: Bounded, because a session that runs for a week must not turn its own history into a
+#: leak - and `abandoned_workers_dropped()` is what keeps the bounded list honest.
+_ABANDONED: "deque" = deque(maxlen=DEFAULT_LEDGER_SIZE)
+_ABANDONED_DROPPED = 0
 _ABANDONED_LOCK = threading.Lock()
 
 
 def abandoned_workers() -> List[Dict[str, Any]]:
-    """Every worker this module gave up on, oldest first, as a copy."""
+    """The workers this module gave up on, oldest first, as a copy."""
     with _ABANDONED_LOCK:
         return [dict(entry) for entry in _ABANDONED]
+
+
+def abandoned_workers_dropped() -> int:
+    """How many entries the bounded ledger has dropped, so a reader knows what it sees."""
+    with _ABANDONED_LOCK:
+        return int(_ABANDONED_DROPPED)
 
 
 def _sta_worker() -> _StaWorker:

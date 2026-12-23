@@ -675,7 +675,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2242 tests, no network
+python -m unittest discover -s tests -t .          # 2254 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -783,6 +783,29 @@ nothing is killed and reported as hung, and the output kept in the receipt is bo
 what either prints when it fails, and what a project's own `-executeMethod` target does.
 Those need a real install, a real project and a real scene. Nothing in this tree says
 Unity interaction works, and no test in it has run either engine.
+
+## 9c. What the layer may spend
+
+The owner's machine is an i7-8665U with 16 GB, and it is doing his work at the same time.
+So the layer has an explicit budget, and going over it is a refusal that carries the
+numbers rather than an `OSError` or a swap storm somewhere else.
+
+| Bound | Default | Configured by | Over it |
+| --- | --- | --- | --- |
+| Threads this layer has live | 32 | `HOST_MAX_THREADS` | the call is refused, with the ceiling in the reason |
+| Memory it has reserved | 512 MB | `HOST_MEMORY_CEILING_MB` | the reservation is refused before anything is allocated |
+| Entries in a ledger kept for the record | 64 | `HOST_LEDGER_SIZE` | the oldest are dropped, and the ledger says how many |
+
+Every driver call takes a thread slot and releases it when the thread ends, so a thread
+stuck in a Win32 call keeps its slot - which is the honest accounting, and the reason the
+budget refuses rather than waits: waiting for a slot held by a hung call is waiting for
+the hang to clear. The table of abandoned calls is bounded by the same ledger size, and a
+session that meets too many hung calls stops starting new ones instead of growing a table
+of threads nobody can stop.
+
+`ResourceGuard.usage()` reports what is live against each ceiling, and
+`ResourceGuard.refusals()` the refusals with their reasons - both bounded, both honest
+about what they dropped.
 
 ## 10. Known limitations
 

@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 154 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 155 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -612,7 +612,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2242 tests
+None of this is verified on his machine yet. It is verified where it can be: 2254 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -998,7 +998,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2242 tests green in chunks over all 44 modules.
+Local, this session: 2254 tests green in chunks over all 44 modules.
 
 ## F. Capability verification matrix
 
@@ -1153,13 +1153,14 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-154 commits, then this document, which is the 155th. Its own sha
+155 commits, then this document, which is the 156th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 155.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 156.
 
 ```
 this commit  The report's numbers are this run's numbers
+c58615c Unity and Blender run through their own command lines, and the runner is what is proved
 6cb10ee Every input receipt names the application the action belonged to
 428a3c3 A saga can be stopped, and its receipt says what it had already done
 646bfe4 B4 finds the focus the way the layer does, not only in the control tree
