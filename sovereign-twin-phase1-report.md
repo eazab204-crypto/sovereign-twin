@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 165 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 166 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -613,7 +613,7 @@ runs on a thread the test creates and disposes, and the module records the main 
 apartment before any import, after comtypes, and after this module.
 
 None of this is verified on his machine yet. It is verified where it can be, and this
-sentence says what was observed rather than what is expected: 2308 tests green on Linux
+sentence says what was observed rather than what is expected: 2318 tests green on Linux
 here, and the last complete CI run quoted in section E is the one whose four jobs all
 finished - a commit by commit list, not a blanket claim. Every new check fails against the
 commit before it.
@@ -1000,7 +1000,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2308 tests green in chunks over all 44 modules.
+Local, this session: 2318 tests green in chunks over all 44 modules.
 
 ## F. Capability verification matrix
 
@@ -1155,12 +1155,12 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-165 commits, then this document, which is the 166th. Its own sha
+166 commits, then this document, which is the 167th. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 166.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 167.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1172,6 +1172,7 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+184e71d The operation table says which version it is, and what a later phase may rely on
 47b6253 A receipt says what shape it is, so a later phase reads it instead of guessing
 7b0de84 A capped line says it was capped, and the story about the 32MB one is the measured one
 67cf728 The ceiling holds against a fast stream, and a read boundary neither loses nor invents

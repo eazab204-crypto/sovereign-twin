@@ -7,11 +7,12 @@ or a version a reader silently half-reads is how a durable record becomes a gues
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from core.host import receipts, risk
+from core.host import engines, receipts, risk
 
 
 class TestTheReceiptDeclaresItsShape(unittest.TestCase):
@@ -70,6 +71,46 @@ class TestAnOlderReceiptStillParses(unittest.TestCase):
         self.assertEqual(parsed["status"], receipts.Status.VERIFIED_SUCCESS)
 
 
+class TestAMissingFieldIsNeverFilledWithAPlausibleDefault(unittest.TestCase):
+    """A durable record must fail toward "I do not know", never toward a confident default.
+
+    A payload that never stated an outcome is not a failed action, and one that never
+    recorded a result is not "nothing happened". Both are receipts that do not say, and the
+    difference is the whole reason the schema exists.
+    """
+
+    def test_an_absent_status_is_not_reported_as_failed(self):
+        parsed = receipts.normalise_receipt({"action_id": "a1", "operation": "click"})
+        self.assertIsNone(parsed["status"], parsed)
+        self.assertTrue(any("status" in text and "required" in text
+                            for text in parsed["warnings"]), parsed["warnings"])
+
+    def test_an_absent_result_is_not_reported_as_nothing_happened(self):
+        parsed = receipts.normalise_receipt({"action_id": "a1", "operation": "click",
+                                             "status": receipts.Status.VERIFIED_SUCCESS})
+        self.assertIsNone(parsed["result"], parsed)
+        self.assertIsNone(parsed["parameters"], parsed)
+        self.assertIsNone(parsed["evidence"], parsed)
+
+    def test_every_required_field_is_a_key_even_when_the_payload_has_none(self):
+        parsed = receipts.normalise_receipt({})
+        self.assertEqual([name for name in receipts.REQUIRED_FIELDS if name not in parsed],
+                         [], "a reader following REQUIRED_FIELDS would get a KeyError")
+
+    def test_the_warning_names_the_fields_that_were_missing(self):
+        parsed = receipts.normalise_receipt({"action_id": "a1", "operation": "click"})
+        named = [text for text in parsed["warnings"] if "written without" in text]
+        self.assertTrue(named, parsed["warnings"])
+        for field in ("status", "result", "evidence"):
+            self.assertIn(field, named[0])
+
+    def test_a_complete_receipt_carries_no_such_warning(self):
+        complete = receipts.ActionReceipt(operation="click").as_dict()
+        parsed = receipts.normalise_receipt(complete)
+        self.assertEqual([text for text in parsed["warnings"] if "written without" in text],
+                         [])
+
+
 class TestAnUnknownShapeIsReportedRatherThanHalfRead(unittest.TestCase):
     def test_a_newer_version_is_named(self):
         payload = receipts.ActionReceipt(operation="click").as_dict()
@@ -93,8 +134,21 @@ class TestAnUnknownShapeIsReportedRatherThanHalfRead(unittest.TestCase):
 
     def test_a_line_that_could_not_be_parsed_is_reported_as_such(self):
         parsed = receipts.normalise_receipt({"unreadable": "{\"truncated\": "})
-        self.assertEqual(parsed["schema_version"], 0)
+        # None, not 0: zero is not a version, and a reader comparing numbers would have
+        # accepted it as one it understands.
+        self.assertIsNone(parsed["schema_version"])
+        self.assertEqual(parsed["schema"], "")
         self.assertTrue(parsed["warnings"], parsed)
+
+    def test_a_payload_that_is_not_a_receipt_has_no_version_to_mistake(self):
+        for payload in (["x"], "not a receipt", 7, None):
+            with self.subTest(payload=payload):
+                parsed = receipts.normalise_receipt(payload)
+                self.assertIsNone(parsed["schema_version"], parsed)
+                self.assertEqual(parsed["schema"], "")
+                self.assertTrue(parsed["warnings"], parsed)
+                self.assertEqual([name for name in receipts.REQUIRED_FIELDS
+                                  if name not in parsed], [])
 
 class TestTheOperationTableIsVersioned(unittest.TestCase):
     """A later phase reads the table's version instead of assuming what it saw once."""
@@ -129,3 +183,38 @@ class TestTheOperationTableIsVersioned(unittest.TestCase):
         self.assertFalse([key for key in described if callable(described[key])])
         for entry in described["operations"]:
             self.assertFalse([key for key in entry if callable(entry[key])], entry["name"])
+
+
+class TestTheEnginePayloadIsDeclaredToo(unittest.TestCase):
+    """The run receipt travels inside `result`, which is a plain dict.
+
+    Nothing above it would notice a field changing, and these are the fields a later phase
+    reads one by one - they moved five times in this block alone. So the payload has its
+    own declared shape, and the drift test covers it rather than only the envelope.
+    """
+
+    def _run_receipt(self):
+        profile = engines.EngineProfile(name="stand-in", executable=sys.executable,
+                                        configured_by="a test")
+        return engines._receipt(
+            profile=profile, command=["engine"], started=0.0, finished=1.0, lines=["a"],
+            seen_lines=1, replaced=False, hung=False, still_running=False, exit_code=0,
+            stop=None, pass_through=False)
+
+    def test_every_field_a_run_receipt_writes_is_declared(self):
+        self.assertEqual(tuple(self._run_receipt()), engines.RUN_RECEIPT_FIELDS,
+                         "a run-receipt field was added or removed without being declared")
+
+    def test_a_run_receipt_names_its_schema_and_version(self):
+        receipt = self._run_receipt()
+        self.assertEqual(receipt["schema"], engines.RUN_RECEIPT_SCHEMA)
+        self.assertEqual(receipt["schema_version"], engines.RUN_RECEIPT_SCHEMA_VERSION)
+
+    def test_the_run_receipt_required_fields_are_all_declared(self):
+        self.assertEqual([name for name in engines.RUN_RECEIPT_REQUIRED_FIELDS
+                          if name not in engines.RUN_RECEIPT_FIELDS], [])
+
+    def test_the_tree_fields_are_required_because_a_reader_acts_on_them(self):
+        for name in ("child_stopped", "group_confirmed_empty", "tree_confirmed_stopped",
+                     "tree_stop_note"):
+            self.assertIn(name, engines.RUN_RECEIPT_REQUIRED_FIELDS)

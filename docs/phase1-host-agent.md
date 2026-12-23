@@ -503,13 +503,25 @@ host agent never guesses one.
 **The receipt declares its own shape.** Every receipt carries `schema`
 (`sovereign-twin.host.receipt`) and `schema_version` as its first two fields, and
 `core/host/receipts.py` declares the whole field set in `RECEIPT_FIELDS` and the ones a
-reader may rely on in `REQUIRED_FIELDS`. A field added without being declared fails the
-schema test rather than appearing in the log undocumented. Version 1 is every receipt
+reader may rely on in `REQUIRED_FIELDS`. The engine run receipt travels inside `result`,
+which is a plain dict, so it has its own declaration - `engines.RUN_RECEIPT_SCHEMA`,
+`RUN_RECEIPT_FIELDS`, `RUN_RECEIPT_REQUIRED_FIELDS` - because those are the fields a later
+phase reads one by one and nothing above them would notice one changing. A field added to
+either without being declared fails the schema test rather than appearing in the log
+undocumented. Version 1 is every receipt
 written before the version existed - the same fields, no declaration - and
 `normalise_receipt` reads one of those and says it is version 1 rather than guessing; a
 version or a schema name this reader does not know comes back with a warning naming it, and
 fields it does not recognise are kept rather than dropped, so a newer writer's receipt
 survives a read here. That is what lets a later phase tell which shape it is holding.
+
+What it never does is fill a missing required field with a plausible default. A payload
+that never stated an outcome is not a failed action and one that never recorded a result is
+not "nothing happened", so those fields come back as `None` and are named in the warnings -
+the required keys are always present, as `REQUIRED_FIELDS` promises, and every one the
+payload did not carry says so. A payload that is not a receipt at all, or a line the log
+could not parse, comes back with `schema_version: None`: no version, because there is none,
+so a reader comparing numbers cannot mistake it for one it understands.
 
 Every input action also carries `application`: the handle, process name, class name and
 title of the window the action was aimed at, as the approval bound it. A workflow that
@@ -686,7 +698,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2308 tests, no network
+python -m unittest discover -s tests -t .          # 2318 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed

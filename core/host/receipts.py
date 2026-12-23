@@ -55,8 +55,10 @@ SCHEMA_VERSION = 2
 #: What version 1 looked like to a reader: no declaration at all.
 SCHEMA_VERSION_UNVERSIONED = 1
 
-#: Every field a receipt carries, in the order it is written. A field added without being
-#: declared here fails the schema test rather than appearing in the log undocumented.
+#: Every field a receipt carries, in the order ``as_dict`` writes them. A field added
+#: without being declared here fails the schema test rather than appearing in the log
+#: undocumented. The log line itself is written with sorted keys, because a diffable log
+#: is worth more than the order - so this order is the dict's, not the file's.
 RECEIPT_FIELDS: Tuple[str, ...] = (
     "schema", "schema_version",
     "action_id", "operation", "risk", "requester", "status",
@@ -333,41 +335,77 @@ class ActionReceipt:
         }
 
 
+def _shell() -> Dict[str, Any]:
+    """Every declared field, with the required ones explicitly unknown.
+
+    A required field this reader has not been told is ``None``, never the default a fresh
+    receipt would carry. ``None`` says "this receipt does not say"; a default says "the
+    action failed" or "nothing happened", which are claims about the world that a missing
+    key does not support.
+    """
+    defaults = ActionReceipt(operation="").as_dict()
+    shell = {name: defaults.get(name) for name in RECEIPT_FIELDS}
+    for name in REQUIRED_FIELDS:
+        shell[name] = None
+    return shell
+
+
 def normalise_receipt(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """One stored receipt, with its schema named and its version known.
+    """One stored receipt, with its schema named, its version known and its gaps stated.
 
     A receipt written before the version existed is version 1: the same fields, no
-    declaration. It is returned with that version and with every field it is missing
-    filled from the declared defaults, so a reader does not have to test for each one.
+    declaration. It is reported as version 1, not as version 2.
 
-    Two things are deliberately not done. Unknown keys are kept rather than dropped, so a
-    receipt written by a newer writer survives a read here instead of losing the fields
-    this code does not know about. And a version this code cannot read is not guessed at:
-    the payload comes back with a warning naming it, and the caller can decide.
+    What it does *not* do is fill a missing required field with a plausible default. A
+    payload that never stated an outcome is not a failed action, and one that never
+    recorded a result is not "nothing happened": both are receipts that do not say, and
+    the difference matters to a durable record. The required fields are therefore always
+    present as keys - so a reader may index them, as ``REQUIRED_FIELDS`` promises - and
+    each one the payload did not carry is ``None`` and named in the warnings.
+
+    Unknown keys are kept rather than dropped, so a receipt written by a newer writer
+    survives a read here. A version or shape this code does not know is named rather than
+    guessed at. And a payload that is not a receipt at all comes back with
+    ``schema_version: None`` - no version, because there is none - so a reader comparing
+    numbers cannot mistake it for a version it understands.
     """
+    warnings: List[str] = []
     if not isinstance(payload, dict):
-        return {"schema": RECEIPT_SCHEMA, "schema_version": 0,
-                "warnings": [f"not a receipt: {type(payload).__name__}"]}
+        merged = _shell()
+        merged["schema"] = ""
+        merged["schema_version"] = None
+        warnings.append(f"not a receipt: {type(payload).__name__}")
+        merged["warnings"] = warnings
+        return merged
     if "unreadable" in payload:
-        # ReceiptLog.read() puts a line it could not parse here, and a reader that
-        # silently treated that as an empty receipt would be losing the fact that
-        # something in the log is broken.
-        return {"schema": RECEIPT_SCHEMA, "schema_version": 0,
-                "warnings": ["a line in the log could not be parsed"], **payload}
-    known = ActionReceipt(operation=str(payload.get("operation") or "unknown")).as_dict()
-    stated = payload.get("schema_version")
-    version = SCHEMA_VERSION_UNVERSIONED if stated is None else stated
-    merged = dict(known)
+        # ReceiptLog.read() puts a line it could not parse here. A reader that treated
+        # that as an empty receipt would lose the fact that something in the log is
+        # broken, which is worse than the broken line.
+        merged = _shell()
+        merged.update(payload)
+        merged["schema"] = ""
+        merged["schema_version"] = None
+        warnings.append("a line in the log could not be parsed")
+        warnings.extend(str(text) for text in (payload.get("warnings") or []))
+        merged["warnings"] = warnings
+        return merged
+    merged = _shell()
     merged.update(payload)
+    stated = payload.get("schema_version")
     merged["schema"] = str(payload.get("schema") or RECEIPT_SCHEMA)
-    merged["schema_version"] = version
-    warnings = list(merged.get("warnings") or [])
+    merged["schema_version"] = SCHEMA_VERSION_UNVERSIONED if stated is None else stated
+    if payload.get("status") is None:
+        merged["status"] = None
+    warnings.extend(str(text) for text in (payload.get("warnings") or []))
+    absent = [name for name in REQUIRED_FIELDS if name not in payload]
+    if absent:
+        warnings.append("written without these required fields: " + ", ".join(absent))
     if merged["schema"] != RECEIPT_SCHEMA:
         warnings.append(f"a receipt of another shape: {merged['schema']!r}")
-    elif not isinstance(version, int) or version > SCHEMA_VERSION:
+    elif not isinstance(merged["schema_version"], int) or merged["schema_version"] > SCHEMA_VERSION:
         warnings.append(
             f"written by a newer schema than this reader knows "
-            f"({version!r} > {SCHEMA_VERSION})")
+            f"({merged['schema_version']!r} > {SCHEMA_VERSION})")
     merged["warnings"] = warnings
     return merged
 

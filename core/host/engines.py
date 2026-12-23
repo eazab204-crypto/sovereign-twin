@@ -63,6 +63,34 @@ PS_INVOCATIONS = (
     ("-e", "-o", "pid=,stat=,pgrp="),
     ("-eo", "pid=,stat=,pgid="),
 )
+#: The name and version of the run receipt's shape, and every field it carries.
+#: The run receipt travels inside an :class:`ActionReceipt`'s ``result``, which is a plain
+#: dict, so nothing above it would notice a field changing: these are the fields a later
+#: phase reads one by one, and the schema test compares them to what ``_receipt`` builds.
+RUN_RECEIPT_SCHEMA = "sovereign-twin.host.engine-run"
+RUN_RECEIPT_SCHEMA_VERSION = 1
+
+#: Every field a run receipt carries, in the order ``_receipt`` writes them.
+RUN_RECEIPT_FIELDS: Tuple[str, ...] = (
+    "schema", "schema_version",
+    "engine", "status", "exit_code", "signal", "command", "duration_s",
+    "output_tail", "output_lines", "output_truncated",
+    "output_segment_capped", "output_segment_bytes_dropped", "output_segment_bytes_kept",
+    "output_decoded_with_replacement",
+    "hung", "still_running",
+    "child_stopped", "group_confirmed_empty", "tree_confirmed_stopped", "tree_stop_note",
+    "environment", "executable", "configured_by",
+)
+
+#: The fields a reader may rely on finding in any run receipt.
+RUN_RECEIPT_REQUIRED_FIELDS: Tuple[str, ...] = (
+    "engine", "status", "exit_code", "signal", "command", "duration_s",
+    "output_tail", "output_lines", "output_truncated",
+    "output_decoded_with_replacement", "hung", "still_running",
+    "child_stopped", "group_confirmed_empty", "tree_confirmed_stopped", "tree_stop_note",
+    "environment", "executable", "configured_by",
+)
+
 #: The tail of the output kept in the receipt.
 OUTPUT_TAIL_LINES = 40
 #: How much is read at a time. The reader splits on the terminators itself rather than
@@ -355,7 +383,8 @@ def _receipt(*, profile: EngineProfile, command: Sequence[str], started: float,
         status = "hung" if hung else _classify(int(exit_code))
         signal_number = -int(exit_code) if int(exit_code) < 0 and os.name != "nt" else 0
         reported_code = int(exit_code)
-    return {"engine": profile.name, "status": status, "exit_code": reported_code,
+    return {"schema": RUN_RECEIPT_SCHEMA, "schema_version": RUN_RECEIPT_SCHEMA_VERSION,
+            "engine": profile.name, "status": status, "exit_code": reported_code,
             "signal": signal_number,
             "command": list(command), "duration_s": round(finished - started, 3),
             "output_tail": _tail(lines), "output_lines": seen_lines,
