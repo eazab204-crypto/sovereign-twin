@@ -675,7 +675,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2268 tests, no network
+python -m unittest discover -s tests -t .          # 2279 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -782,16 +782,38 @@ is what makes the cases run on the Windows job rather than skip there.
 What it proves is the supervisor: a real child process is started, its output is read as
 it arrives, a non-zero exit is a failure, a crash is distinguished from a failure, a run
 that says nothing is killed and reported as hung, the log kept in the receipt is bounded,
-and a failed run's child is stopped.
+and the child is killed on every abnormal end. What happens to the child's own children
+differs by platform and the receipt says which case it was: on POSIX the group is taken
+while the parent is alive, so a failed run's children are still reachable after it exits;
+on Windows the tree is stopped through `taskkill /T`, which walks the tree from the
+parent's pid, and a failed run's parent has already been reaped by the time the failure is
+known - so its children survive, the receipt reports the tree as unconfirmed rather than
+stopped, and a job object is the fix and is not built here. The tests pin both: the
+grandchild's marker file must not appear on POSIX and does appear on Windows.
 
 **What the tree claims.** Three separate fields, because they are three separate facts:
 `child_stopped` (the process this layer started is gone), `group_confirmed_empty` (the
 process group holds no live process - what POSIX can see) and `tree_confirmed_stopped`
-(the platform confirmed the *tree* is gone, which on Windows is `taskkill /T` reporting
-success and on POSIX is never claimed, because an empty group is not an empty tree). A
-descendant that starts its own session is outside all three, and `tree_stop_note` says
-which check was made. `tests/test_phase1_engines.py` pins that limit with a run whose
-grandchild escapes and writes a marker file.
+(the platform's own tree operation ran and found nothing it failed to end). On Windows
+that operation is `taskkill /T /F` and the field is true when it exits 0 - which says
+taskkill found nothing it failed on, not that the tree is empty: a descendant orphaned
+before taskkill ran is not in the chain it walks. On POSIX there is no tree operation, so
+the field is false: an empty group is not an empty tree. It is `None` when the tree was
+never reached - on Windows, when the parent had already exited and there was no pid for
+`taskkill` to walk from. A descendant that starts its own session is outside all three,
+and `tree_stop_note` says which check was made. `tests/test_phase1_engines.py` pins both
+limits with a run whose grandchild escapes and writes a marker file.
+
+`group_confirmed_empty` is `None`, never `True`, when the group cannot be read - and that
+includes the case where the question was asked and the answer was not understood. The
+group is read from `/proc` where it exists, and otherwise from `ps`, trying the GNU, BSD
+and busybox argument shapes in turn. An answer is believed only when pid 1 is in what was
+parsed: every real listing contains it, so its presence is what shows the columns were
+read as intended. That is a check on the format, not on membership - nothing here cares
+which group init is in - and it is what stops a `ps` that ignores `-o` from turning a live
+group into a confident "confirmed empty". Five tests cover it, including a stand-in `ps`
+that exits 0 while printing the default columns, and the receipt is asserted, not only the
+helper.
 
 **What is not proven.** That a real Unity editor accepts `-executeMethod` here, that a
 real Blender accepts `--background --python`, what either prints when it fails, and what a
@@ -804,9 +826,10 @@ not inherit this process's environment: it gets an allowlist (`PATH`, `SystemRoo
 `TEMP`, `USERPROFILE` and the variables a build needs) plus whatever the caller passes.
 `pass_through_environment=True` hands over everything, and the receipt records which of
 the two was used. The receipt also says `output_truncated` when the log was longer than
-the tail it keeps, and `children_may_have_survived` when the tree could not be confirmed
-gone - on Windows the tree is stopped through `taskkill /T`, which asks rather than
-guarantees, and a job object is the real answer and is not built here.
+the tail it keeps, and `child_stopped`, `group_confirmed_empty` and
+`tree_confirmed_stopped` say what was actually established about the processes the run
+started - `None` where the question was not answered, which is a different thing from
+answered no.
 
 **What is not proven, and is not claimed anywhere.** That a real Unity editor accepts
 `-executeMethod` on this machine, that a real Blender accepts `--background --python`,
@@ -858,7 +881,10 @@ about what they dropped.
   it for a click that can run a command does not, so an ordinary application window
   is clicked without asking.
 - **The Windows tree kill is a tree walk**, not a job object: a grandchild that
-  re-parents first can survive.
+  re-parents first can survive, and a tree stop after the parent has been reaped cannot
+  reach the tree at all - which is the case for every failed run, since the failure is
+  only known once the parent has exited. The receipt reports that case as unconfirmed
+  (`tree_confirmed_stopped: None`) and the test pins the grandchild surviving it.
 - **The native checks need the foreground, and a long process does not give it to
   them.** They create a dialog and press real keys into it, so the dialog has to be the
   foreground window when `SendInput` runs. Inside the 2178-test suite on the Windows

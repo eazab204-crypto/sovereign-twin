@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from core.host import engines
 from core.host.errors import HostUnavailable, InvalidArgument
@@ -185,6 +188,17 @@ class TestTheRunnerSupervisesARealProcess(unittest.TestCase):
         self.assertEqual(receipt["output_tail"], ["starting"])
         # Killed, not left running: the process is gone by the time the receipt is built.
         self.assertLess(receipt["duration_s"], 10, receipt)
+        # The tree stop is asserted where it can work. A hung run is stopped while its
+        # parent is still alive, which is the only moment `taskkill /T` can walk the tree
+        # from it - so on Windows this fails if the tree kill fails.
+        self.assertTrue(receipt["child_stopped"], receipt)
+        if os.name == "nt":
+            self.assertTrue(receipt["tree_confirmed_stopped"], receipt)
+            self.assertIn("taskkill", receipt["tree_stop_note"])
+        else:
+            self.assertTrue(receipt["group_confirmed_empty"], receipt)
+            self.assertFalse(receipt["tree_confirmed_stopped"],
+                             "POSIX cannot confirm a tree, only a group")
 
     def test_a_run_that_outlives_its_ceiling_is_hung_even_while_it_prints(self):
         profile, path = self._profile(
@@ -265,8 +279,17 @@ class TestWhatTheChildCanSeeAndWhatTheReceiptKeeps(unittest.TestCase):
             engines.require(profile)
         self.assertIn("not an executable file", str(caught.exception))
 
-    def test_a_run_that_dies_still_has_its_children_stopped(self):
-        """The grandchild would leave a marker if it lived; the marker must never appear.
+    def test_a_run_that_dies_stops_what_it_can_of_its_children(self):
+        """What a failed run can still stop, and the case where it cannot - both pinned.
+
+        On POSIX the group is taken while the parent is alive, so a failed run's children
+        are still reachable after it exits, and the grandchild's marker must never appear.
+
+        On Windows the tree stop is `taskkill /T`, which walks the tree from the parent's
+        pid - and a failed run's parent has already been reaped by the time the failure is
+        known. So the grandchild survives, the receipt says the tree was never reached
+        (`None`, not `False`), and the marker appearing is the proof of the limit rather
+        than a surprise. A job object is the fix and is not built here.
 
         Asked of the filesystem rather than of `kill(pid, 0)`: a killed child that its
         parent never reaped is a zombie, and a zombie still answers `kill(pid, 0)` - so a
@@ -282,19 +305,25 @@ class TestWhatTheChildCanSeeAndWhatTheReceiptKeeps(unittest.TestCase):
             "sys.exit(2)")
         receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
         self.assertEqual(receipt["status"], "failed", receipt)
-        # The evidence, not a hope: the child is gone and the group is empty (POSIX) or
-        # taskkill said it took the tree (Windows).
+        # The evidence, not a hope.
         self.assertTrue(receipt["child_stopped"], receipt)
         self.assertTrue(receipt["tree_stop_note"], receipt)
         if os.name == "nt":
-            self.assertTrue(receipt["tree_confirmed_stopped"], receipt)
+            self.assertIsNone(receipt["tree_confirmed_stopped"], receipt)
+            self.assertIn("already exited", receipt["tree_stop_note"])
         else:
             self.assertTrue(receipt["group_confirmed_empty"], receipt)
             self.assertFalse(receipt["tree_confirmed_stopped"],
                              "POSIX cannot confirm a tree, only a group")
         time.sleep(2.2)
-        self.assertFalse(marker.exists(),
-                         "the grandchild outlived the run and wrote its marker")
+        if os.name == "nt":
+            self.assertTrue(marker.exists(),
+                            "the documented Windows limit changed: a failed run's "
+                            "grandchild no longer survives, so a job object exists now "
+                            "and this test and the document need updating")
+        else:
+            self.assertFalse(marker.exists(),
+                             "the grandchild outlived the run and wrote its marker")
 
 
 class TestTheReceiptNeverClaimsMoreThanItKnows(unittest.TestCase):
@@ -320,9 +349,10 @@ class TestTheReceiptNeverClaimsMoreThanItKnows(unittest.TestCase):
         receipt = self._receipt(still_running=True, exit_code=0)
         self.assertEqual(receipt["status"], "unkillable", receipt)
         self.assertTrue(receipt["still_running"])
-        # No exit code, because there was not one; no signal, because none was sent for
-        # the state being described; and the tree is not called stopped.
-        self.assertEqual(receipt["exit_code"], 0)
+        # No exit code, because there was not one - 0 is the success code and this process
+        # did not succeed at exiting; no signal, because none was sent for the state being
+        # described; and the tree is not called stopped.
+        self.assertIsNone(receipt["exit_code"])
         self.assertEqual(receipt["signal"], 0)
         self.assertFalse(receipt["child_stopped"])
         self.assertIsNone(receipt["group_confirmed_empty"])
@@ -402,3 +432,164 @@ class TestADescendantThatLeavesTheGroupIsOutsideWhatThisLayerSees(unittest.TestC
         self.assertTrue(marker.exists(),
                         "the escapee should have lived: this test pins the limit, so a "
                         "run where the marker is absent means the limit changed")
+
+
+class TestAGroupThisLayerCannotReadIsNotCalledEmpty(unittest.TestCase):
+    """An unreadable answer must never arrive as an empty group.
+
+    The receipt turns an empty group into "confirmed empty", and a later layer may act on
+    that. A ``ps`` that runs and exits 0 while printing something the parser cannot read
+    is the ordinary way to get an empty answer out of a live group - a busybox or BSD
+    ``ps`` that ignores ``-o``, a locale that moves the columns - so the parser has to
+    show it understood the output before an empty answer counts.
+    """
+
+    def setUp(self):
+        if os.name == "nt":
+            self.skipTest("the /proc-less path and its stand-in ps are POSIX")
+        self.dir = Path(tempfile.mkdtemp())
+
+    def _shim(self, body: str) -> None:
+        """Put a stand-in ``ps`` first on PATH and hide /proc from the code under test."""
+        path = self.dir / "ps"
+        path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+        path.chmod(0o755)
+        real_is_dir = Path.is_dir
+
+        def without_proc(self_path):
+            return False if str(self_path) == "/proc" else real_is_dir(self_path)
+
+        self.addCleanup(setattr, Path, "is_dir", real_is_dir)
+        Path.is_dir = without_proc
+        old_path = os.environ.get("PATH", "")
+        self.addCleanup(os.environ.__setitem__, "PATH", old_path)
+        os.environ["PATH"] = f"{self.dir}{os.pathsep}{old_path}"
+
+    def test_a_ps_that_prints_a_shape_this_parser_cannot_read_is_unconfirmed(self):
+        # The default columns, exit 0, and a process that really is running: an empty
+        # answer here would be a claim about a group nobody managed to read.
+        self._shim('echo "  PID TTY          TIME CMD"\n'
+                   'echo "    1 ?        00:00:01 init"\n'
+                   'echo "  424 ?        00:00:00 something"')
+        self.assertIsNone(engines._live_group_members(424))
+
+    def test_a_ps_that_prints_nothing_is_unconfirmed(self):
+        self._shim("exit 0")
+        self.assertIsNone(engines._live_group_members(424))
+
+    def test_a_listing_that_omits_init_is_not_believed(self):
+        # Readable, the right columns, and still not evidence: the parser never saw the
+        # one process every listing contains, so it cannot say it understood the format.
+        self._shim('echo "  424 S 424"')
+        self.assertIsNone(engines._live_group_members(424))
+
+    def test_a_ps_that_answers_the_portable_invocation_is_read(self):
+        # Refusing a listing the machine can produce would be as wrong as believing one
+        # it cannot. The first shape is rejected, the second is answered.
+        self._shim('for arg in "$@"; do\n'
+                   '  if [ "$arg" = "-A" ]; then exit 1; fi\n'
+                   'done\n'
+                   'echo "    1 S 1"\n'
+                   'echo "  424 S 424"\n'
+                   'echo "  425 Z 424"')
+        self.assertEqual(engines._live_group_members(424), [424])
+
+    def test_the_receipt_says_unconfirmed_when_the_group_cannot_be_read(self):
+        """The whole point, at the level a caller reads: the receipt, not the helper."""
+        profile, path = interpreter_profile(self.dir, "import sys\nsys.exit(2)")
+        self._shim('echo "  PID TTY          TIME CMD"\n'
+                   'echo "    1 ?        00:00:01 init"')
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        self.assertEqual(receipt["status"], "failed", receipt)
+        self.assertIsNone(receipt["group_confirmed_empty"], receipt)
+        self.assertFalse(receipt["tree_confirmed_stopped"], receipt)
+        self.assertIn("could not be asked", receipt["tree_stop_note"])
+
+
+class TestTheWindowsTreeStop(unittest.TestCase):
+    """The Windows branch, driven on any platform: `os.name` is what picks it, not a wish.
+
+    Two defects lived here and both were invisible on Linux: a failed `taskkill` skipped
+    the kill the layer can still do, and a tree stop asked for after the parent had been
+    reaped answered about a pid that no longer existed. Neither is a thing to read for.
+    """
+
+    def test_a_failed_taskkill_still_kills_the_engine(self):
+        # A missing, policy-blocked or timed-out taskkill used to leave the engine
+        # running. Honesty in the receipt is not a substitute for doing the kill.
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(process.kill)
+        with mock.patch.object(engines, "os", types.SimpleNamespace(name="nt")), \
+                mock.patch.object(engines, "_taskkill", return_value=False):
+            stop = engines._stop_tree(process)
+        self.assertIsNotNone(process.poll(), "a failed taskkill left the engine running")
+        self.assertTrue(stop.child_stopped, stop)
+        self.assertFalse(stop.tree_confirmed_stopped, stop)
+        self.assertIn("parent was killed anyway", stop.note)
+
+    def test_a_tree_stop_after_the_parent_has_exited_does_not_claim_a_tree(self):
+        # `taskkill /T` walks the tree from this pid. A reaped pid is not a tree that was
+        # stopped, so it is not asked and the field is unconfirmed rather than false.
+        process = subprocess.Popen([sys.executable, "-c", "pass"])
+        process.wait()
+        with mock.patch.object(engines, "os", types.SimpleNamespace(name="nt")), \
+                mock.patch.object(engines, "_taskkill") as asked:
+            stop = engines._stop_tree(process)
+        asked.assert_not_called()
+        self.assertIsNone(stop.tree_confirmed_stopped, stop)
+        self.assertIn("already exited", stop.note)
+
+    def test_an_unasked_tree_stays_none_in_the_receipt(self):
+        stop = engines.TreeStop(child_stopped=True, group_confirmed_empty=None,
+                                tree_confirmed_stopped=None,
+                                note="the parent had already exited")
+        receipt = engines._receipt(
+            profile=engines.EngineProfile(name="stand-in", executable=sys.executable,
+                                          configured_by="a test"),
+            command=["engine"], started=0.0, finished=1.0, lines=[], seen_lines=0,
+            replaced=False, hung=False, still_running=False, exit_code=2, stop=stop,
+            pass_through=False)
+        self.assertIsNone(receipt["tree_confirmed_stopped"],
+                          "an unanswered tree is not a tree the platform answered no to")
+
+
+class TestAGroupEntryThatCannotBeReadIsUnknown(unittest.TestCase):
+    """A member this layer could not inspect is a doubt, not an absence.
+
+    Dropping it would shrink the group, and a shrunk group is how a live process becomes
+    a confident "confirmed empty".
+    """
+
+    def setUp(self):
+        if os.name == "nt":
+            self.skipTest("this is the /proc reader")
+        self.dir = Path(tempfile.mkdtemp())
+
+    def _proc(self, entries: dict) -> None:
+        for name, content in entries.items():
+            target = self.dir / name
+            target.mkdir()
+            if content is None:
+                (target / "stat").mkdir()  # reading it raises, and not FileNotFoundError
+            else:
+                (target / "stat").write_text(content, encoding="utf-8")
+        real = Path
+
+        def fake(path):
+            return self.dir if str(path) == "/proc" else real(path)
+
+        self.addCleanup(setattr, engines, "Path", real)
+        engines.Path = fake
+
+    def test_a_stat_that_cannot_be_read_makes_the_answer_unknown(self):
+        self._proc({"1": "1 (init) S 0 1 1 0", "999": None})
+        self.assertIsNone(engines._live_group_members(424))
+
+    def test_a_stat_line_too_short_to_read_makes_the_answer_unknown(self):
+        self._proc({"1": "1 (init) S 0 1 1 0", "999": "999 (short"})
+        self.assertIsNone(engines._live_group_members(424))
+
+    def test_a_readable_proc_still_answers(self):
+        # The control on its own: nothing above should have made the reader useless.
+        self._proc({"1": "1 (init) S 0 1 1 0", "424": "424 (engine) S 1 424 424 0"})
+        self.assertEqual(engines._live_group_members(424), [424])

@@ -7,14 +7,16 @@ is a launcher and a supervisor, not a clicker.
 
 What is proven here and what is not, stated because the difference matters:
 
-* **Proven on Linux and on the Windows CI job:** the argument each engine is given is
-  built from the documented flags, the executable path comes from configuration and a
-  missing one is refused with a reason, and the runner starts a real process, reads its
-  output, reports its exit code, stops its tree, and kills it when it hangs. The
-  stand-in is run through the interpreter rather than by a shebang, so the same seven
-  cases execute on Windows instead of failing there, and the crash case asserts the
-  shape that platform actually reports: a negative exit code on POSIX, the terminating
-  code on Windows.
+* **Proven against a stand-in, on Linux here and on the Windows CI job when its run
+  says so:** the argument each engine is given is built from the documented flags, the
+  executable path comes from configuration and a missing one is refused with a reason,
+  and the runner starts a real process, reads its output, reports its exit code, kills
+  it when it hangs, and stops what it can of what the run started. The stand-in is run
+  through the interpreter rather than by a shebang, so the same cases execute on Windows
+  rather than skipping there, and the crash case asserts the shape that platform actually
+  reports: a negative exit code on POSIX, the terminating code on Windows. Which cases
+  have run on Windows is a fact about a run, not about this file: the report names the
+  run, and nothing here claims one that has not finished.
 * **Proven only against a stand-in:** every test runs a small Python script in place of
   Unity or Blender. That proves the supervisor and nothing about either engine.
 * **Not proven anywhere yet:** that a real Unity editor accepts `-executeMethod` on this
@@ -23,9 +25,11 @@ What is proven here and what is not, stated because the difference matters:
   in this tree claims them. The document says so in the same words.
 
 The receipt a run produces is a plain dict so it can travel into an :class:`ActionReceipt`
-unchanged: ``status`` is one of ``completed``, ``failed``, ``crashed``, ``hung`` or
-``unavailable``, and it carries the exit code, the signal when there was one, the last
-lines of output, and the duration.
+unchanged: ``status`` is one of ``completed``, ``failed``, ``crashed``, ``hung``,
+``unkillable`` or ``unavailable``, and it carries the exit code when there was one, the
+signal when there was one, the last lines of output, and the duration. ``unkillable`` is
+the state where the process outlived its kill: no exit code and no signal are reported,
+because there was not one and none was sent.
 """
 from __future__ import annotations
 
@@ -48,6 +52,17 @@ from core.host.errors import HostUnavailable, InvalidArgument
 DEFAULT_SILENCE_S = 120.0
 #: How long a killed run is given to die before it is reported as still running.
 KILL_GRACE_S = 5.0
+
+# ``ps`` shapes to try when there is no ``/proc``: GNU, BSD and busybox do not agree on
+# the arguments, and a readable listing is better than a refusal. Each answer is checked
+# against the pid-1 control before it is believed (see ``_members_from_ps``).
+PS_INVOCATIONS = (
+    ("-A", "-o", "pid=,stat=,pgid="),
+    ("-e", "-o", "pid=,stat=,pgid="),
+    ("-A", "-o", "pid=,stat=,pgrp="),
+    ("-e", "-o", "pid=,stat=,pgrp="),
+    ("-eo", "pid=,stat=,pgid="),
+)
 #: The tail of the output kept in the receipt.
 OUTPUT_TAIL_LINES = 40
 
@@ -235,16 +250,25 @@ class TreeStop:
     * ``group_confirmed_empty`` - the process group it created holds no live process.
       This is what POSIX can see, and it is not the tree: a descendant that called
       ``setsid`` left the group and is invisible here.
-    * ``tree_confirmed_stopped`` - the platform confirmed the *tree* is gone. On Windows
-      that is ``taskkill /T`` reporting success, which is the platform's own tree
-      operation. On POSIX there is no tree operation, so this stays False: a group that
-      looks empty can still have an escapee, and saying otherwise would be the kind of
-      claim this receipt exists to avoid.
+    * ``tree_confirmed_stopped`` - the platform's own tree operation ran and found
+      nothing it failed to end. On Windows that is ``taskkill /T /F`` exiting 0, and exit
+      0 means exactly that: taskkill found nothing it failed on. It does not mean the
+      tree is empty - a descendant orphaned before taskkill ran is not in the chain it
+      walks. On POSIX there is no tree operation, so this stays False: a group that looks
+      empty can still have an escapee, and saying otherwise would be the kind of claim
+      this receipt exists to avoid.
+
+    ``None`` in either of the last two fields means the question was not answered, which
+    is a different thing from answered "no". ``group_confirmed_empty`` is ``None`` when
+    the group could not be read. ``tree_confirmed_stopped`` is ``None`` on Windows when
+    the parent had already exited before the tree was asked about: ``taskkill /T`` walks
+    the tree from that pid, and a pid that no longer exists is not a tree that was
+    stopped.
     """
 
     child_stopped: bool
     group_confirmed_empty: Optional[bool]
-    tree_confirmed_stopped: bool
+    tree_confirmed_stopped: Optional[bool]
     note: str
 
 
@@ -263,7 +287,8 @@ def _decode(raw: bytes) -> Any:
 
 def _receipt(*, profile: EngineProfile, command: Sequence[str], started: float,
              finished: float, lines: Sequence[str], seen_lines: int, replaced: bool,
-             hung: bool, still_running: bool, exit_code: int, stop: Optional[TreeStop],
+             hung: bool, still_running: bool, exit_code: Optional[int],
+             stop: Optional[TreeStop],
              pass_through: bool) -> Dict[str, Any]:
     """Build the receipt. Pure, so every field can be proved without a real process."""
     if still_running:
@@ -271,7 +296,10 @@ def _receipt(*, profile: EngineProfile, command: Sequence[str], started: float,
         # one, and the signal would be inventing a signal nobody sent.
         status = "unkillable"
         signal_number = 0
-        reported_code = 0
+        # None, not 0: 0 is the success code, and this process did not exit successfully
+        # - it did not exit at all. The signal is 0 for the same reason, and honestly:
+        # none was sent for the state being described.
+        reported_code = None
     else:
         status = "hung" if hung else _classify(int(exit_code))
         signal_number = -int(exit_code) if int(exit_code) < 0 and os.name != "nt" else 0
@@ -285,7 +313,9 @@ def _receipt(*, profile: EngineProfile, command: Sequence[str], started: float,
             "hung": bool(hung), "still_running": bool(still_running),
             "child_stopped": bool(stop.child_stopped) if stop else not still_running,
             "group_confirmed_empty": (stop.group_confirmed_empty if stop else None),
-            "tree_confirmed_stopped": bool(stop.tree_confirmed_stopped) if stop else False,
+            # Passed through, not coerced: None means "not answered", and a False would
+            # say the platform answered no.
+            "tree_confirmed_stopped": (stop.tree_confirmed_stopped if stop else False),
             "tree_stop_note": stop.note if stop else "the tree was not touched",
             "environment": ("this process's environment" if pass_through
                             else "an allowlist of the variables a build needs"),
@@ -311,8 +341,9 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
     The receipt separates the things a bare exit code cannot: ``hung`` (killed for
     silence), ``still_running`` (it outlived its kill, and then its exit code is not
     reported at all), ``child_stopped`` (the process this layer started is gone),
-    ``tree_confirmed_stopped`` (the platform confirmed the tree is gone, not merely that
-    a signal was sent) and ``tree_stop_note`` (what the platform said). The child gets
+    ``tree_confirmed_stopped`` (the platform's own tree operation ran and found nothing
+    it failed to end - not that the tree is empty, and ``None`` when it was never asked)
+    and ``tree_stop_note`` (what the platform said). The child gets
     :func:`child_environment`, not this process's environment, unless the caller asks for
     the pass-through.
     """
@@ -393,7 +424,7 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
         exit_code = process.wait(timeout=KILL_GRACE_S * 2)
         still_running = False
     except subprocess.TimeoutExpired:
-        exit_code = 0
+        exit_code = None
         still_running = True
     finished = clock()
     if not hung and not still_running:
@@ -424,22 +455,42 @@ def _stop_tree(process: subprocess.Popen, *, group: int = 0) -> TreeStop:
     object is the real answer and is not built here.
 
     ``tree_confirmed_stopped`` is therefore evidence, not hope: it is true only when the
-    platform said so. A descendant that leaves the group or the job is outside both.
+    platform's tree operation ran and found nothing it failed to end. A descendant that
+    leaves the group or the job is outside both, and on Windows a tree stop asked for
+    after the parent has been reaped cannot reach the tree at all - that case is reported
+    as unconfirmed, not as a failure to stop something.
     """
     if os.name == "nt":
-        asked = _taskkill(process.pid)
-        if asked:
-            _kill(process)
+        # `taskkill /T` walks the tree from this pid. If the parent has already been
+        # reaped there is nothing to walk from, and asking anyway answers 128 - "no such
+        # process" - which is not a statement about the tree. So it is not asked, and the
+        # receipt says the tree was never reached rather than that it was not stopped.
+        reaped = process.poll() is not None
+        asked = None if reaped else _taskkill(process.pid)
+        # Unconditional: a taskkill that failed, timed out or was never installed must
+        # not leave the engine running. The receipt being honest about a failed tree stop
+        # is not a substitute for doing the kill this layer can do.
+        _kill(process)
         try:
             process.wait(timeout=KILL_GRACE_S)
             child_stopped = True
         except subprocess.TimeoutExpired:
             child_stopped = False
+        if reaped:
+            tree, note = None, (
+                "the parent had already exited, so taskkill /T had no pid to walk from: "
+                "the tree was never reached and is not confirmed stopped. A job object is "
+                "the fix and is not built here")
+        elif asked:
+            tree, note = True, (
+                "taskkill /T exited 0: it found nothing it failed to end. A descendant "
+                "orphaned before it ran is not in the chain it walks")
+        else:
+            tree, note = False, (
+                "taskkill /T failed, so the tree may still be running; the parent was "
+                "killed anyway. A job object is the fix and is not built here")
         return TreeStop(child_stopped=child_stopped, group_confirmed_empty=None,
-                        tree_confirmed_stopped=asked,
-                        note=("taskkill /T reported success" if asked else
-                              "taskkill /T failed, so the tree may still be running; a "
-                              "job object is the fix and is not built here"))
+                        tree_confirmed_stopped=tree, note=note)
     # POSIX: signal the group, then ask whether the group is empty.
     if group:
         try:
@@ -493,45 +544,89 @@ def _stop_tree(process: subprocess.Popen, *, group: int = 0) -> TreeStop:
 
 
 def _live_group_members(group: int) -> Optional[List[int]]:
-    """The processes in a group that are actually running, or None when unaskable."""
+    """The processes in a group that are actually running, or None when unaskable.
+
+    ``[]`` means the group was asked and holds nothing; ``None`` means the question could
+    not be answered. The difference is the whole point: an unreadable answer must not
+    arrive as an empty group, because the receipt turns an empty group into "confirmed
+    empty" and a caller may act on that.
+
+    So an answer is believed only when the parser can show it understood the output. The
+    control is pid 1: every real listing contains it. That is proof of the *format*, not a
+    membership check - nothing here cares which group init is in - and it is what a
+    format surprise (a ``ps`` that ignores ``-o``, a locale that moves the columns) fails.
+    """
     if not group:
         return None
-    live: List[int] = []
     proc = Path("/proc")
     if proc.is_dir():
+        live: List[int] = []
+        understood = False
         try:
             for entry in proc.iterdir():
                 if not entry.name.isdigit():
                     continue
                 try:
-                    stat_line = (entry / "stat").read_text(encoding="utf-8", errors="replace")
-                except OSError:
+                    stat_line = (entry / "stat").read_text(encoding="utf-8",
+                                                           errors="replace")
+                except (FileNotFoundError, ProcessLookupError):
+                    # The entry went away between the listing and the read. That is a
+                    # process that has exited: not a member, and not a doubt.
                     continue
+                except OSError:
+                    # Anything else - a permission, an I/O error - is a member this layer
+                    # could not inspect. Unknown, not absent: dropping it would shrink
+                    # the group and could turn a live group into an empty one.
+                    return None
                 # pid (comm) state ppid pgrp ... ; comm can contain spaces and brackets,
                 # so the fields are read from the last ')'.
                 fields = stat_line[stat_line.rfind(")") + 2:].split()
-                if len(fields) < 3:
-                    continue
+                if len(fields) < 3 or not fields[2].isdigit():
+                    # A stat line this parser cannot read is not a process that is not
+                    # there. Same rule as above: unknown, never absent.
+                    return None
                 state, pgrp = fields[0], fields[2]
+                if int(entry.name) == 1:
+                    understood = True
                 if state != "Z" and pgrp.isdigit() and int(pgrp) == int(group):
                     live.append(int(entry.name))
         except OSError:
             return None
-        return live
+        return live if understood else None
+    for invocation in PS_INVOCATIONS:
+        members = _members_from_ps(invocation, group)
+        if members is not None:
+            return members
+    return None
+
+
+def _members_from_ps(invocation: tuple, group: int) -> Optional[List[int]]:
+    """One ``ps`` invocation's answer, or None when its output is not the shape asked for.
+
+    Tried in turn rather than assumed: a busybox or BSD ``ps`` does not take the same
+    arguments as GNU's, and refusing to read a listing it can produce would turn a
+    readable answer into "unconfirmed" for no reason. The control is the same as the
+    ``/proc`` path's - pid 1 must be in what was parsed, which is what shows the columns
+    were read as intended.
+    """
     try:
-        finished = subprocess.run(["ps", "-A", "-o", "pid=,stat=,pgid="],
-                                  capture_output=True, text=True, timeout=KILL_GRACE_S)
+        finished = subprocess.run(["ps", *invocation], capture_output=True, text=True,
+                                  timeout=KILL_GRACE_S)
     except (OSError, subprocess.SubprocessError):
         return None
     if finished.returncode != 0:
         return None
+    live: List[int] = []
+    understood = False
     for line in finished.stdout.splitlines():
         parts = line.split()
         if len(parts) < 3 or not parts[0].isdigit() or not parts[2].isdigit():
             continue
+        if int(parts[0]) == 1:
+            understood = True
         if int(parts[2]) == int(group) and not parts[1].startswith("Z"):
             live.append(int(parts[0]))
-    return live
+    return live if understood else None
 
 
 def profiles_from_settings(settings: Any) -> Dict[str, Dict[str, Any]]:
