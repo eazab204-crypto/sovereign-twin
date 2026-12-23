@@ -193,6 +193,12 @@ jobs:
           if (Select-String -Path suite.log -Pattern '^(FAILED|ERROR)') { Write-Host "::error::the suite reported failures"; exit 1 }
           Get-Content suite.log | Select-String -Pattern '^Ran [0-9]+ tests'
 
+      - name: comtypes, so the native checks can run rather than skip
+        # The native module prints one skip line and no verdict without it, which is a
+        # failure for a step that exists to read the verdict. The Windows job installs
+        # it in its own step; the document says the same thing in section 4c.
+        run: python -m pip install "comtypes>=1.4,<2"
+
       - name: The native acceptance module
         run: |
           python -m tests.test_phase1_uia_windows 2>&1 | Tee-Object -FilePath native.log

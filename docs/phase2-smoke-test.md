@@ -71,6 +71,16 @@ not skip those tests, it fails one of them
 (`tests.test_phase4c_02_js.TestNodeReallyRuns`), which is why it comes before section 5
 rather than being left to chance.
 
+## 4c. comtypes, for the native checks
+
+```
+py -m pip install "comtypes>=1.4,<2"
+```
+
+Without it the native module prints one skip line and no verdict:
+`SKIP uia acceptance: comtypes is not installed`. With it, on a machine that has a
+desktop, it prints `VERDICT: 37/37 checks passed, 0 failed, 0 skipped`.
+
 ## 5. The whole suite
 
 ```
