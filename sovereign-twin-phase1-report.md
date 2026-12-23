@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 150 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 151 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1146,13 +1146,14 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-150 commits, then this document, which is the 151st. Its own sha
+151 commits, then this document, which is the 152nd. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 151.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 152.
 
 ```
 this commit  The report's numbers are this run's numbers
+90ee1f3 A refusal that says which window changed, and a token that has to be the one spent
 aae6c8d A recycled handle and a closed window are refused, and the simulator can show them
 2de7314 A hang quarantines what it touched instead of silently poisoning everything after it
 f71e73c The foreground is read again at dispatch, and the receipt says what it was

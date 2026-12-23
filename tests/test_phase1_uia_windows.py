@@ -1463,7 +1463,7 @@ class TestRealEnterActivation(unittest.TestCase):
         if the classification had read the default. The judgement's identity is asserted
         to name the button by its caption, which the default's own answer would not.
         """
-        from core.host import gui as gui_module
+        from core.host import gui as gui_module, uia
 
         dialog = ActivationDialog(default="Cancel")
         try:
@@ -1472,8 +1472,18 @@ class TestRealEnterActivation(unittest.TestCase):
             self.assertTrue(dialog.focus(IDCANCEL), "Cancel could not be focused")
             self._observe(dialog)
             nodes = self.last_tree.get("nodes") or []
+            # The same two sources `_observe` uses: the tree first, and the automation
+            # client's focused element when no node in it reports the focus - which is
+            # what the first Windows run of this row found.
             focused = next((node for node in nodes if node.get("focused")), None)
-            self.assertIsNotNone(focused, "no control reports the focus")
+            if focused is None:
+                found = uia.focused() or {}
+                focused = found.get("element")
+            self.assertIsNotNone(
+                focused,
+                "no control reports the focus: neither the control tree nor the "
+                f"automation client named one (dialog focus id "
+                f"{dialog.focused_control_id()})")
             judged = gui_module.classify_key(
                 "space", (), focused=focused,
                 window_title=str(self.last_tree.get("title") or ""),
