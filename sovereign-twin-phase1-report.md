@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 168 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 169 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -56,7 +56,7 @@ What is proved where:
   gating step, and the runner does have a desktop: run 147 reports session id 2, a
   foreground window and a 1024x768 screen, and the checks passed 34 of 34 there in 18
   seconds. Discovery does not collect the module, because those checks need the
-  foreground and a 2178-test process does not give it to them; the step is the gate.
+  foreground, and a whole-suite process does not give it to them; the step is the gate.
 
 ## B. Architecture
 
@@ -765,7 +765,7 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 7 | selection invalidation verified | met | focus, window, process, dialog, click, drag, typing, expiry and unknown focus each have a test that asserts the decision |
 | 8 | approval bound to the activation target and context | met | the selection is in the digest; an approval for one target is `DENIED` on another; a changed default after approval is `DENIED` |
 | 9 | COM lifecycle reviewed and tested | met | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself was exercised on the owner's machine at `cc5fc7e`, where its 8 checks passed |
-| 10 | real Windows UI Automation suite implemented | met: **34 of 34 on the owner's machine at `cc5fc7e`, and 34 of 34 on the Windows CI job from run 147** | `tests/test_phase1_uia_windows.py`, 37 checks: 15 against native windows and dialogs, 14 activation methods of which 10 deliver Enter through SendInput, 8 for the COM apartment against ole32. The Windows job installs `comtypes` and runs the module as its own gating step; discovery does not collect it, because it needs the foreground |
+| 10 | real Windows UI Automation suite implemented | met: **34 of 34 on the owner's machine at `cc5fc7e`, and 34 of 34 on the Windows CI job from run 147** - those runs predate the 2 rows added since, so the module is 37 checks now and the latest run's own line is in section E | `tests/test_phase1_uia_windows.py`, 37 checks: 15 against native windows and dialogs, 14 activation methods of which 10 deliver Enter through SendInput, 8 for the COM apartment against ole32. The Windows job installs `comtypes` and runs the module as its own gating step; discovery does not collect it, because it needs the foreground |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
 | 12 | full CI matrix passes | met through `cc5fc7e` | every code and test commit from `3c8fd95` to `cc5fc7e` has its own green matrix, 4 of 4 jobs each, listed in section E with the run id that proves it. The run on `628a881` printed `Ran 2160 tests` with `OK (skipped=67)` on both Linux versions and `OK (skipped=153)` on Windows, quoted as that run's own count and not this suite's |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
@@ -791,7 +791,7 @@ both prove the resolver fails closed and asks rather than guessing. They skip on
 job: the Windows job installs `comtypes` and runs the module as its own gating step, and
 on a hosted runner those checks now pass - 34 of 34, nothing skipped, in 18 seconds, run
 147. Discovery does not collect the module, because the checks need the dialog they
-create to hold the foreground and a 2178-test process does not guarantee that; the
+create to hold the foreground, and a whole-suite process does not guarantee that; the
 step is the gate, and a skip or a failure there fails the job.
 
 **The runs before this one, and what they found.** 2026-12-22 at `cf487a0`: 26 of 33,
@@ -975,7 +975,7 @@ real. The whole suite aborted - exit code 1, no traceback - because 3 checks car
 an apartment-bound object back to a main thread that had no apartment by then; and the
 activation tests were releasing the main thread's real apartment once per test, which is
 why the suite reached the COM checks with none. Both are fixed, with the evidence in
-their commits. What the module still needs is the foreground, which a 2178-test process
+their commits. What the module still needs is the foreground, which a whole-suite process
 cannot promise, so it runs as its own step and discovery does not collect it.
 
 67 skips on Linux, 153 on Windows. 32 of them are the native checks -
@@ -1155,12 +1155,12 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-168 commits, then this document, which is the 169th. Its own sha
+169 commits, then this document, which is the 170th. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 169.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 170.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1172,6 +1172,7 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+fb7d727 The Delete Project shape gets a native row, not only a simulated one
 138a942 A line nothing could parse does not say who asked for it
 f9a6165 A missing field says it is missing, and the engine payload is declared too
 184e71d The operation table says which version it is, and what a later phase may rely on

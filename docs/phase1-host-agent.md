@@ -618,14 +618,14 @@ document will not let them run together.
 | --- | --- | --- | --- |
 | 1 | automated CI results | the logic: classification, activation resolution, approvals, digests, sequences, the facade, the identifiers | Linux 3.10, Linux 3.11, Windows 3.10 and the Docker build, on every push |
 | 2 | stand-in tests | the decision path, given what the platform reports: that an unknown target asks, that a stale state is not believed, that a failure cannot fall through to safe. **Never** what Windows returns | the same runs |
-| 3 | real interactive Windows integration | what `IUIAutomation`, `DM_GETDEFID` and the dialog manager actually return for a native dialog this suite creates, **and which control Windows actually activates** when real Enter arrives | `tests/test_phase1_uia_windows.py`, on the owner's desktop and, since run 147, on the Windows CI job as its own step (34 of 34, nothing skipped) |
+| 3 | real interactive Windows integration | what `IUIAutomation`, `DM_GETDEFID` and the dialog manager actually return for a native dialog this suite creates, **and which control Windows actually activates** when real Enter arrives | `tests/test_phase1_uia_windows.py`, on the owner's desktop and, since run 147, on the Windows CI job as its own step (34 of 34 then; the module is 37 checks now, and the latest run's own line is quoted in the report) |
 | 4 | local acceptance by the owner | that the layer works on his machine, through `scripts/host_acceptance.py` | his laptop, by him. No result is claimed here until he gives one |
 | 5 | known limitations | what none of the above proves | section 10 |
 
 Rows 1 and 2 are what a green build means. Row 3 is the one that matters for this
 round's central claim - that the layer reads Windows' own answer about the default
 button rather than a constant - and it is the row the Windows job fills: it installs `comtypes` and runs the module as
-its own step, where it passed 34 of 34 in run 147. A skip is still not a pass anywhere.
+its own step, where it passed 34 of 34 in run 147 - the module's size then; it is 37 checks now. A skip is still not a pass anywhere.
 
 The local suite creates a real `#32770` dialog with `CreateDialogIndirectParamW` and a
 plain window, moves the focus between its controls, and compares what the layer reports
@@ -998,7 +998,7 @@ phase cannot come to depend on the current implementation by accident.
   (`tree_confirmed_stopped: None`) and the test pins the grandchild surviving it.
 - **The native checks need the foreground, and a long process does not give it to
   them.** They create a dialog and press real keys into it, so the dialog has to be the
-  foreground window when `SendInput` runs. Inside the 2178-test suite on the Windows
+  foreground window when `SendInput` runs. Inside a whole-suite process on the Windows
   runner, `test_a_edit_focused_activates_the_predicted_default` saw its dialog receive no
   `WM_COMMAND` at all, while the same check passed standalone on the same runner eighteen
   seconds earlier (run 147). The consequence is not only a test one: an Enter that does
