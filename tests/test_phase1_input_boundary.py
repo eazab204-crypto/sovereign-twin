@@ -280,5 +280,50 @@ class TestEachPathRefuses(unittest.TestCase):
             grants.mint(object(), operation="key.press")
 
 
+class TestALeaseIsBoundToTheCommandItWasOpenedFor(unittest.TestCase):
+    """A grant for one WM_COMMAND cannot send another.
+
+    An approval is about an action, not about a key: "Enter presses OK" is command 1 and
+    "Enter presses Delete" is command 2, and a dialog whose default moved between the
+    decision and the press is a different action from the one the owner agreed to. The
+    check is at the call that inserts the events, so a caller that opens a lease for one
+    command and sends another is refused there - not only at the call that opened it.
+    """
+
+    def setUp(self):
+        grants.reset()
+        self.addCleanup(grants.reset)
+
+    def _grant(self, command_id: int):
+        return grants.mint(decisions.decision("key.press"), operation="key.press",
+                           command_id=command_id)
+
+    def test_a_lease_for_one_command_cannot_send_another(self):
+        grant = self._grant(1)
+        with self.assertRaises(grants.GrantRefused) as caught:
+            with grants.dispatch(grant, operation="key.press", command_id=1):
+                winapi._send([], grant=grant, operation="key.press", command_id=2)
+        self.assertIn("command", str(caught.exception).lower())
+
+    def test_a_lease_bound_to_a_command_refuses_a_send_that_names_none(self):
+        grant = self._grant(1)
+        with self.assertRaises(grants.GrantRefused) as caught:
+            with grants.dispatch(grant, operation="key.press", command_id=1):
+                winapi._send([], grant=grant, operation="key.press")
+        self.assertIn("names none", str(caught.exception).lower())
+
+    def test_the_command_the_lease_was_opened_for_is_accepted(self):
+        grant = self._grant(1)
+        with grants.dispatch(grant, operation="key.press", command_id=1):
+            self.assertEqual(winapi._send([], grant=grant, operation="key.press",
+                                          command_id=1), 0)
+
+    def test_a_lease_with_no_command_accepts_any_send(self):
+        # Typing and clicking have no command id; the check must not invent one for them.
+        grant = grants.mint(decisions.decision("key.press"), operation="key.press")
+        with grants.dispatch(grant, operation="key.press"):
+            self.assertEqual(winapi._send([], grant=grant, operation="key.press"), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

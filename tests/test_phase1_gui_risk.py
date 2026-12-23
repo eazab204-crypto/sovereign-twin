@@ -1322,6 +1322,51 @@ class TestTheDefaultButtonComesFromTheDialogManager(unittest.TestCase):
         self.assertEqual(target.kind, activation.FROM_DIALOG_DEFAULT)
 
 
+class TestThePressCarriesTheCommandItWasDecidedAbout(GuiCase):
+    """The grant and the send name the WM_COMMAND the approval was about.
+
+    Enter's target is a command id - the dialog's default, or the focused button - and a
+    grant bound to one command cannot send another. That only works if the press carries
+    the number at all, which is what this checks: the agent reads it from the same
+    classification the receipt uses and puts it on the grant.
+    """
+
+    def test_the_grant_carries_the_command_the_dialog_reports(self):
+        from unittest import mock
+
+        from core.host import grants as grants_module
+
+        self.controls(self.dialog("Choose a colour.",
+                                  self.button("OK", x=300, y=500),
+                                  self.button("Cancel", x=440, y=500, focused=True),
+                                  title="Preferences"))
+        asked = self.agent.request_approval("key.press",
+                                            {"key": "Enter", "window": self.window})
+        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
+        with mock.patch.object(grants_module, "mint", wraps=grants_module.mint) as minted:
+            receipt = self.agent.execute("key.press",
+                                         {"key": "Enter", "window": self.window},
+                                         approval_token=asked["token"])
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+        self.assertEqual(minted.call_args.kwargs.get("command_id"), 1, receipt["gui"])
+
+    def test_a_key_that_activates_nothing_carries_no_command(self):
+        from unittest import mock
+
+        from core.host import grants as grants_module
+
+        self.controls(self.dialog("Choose a colour.",
+                                  self.button("OK", x=300, y=500),
+                                  self.button("Cancel", x=440, y=500, focused=True),
+                                  title="Preferences"))
+        asked = self.agent.request_approval("key.press", {"key": "a", "window": self.window})
+        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
+        with mock.patch.object(grants_module, "mint", wraps=grants_module.mint) as minted:
+            self.agent.execute("key.press", {"key": "a", "window": self.window},
+                               approval_token=asked["token"])
+        self.assertEqual(minted.call_args.kwargs.get("command_id"), 0)
+
+
 class TestEnterIsKeptOnlyWhenTheControlAsksForIt(unittest.TestCase):
     """ES_MULTILINE is not enough; Windows gives Enter away without ES_WANTRETURN.
 

@@ -425,8 +425,9 @@ class WindowsBackend(HostBackend):
         winapi.drag(int(from_x), int(from_y), int(to_x), int(to_y), grant=grant)
 
     def press_key(self, key: str, modifiers: Sequence[str] = (), *,
-                  grant: Any = None) -> None:
-        winapi.press_key(str(key), [str(item) for item in modifiers], grant=grant)
+                  grant: Any = None, command_id: int = 0) -> None:
+        winapi.press_key(str(key), [str(item) for item in modifiers], grant=grant,
+                         command_id=int(command_id or 0))
 
     def type_text(self, text: str, *, interval_ms: int = 0,
                   grant: Any = None) -> int:

@@ -188,7 +188,8 @@ def dispatch(grant: Optional[InputGrant], *, operation: str, digest: str = "",
             _OPEN.pop(live.token, None)
 
 
-def require_open(grant: Optional[InputGrant], *, operation: str) -> InputGrant:
+def require_open(grant: Optional[InputGrant], *, operation: str,
+                 command_id: int = 0) -> InputGrant:
     """The check the event insertion makes: is this grant inside a live dispatch?
 
     This is the boundary itself. It is called by the one function that inserts events,
@@ -214,6 +215,22 @@ def require_open(grant: Optional[InputGrant], *, operation: str) -> InputGrant:
             f"{operation} was refused: the open lease was opened for "
             f"{live.operation!r}",
             operation=operation, presented=grant)
+    # The command the lease was opened for is part of the lease. A send that names a
+    # different command, or names none while the lease was bound to one, is a different
+    # action from the one the owner approved - a dialog's default moving from OK to
+    # Delete is exactly that - and it is refused here, at the call that inserts events,
+    # not only at the call that opened the lease.
+    if live.command_id:
+        if not command_id:
+            _refuse(
+                f"{operation} was refused: the lease was opened for command "
+                f"{live.command_id} and this send names none",
+                operation=operation, presented=grant)
+        if int(live.command_id) != int(command_id):
+            _refuse(
+                f"{operation} was refused: the lease was opened for command "
+                f"{live.command_id}, not {command_id}",
+                operation=operation, presented=grant)
     return live
 
 

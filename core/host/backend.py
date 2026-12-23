@@ -314,12 +314,16 @@ class HostBackend(abc.ABC):
 
     @abc.abstractmethod
     def press_key(self, key: str, modifiers: Sequence[str] = (), *,
-                  grant: Any = None) -> None:
-        """Send one key press.
+                  grant: Any = None, command_id: int = 0) -> None:
+        """Send one key press, and say which command it is meant to send.
 
         ``grant`` is not advisory: an implementation must refuse without one it accepts.
         Holding this backend is not permission to send input, and the only thing that
         mints a grant is the approval path in :mod:`core.host.grants`.
+
+        ``command_id`` is the ``WM_COMMAND`` the decision was made about - what Enter
+        would send. A grant bound to one command is refused for another, so a dialog
+        whose default moved between the decision and the press cannot be pressed anyway.
         """
 
     @abc.abstractmethod

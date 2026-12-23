@@ -843,17 +843,54 @@ class WindowsHostAgent:
         return {"from_x": int(params["from_x"]), "from_y": int(params["from_y"]),
                 "to_x": int(params["to_x"]), "to_y": int(params["to_y"])}
 
+    def _command_id_for(self, handle: int, params: Mapping[str, Any],
+                        operation: str) -> int:
+        """The ``WM_COMMAND`` this press was decided about, or 0 when there is none.
+
+        Enter's target comes from the dialog manager or from the focused control, and
+        the number that decides which button Windows presses is that control's command
+        id. It is what the owner's approval was about, so it travels with the grant and
+        with the send: a lease bound to command 1 cannot send command 2, and a dialog
+        whose default moved between the decision and the press is refused at the call
+        that inserts the events rather than only at the call that opened the lease.
+
+        Asked only for the keys that activate something. For any other key the question
+        has no answer, and paying for a second inspection to learn that would be waste.
+        """
+        from core.host import gui as gui_module
+
+        pressed = str(params.get("key") or "").strip().casefold()
+        if pressed not in gui_module.ACTIVATING_KEYS:
+            return 0
+        try:
+            info = self.backend.window_info(int(handle))
+        except (HostError, TypeError, ValueError):
+            return 0
+        target = self._gui_target(operation, params, int(handle),
+                                  window_title=info.title,
+                                  process_name=info.process_name,
+                                  class_name=info.class_name) or {}
+        try:
+            return int((target.get("enter") or {}).get("command_id") or 0)
+        except (TypeError, ValueError):
+            return 0
+
     def _key_press(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         modifiers = [str(item) for item in (params.get("modifiers") or [])]
         key = str(params["key"])
         handle = int(params["window"]) if params.get("window") is not None else None
+        command_id = 0
         if handle is not None:
             self._focus_for_input(handle, grant, operation="key.press", params=params)
+            command_id = self._command_id_for(handle, params, "key.press")
         # The dispatch demands a grant, and the only thing that mints one is the
         # authorisation this call already holds. A caller that reaches the backend
         # without passing through here has nothing to present.
         self.backend.press_key(str(params["key"]), modifiers,
-                               grant=grants.mint(_DECISION_FOR_THIS_CALL.get(), operation="key.press"))
+                               grant=grants.mint(_DECISION_FOR_THIS_CALL.get(),
+                                                 operation="key.press",
+                                                 command_id=command_id),
+                               command_id=command_id)
         if handle is not None:
             self._note_key("key.press", params, handle)
         return {"key": str(params["key"]), "modifiers": modifiers, "keys_sent": 1}
@@ -861,12 +898,17 @@ class WindowsHostAgent:
     def _key_hotkey(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         keys = [str(item) for item in (params.get("keys") or [])]
         handle = int(params["window"]) if params.get("window") is not None else None
+        command_id = 0
         if handle is not None:
             self._focus_for_input(handle, grant, operation="key.hotkey", params=params)
+            command_id = self._command_id_for(handle, params, "key.hotkey")
         if not keys:
             raise InvalidArgument("a hotkey needs at least one key")
         self.backend.press_key(keys[-1], keys[:-1],
-                               grant=grants.mint(_DECISION_FOR_THIS_CALL.get(), operation="key.press"))
+                               grant=grants.mint(_DECISION_FOR_THIS_CALL.get(),
+                                                 operation="key.press",
+                                                 command_id=command_id),
+                               command_id=command_id)
         if handle is not None:
             self._note_key("key.hotkey", params, handle)
         return {"keys": keys, "keys_sent": 1}

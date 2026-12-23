@@ -436,8 +436,8 @@ class SimulatedBackend(HostBackend):
             target.clicks.append((end[0], end[1], "drag"))
 
     def press_key(self, key: str, modifiers: Sequence[str] = (), *,
-                  grant: Any = None) -> None:
-        grants.require(grant, operation="key.press")
+                  grant: Any = None, command_id: int = 0) -> None:
+        grants.require(grant, operation="key.press", command_id=int(command_id or 0))
         self._call("press_key", key=key, modifiers=tuple(modifiers))
         if not str(key or "").strip():
             raise InvalidArgument("a key name is required")

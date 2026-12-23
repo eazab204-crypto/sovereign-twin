@@ -441,7 +441,8 @@ def set_cursor_position(x: int, y: int) -> bool:
 last_send: Dict[str, Any] = {"sent": 0, "requested": 0, "error": 0, "thread": 0}
 
 
-def _send(inputs: Sequence[INPUT], *, grant: Any = None, operation: str = "") -> int:
+def _send(inputs: Sequence[INPUT], *, grant: Any = None, operation: str = "",
+          command_id: int = 0) -> int:
     """Send one sequence atomically. Returns how many events the OS accepted.
 
     This is the one function that inserts events, so this is where the boundary is: a
@@ -449,7 +450,7 @@ def _send(inputs: Sequence[INPUT], *, grant: Any = None, operation: str = "") ->
     built. Keys, typed text, clicks and drags all arrive through this call, so guarding
     it guards all of them.
     """
-    grants.require_open(grant, operation=operation)
+    grants.require_open(grant, operation=operation, command_id=command_id)
     if not inputs:
         last_send.update({"sent": 0, "requested": 0, "error": 0})
         return 0
@@ -522,7 +523,8 @@ def vk_for(name: str) -> int:
     raise HostUnavailable(f"{name!r} is not a key this layer knows")
 
 
-def press_key(name: str, modifiers: Sequence[str] = (), *, grant: Any = None) -> int:
+def press_key(name: str, modifiers: Sequence[str] = (), *, grant: Any = None,
+              command_id: int = 0) -> int:
     """Press and release a key, and say how many events were actually sent.
 
     The grant check lives here, at the call that inserts the events, so that reaching
@@ -539,8 +541,9 @@ def press_key(name: str, modifiers: Sequence[str] = (), *, grant: Any = None) ->
     sequence.append(_key_input(key_vk))
     sequence.append(_key_input(key_vk, up=True))
     sequence.extend(_key_input(vk, up=True) for vk in reversed(modifier_vks))
-    with grants.dispatch(grant, operation="key.press"):
-        return int(_send(sequence, grant=grant, operation="key.press"))
+    with grants.dispatch(grant, operation="key.press", command_id=int(command_id or 0)):
+        return int(_send(sequence, grant=grant, operation="key.press",
+                         command_id=int(command_id or 0)))
 
 
 def type_text(text: str, *, interval_ms: int = 0, grant: Any = None) -> int:
