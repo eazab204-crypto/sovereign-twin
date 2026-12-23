@@ -19,6 +19,13 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
+from core.proc import (
+    child_env as _proc_child_env,
+    on_windows as _proc_on_windows,
+    resource_limits as _proc_resource_limits,
+    terminate_tree as _proc_terminate_tree,
+    truncate as _proc_truncate,
+)
 from tools.base_tool import BaseTool, ToolError
 
 try:  # POSIX only; the guardrails degrade to "timeout only" elsewhere.
@@ -129,117 +136,31 @@ class CodeSandboxTool(BaseTool):
         }
 
     def _limit_child(self):
-        """Build the ``preexec_fn`` that caps the child's resources.
+        """The ``preexec_fn`` that caps the child's resources.
 
-        Runs in the child between fork and exec, so it can only use
-        async-signal-safe work: ``os`` and ``resource`` calls. Every limit is
-        clamped to the current hard limit, and a limit the platform refuses is
-        skipped rather than killing the run.
+        One implementation, in :mod:`core.proc`, because the workforce runner
+        caps a child the same way and a second copy would drift.
         """
-        if resource is None:  # pragma: no cover - Windows
-            return None
-
-        memory_bytes = self.memory_mb * 1024 * 1024
-        file_bytes = self.max_file_mb * 1024 * 1024
-        cpu_soft = max(1, self.cpu_seconds)
-        wanted = (
-            (resource.RLIMIT_AS, (memory_bytes, memory_bytes)),
-            (resource.RLIMIT_DATA, (memory_bytes, memory_bytes)),
-            (resource.RLIMIT_CPU, (cpu_soft, cpu_soft + 2)),
-            (resource.RLIMIT_FSIZE, (file_bytes, file_bytes)),
-            (resource.RLIMIT_CORE, (0, 0)),
-        )
-
-        def _apply() -> None:
-            # Own process group, so a timeout can take the whole tree down.
-            try:
-                os.setsid()
-            except OSError:
-                pass
-            for what, (soft, hard) in wanted:
-                try:
-                    _, current_hard = resource.getrlimit(what)
-                    if current_hard != resource.RLIM_INFINITY:
-                        soft = min(soft, current_hard)
-                        hard = min(hard, current_hard)
-                    resource.setrlimit(what, (soft, hard))
-                except (ValueError, OSError):
-                    continue
-
-        return _apply
+        return _proc_resource_limits(self.memory_mb, self.cpu_seconds, self.max_file_mb)
 
     @staticmethod
     def _on_windows() -> bool:
         """One seam for the platform question, so a test can answer it both ways."""
-        return os.name == "nt"
+        return _proc_on_windows()
 
     async def _terminate_tree(self, process: Any) -> str:
-        """End the child and what it started, on the platform we are actually on.
-
-        POSIX: the child runs in its own process group (``os.setsid`` in the
-        pre-exec hook), so one ``killpg`` takes the group down. Windows: there is
-        no ``killpg`` and no ``getpgid`` - calling them raised ``AttributeError``
-        out of the timeout handler and left the child running - so the tree is
-        ended with ``taskkill /T``, which walks the parent/child links at the
-        moment it runs. That walk is not a job object: a grandchild that
-        re-parents before the walk, or one that detaches into its own session,
-        can survive it. The direct child is always killed as well, and its exit is
-        awaited, so nothing here returns while the process we started is alive.
-        """
-        import asyncio as _asyncio
-
-        method = "none"
-        if self._on_windows():
-            try:
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
-                               capture_output=True, timeout=15, check=False)
-                method = "taskkill /T"
-            except (OSError, subprocess.SubprocessError):
-                method = "taskkill failed"
-        else:
-            try:
-                os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-                method = "killpg"
-            except (AttributeError, ProcessLookupError, PermissionError, OSError):
-                method = "killpg unavailable"
-        try:
-            process.kill()
-            if method == "none":
-                method = "process.kill"
-        except (AttributeError, ProcessLookupError, OSError):
-            pass
-        try:
-            await _asyncio.wait_for(process.wait(), timeout=10)
-        except (AttributeError, _asyncio.TimeoutError):
-            pass
-        return method
+        """End the child and what it started; the rules live in :mod:`core.proc`."""
+        return await _proc_terminate_tree(process)
 
     def _truncate(self, text: str, stream: str) -> str:
         """Cap captured output so a noisy script cannot exhaust the caller."""
-        if len(text) <= self.max_output_bytes:
-            return text
-        dropped = len(text) - self.max_output_bytes
-        return (
-            text[: self.max_output_bytes]
-            + f"\n[sandbox] {stream} truncated: {dropped} more characters dropped"
-        )
+        return _proc_truncate(text, self.max_output_bytes, stream)
 
     # ------------------------------------------------------------- helpers
     @staticmethod
     def _child_env() -> Dict[str, str]:
-        env: Dict[str, str] = {}
-        for key in _ENV_ALLOWLIST:
-            value = os.environ.get(key)
-            if value is not None:
-                env[key] = value
-        env.setdefault("PATH", os.defpath)
-        env["PYTHONIOENCODING"] = "utf-8"
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
-        # Belt and braces: drop anything that still looks like a secret.
-        for key in list(env):
-            if any(marker in key.upper() for marker in _SECRET_MARKERS):
-                env.pop(key, None)
-        return env
+        """The environment a child gets; the allowlist lives in :mod:`core.proc`."""
+        return _proc_child_env()
 
     @staticmethod
     def _snapshot(root: Path) -> Set[str]:

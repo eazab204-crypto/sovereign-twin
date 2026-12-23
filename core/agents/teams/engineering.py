@@ -1,23 +1,33 @@
-"""The engineering team: look at a workspace, and propose - never run.
+"""The engineering team: read a workspace, write a change, run the project's tests.
 
 Two tiers, kept apart on purpose. Reading a tree or a file is ``read_only`` and
-runs under the workspace root the caller named. Writing a patch is ``local_write``
-and is gated, and nothing here executes a shell or reaches the network: a plugin
-that could run what it read would make the read tier meaningless.
+runs under the workspace root the caller named. Writing a file and running the
+project's own test command are ``local_write`` and gated: the host computes that
+floor from this manifest, so a caller cannot ask for the write tier without the
+owner's approval being part of the dispatch.
+
+What this team still never does: it does not start a shell, it does not reach the
+network, and it does not choose the command that proves the work. The command is
+declared by the project itself in ``.workforce.json`` at its root - a project
+with no such file cannot be run against at all, which is the safe answer for a
+tree nobody has described.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Mapping
 
 from core.agents.contract import AgentResult, SubAgentManifest
+from core.workforce.command import CommandError, run_command_sync
+from core.workforce.project import Project, ProjectError
 
 MANIFEST = SubAgentManifest(
     name="engineering",
     team="engineering",
     version="1.0.0",
     description="inspects a workspace and proposes changes inside it",
-    capabilities=("code_inspect", "code_plan"),
+    capabilities=("code_inspect", "code_plan", "code_edit", "code_verify"),
     allowed_tools=(),
     allowed_adapters=(),
     side_effects="local_write",
@@ -27,9 +37,11 @@ MANIFEST = SubAgentManifest(
     input_schema={
         "type": "object",
         "properties": {
-            "action": {"enum": ["tree", "read", "plan"]},
+            "action": {"enum": ["tree", "read", "plan", "write", "run"]},
             "path": {"type": "string"},
+            "content": {"type": "string"},
             "max_entries": {"type": "integer"},
+            "timeout": {"type": "number"},
         },
         "required": ["action"],
         "additionalProperties": False,
@@ -41,6 +53,9 @@ MANIFEST = SubAgentManifest(
             "entries": {"type": "array", "items": {"type": "string"}},
             "content": {"type": "string"},
             "plan": {"type": "array", "items": {"type": "string"}},
+            "written": {"type": "object"},
+            "run": {"type": "object"},
+            "passed": {"type": "boolean"},
         },
         "required": ["action"],
         "additionalProperties": False,
@@ -49,6 +64,17 @@ MANIFEST = SubAgentManifest(
 
 #: How many directory entries one tree read may return.
 DEFAULT_ENTRIES = 200
+
+#: Where a project says how its work is proved. A file rather than a manifest
+#: field, because the command belongs to the project and the project changes
+#: without this team's manifest changing with it.
+PROJECT_FILE = ".workforce.json"
+
+#: How long one test run may take before its tree is ended.
+DEFAULT_RUN_TIMEOUT = 120.0
+
+#: How much of a diff, or of a failing run, is handed back in one answer.
+DIFF_CAP = 20_000
 
 
 class EngineeringAgent:
@@ -95,6 +121,8 @@ class EngineeringAgent:
             return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team,
                                status="completed", output={"action": "tree", "entries": entries},
                                untrusted=False)
+        if action in ("write", "run"):
+            return self._mutate(context, action, inputs)
         try:
             target = context.path(str(inputs.get("path") or ""), root="workspace")
         except Exception as exc:  # noqa: BLE001 - a path escape is a refusal, not a crash
@@ -118,4 +146,83 @@ class EngineeringAgent:
         text = decoder.decode(chunk, final=len(chunk) < 200_000)
         return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team, status="completed",
                            output={"action": "read", "content": text[:100_000]},
+                           untrusted=False)
+
+    # ------------------------------------------------------- the write tier
+    def _project(self, context: Any) -> Project:
+        """The project the caller named, with the command the project declares.
+
+        Every refusal here is one line of the same rule: a role works on a project
+        that has described itself. No root, no declaration file, or a declaration
+        that is not an argv list all end the same way - the write tier does not run.
+        """
+        root = context.workspace_root
+        if root is None:
+            raise ProjectError("no workspace_root was given, so there is no project to change")
+        declaration = Path(root) / PROJECT_FILE
+        if not declaration.is_file():
+            raise ProjectError(
+                f"{PROJECT_FILE} is not in {Path(root).name or root}; the project has not "
+                "declared the command that proves its work, so this role does not run one")
+        try:
+            data = json.loads(declaration.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ProjectError(f"{PROJECT_FILE} is not readable JSON: {exc}") from exc
+        if not isinstance(data, Mapping):
+            raise ProjectError(f"{PROJECT_FILE} is not an object")
+        return Project.open(root, data.get("test_command") or ())
+
+    def _mutate(self, context: Any, action: str, inputs: Dict[str, Any]) -> AgentResult:
+        """Write a file, or run the project's own tests, and report what happened."""
+        try:
+            project = self._project(context)
+        except ProjectError as exc:
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed", output={"action": action},
+                               untrusted=False, error=str(exc))
+        if action == "write":
+            path = str(inputs.get("path") or "")
+            content = inputs.get("content")
+            if not path:
+                return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                                   status="failed", output={"action": action},
+                                   untrusted=False,
+                                   error="a write names the file it writes: 'path' is empty")
+            if not isinstance(content, str):
+                return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                                   status="failed", output={"action": action},
+                                   untrusted=False,
+                                   error="a write carries its text in 'content'")
+            try:
+                written = project.write_text(path, content)
+            except ProjectError as exc:
+                return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                                   status="failed", output={"action": action},
+                                   untrusted=False, error=str(exc))
+            diff = str(written.get("diff") or "")
+            if len(diff) > DIFF_CAP:
+                written = dict(written, diff=diff[:DIFF_CAP],
+                               diff_truncated=True)
+            return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="completed", output={"action": "write",
+                                                           "written": written},
+                               untrusted=False)
+        # action == "run"
+        timeout = inputs.get("timeout")
+        try:
+            outcome = run_command_sync(project, timeout=float(timeout)
+                                       if timeout is not None else DEFAULT_RUN_TIMEOUT)
+        except (CommandError, ProjectError) as exc:
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed", output={"action": "run"},
+                               untrusted=False, error=str(exc))
+        # The run happened, so the action completed, whether the project's tests
+        # passed or not: ``ok`` says the role could do what it was asked, and
+        # ``passed`` is the project's own verdict. Folding the two together is how
+        # a failing test run gets reported as a failed dispatch, and then a caller
+        # retries the dispatch instead of reading the failure.
+        return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team,
+                           status="completed",
+                           output={"action": "run", "run": outcome.as_dict(),
+                                   "passed": outcome.passed},
                            untrusted=False)
