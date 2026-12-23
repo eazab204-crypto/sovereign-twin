@@ -568,9 +568,9 @@ document will not let them run together.
 
 Rows 1 and 2 are what a green build means. Row 3 is the one that matters for this
 round's central claim - that the layer reads Windows' own answer about the default
-button rather than a constant - and it is the row no CI job in this tree fills: the Windows job does not
-install `comtypes`, so the check skips there with that reason, and no job has tried it on
-a runner with a desktop. A skip is not a pass anywhere.
+button rather than a constant - and it is the row the Windows job now tries to fill: it installs `comtypes` and runs
+the module as an experiment, and the verdict says whether that runner has a desktop. A
+skip is not a pass anywhere.
 
 The local suite creates a real `#32770` dialog with `CreateDialogIndirectParamW` and a
 plain window, moves the focus between its controls, and compares what the layer reports
@@ -658,10 +658,9 @@ command policy (the encoded-command family including quoted payloads, the
 refusal list, the approval verbs),
 receipts and redaction, the tool adapter, and the acceptance groups.
 
-What the suite cannot cover here: **a real desktop.** The CI jobs do not install
-`comtypes` and have not been shown to have an interactive session, so screen capture,
-input injection and window activation are only ever exercised against the simulated
-backend there. That is why
+What the suite cannot cover here: **a real desktop.** The CI jobs have not been shown to
+have an interactive session, so screen capture, input injection and window activation
+are only ever exercised against the simulated backend there. That is why
 `scripts/host_acceptance.py` exists and why its results name the backend.
 
 ### Which acceptance groups a runner can prove, and which only his laptop can

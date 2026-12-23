@@ -98,6 +98,28 @@ jobs:
         # so the first transition is named rather than guessed at.
         run: python -m tests.diagnose_com_apartment
 
+      - name: What this runner actually provides
+        # The experiment needs to report the desktop, not the import. A runner that can
+        # import comtypes and has no foreground window cannot run the native checks, and
+        # the two facts are different.
+        run: |
+          python -m pip install "comtypes>=1.4,<2"
+          python -c "import comtypes; print('comtypes', getattr(comtypes, '__version__', 'installed'))"
+          python -c "import ctypes, os; u = ctypes.windll.user32; k = ctypes.windll.kernel32; s = ctypes.c_ulong(); k.ProcessIdToSessionId(os.getpid(), ctypes.byref(s)); print('session id', s.value); print('foreground window', u.GetForegroundWindow()); print('screen', u.GetSystemMetrics(0), 'x', u.GetSystemMetrics(1))"
+
+      - name: The native acceptance suite on a hosted runner
+        # The experiment, not a guarantee. A skip is recorded with its reason and does not
+        # fail the job; a failure does, unless the run also skipped checks - in which case
+        # nothing ran and the verdict says so.
+        run: |
+          python -m tests.test_phase1_uia_windows 2>&1 | Tee-Object -FilePath native.log
+          $code = $LASTEXITCODE
+          $verdict = (Get-Content native.log | Select-String -Pattern '^VERDICT' | Select-Object -Last 1).Line
+          if (-not $verdict) { Write-Host "::error::the native module printed no verdict"; exit 1 }
+          Write-Host $verdict
+          if ($verdict -match '([1-9][0-9]*) skipped') { Write-Host "::warning::$verdict"; exit 0 }
+          if ($code -ne 0) { exit 1 }
+
       - name: Sandbox platform detection and the timeout path
         run: |
           python -m unittest -v tests.test_phase0_stabilization

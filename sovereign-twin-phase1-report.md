@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 132 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 133 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -52,9 +52,9 @@ What is proved where:
 - **CI on Windows only:** the PowerShell and CMD paths.
 - **His laptop only:** capture, monitors, input injection, window focus and state
   changes, application launch and close against a real window, and the UI Automation
-  tree. No CI job in this tree runs them: the Windows job does not install `comtypes`,
-  so they skip there with that reason, and no job has tried them on a runner with a
-  desktop. A green tick from a job that skipped them is not evidence of a desktop.
+  tree. The Windows job now installs `comtypes` and runs the native module as an
+  experiment, and its verdict says whether that runner has a desktop; until such a run
+  passes, a green tick is not evidence of a desktop.
 
 ## B. Architecture
 
@@ -782,9 +782,9 @@ deliver real Enter through `SendInput` and compare the control id the resolver n
 the id Windows reported, and 8 for the COM apartment against ole32. The other two methods
 press no key: one takes a dialog destroyed before activation, one an invalid handle, and
 both prove the resolver fails closed and asks rather than guessing. They skip on every CI
-job: the Windows job does not install `comtypes`, so that is the reason it gives, and no
-job has yet tried them on a runner with a desktop. Whether a hosted runner can run them
-is untested, not settled.
+job: the Windows job installs `comtypes` and runs the module as an experiment, and the
+verdict of that run says whether the runner has a desktop. Until it runs and passes, a
+skip is not a pass and the result is not evidence of one.
 
 **The runs before this one, and what they found.** 2026-12-22 at `cf487a0`: 26 of 33,
 7 failed. The boundary round then produced 18 of 34 at `3c8fd95` - ten NameErrors, nine
@@ -947,8 +947,9 @@ that passed on his machine is the code this matrix passed.
 
 67 skips on Linux, 153 on Windows. 32 of them are the native checks -
 UI Automation, real Enter activation, the real COM apartment - and they skip on every
-job, on the Windows runner for a missing `comtypes` and on Linux because the API is
-Windows-only. **Real UI Automation, real
+job: on Linux because the API is Windows-only, and on the Windows runner for whatever
+reason that run prints - the job installs `comtypes` and runs the module as an
+experiment. **Real UI Automation, real
 Enter activation and the real COM apartment were not exercised in CI.** A skip is not a
 pass.
 
@@ -1121,13 +1122,14 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-132 commits, then this document, which is the 133rd. Its own sha
+133 commits, then this document, which is the 134th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 133.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 134.
 
 ```
 this commit  The report's numbers are this run's numbers
+5af3385 The documents stop claiming a desktop the CI jobs never tried to reach
 7d72dfd The Delete-Project regression set now fails when the button loses its dialog
 0168254 Every CI claim in the documents cites the run that proves it
 bd539ba The report records the owner's 34 of 34 run at cc5fc7e
