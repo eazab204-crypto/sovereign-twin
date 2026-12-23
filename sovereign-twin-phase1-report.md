@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 172 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 173 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1232,6 +1232,19 @@ is the redesign the brief rules out.
 limit with its severity, workaround and whether it needs a redesign, and no sentence in this
 document claims a limit is closed when it is bounded.
 
+### One artifact in the history, and why it stays there
+
+`9ed9f3b`, a commit whose message is about documents, also carried
+`workspace/host-acceptance/run/` - a 630 KB screen capture and two files a check typed -
+because a local acceptance run had written them into the tree and `git add -A` took them.
+The capture is a synthetic gradient, not a desktop, so nothing private was exposed; the
+problem is that a run artifact in a source tree is careless in a review, and every later run
+would do it again. The files are deleted in a commit of their own and
+`workspace/host-acceptance/` is ignored, so a run cannot dirty the tree again. **They are
+still in `9ed9f3b`'s history.** Rewriting that history would change every sha after it and
+invalidate the run ids and the reviewer's line references, which is a worse trade for a
+630 KB gradient; the deletion is the honest record, and this paragraph is why.
+
 ### The verdict
 
 **PHASE 1 ACCEPTED - READY FOR PHASE 2**, as a technical assessment of the eight conditions
@@ -1252,12 +1265,12 @@ the owner's decisions, not this assessment's.
 
 ## The commits
 
-172 commits, then this document, which is the 173rd. Its own sha
+173 commits, then this document, which is the 174th. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 173.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 174.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1269,6 +1282,7 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+a586146 Phase 1 closes: the gate condition by condition, the reliability dispositions, and the limits
 b7902bb The row now asserts what the platform reported, not what I assumed
 c42306d A flat tree still says which dialog the button is in
 9ed9f3b The documents say what the module is now, not what it was in run 147

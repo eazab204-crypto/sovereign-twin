@@ -32,3 +32,7 @@ state/
 # His memory: private, outside the tree, never committed.
 memory/
 node_modules/
+
+# A local acceptance run writes here: a screen capture and the files a check typed.
+# They are evidence for one run, not source, and they belong in no commit.
+workspace/host-acceptance/

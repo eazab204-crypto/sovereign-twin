@@ -1047,6 +1047,15 @@ phase cannot come to depend on the current implementation by accident.
   `buttons_with_dialog` takes the title of the window the nodes were read from and uses it
   for a button with no enclosing window, and the Win32 children the merge adds carry that
   caption themselves. A destructive dialog now asks whichever shape the tree arrives in.
+  Two residual edges, named rather than left to be found. On the Win32-only branch - UI
+  Automation sees nothing at all - `win32.py` builds nodes with `_control_node`, which sets
+  no dialog, so that tree is flat and untagged; production covers it because the call site
+  passes the window title and `classify_key` also reads the body text from the flat tree, so
+  a destructive body is still caught. What is left is a window with **no caption at all** on
+  that branch: no dialog label, no caption, only the body text - and if the body says
+  nothing either, the action is not identifiable and asks. And the ask surface is wider than
+  before: an ordinary OK in any pane of a window whose caption contains a destructive word
+  now asks, which is fail-closed by design and not a defect.
 - **A command id can name more than one button, and the layer cannot tell which handler
   it reaches.** The layer reads a caption, a control id and the command id Windows sends;
   the handler behind that id is the application's. When two buttons in the dialog answer
