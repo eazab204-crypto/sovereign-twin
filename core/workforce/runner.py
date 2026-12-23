@@ -21,6 +21,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core.workforce.commit import CommitError, VerifiedCommit
 from core.workforce.diagnose import Diagnosis, diagnose_run
+from core.workforce.gitguard import (GitRefusal, GitState, refuse_a_dirty_target,
+                                     refuse_an_existing_branch, refuse_a_moved_file)
 from core.workforce.plan import Step, WorkPlan
 from core.workforce.project import Project
 from core.workforce.record import RecordError, WorkRecord
@@ -114,6 +116,9 @@ class WorkforceRunner:
         self._started = self.clock()
         self._steps_run = 0
         self._verify_runs = 0
+        # Read once, from the project, before anything is written: a guard that asks
+        # git after the edit is a guard that reports the damage.
+        self._git = GitState.read(self.project)
         request = plan.request
         pairs = request.change_set() if request is not None else ()
         self._contents = {path: content for path, content in pairs}
@@ -124,6 +129,9 @@ class WorkforceRunner:
             over = self._over_budget(step.step_id)
             if over is not None:
                 return over
+            guard = self._guard(step)
+            if guard is not None:
+                return guard
             outcome = self._run_step(step)
             if outcome is not None:
                 return outcome
@@ -370,6 +378,19 @@ class WorkforceRunner:
                     "removed": self._removed_for(path)}
         return None
 
+    def _guard(self, step: Step) -> Optional[RunOutcome]:
+        """The work that is already there, before a step is allowed to touch it."""
+        if step.capability != "code_edit" or not step.path:
+            return None
+        try:
+            refuse_a_dirty_target(self._git, step.path)
+        except GitRefusal as exc:
+            self.record.refuse(step.step_id, str(exc), role="git",
+                               evidence=self._git.as_dict())
+            return RunOutcome(record=self.record, stopped_at=step.step_id,
+                              stopped_because=str(exc), spent=self.spent())
+        return None
+
     def _seal(self) -> Optional[RunOutcome]:
         """Bind the change to its evidence, and prepare the pull request.
 
@@ -386,6 +407,18 @@ class WorkforceRunner:
             self.record.refuse("commit", str(exc), role="commit_prepare")
             return RunOutcome(record=self.record, stopped_at="commit",
                               stopped_because=str(exc), spent=self.spent())
+        # The file may have moved since the review read it - another process, another
+        # run. A commit over a version nobody read is refused here, not noticed later.
+        for item in verified.files:
+            try:
+                refuse_a_moved_file(self._git, str(item.get("path")),
+                                    item.get("reviewed_sha256"),
+                                    self.project.sha256(str(item.get("path"))))
+            except GitRefusal as exc:
+                self.record.refuse("commit", str(exc), role="git",
+                                   evidence=self._git.as_dict())
+                return RunOutcome(record=self.record, stopped_at="commit",
+                                  stopped_because=str(exc), spent=self.spent())
         bundle = verified.as_dict()
         stored = None
         try:
@@ -401,6 +434,13 @@ class WorkforceRunner:
         self.record.sealed = {"commit_id": verified.commit_id,
                               "bundle": stored.get("path")}
         if self.pull_request:
+            try:
+                refuse_an_existing_branch(self._git, self.pull_request.get("head", ""))
+            except GitRefusal as exc:
+                self.record.refuse("commit", str(exc), role="git",
+                                   evidence=self._git.as_dict())
+                return RunOutcome(record=self.record, stopped_at="commit",
+                                  stopped_because=str(exc), spent=self.spent())
             try:
                 payload = verified.pull_request(**{key: self.pull_request.get(key, "")
                                                    for key in ("base", "head", "title",
