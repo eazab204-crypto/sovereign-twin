@@ -1,24 +1,23 @@
-"""The COM sequence that aborted the Windows suite, run in a child interpreter.
+"""A child-process run of the COM sequence, up to but not including the crossing.
 
-Why a separate process: the abort this reproduces is an access violation inside a COM
-call, which kills the interpreter without a Python traceback, so an in-process test
-cannot report it - it can only vanish. The parent process runs this module and reads the
-exit code: 0 means the sequence finished, anything else means it did not, and the printed
-lines say how far it got.
+What this is: an automation object created on the main thread, then `_automation()`
+called three times on a worker thread that has no apartment of its own, then the
+apartment type read on both threads - the same steps as
+`TestRealComApartment.test_repeated_access_reuses_one_object_and_leaves_the_apartment_alone`,
+in their own interpreter, one flushed line per step, exit 0 only if they all finish.
+
+What this is not: a reproduction of the abort. The abort needed one more step - the
+worker's objects being carried back to the main thread and released there after the
+worker's apartment had been given back - and that step kills the process, so it cannot be
+asserted by a test that must stay green. Nothing here claims to have caught it; the
+evidence for the abort is the Windows log of run 145, and the guard is that the objects
+no longer cross a thread at all.
+
+Why a child process at all: if this sequence ever aborts again, the parent sees a
+non-zero exit with the last line reached, instead of a test that vanishes without a
+traceback.
 
     python -m tests.com_probe
-
-The sequence is the one in
-`TestRealComApartment.test_repeated_access_reuses_one_object_and_leaves_the_apartment_alone`:
-an automation object created on the main thread, then `_automation()` called on a worker
-thread that has no apartment of its own, three times, then the apartment type read on
-both threads.
-
-One thing this does **not** do, and it is the thing that aborted the suite: it never
-hands an apartment-bound object from one thread to another. The old test returned the
-three objects to the caller, the worker ended and uninitialised its apartment, and the
-surviving references were then released on a thread with no apartment - an access
-violation with no traceback. Only identities cross threads here.
 """
 
 from __future__ import annotations

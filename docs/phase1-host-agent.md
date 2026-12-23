@@ -742,6 +742,18 @@ the receipt records what ran, what it printed and what the check observed.
   is clicked without asking.
 - **The Windows tree kill is a tree walk**, not a job object: a grandchild that
   re-parents first can survive.
+- **An apartment-bound object can be carried out of its thread, and nothing stops it.**
+  `uia._automation()` returns a `CUIAutomation` that belongs to the thread that created
+  it. The module's cache is per-thread and never hands one thread's object to another,
+  so the layer itself is safe - but a caller that keeps a reference and drops it from a
+  different thread, or after the creating thread has given its apartment back, releases
+  a COM object whose apartment no longer exists. That is an access violation with no
+  Python traceback: it takes the whole process, not the call. It happened once in this
+  tree, in a test, and cost a Windows CI run to find. Severity: high for a caller that
+  does it, none for the product's own paths. Workaround: keep the object on its thread,
+  which is what every path here does. Fix path: hand out a proxy that records the
+  creating thread and raises `HostUnavailable` when used or released anywhere else -
+  block 1 work, because it is a small guard with a test that can run on every platform.
 - **UI Automation needs `comtypes`**; without it the Win32 control tree is read
   instead, and the receipt says which.
 - **A driver call that hangs is abandoned on a daemon thread** after its timeout;

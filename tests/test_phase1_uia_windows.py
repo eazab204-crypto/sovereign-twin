@@ -447,6 +447,8 @@ class TestRealUiAutomation(unittest.TestCase):
         from core.host import uia
 
         seen = {}
+        created = threading.Event()
+        compared = threading.Event()
 
         def work():
             # The interpreter initialises COM for the threads it creates, so this thread
@@ -459,25 +461,35 @@ class TestRealUiAutomation(unittest.TestCase):
                 dropped += 1
                 kind, _ = uia._apartment_type()
             try:
-                # The object stays on the thread that made it: only its identity
-                # leaves. See the note in
-                # test_repeated_access_reuses_one_object_and_leaves_the_apartment_alone.
-                seen["object_id"] = id(uia._automation())
+                # The object stays on the thread that made it, and it stays alive until
+                # the caller has compared identities: an object freed first could let
+                # the next allocation reuse its address, which is how a test that
+                # compares dead ids passes for the wrong reason.
+                obj = uia._automation()
+                seen["object_id"] = id(obj)
+                created.set()
+                compared.wait(30)
             except Exception as exc:  # noqa: BLE001 - the reason is the result
                 seen["error"] = str(exc)
             finally:
+                created.set()
                 uia.release_thread()
                 for _ in range(dropped):
                     uia._coinitialize_ex()
 
         thread = threading.Thread(target=work)
         thread.start()
-        thread.join(timeout=20)
-        self.assertNotIn("error", seen, seen.get("error"))
-        self.assertNotEqual(seen.get("object_id"), id(uia._automation()),
-                            "two threads share one apartment-bound object")
+        self.assertTrue(created.wait(30), "the worker never created its object")
+        try:
+            mine = uia._automation()
+            self.assertNotIn("error", seen, seen.get("error"))
+            self.assertNotEqual(seen.get("object_id"), id(mine),
+                                "two threads share one apartment-bound object")
+        finally:
+            compared.set()
+            thread.join(timeout=30)
         self._report("a second thread initialises its own apartment", True,
-                     "one object per thread")
+                     "one object per thread, both alive while compared")
 
     # -- what the platform says about the dialog --------------------------
     def test_the_dialog_is_a_dialog(self):
@@ -1820,15 +1832,38 @@ class TestRealComApartment(unittest.TestCase):
     def test_two_threads_get_two_objects_and_never_share_one(self):
         from core.host import uia
 
-        # Identity only: the objects stay on the threads that made them.
-        one = self._thread(lambda: id(uia._automation()))
-        two = self._thread(lambda: id(uia._automation()))
-        self.assertNotIn("error", one, one.get("error"))
-        self.assertNotIn("error", two, two.get("error"))
+        # Both objects exist at the same moment, and neither leaves its thread. A
+        # barrier is what makes that true: reading one id, letting that thread end and
+        # then reading the other compares two dead objects, and the allocator is free to
+        # hand the second one the first one's address - which is a test that fails for
+        # the wrong reason, or passes for one.
+        both = threading.Barrier(2, timeout=60)
+        ids: dict = {}
+        errors: dict = {}
+
+        def work(name):
+            try:
+                obj = uia._automation()
+                ids[name] = id(obj)
+                both.wait()          # the other worker's object exists by now
+            except BaseException as exc:  # noqa: BLE001 - the reason is the result
+                errors[name] = f"{type(exc).__name__}: {exc}"
+                try:
+                    both.abort()
+                except Exception:  # noqa: BLE001 - an aborted barrier is the report
+                    pass
+
+        threads = [threading.Thread(target=work, args=(name,))
+                   for name in ("one", "two")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+        self.assertEqual(errors, {}, errors)
+        self.assertEqual(sorted(ids), ["one", "two"], ids)
         self._report("two worker threads get two automation objects",
-                     one["result"] != two["result"],
-                     f"{one['result']} vs {two['result']}")
-        self.assertNotEqual(one["result"], two["result"])
+                     ids["one"] != ids["two"], f"{ids['one']} vs {ids['two']}")
+        self.assertNotEqual(ids["one"], ids["two"])
 
     def test_a_thread_that_ends_leaves_this_thread_untouched(self):
         from core.host import uia
@@ -1871,18 +1906,19 @@ if __name__ == "__main__":
 
 
 class TestTheSequenceThatAbortedTheSuite(unittest.TestCase):
-    """The COM sequence that killed the process, run where an abort can be reported.
+    """The COM sequence up to the crossing, run where a crash can be reported.
 
     On 2026-12-23 the whole Windows suite aborted - exit code 1, no traceback, no
     summary - inside `TestRealComApartment`, at
     `test_repeated_access_reuses_one_object_and_leaves_the_apartment_alone`, once
-    comtypes was installed in CI. The same module run on its own passed 34/34. A
-    process that dies inside a COM call cannot be reported by a test in the same
-    process: there is no traceback and no result, only a test that never finishes.
+    comtypes was installed in CI. The same module run on its own passed 34/34. The
+    cause was the objects being carried back to a main thread that had no apartment by
+    then; the crossing is what killed the process, and it is not reproduced here.
 
-    So the sequence runs in a child interpreter and this test reads what came back. The
-    child is `tests/com_probe.py`; it prints one line per step, so a failure here says
-    how far the sequence got rather than only that it stopped.
+    What is checked is the part that can be: the same sequence in a child interpreter,
+    one line per step, so that a crash shows up as a failing test with the last line it
+    reached rather than as a test that never finishes. This test does not claim it would
+    have caught the abort, and it must not be read as proving the crossing is safe.
     """
 
     def test_the_repeated_access_sequence_finishes_in_a_child_process(self):

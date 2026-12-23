@@ -458,7 +458,16 @@ class TestTheComApartmentLifecycle(unittest.TestCase):
                                               else uia_module.CO_E_NOTINITIALIZED)
         uia_module._coinitialize_ex = self._coinitialize
         uia_module._co_uninitialize = self._couninitialize
-        self.uia._THREAD_STATE = __import__("threading").local()
+        # The state object is reused, not replaced. Replacing the thread-local drops the
+        # real object for this thread, its destructor runs `release()`, and once the real
+        # `_co_uninitialize` is back in place that is a real CoUninitialize on the main
+        # thread - which is how the whole Windows suite reached the COM checks with no
+        # apartment on the main thread while the native module on its own did not.
+        state = uia_module._state()
+        self._saved_state = (state.owned, state.automation, state.reason)
+        state.owned = False
+        state.automation = None
+        state.reason = ""
 
         import sys
         import types
@@ -509,7 +518,8 @@ class TestTheComApartmentLifecycle(unittest.TestCase):
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = module
-        self.uia._THREAD_STATE = __import__("threading").local()
+        state = self.uia._state()
+        state.owned, state.automation, state.reason = self._saved_state
 
     def test_the_first_call_initialises_once_and_the_next_ones_do_not(self):
         first = self.uia._automation()
@@ -980,6 +990,10 @@ class TestTheApartmentLedger(unittest.TestCase):
             calls["uninit"] += 1
 
         state = uia._ThreadApartment()
+        # The stand is collected after these patches are undone, and a stand that still
+        # claims to own an apartment would call the real `_co_uninitialize` from its
+        # destructor - one real CoUninitialize per row, on the thread running the suite.
+        self.addCleanup(setattr, state, "owned", False)
         patches = [
             mock.patch.object(uia, "_on_windows", return_value=True),
             mock.patch.object(uia, "_apartment_type", return_value=(kind, 0)),
