@@ -339,6 +339,32 @@ class SimulatedBackend(HostBackend):
         window = self.window(handle)
         return window.info(self._process_name(window.process_id))
 
+    def recycle_window(self, handle: int, title: str, *,
+                       class_name: Optional[str] = None,
+                       process_id: int = 0) -> int:
+        """Close a window and put a different one on the same handle.
+
+        Windows recycles handles: the number a closed window had is handed to a new
+        window, often within moments, and a caller holding that number then acts on
+        whatever now owns it. A simulated desktop that never reuses a handle cannot show
+        that, so this models it - same number, different window, and by default a
+        different process, which is the case where the number is all that is left of the
+        old identity.
+        """
+        old = self._windows.get(int(handle))
+        self._windows.pop(int(handle), None)
+        if self._focus == int(handle):
+            self._focus = None
+        self._closed.append(int(handle))
+        window = _SimWindow(
+            handle=int(handle), title=str(title),
+            class_name=str(class_name or (old.class_name if old else "SimWindow")),
+            process_id=int(process_id) or (old.process_id if old else self._next_pid),
+            rect=Rect(100, 100, 900, 700), visible=True, refuses_to_close=False,
+            children=[])
+        self._windows[int(handle)] = window
+        return int(handle)
+
     def active_window(self) -> Optional[WindowInfo]:
         self._call("active_window")
         if self._focus is None:

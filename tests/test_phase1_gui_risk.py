@@ -1616,6 +1616,57 @@ class TestAnAbandonedCallBlocksTheNextOneOnThatWindow(GuiCase):
         self.assertEqual(second["status"], Status.VERIFIED_SUCCESS, second)
 
 
+class TestAStaleWindowIsRefused(GuiCase):
+    """A handle is a number Windows reuses, and a window can close while work is in flight.
+
+    The approval names a window. If that window closes and the number is handed to
+    another one, the number is all that is left of the old identity, and acting on it
+    would send the owner's approved keystroke into a window they never named.
+    """
+
+    def _approved(self):
+        asked = self.agent.request_approval("key.press", {"key": "Enter",
+                                                          "window": self.window})
+        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
+        return asked
+
+    def test_a_handle_recycled_between_approval_and_dispatch_is_refused(self):
+        asked = self._approved()
+        # The same process and the same class, so process name and class cannot tell the
+        # two windows apart - only the identity the approval actually bound can.
+        self.backend.recycle_window(self.window, "Untitled - Notepad")
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window},
+                                     approval_token=asked["token"])
+        self.assertEqual(receipt["status"], Status.DENIED, receipt)
+        self.assertFalse(receipt["approval"]["granted"], receipt["approval"])
+        self.assertEqual(self.backend.window(self.window).keys, [],
+                         "a key was sent into a window that merely inherited the number")
+
+    def test_a_recycled_handle_with_the_same_title_is_still_refused(self):
+        """The impostor: same number, same process, same class, same title.
+
+        Nothing the layer can read tells these two windows apart, so the test is the
+        binding rather than the identity: the approval was made against one window, and
+        the digest it was bound to does not match the window that answers now.
+        """
+        asked = self._approved()
+        self.backend.recycle_window(self.window, "Project Manager")
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window},
+                                     approval_token=asked["token"])
+        self.assertEqual(receipt["status"], Status.DENIED, receipt)
+        self.assertEqual(self.backend.window(self.window).keys, [],
+                         "a key was sent into a window that inherited the number and the "
+                         "title")
+
+    def test_a_window_closed_between_approval_and_dispatch_is_refused(self):
+        asked = self._approved()
+        self.backend.close_window(self.window)
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window},
+                                     approval_token=asked["token"])
+        self.assertEqual(receipt["status"], Status.DENIED, receipt)
+        self.assertFalse(receipt["approval"]["granted"], receipt["approval"])
+
+
 class TestADestructiveConfirmationCannotBePressedWithoutApproval(GuiCase):
     """The security regression set for the fail-open that this round introduced.
 

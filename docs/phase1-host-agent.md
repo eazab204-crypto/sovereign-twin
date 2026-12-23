@@ -644,7 +644,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2213 tests, no network
+python -m unittest discover -s tests -t .          # 2216 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -758,6 +758,16 @@ the receipt records what ran, what it printed and what the check observed.
   is what CI and the owner's procedure do. Fix path, block 2: assert the foreground
   before injecting and fail with that reason, and consider a foreground precondition in
   the product's dispatch rather than only in the harness.
+- **A recycled handle is refused, but the refusal does not say so.** A window that closes
+  between the approval and the dispatch, and a new window that inherits its number, are
+  both refused - the approval is bound to the target, so the digest does not match and
+  nothing is sent. That holds even for an impostor with the same process, class and title,
+  because the binding is what is compared and not the window. What the receipt says is
+  "the approval presented does not cover this action", which is true and unhelpful: the
+  owner cannot tell a stale window from a mis-spent token. Severity: low, and the failure
+  direction is a refusal. Workaround: read the approval's target next to the window's
+  current state. Fix path: let the gate distinguish a digest mismatch from an unknown
+  token, and have the agent name the window that changed.
 - **A key goes wherever the foreground is, and the foreground can move between the check
   and the send.** `_focus_for_input` puts the window in front and reads it back before the
   classification and the authorisation; `_require_foreground` reads it again immediately
