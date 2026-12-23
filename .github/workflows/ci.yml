@@ -162,6 +162,16 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install jsdom for the JavaScript suite
+        # The full suite includes tests that execute the in-page JavaScript in Node.
+        # Without jsdom they fail rather than skip, so the document asks for the same
+        # two steps before section 5 and this job runs them here.
+        run: npm install --no-save jsdom@25
+
       - name: The workforce demo
         run: |
           python scripts/workforce_demo.py

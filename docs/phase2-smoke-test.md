@@ -4,8 +4,10 @@ Exact commands, one per line, for a Windows laptop with Python 3.12 and git only
 `C:\Program Files\Git\cmd\git.exe`. Paste them one at a time; none of them chains with
 `&`, `&&` or `;`, because PowerShell mangles a pasted `&`.
 
-Nothing here installs anything. The workforce uses the standard library and the tree's
-own modules, so there is no dependency step.
+The workforce uses the standard library and the tree's own modules, so there is no
+Python dependency step. There is one prerequisite for the whole suite in section 5: Node
+and jsdom, because some of the tests execute the in-page JavaScript in Node. Section 4b
+installs it.
 
 ## 1. Where you are, and which Python
 
@@ -55,6 +57,19 @@ py -m unittest tests.test_workforce_engineering tests.test_workforce_plan_record
 ```
 
 Expect `Ran 135 tests` and `OK`. These are the tests for everything this phase added.
+
+## 4b. Node and jsdom, for the JavaScript tests
+
+```
+node --version
+npm install --no-save jsdom@25
+```
+
+`npm install` writes into `node_modules` in the tree and installs nothing globally. It
+needs network access, and it is the only step here that does. Without it the suite does
+not skip those tests, it fails one of them
+(`tests.test_phase4c_02_js.TestNodeReallyRuns`), which is why it comes before section 5
+rather than being left to chance.
 
 ## 5. The whole suite
 
