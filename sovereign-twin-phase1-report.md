@@ -1,13 +1,14 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 128 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 129 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
 
-**Status: remediation complete on the engineering side; real-desktop acceptance is
-his to run.** Phase 1 is not claimed as finally accepted until that run is green on
-his machine.
+**Status: the native suite passes on the owner's machine.** Run at `cc5fc7e` on his
+Windows 10 laptop on 2026-12-23: **34 of 34 checks passed, 0 failed, 0 skipped** - the
+first full pass. This document records that run and what it took to get there. Merging to
+`main` and any final acceptance wording are the owner's decision, not this report's.
 
 ## A. Engineering summary
 
@@ -747,13 +748,13 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 1 | incorrect UI Automation property-id usage eliminated | met | `core/host/uia.py` names the SDK source next to every identifier; the invented `_is_default` is gone; `tests/test_phase1_activation.py::TestTheIdentifiersAreTheSdkValues` fails if any id moves |
 | 2 | effective Enter activation target handled | met | `core/host/activation.py` resolves in the platform's order; `TestWhichControlEnterWouldActivate` covers all eleven outcomes |
 | 3 | an unknown target fails closed | met | `ActivationTarget.asks`; `TestTheLayerFailsClosedOnEnter`; `test_a_window_that_cannot_say_what_enter_does_asks` |
-| 4 | default-button scenarios tested | met against a stand-in, **not** against Windows | `TestEnterMayActivateTheDefaultButton` (11 cases). The native scenarios are written and have not run: see item 10 |
+| 4 | default-button scenarios tested | met against a stand-in, and against Windows on the owner's machine at `cc5fc7e` | `TestEnterMayActivateTheDefaultButton` (11 cases). The native scenarios ran in that run and passed: see item 10 |
 | 5 | multi-step sequences handled | met | `tests/test_phase1_sequence.py`, 24 tests across the fourteen named cases |
 | 6 | ordinary text editing preserved | met | select-all then Delete and Backspace in an edit execute without asking; Delete without a select-all too |
 | 7 | selection invalidation verified | met | focus, window, process, dialog, click, drag, typing, expiry and unknown focus each have a test that asserts the decision |
 | 8 | approval bound to the activation target and context | met | the selection is in the digest; an approval for one target is `DENIED` on another; a changed default after approval is `DENIED` |
-| 9 | COM lifecycle reviewed and tested | met here, native unrun | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
-| 10 | real Windows UI Automation suite implemented | written, run once on real Windows, **failed, fixed, not re-run** | `tests/test_phase1_uia_windows.py`, 34 checks: 15 against native windows and dialogs, 11 activation methods of which 8 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
+| 9 | COM lifecycle reviewed and tested | met | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself was exercised on the owner's machine at `cc5fc7e`, where its 8 checks passed |
+| 10 | real Windows UI Automation suite implemented | met: **34 of 34 passed on the owner's machine at `cc5fc7e`** | `tests/test_phase1_uia_windows.py`, 34 checks: 15 against native windows and dialogs, 11 activation methods of which 8 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
 | 12 | full CI matrix passes | met for `628a881`, not for this tip | run 51194857095 on `628a881`: all 4 jobs success, Linux `OK (skipped=67)` twice, Windows `OK (skipped=153)`, Docker green, `Ran 2160 tests` on all three suites - that run's own count. The commits `3c8fd95` and `9ab9c5b` after it change this document and `tests/test_phase1_module_names.py` / `tests/test_phase1_uia_windows.py`, so this run does not cover this tip's tests |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
@@ -766,21 +767,49 @@ completed run of this code is `628a881`, run 51194857095: all four jobs green, `
 tests` on both Linux versions and on Windows, Docker green. The commits after that one
 change this file and nothing else.
 
-**Verdict: PARTIALLY VERIFIED - REMAINING NATIVE VERIFICATION PENDING.** Item 9 is partly
-met as far as a hosted runner can prove it: the apartment design, its 11 decision
-tests and 8 apartment checks exist, and the native eight have not run. Item 10 is written
-and unrun: 34 native checks, 11 activation methods, 8 of which deliver real Enter through
-`SendInput` and compare the control id the resolver named with the id Windows reported.
-The other two methods press no key: one takes a dialog destroyed before activation, one
-an invalid handle, and both prove the resolver fails closed and asks rather than
-guessing. Those 34 checks skip on every CI job with their reason. They were run once on a real
-Windows 10 laptop on 2026-12-22 and **failed**: 2 failures and 11 errors, every one an
-ImportError for `comtypes.gen.UIAutomationClient`, because comtypes generates that module
-on first use and nothing in the path generated it. The cause is fixed (section C4), and
-the suite has not been run again since - so this report does not claim the native checks
-pass, and the owner's next run is what decides it. Everything a
-hosted runner can prove is green; the numbers are in section E, and they are generated
-by `scripts/phase1_numbers.py` rather than typed here.
+**Verdict: TECHNICALLY VERIFIED - READY FOR OWNER LOCAL ACCEPTANCE.** The gate's last
+open item closed on his machine: the native suite ran at `cc5fc7e` on 2026-12-23 and
+**34 of 34 checks passed, 0 failed, 0 skipped**. That run is quoted as a run, in the
+table below, with its own numbers.
+
+The 34 native checks are 15 against native windows and dialogs, 11 activation methods of which 8
+deliver real Enter through `SendInput` and compare the control id the resolver named with
+the id Windows reported, and 8 for the COM apartment against ole32. The other two methods
+press no key: one takes a dialog destroyed before activation, one an invalid handle, and
+both prove the resolver fails closed and asks rather than guessing. They skip on every CI
+job with their reason - no hosted runner has an interactive desktop - which is why his
+machine is the only place they can run.
+
+**The runs before this one, and what they found.** 2026-12-22 at `cf487a0`: 26 of 33,
+7 failed. The boundary round then produced 18 of 34 at `3c8fd95` - ten NameErrors, nine
+`grants` and one `winapi`, all from one commit that moved an import into a function - and
+33 of 34 at `9a13a51`, 33 of 34 at `5071bd4`, and 34 of 34 at `cc5fc7e`.
+
+| Run | Commit | Passed | Failed | What it found |
+| --- | --- | --- | --- | --- |
+<!-- run-numbers: 20261223 -->
+| native suite, 2026-12-23 | `cc5fc7e` | 34 | 0 | nothing left; the last check passed |
+| native suite, 2026-12-23 | `5071bd4` | 33 | 1 | the tree was readable and held only the window, so a real dialog's buttons were invisible |
+| native suite, 2026-12-23 | `9a13a51` | 33 | 1 | the six COM failures were one product defect; H still failed |
+| native suite, 2026-12-22 | `3c8fd95` | 18 | 16 | ten NameErrors from one import move, six pre-existing COM failures |
+| native suite, 2026-12-22 | `cf487a0` | 26 | 7 | the COM cluster, and the B row before the rule moved |
+<!-- /run-numbers -->
+
+**What actually changed today, and why it matters more than the number.** The boundary
+work did not cause the six COM failures, and they were not test noise: `ensure_apartment`
+refused a thread that had no apartment, because on his machine `CoGetApartmentType`
+reports `mta` for a thread with none and the code trusted the type instead of the
+`CoInitializeEx` result. `gui_tree` returned a one-node tree as a readable tree, because
+`uia.tree` always returns the window itself, so a real dialog's OK button was invisible to
+the resolver that had to name it. Both were product defects that only his machine could
+show, and both are fixed at the source rather than in the check that noticed them.
+
+Some checks were also measuring things they did not measure, and that is fixed rather
+than papered over: the apartment checks asserted a type string the API does not return
+on his machine and now prove the reference count with `CoInitializeEx` itself; the
+delivery harness called a name it never imported and now cannot; and the numbers tool
+forced a past run's count to today's suite size, which is how this document came to claim
+a run printed a number it never printed.
 
 ## D3. The input boundary: every path to the keyboard, and where it is stopped
 
@@ -1061,13 +1090,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-128 commits, then this document, which is the 129th. Its own sha
+129 commits, then this document, which is the 130th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 129.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 130.
 
 ```
 this commit  The report's numbers are this run's numbers
+cc5fc7e A button node carries the control id the resolver names
 5071bd4 A tree that holds only the window is not a tree that holds its controls
 9a13a51 The apartment is decided by CoInitializeEx, not by the type it reports
 e974a45 A run's numbers stay that run's, and the checker can tell the two apart
