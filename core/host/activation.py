@@ -245,6 +245,11 @@ def _idok_button(buttons: Optional[Sequence[Mapping[str, Any]]]) -> Optional[Dic
     button has a real Enter target even when nothing calls it the default. Identified by
     its control id first - the number Windows uses - and by its caption only when no node
     carries an id.
+
+    More than one match is not decided here: this returns the first, and
+    :func:`_one_handler` refuses the target because the command id no longer names one
+    button. A second copy of OK is exactly that ambiguity, so the refusal names it
+    instead of reporting that the dialog has no OK button, which would be untrue.
     """
     found: List[Dict[str, Any]] = []
     for node in buttons or ():
@@ -258,7 +263,7 @@ def _idok_button(buttons: Optional[Sequence[Mapping[str, Any]]]) -> Optional[Dic
         name = str(node.get("name") or "").strip().casefold()
         if identifier == IDOK or (identifier == 0 and name in IDOK_NAMES):
             found.append(dict(node))
-    return found[0] if len(found) == 1 else None
+    return found[0] if found else None
 
 
 def resolve(key: Any, modifiers: Tuple[str, ...] = (), *,
@@ -267,6 +272,74 @@ def resolve(key: Any, modifiers: Tuple[str, ...] = (), *,
             window_title: str = "",
             buttons: Optional[Sequence[Mapping[str, Any]]] = None
             ) -> Optional[ActivationTarget]:
+    """Which control this keystroke would activate, or None when it activates none.
+
+    The answer is only usable when one control would receive the command, so a target
+    whose command id is claimed by more than one button in the dialog is refused here
+    rather than returned: :func:`_resolve` names what Enter would send, and
+    :func:`_one_handler` decides whether that names one control or a crowd.
+    """
+    target = _resolve(key, modifiers, focused=focused, observation=observation,
+                      window_title=window_title, buttons=buttons)
+    if target is None:
+        return None
+    return _one_handler(target, buttons)
+
+
+def _command_id_of(node: Mapping[str, Any]) -> int:
+    """The WM_COMMAND identifier this button answers to, or 0 when it has none.
+
+    A button with no control id but the caption OK answers to IDOK: that is the
+    fallback Windows uses, and it is how :func:`_idok_button` names such a button.
+    """
+    identifier = _int(node.get("control_id"))
+    if identifier:
+        return identifier
+    if str(node.get("name") or "").strip().casefold() in IDOK_NAMES:
+        return IDOK
+    return 0
+
+
+def _one_handler(target: ActivationTarget,
+                 buttons: Optional[Sequence[Mapping[str, Any]]]) -> ActivationTarget:
+    """Refuse a target whose command id is claimed by more than one button.
+
+    The layer can read a caption, a control id and the command id Windows sends; the
+    handler behind that id is the application's, and nothing here can see it. So when
+    two buttons in the dialog answer to the same command id, the id no longer names one
+    control: an approval that analysed Enter as pressing this button would be spent on
+    whichever handler the application wired to the id, which may be the other one.
+    Not knowing which is not permission, so the answer becomes a question.
+    """
+    if target.kind == NO_ACTIVATION or not target.reliable:
+        return target
+    wanted = target.command_id
+    if not wanted:
+        # No identifier is known, so there is nothing for a second button to share.
+        return target
+    claimants = [node for node in buttons or ()
+                 if isinstance(node, Mapping)
+                 and str(node.get("role") or "").casefold() in PUSH_BUTTON_ROLES
+                 and node.get("enabled", True)
+                 and _command_id_of(node) == wanted]
+    if len(claimants) <= 1:
+        return target
+    names = sorted({str(node.get("name") or "").strip() or "unnamed"
+                    for node in claimants})
+    return ActivationTarget(
+        kind=UNKNOWN, control=None, focused=target.focused, default=target.default,
+        dialog=target.dialog, dialog_title=target.dialog_title, source=target.source,
+        reason=(f"{len(claimants)} buttons in the dialog answer to command id {wanted} "
+                f"({', '.join(names)}), so which handler Enter reaches cannot be told "
+                "from the control tree"))
+
+
+def _resolve(key: Any, modifiers: Tuple[str, ...] = (), *,
+             focused: Optional[Mapping[str, Any]] = None,
+             observation: Optional[EnterObservation] = None,
+             window_title: str = "",
+             buttons: Optional[Sequence[Mapping[str, Any]]] = None
+             ) -> Optional[ActivationTarget]:
     """Which control this keystroke would activate, or None when it activates none.
 
     Only Enter is answered here; every other key is judged by the caller. The order

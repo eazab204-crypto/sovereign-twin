@@ -51,11 +51,16 @@ class GuiCase(unittest.TestCase):
 
     def button(self, name: str, *, x: int = 20, y: int = 20, width: int = 120,
                height: int = 40, automation_id: str = "", role: str = "button",
-               enabled: bool = True, focused: bool = False):
-        return {"role": role, "name": name, "automation_id": automation_id,
+               enabled: bool = True, focused: bool = False, control_id: int = 0):
+        node = {"role": role, "name": name, "automation_id": automation_id,
                 "rect": {"left": x, "top": y, "width": width, "height": height},
                 "enabled": enabled, "visible": True, "patterns": ["invoke"],
                 "focused": focused, "children": []}
+        if control_id:
+            # Only when a test asks for one: a node with no id is the ordinary case, and
+            # the identity strings the rest of this module asserts on leave it out.
+            node["control_id"] = control_id
+        return node
 
     def dialog(self, text: str, *buttons, title: str = ""):
         """A dialog node with its own text and its buttons inside it."""
@@ -1508,28 +1513,45 @@ class TestADestructiveConfirmationCannotBePressedWithoutApproval(GuiCase):
         self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
         self.assertEqual(self.backend.window(self.window).keys, [])
 
-    def test_a_handler_change_behind_the_same_command_id_is_not_detected_yet(self):
-        """The gap this round could not close, pinned so it cannot be forgotten.
+    def test_two_buttons_that_answer_to_one_command_id_are_refused(self):
+        """A command id that names two buttons does not name one control.
 
-        The owner approves Enter on a dialog whose OK is the target. A different button
-        is added beside it - a different handler for the same command id and the same
-        caption - and the layer executes, because it models the label, the control id and
-        the command id, and not the handler behind that id. Nothing catches this today.
-        The test asserts the current behaviour and says so in its name; the report lists
-        it as an open defect rather than a property that holds.
+        A dialog whose OK is the target, and a second button that answers to the same
+        command id - the application wires IDOK to it, or gives it the identifier - so
+        the id no longer says which handler receives the command. The layer can read the caption, the control id and the command id, and
+        not the handler behind them, so this is a question rather than a guess: it asks
+        again and nothing is sent.
         """
         handle = self._delete_project()
-        asked = self.agent.request_approval("key.press", {"key": "Enter",
-                                                          "window": self.window})
-        # The same window, the same button, a different default: what Enter would send is
-        # no longer what was analysed, so the approval is spent on a different action.
         self.backend.set_enter_target(handle, default=None, dialog=True)
-        self.controls(self.dialog("Choose a colour.",
-                                  self.button("OK", x=300, y=500, focused=True),
-                                  self.button("Delete", x=440, y=500),
-                                  title="Delete project? This cannot be undone."))
-        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
-        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window},
-                                     approval_token=asked["token"])
-        # Pinned as the current behaviour: this is the open gap, not a guarantee.
-        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+        self.controls(self.dialog("Delete project? This cannot be undone.",
+                                  self.button("OK", x=300, y=500, focused=True,
+                                              control_id=1),
+                                  self.button("Delete", x=440, y=500, control_id=1)))
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window})
+        self.assertEqual(receipt["gui"]["enter"]["kind"], "unknown", receipt["gui"])
+        self.assertIn("command id 1", receipt["gui"]["enter"]["reason"], receipt["gui"])
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertEqual(self.backend.window(self.window).keys, [],
+                         "Enter reached a dialog whose command id names two handlers")
+
+    def test_a_default_whose_command_id_is_claimed_twice_is_refused(self):
+        """The same rule on the other branch: the dialog manager names the default.
+
+        Here the ambiguity is not the IDOK fallback but a default button whose control
+        id another button also carries, which is the branch nothing used to look at.
+        """
+        handle = self._delete_project()
+        self.controls(self.dialog("Delete project? This cannot be undone.",
+                                  self.button("OK", x=300, y=500, control_id=1),
+                                  self.button("Delete", x=440, y=500, control_id=1)))
+        self.backend.set_enter_target(handle,
+                                      default={"role": "button", "name": "OK",
+                                               "control_id": 1},
+                                      dialog=True)
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window})
+        self.assertEqual(receipt["gui"]["enter"]["kind"], "unknown", receipt["gui"])
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertEqual(self.backend.window(self.window).keys, [])
+
+

@@ -641,7 +641,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2193 tests, no network
+python -m unittest discover -s tests -t .          # 2194 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -755,6 +755,16 @@ the receipt records what ran, what it printed and what the check observed.
   is what CI and the owner's procedure do. Fix path, block 2: assert the foreground
   before injecting and fail with that reason, and consider a foreground precondition in
   the product's dispatch rather than only in the harness.
+- **A command id can name more than one button, and the layer cannot tell which handler
+  it reaches.** The layer reads a caption, a control id and the command id Windows sends;
+  the handler behind that id is the application's. When two buttons in the dialog answer
+  to the same id, `activation._one_handler` refuses the target and Enter asks rather than
+  being sent. What remains open is the same id reaching a *different* handler through an
+  application that dispatches inside its own handler: the control tree cannot show that,
+  and nothing in this layer reads the application's code. Severity: moderate, and it is a
+  question rather than an execution, which is the direction to fail in. Workaround: none
+  needed. Fix path: an application-side signal (a UIA pattern the app publishes), which
+  is not in this phase.
 - **A source sweep cannot see every way to import a module.** The boundary sweep
   refuses an import of the input layer written as an import statement, as a literal
   string, and - since this round - as `__import__` or `importlib.import_module` with a

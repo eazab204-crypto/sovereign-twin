@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 141 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 142 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -610,7 +610,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2193 tests
+None of this is verified on his machine yet. It is verified where it can be: 2194 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -877,6 +877,9 @@ Everything that is not closed is listed as not approved rather than described as
 | a real decision edited after it was made | refused: `Authorization` is frozen, and the mint reads the policy's record of the operation rather than the object's field | `grants.mint`, `policy.decision_record` |
 | a decision rebuilt with `object.__new__` and the seal set by hand | refused: there is no record for its id | `grants.mint` |
 | a lease opened for one operation used to send another | refused: the send names its operation and the lease must match it | `grants.require_open` |
+| a lease opened for one command and used for another | refused: both dispatch sites compute the command id from the same classification the receipt carries, mint with it, and `require_open` compares it at `_send` | `TestALeaseIsBoundToTheCommandItWasOpenedFor` |
+| a lease opened against one target and used against another | refused: the decision's digest is minted with the grant and compared at `_send` | `TestALeaseIsBoundToTheTargetItWasOpenedFor` |
+| a command id that names more than one button in the dialog | refused: `activation._one_handler` will not name a control the id does not single out, so Enter asks instead of choosing a handler | `test_two_buttons_that_answer_to_one_command_id_are_refused`, `test_a_default_whose_command_id_is_claimed_twice_is_refused` |
 | an import of the Win32 layer from outside `core/host` | refused by the structural sweep over `core/` and `scripts/` imports | `tests/test_phase1_input_boundary.py` |
 | a refusal nobody hears about | every refusal is recorded before it is raised, with the operation and the reason | `grants._refuse`, `grants.refusals()` |
 
@@ -889,8 +892,6 @@ this report does not call the boundary complete while they stand:
 | naming `policy._DECISION` to seal a hand-built decision | the seal is a module attribute; Python has no private names | a process boundary between the policy and the dispatcher |
 | `getattr(user32, "SendInput")` and `g = user32.SendInput` | the sweep refuses the name outside `_send`, but a caller who builds the call from strings or an alias in its own module is not stopped by that | an OS-level hook; not attempted |
 | `importlib.import_module("core.host.winapi")`, and the same call with a computed name | the sweep reads literal string arguments and now also refuses a computed `__import__` / `import_module` anywhere outside the host layer, because it cannot know what the name resolves to | a process boundary for the rest: `getattr(builtins, "__import__")` and a module loaded from a file path are not visible to a source sweep, and section 10 of the document says so |
-| `command_id` on the grant | it is carried and checked when a caller passes one; the two dispatch sites do not pass one, so it is a record, not an enforcement | compute the command id at dispatch time in `agent.py` and pass it |
-| the target digest at the two dispatch sites | the digest is bound at approval and re-checked by `_revalidate_target`, but the grant does not carry it into `_send` | pass the digest into `grants.mint` at both sites and check it in the lease |
 | the native harness's decision | the harness seals a decision through `tests/decisions.py`, which names `policy._seal_decision` directly. The production entry point, `_register_test_decision`, is gone: a production affordance for recording a decision nobody made was worse than a test that names the internals it needs | a process boundary. What remains is `_seal_decision` and the `_DECISIONS` table, ordinary internals any code in this process can name. `tests/test_phase1_boundary_properties.py` holds the line that can be held: no production module may name either, and the policy may not grow a second way to seal a caller's decision |
 | a decision recorded from production code | nothing in the process stops it: a caller who names `policy._seal_decision` is asking the policy for a decision nobody made, and gets one. The named entry point is gone, so it takes a deliberate reach into an internal | a process boundary, or a decision store the dispatcher cannot write to |
 | the simulated backend's own key lists | they are ordinary Python attributes | not a production path; the real backend has no such lists |
@@ -983,7 +984,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2193 tests green in chunks over all 44 modules.
+Local, this session: 2194 tests green in chunks over all 44 modules.
 
 ## F. Capability verification matrix
 
@@ -1138,13 +1139,14 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-141 commits, then this document, which is the 142nd. Its own sha
+142 commits, then this document, which is the 143rd. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 142.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 143.
 
 ```
 this commit  The report's numbers are this run's numbers
+d844010 Refuse an import of the input layer by a computed name
 4f7638f The policy stops handing out decisions, and a broken assertion from commit 1 is fixed
 352a3fb The target the approval was bound to travels with the grant and the send
 c7f566b A lease is bound to the command it was opened for, and the press carries it
