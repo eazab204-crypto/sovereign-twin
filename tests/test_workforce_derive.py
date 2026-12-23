@@ -85,7 +85,10 @@ class TestItDerivesTheCorrection(DerivationTestCase):
         self.assertEqual(correction.arguments, (2, 3))
         self.assertEqual(correction.expected, 5)
         self.assertEqual(correction.actual, -1)
-        self.assertEqual(correction.content, FIXED)
+        # The file's own line endings are preserved, and on Windows the source that was
+        # read has CRLF, so the corrected text keeps them. The bytes on disk are what
+        # matter, not which newline the platform prefers.
+        self.assertEqual(correction.content.replace("\r\n", "\n"), FIXED)
 
     def test_the_corrected_project_passes(self):
         project = build(self.root)
