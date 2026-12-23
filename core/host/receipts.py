@@ -41,6 +41,41 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from core.secrets import SecretRedactor
 
 
+#: The name of this receipt's shape. A reader that does not recognise it is holding
+#: something else, and saying so is better than reading the fields it happens to know.
+RECEIPT_SCHEMA = "sovereign-twin.host.receipt"
+
+#: The version of that shape. Version 1 is every receipt written before this constant
+#: existed: the same fields, with no declaration of them. Version 2 declares the field
+#: set below and names the schema, and nothing else changed - so a Phase 2 reader can
+#: tell which shape it holds instead of guessing, and a version it does not know can be
+#: reported rather than half-read.
+SCHEMA_VERSION = 2
+
+#: What version 1 looked like to a reader: no declaration at all.
+SCHEMA_VERSION_UNVERSIONED = 1
+
+#: Every field a receipt carries, in the order it is written. A field added without being
+#: declared here fails the schema test rather than appearing in the log undocumented.
+RECEIPT_FIELDS: Tuple[str, ...] = (
+    "schema", "schema_version",
+    "action_id", "operation", "risk", "requester", "status",
+    "parameters", "approval", "result", "verification", "evidence",
+    "error", "warnings",
+    "started_at", "finished_at", "duration_ms", "host",
+    "timestamp_utc", "timestamp_local", "timezone",
+    "project_id", "session_id", "agent_id",
+    "gui", "application",
+)
+
+#: The fields a reader may rely on finding in any receipt it is given, whatever version
+#: wrote it. Everything else is optional and has a declared default.
+REQUIRED_FIELDS: Tuple[str, ...] = (
+    "action_id", "operation", "status", "parameters", "result", "verification",
+    "evidence", "warnings", "started_at", "finished_at", "duration_ms",
+)
+
+
 class Status:
     """The six outcomes, as constants, so a typo is a NameError and not a string."""
 
@@ -262,6 +297,9 @@ class ActionReceipt:
 
     def as_dict(self) -> Dict[str, Any]:
         return {
+            # Named first, so a reader knows what it holds before it reads anything else.
+            "schema": RECEIPT_SCHEMA,
+            "schema_version": SCHEMA_VERSION,
             "action_id": self.action_id,
             "operation": self.operation,
             "risk": self.risk,
@@ -293,6 +331,45 @@ class ActionReceipt:
             "gui": dict(self.gui),
             "application": dict(self.application),
         }
+
+
+def normalise_receipt(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """One stored receipt, with its schema named and its version known.
+
+    A receipt written before the version existed is version 1: the same fields, no
+    declaration. It is returned with that version and with every field it is missing
+    filled from the declared defaults, so a reader does not have to test for each one.
+
+    Two things are deliberately not done. Unknown keys are kept rather than dropped, so a
+    receipt written by a newer writer survives a read here instead of losing the fields
+    this code does not know about. And a version this code cannot read is not guessed at:
+    the payload comes back with a warning naming it, and the caller can decide.
+    """
+    if not isinstance(payload, dict):
+        return {"schema": RECEIPT_SCHEMA, "schema_version": 0,
+                "warnings": [f"not a receipt: {type(payload).__name__}"]}
+    if "unreadable" in payload:
+        # ReceiptLog.read() puts a line it could not parse here, and a reader that
+        # silently treated that as an empty receipt would be losing the fact that
+        # something in the log is broken.
+        return {"schema": RECEIPT_SCHEMA, "schema_version": 0,
+                "warnings": ["a line in the log could not be parsed"], **payload}
+    known = ActionReceipt(operation=str(payload.get("operation") or "unknown")).as_dict()
+    stated = payload.get("schema_version")
+    version = SCHEMA_VERSION_UNVERSIONED if stated is None else stated
+    merged = dict(known)
+    merged.update(payload)
+    merged["schema"] = str(payload.get("schema") or RECEIPT_SCHEMA)
+    merged["schema_version"] = version
+    warnings = list(merged.get("warnings") or [])
+    if merged["schema"] != RECEIPT_SCHEMA:
+        warnings.append(f"a receipt of another shape: {merged['schema']!r}")
+    elif not isinstance(version, int) or version > SCHEMA_VERSION:
+        warnings.append(
+            f"written by a newer schema than this reader knows "
+            f"({version!r} > {SCHEMA_VERSION})")
+    merged["warnings"] = warnings
+    return merged
 
 
 class ReceiptLog:
