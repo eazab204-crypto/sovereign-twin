@@ -47,11 +47,14 @@ python3 scripts/workforce_criteria_demo.py                         # 9 PASS, 1 U
 - Failures: none. Skips: 3 on Linux, plus the documented platform skips inside the
   native modules.
 - Platform and Python: Linux x86-64, Python 3.10.12, and the CI legs below.
-- CI: the workflow is unchanged. Run for the hardening commit:
-  **see the run URL in the hand-off message** - the report is committed with the code,
-  so the run for this exact SHA is queued after it. The last full green on the branch
-  before this commit was run 51452888382 (`fb252f1`), four jobs, Windows
-  `Ran 2394 tests in 205.037s` / `OK (skipped=129)`.
+- CI: the workflow is unchanged. **Run 51456072446 at `95088c1` - success, all four
+  jobs** (Windows, Python 3.10, Python 3.11, Docker image builds). Windows job
+  159009482243: `VERDICT: 37/37 checks passed, 0 failed, 0 skipped`, suite
+  `Ran 2416 tests in 217.682s` / `OK (skipped=129)`.
+  https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51456072446
+- The run before it, 51452888382 at `fb252f1`, was also green on all four jobs, and the
+  run for the fixes commit (`99f66e3`) was cancelled by the push that followed it - not
+  a failure. The fixes themselves are inside `95088c1`'s run.
 
 **Validation that could not be performed here:** native Windows execution. This
 machine is Linux. The Windows evidence is the CI job only, and nothing in this report
