@@ -109,7 +109,13 @@ class Project:
         if not text.strip():
             raise ProjectError("an empty path names nothing")
         rel = Path(text)
-        if rel.is_absolute():
+        # Two checks, because the two platforms disagree about what "absolute"
+        # means: Path("/etc/passwd").is_absolute() is False on Windows, where a
+        # rooted path with no drive is still a path outside the project, and
+        # os.path.isabs says so. Without the second check a Windows run reported
+        # that refusal as "resolves outside the root", which is true but is not
+        # what happened.
+        if rel.is_absolute() or os.path.isabs(text):
             raise ProjectError(f"{text!r} is absolute; a role works inside the project root")
         if ".." in rel.parts:
             raise ProjectError(f"{text!r} climbs out of the project root")
