@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -710,6 +711,8 @@ class TestProgressTicksAreOutputWithoutBeingLines(unittest.TestCase):
     def test_a_tick_only_run_that_never_finishes_is_still_killed_at_its_ceiling(self):
         # The ceiling is not replaced by the ticks: a run that reports progress forever
         # without ending is still stopped, and its last tick is what the receipt keeps.
+        # Twenty milliseconds is deliberate - it is faster than the loop's fifty
+        # millisecond poll, which is where the ceiling used to stop being checked.
         profile, path = interpreter_profile(
             self.dir, "import sys, time\n"
                       "n = 0\n"
@@ -717,8 +720,103 @@ class TestProgressTicksAreOutputWithoutBeingLines(unittest.TestCase):
                       "    sys.stdout.buffer.write(('%d%%\\r' % n).encode('ascii'))\n"
                       "    sys.stdout.flush()\n"
                       "    n += 1\n"
-                      "    time.sleep(0.05)")
+                      "    time.sleep(0.02)")
         receipt = engines.run(profile, [path], timeout_s=1.0, silence_s=10)
         self.assertEqual(receipt["status"], "hung", receipt)
+        self.assertLess(receipt["duration_s"], 3, receipt)
         self.assertEqual(len(receipt["output_tail"]), 1, receipt)
         self.assertTrue(receipt["output_tail"][0].endswith("%"), receipt)
+
+
+class TestTheCeilingHoldsAgainstAFastStream(unittest.TestCase):
+    """A supervisor that stops supervising when output is fast is not a supervisor.
+
+    The ceiling and the silence window were checked only when the queue was empty, so any
+    stream of output postponed them: ticks every 1ms or 20ms against a one-second ceiling
+    ran to the child's own exit, and a spinner that never exits meant run() never returned.
+    """
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+
+    def _spinner(self, interval: float):
+        return interpreter_profile(
+            self.dir,
+            "import sys, time\n"
+            "n = 0\n"
+            "while True:\n"
+            "    sys.stdout.buffer.write(('%d%%\\r' % n).encode('ascii'))\n"
+            "    sys.stdout.flush()\n"
+            "    n += 1\n"
+            f"    time.sleep({interval})")
+
+    def _run_with_a_watchdog(self, profile, path, **kwargs):
+        """Run it on a thread, because the defect is that run() never comes back."""
+        outcome = {}
+
+        def call():
+            outcome["receipt"] = engines.run(profile, [path], **kwargs)
+
+        worker = threading.Thread(target=call, daemon=True)
+        worker.start()
+        worker.join(10)
+        self.assertFalse(worker.is_alive(),
+                         "run() never returned against a one-second ceiling")
+        return outcome["receipt"]
+
+    def test_a_tick_stream_faster_than_the_poll_gap_is_still_killed_at_its_ceiling(self):
+        for interval in (0.001, 0.02):
+            with self.subTest(interval=interval):
+                profile, path = self._spinner(interval)
+                receipt = self._run_with_a_watchdog(profile, path, timeout_s=1.0,
+                                                    silence_s=10)
+                self.assertEqual(receipt["status"], "hung", receipt)
+                self.assertLess(receipt["duration_s"], 3, receipt)
+
+
+class TestAReadBoundaryDoesNotLoseOrInventAnything(unittest.TestCase):
+    """A pipe splits wherever it likes. The reader has to be right at the split."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+
+    def test_a_crlf_split_across_two_reads_keeps_the_line_before_it(self):
+        # Every terminator is CRLF on Windows, so this is the ordinary case there: the
+        # carriage return arrives in one read and the newline in the next.
+        profile, path = interpreter_profile(
+            self.dir, "import sys, time\n"
+                      "sys.stdout.buffer.write(b'line1\\r')\n"
+                      "sys.stdout.flush()\n"
+                      "time.sleep(0.2)\n"
+                      "sys.stdout.buffer.write(b'\\nline2\\r\\n')\n"
+                      "sys.stdout.flush()")
+        with mock.patch.object(engines, "READ_CHUNK", 8):
+            receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        self.assertEqual(receipt["output_tail"], ["line1", "line2"], receipt)
+        self.assertEqual(receipt["output_lines"], 2, receipt)
+
+    def test_a_character_split_across_two_reads_is_not_reported_as_lost(self):
+        # A read can end in the middle of a UTF-8 character. Decoding that reports bytes
+        # lost that were only late, which is a receipt saying the log was damaged when it
+        # was not.
+        profile, path = interpreter_profile(
+            self.dir, "import sys\n"
+                      "sys.stdout.buffer.write(b'ab\\r\\xc3\\xa9\\n')\n"
+                      "sys.stdout.flush()")
+        with mock.patch.object(engines, "READ_CHUNK", 4):
+            receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        self.assertEqual(receipt["output_tail"], ["é"], receipt)
+        self.assertFalse(receipt["output_decoded_with_replacement"], receipt)
+
+    def test_a_segment_that_never_ends_is_bounded_rather_than_swallowing_the_log(self):
+        # 32 MB with no terminator used to grow the buffer without limit, hang the run on
+        # the silence window and drop the whole log. The newest part is kept.
+        profile, path = interpreter_profile(
+            self.dir, "import sys\n"
+                      "sys.stdout.buffer.write(b'x' * (2 * 1024 * 1024))\n"
+                      "sys.stdout.flush()")
+        receipt = engines.run(profile, [path], timeout_s=30, silence_s=5)
+        self.assertEqual(receipt["status"], "completed", receipt)
+        self.assertEqual(len(receipt["output_tail"]), 1, receipt)
+        self.assertLessEqual(len(receipt["output_tail"][0]), engines.MAX_SEGMENT_BYTES)
+        self.assertGreater(len(receipt["output_tail"][0]), 0, receipt)

@@ -675,7 +675,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2288 tests, no network
+python -m unittest discover -s tests -t .          # 2292 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -854,6 +854,29 @@ however many follow - and `output_truncated` stays what it was: the tail limit's
 true only when the receipt dropped whole lines. A tick stream is not truncated by that
 limit, it is overwritten by the terminal's own rule, and the receipt says nothing it
 cannot back about the ticks it never showed.
+
+Three things the reader has to be right about, because a pipe splits wherever it likes and
+a build writes as fast as it likes:
+
+* **The ceiling runs on every iteration.** It used to be checked only when nothing had
+  arrived, so a fast stream postponed it: ticks every millisecond against a one-second
+  ceiling ran to the child's own exit, and a spinner that never exits meant the run never
+  returned at all. The ceiling and the silence window are now checked whether or not
+  output arrived, and the test drives 1ms and 20ms ticks against a one-second ceiling on a
+  watchdog thread, because the defect was that the call did not come back.
+* **A terminator split across two reads loses nothing.** On Windows every terminator is
+  CRLF, and the two bytes can land in different reads: a carriage return in one and a
+  newline in the next arrives as an empty segment, which now closes the line in flight
+  instead of leaving it open for the next line to overwrite. Tested with a 4-byte read
+  size and a split write.
+* **A character split across two reads is not a lost byte.** A read can end in the middle
+  of a UTF-8 character; only content that decodes cleanly is sent as progress, so
+  `output_decoded_with_replacement` stays false for a character that was merely late.
+
+A segment that never terminates is bounded at `MAX_SEGMENT_BYTES` (64 KB), keeping the
+newest part and sending progress as it arrives. Unbounded, 32 MB of it hung the run on the
+silence window and dropped the entire log; a terminal shows the end of a line that long,
+and so does the receipt.
 
 **What is not proven, and is not claimed anywhere.** That a real Unity editor accepts
 `-executeMethod` on this machine, that a real Blender accepts `--background --python`,

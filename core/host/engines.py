@@ -69,6 +69,12 @@ OUTPUT_TAIL_LINES = 40
 #: using ``readline``, because a build reports progress with a carriage return and no
 #: newline at all, and a reader that waits for ``\n`` never sees it.
 READ_CHUNK = 65536
+#: The most of one unterminated segment that is kept. A build that writes a single line
+#: with no terminator - a log turned off its newlines, a binary blob, a mistake - grows the
+#: buffer without limit otherwise: 32 MB was measured, which hung the run and dropped the
+#: whole log. The newest part is kept, because that is what a terminal shows of a line that
+#: long, and progress is sent so the silence clock keeps moving.
+MAX_SEGMENT_BYTES = 65536
 
 
 @dataclass(frozen=True)
@@ -307,6 +313,20 @@ def _decode(raw: bytes) -> Any:
         return body.decode("utf-8", errors="replace"), True
 
 
+def _decodes_cleanly(raw: bytes) -> bool:
+    """Whether these bytes are whole characters, so decoding them loses nothing.
+
+    A read can end in the middle of a UTF-8 character. Decoding that with replacement
+    would report bytes lost that were only late, and a receipt that says the log was
+    damaged when it was not is the same class of defect as one that misses real damage.
+    """
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def _without_terminator(raw: bytes) -> bytes:
     """One line ending removed: CRLF as one terminator, then LF, then a lone CR."""
     if raw.endswith(b"\r\n"):
@@ -440,9 +460,21 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
                         break
                     segment, pending = pending[:newline], pending[newline + 1:]
                     inbound.put(("line", *_decode(segment)))
+                if len(pending) > MAX_SEGMENT_BYTES:
+                    # Nothing has terminated this segment, and it is longer than anything
+                    # worth keeping. Keep the newest part and say the line is alive.
+                    pending = pending[-MAX_SEGMENT_BYTES:]
+                    if _decodes_cleanly(pending):
+                        inbound.put(("progress", *_decode(pending)))
+                    continue
                 if b"\r" in pending:
-                    inbound.put(("progress", *_decode(pending)))
-                    pending = pending[pending.rfind(b"\r") + 1:]
+                    live = pending[pending.rfind(b"\r") + 1:]
+                    # Only content that decodes cleanly is sent as progress: a chunk can
+                    # end in the middle of a UTF-8 character, and decoding that would
+                    # report lost bytes that were never lost. The rest arrives next read.
+                    if _decodes_cleanly(live):
+                        inbound.put(("progress", *_decode(pending)))
+                        pending = live
             if pending:
                 # A last line the engine never terminated is still a line it printed.
                 inbound.put(("line", *_decode(pending)))
@@ -459,8 +491,18 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
             try:
                 item = inbound.get(timeout=0.05)
             except queue.Empty:
-                item = ("line", "", False)
+                # "Nothing arrived" is not "an empty line arrived": an empty line closes
+                # the line in flight, and a poll timeout that did the same would end the
+                # tick's line once per idle iteration.
+                item = ("idle", "", False)
             if item is None:
+                break
+            # The ceiling is checked on every iteration, before the item is looked at.
+            # It used to be checked only when the queue was empty, so a stream of output
+            # postponed it for as long as the stream lasted - and a spinner that never
+            # exits meant run() never returned at all.
+            if clock() - started >= float(timeout_s):
+                hung = True
                 break
             kind, line, was_replaced = item
             if kind == "progress":
@@ -478,25 +520,27 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
                     replaced = replaced or bool(was_replaced)
                 last_output = clock()
                 continue
-            if line:
+            if kind == "line":
                 if progress_open:
-                    # The line that was in flight, now terminated: its final content is
-                    # the line, and it has already been counted.
-                    lines[-1] = line
+                    # The line that was in flight is now terminated, whether or not the
+                    # terminator brought content with it. A CRLF split across two reads
+                    # arrives as a carriage return and then an empty segment, and leaving
+                    # the line open there let the next line overwrite it.
                     progress_open = False
-                else:
+                    if line:
+                        lines[-1] = line
+                    replaced = replaced or bool(was_replaced)
+                    last_output = clock()
+                    continue
+                if line:
                     lines.append(line)
                     seen_lines += 1
-                replaced = replaced or bool(was_replaced)
-                last_output = clock()
-                continue
+                    replaced = replaced or bool(was_replaced)
+                    last_output = clock()
+                    continue
             if process.poll() is not None:
                 break
-            now = clock()
-            if now - last_output >= float(silence_s):
-                hung = True
-                break
-            if now - started >= float(timeout_s):
+            if clock() - last_output >= float(silence_s):
                 hung = True
                 break
     finally:
