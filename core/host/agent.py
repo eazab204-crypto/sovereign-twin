@@ -186,7 +186,18 @@ class WindowsHostAgent:
                                 "reason": exc.message}
             return self._finish(receipt, Status.APPROVAL_REQUIRED, error=exc)
         except PolicyDenied as exc:
-            receipt.approval = {"required": True, "granted": False, "reason": exc.message}
+            message = exc.message
+            detail = dict(exc.detail or {})
+            if detail.get("approval_mismatch") and input_target:
+                # A refusal the owner cannot interpret is the difference between "retry"
+                # and "stop". The policy says the target changed; this says which window
+                # answers to that handle now, next to the identity the approval bound.
+                title = str(input_target.get("title") or "").strip()
+                if title:
+                    message = (f"{message}; the window that answers to handle "
+                               f"{input_target.get('handle')} now is {title!r}")
+                    exc = PolicyDenied(message, detail=detail)
+            receipt.approval = {"required": True, "granted": False, "reason": message}
             return self._finish(receipt, Status.DENIED, error=exc)
         except HostError as exc:
             return self._finish(receipt, Status.FAILED, error=exc)

@@ -609,12 +609,13 @@ class HostPolicy:
                 detail={"pending_token": pending, "risk": operation.risk,
                         "reason": reason, "approval_required": True},
             )
-        spent = self._spend(operation, binding, approval_token, parameters)
+        spent, why = self._spend(operation, binding, approval_token, parameters)
         if not spent:
             raise PolicyDenied(
                 f"the approval presented for {operation.name} does not cover this action: "
-                "it was issued for a different target or path, it expired, or it was "
-                "already spent")
+                + (why or "it was issued for a different target or path, it expired, or "
+                          "it was already spent"),
+                detail={"approval_mismatch": bool(why), "reason": why})
         grant = None if dry_run else Grant(
             mint=_MINT, operation=operation.name, digest=binding.digest(),
             risk=operation.risk, approved_by="owner", issued_at=self.clock(),
@@ -644,15 +645,17 @@ class HostPolicy:
         return False, f"{operation.risk} inside the workspace"
 
     def _spend(self, operation: Operation, binding: ActionBinding,
-               token: str, parameters: Mapping[str, Any]) -> bool:
+               token: str, parameters: Mapping[str, Any]) -> Any:
+        """Spend the approval, and say why when it cannot be spent."""
         gate = self.gate
         if gate is None:
-            return False
+            return False, "this deployment has no approval store"
         if isinstance(gate, DurableApprovalGate):
-            return bool(gate.consume(binding))
+            return gate.consume_with_reason(binding, str(token or ""))
         # A boolean gate has no tokens to bind, so the most it can do is answer
         # for this operation and target. It is recorded as a weaker approval.
-        return bool(gate.request(operation.name, purpose=binding.target, requester="host"))
+        return bool(gate.request(operation.name, purpose=binding.target,
+                                 requester="host")), ""
 
     def _validate(self, operation: Operation, parameters: Mapping[str, Any]) -> None:
         if not isinstance(parameters, Mapping):

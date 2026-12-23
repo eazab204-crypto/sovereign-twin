@@ -625,6 +625,17 @@ class DurableApprovalGate(ApprovalGate):
 
     def consume(self, binding: ActionBinding) -> bool:
         """Spend one live approval for exactly this action, once."""
+        return self.consume_with_reason(binding)[0]
+
+    def consume_with_reason(self, binding: ActionBinding,
+                            token: str = "") -> Tuple[bool, str]:
+        """Spend one live approval, and say why when it cannot be spent.
+
+        "It was issued for a different target" and "there is no such approval" are the
+        same answer from the digest's point of view and completely different to the
+        owner: one means the window changed under him, the other means the token is
+        wrong. Given the token, this names the target the approval was issued for.
+        """
         if not isinstance(binding, ActionBinding):
             raise TypeError("consume() takes an ActionBinding, so the digest is over the action")
         digest = binding.digest()
@@ -635,11 +646,23 @@ class DurableApprovalGate(ApprovalGate):
                 # Only an approved, unexpired row is a candidate, so a newer
                 # pending approval cannot shadow a granted one for the same
                 # action - which is what a bare ORDER BY issued_at DESC did.
-                row = self._db.execute(
-                    "SELECT token, expires_at, approved_at, workflow_id, step_index FROM approvals"
-                    " WHERE digest = ? AND consumed_at IS NULL AND approved_at IS NOT NULL"
-                    " AND expires_at > ? ORDER BY issued_at DESC LIMIT 1",
-                    (digest, now)).fetchone()
+                # The token is the approval the caller was given, so when one is
+                # presented it has to be the one spent: a caller holding an unrelated
+                # string must not be able to spend somebody else's live approval for the
+                # same action. A caller that presents none keeps the digest-only
+                # behaviour, which is what the boolean gate has always had.
+                if token:
+                    row = self._db.execute(
+                        "SELECT token, expires_at, approved_at, workflow_id, step_index FROM approvals"
+                        " WHERE token = ? AND digest = ? AND consumed_at IS NULL"
+                        " AND approved_at IS NOT NULL AND expires_at > ? LIMIT 1",
+                        (str(token), digest, now)).fetchone()
+                else:
+                    row = self._db.execute(
+                        "SELECT token, expires_at, approved_at, workflow_id, step_index FROM approvals"
+                        " WHERE digest = ? AND consumed_at IS NULL AND approved_at IS NOT NULL"
+                        " AND expires_at > ? ORDER BY issued_at DESC LIMIT 1",
+                        (digest, now)).fetchone()
                 if row is None:
                     # Three states look identical from here and the audit entry
                     # has to name the one it was: a grant that expired unspent, a
@@ -670,6 +693,14 @@ class DurableApprovalGate(ApprovalGate):
                         " AND expires_at > ? AND digest = ?",
                         (now, str(row[0]), now, digest)).rowcount
                     reason = "" if updated == 1 else "the approval was already spent"
+                if reason and token:
+                    issued = self._db.execute(
+                        "SELECT operation, target FROM approvals WHERE token = ?",
+                        (str(token),)).fetchone()
+                    if issued is not None and str(issued[1]) != str(binding.target):
+                        reason = (f"the approval was issued for {issued[1]!r} and this "
+                                  f"action names {binding.target!r}, so the target changed "
+                                  "between the approval and the action")
                 self._record("consume", decision="allow" if not reason else "deny",
                              subject=self._clean(binding.operation),
                              detail=f"{self._clean(binding.target)} "
@@ -680,7 +711,7 @@ class DurableApprovalGate(ApprovalGate):
             except BaseException:
                 self._rollback()
                 raise
-        return not reason
+        return (not reason), reason
 
     # --------------------------------------------------------------- the gate
     def approve(self, request: ApprovalRequest) -> bool:

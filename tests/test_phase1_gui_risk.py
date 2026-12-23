@@ -1658,6 +1658,28 @@ class TestAStaleWindowIsRefused(GuiCase):
                          "a key was sent into a window that inherited the number and the "
                          "title")
 
+    def test_the_refusal_names_the_window_that_changed(self):
+        """A refusal the owner cannot read is the difference between retry and stop."""
+        asked = self._approved()
+        self.backend.recycle_window(self.window, "Untitled - Notepad")
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window},
+                                     approval_token=asked["token"])
+        self.assertEqual(receipt["status"], Status.DENIED, receipt)
+        message = receipt["error"]["message"]
+        self.assertIn("the target changed between the approval and the action", message)
+        self.assertIn(f"handle {self.window} now is 'Untitled - Notepad'", message)
+
+    def test_a_token_nobody_issued_is_not_blamed_on_the_window(self):
+        """The other half of the distinction: an unknown token says so."""
+        self._approved()
+        receipt = self.agent.execute(
+            "key.press", {"key": "Enter", "window": self.window},
+            approval_token="sha256:" + "0" * 64 + ":never-issued")
+        self.assertEqual(receipt["status"], Status.DENIED, receipt)
+        message = receipt["error"]["message"]
+        self.assertIn("no live approval for this action", message)
+        self.assertNotIn("the target changed", message)
+
     def test_a_window_closed_between_approval_and_dispatch_is_refused(self):
         asked = self._approved()
         self.backend.close_window(self.window)
