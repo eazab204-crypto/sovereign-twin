@@ -646,3 +646,79 @@ class TestAGroupEntryThatCannotBeReadIsUnknown(unittest.TestCase):
         # The control on its own: nothing above should have made the reader useless.
         self._proc({"1": "1 (init) S 0 1 1 0", "424": "424 (engine) S 1 424 424 0"})
         self.assertEqual(engines._live_group_members(424), [424])
+
+
+class TestProgressTicksAreOutputWithoutBeingLines(unittest.TestCase):
+    """A build reports progress with a carriage return and no newline at all.
+
+    A reader that waits for a newline sees nothing from such a run: the silence clock
+    never moves and a healthy engine is killed as hung. The ticks are output - they are
+    how a long build says it is alive - and they are not new lines, because each one
+    overwrites the last in place.
+    """
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+
+    def test_a_run_that_only_prints_ticks_is_not_hung(self):
+        # Twelve ticks a fifth of a second apart against a silence window of half a
+        # second: a reader that waits for a newline sees nothing for two and a half
+        # seconds, reports this healthy run as hung, and kills it.
+        profile, path = interpreter_profile(
+            self.dir,
+            "import sys, time\n"
+            "for n in range(12):\n"
+            "    sys.stdout.buffer.write(('%d%%\\r' % n).encode('ascii'))\n"
+            "    sys.stdout.flush()\n"
+            "    time.sleep(0.2)")
+        receipt = engines.run(profile, [path], timeout_s=30, silence_s=0.5)
+        self.assertEqual(receipt["status"], "completed", receipt)
+        self.assertFalse(receipt["hung"], receipt)
+        self.assertGreater(receipt["duration_s"], 2, receipt)
+
+    def test_a_tick_that_is_overwritten_is_one_line_with_its_final_content(self):
+        profile, path = interpreter_profile(
+            self.dir, "import sys\n"
+                      "sys.stdout.buffer.write(b'1%\\r2%\\r3%\\n')\nsys.stdout.flush()")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        self.assertEqual(receipt["output_tail"], ["3%"], receipt)
+        self.assertEqual(receipt["output_lines"], 1, receipt)
+
+    def test_ticks_and_lines_mix_without_losing_the_lines(self):
+        profile, path = interpreter_profile(
+            self.dir, "import sys\n"
+                      "sys.stdout.buffer.write(b'busy\\rbusier\\r\\nimporting\\ndone\\n')\n"
+                      "sys.stdout.flush()")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        self.assertEqual(receipt["output_tail"], ["busier", "importing", "done"], receipt)
+        self.assertEqual(receipt["output_lines"], 3, receipt)
+        self.assertFalse(receipt["output_truncated"], receipt)
+
+    def test_a_tick_stream_large_enough_to_fill_the_tail_does_not_fill_it(self):
+        # Five thousand ticks, all in one line. The tail keeps one entry with the final
+        # content and the line count stays one: nothing was dropped by the tail limit, so
+        # output_truncated stays false - the ticks were overwritten, not truncated.
+        profile, path = interpreter_profile(
+            self.dir, "import sys\n"
+                      "sys.stdout.buffer.write(b''.join(b'%d%%\\r' % n for n in range(5000)))\n"
+                      "sys.stdout.buffer.write(b'5000%\\n')\nsys.stdout.flush()")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        self.assertEqual(receipt["output_tail"], ["5000%"], receipt)
+        self.assertEqual(receipt["output_lines"], 1, receipt)
+        self.assertFalse(receipt["output_truncated"], receipt)
+
+    def test_a_tick_only_run_that_never_finishes_is_still_killed_at_its_ceiling(self):
+        # The ceiling is not replaced by the ticks: a run that reports progress forever
+        # without ending is still stopped, and its last tick is what the receipt keeps.
+        profile, path = interpreter_profile(
+            self.dir, "import sys, time\n"
+                      "n = 0\n"
+                      "while True:\n"
+                      "    sys.stdout.buffer.write(('%d%%\\r' % n).encode('ascii'))\n"
+                      "    sys.stdout.flush()\n"
+                      "    n += 1\n"
+                      "    time.sleep(0.05)")
+        receipt = engines.run(profile, [path], timeout_s=1.0, silence_s=10)
+        self.assertEqual(receipt["status"], "hung", receipt)
+        self.assertEqual(len(receipt["output_tail"]), 1, receipt)
+        self.assertTrue(receipt["output_tail"][0].endswith("%"), receipt)

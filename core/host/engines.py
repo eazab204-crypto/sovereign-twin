@@ -65,6 +65,10 @@ PS_INVOCATIONS = (
 )
 #: The tail of the output kept in the receipt.
 OUTPUT_TAIL_LINES = 40
+#: How much is read at a time. The reader splits on the terminators itself rather than
+#: using ``readline``, because a build reports progress with a carriage return and no
+#: newline at all, and a reader that waits for ``\n`` never sees it.
+READ_CHUNK = 65536
 
 
 @dataclass(frozen=True)
@@ -273,32 +277,43 @@ class TreeStop:
 
 
 def _decode(raw: bytes) -> Any:
-    """Decode one line of log, drop its terminator, and say whether it lost bytes.
+    """Decode one segment of log, drop its terminator, and say whether it lost bytes.
 
-    Strict first: a log that prints U+FFFD itself is a log printing that character, not a
-    log that failed to decode, and inferring one from the other is how a receipt comes to
-    say something it does not know.
+    Two things happen before decoding, both of them about what the engine actually wrote:
 
-    The terminator is removed here, and a Windows CRLF is one terminator rather than a
-    line with a stray carriage return on the end. Leaving the CR in put a character into
-    every receipt line on Windows that the engine never printed, made a blank CRLF line
-    look like output - which is how a hung engine escapes the silence check - and broke
-    every log comparison the suite makes on that platform.
+    The terminator is removed, and a Windows CRLF is one terminator rather than a line
+    with a stray carriage return on the end. Leaving the CR in put a character into every
+    receipt line on Windows that the engine never printed, made a blank CRLF line look
+    like output - which is how a hung engine escapes the silence check - and broke every
+    log comparison the suite makes on that platform.
+
+    Then a carriage return that is *not* the terminator is an overwrite. A build that
+    reports progress writes ``10%\r20%\r30%``, and a terminal shows ``30%``: the segments
+    before the last carriage return were overwritten in place, not printed on new lines.
+    So the content of a line is what follows its last carriage return. That is what keeps
+    ten thousand progress ticks from becoming ten thousand lines in a receipt that only
+    keeps forty.
+
+    Strict first on the decode: a log that prints U+FFFD itself is a log printing that
+    character, not a log that failed to decode, and inferring one from the other is how a
+    receipt comes to say something it does not know.
     """
+    body = _without_terminator(raw)
+    if b"\r" in body:
+        body = body[body.rfind(b"\r") + 1:]
     try:
-        text, replaced = raw.decode("utf-8"), False
+        return body.decode("utf-8"), False
     except UnicodeDecodeError:
-        text, replaced = raw.decode("utf-8", errors="replace"), True
-    return _without_terminator(text), replaced
+        return body.decode("utf-8", errors="replace"), True
 
 
-def _without_terminator(text: str) -> str:
+def _without_terminator(raw: bytes) -> bytes:
     """One line ending removed: CRLF as one terminator, then LF, then a lone CR."""
-    if text.endswith("\r\n"):
-        return text[:-2]
-    if text.endswith("\n") or text.endswith("\r"):
-        return text[:-1]
-    return text
+    if raw.endswith(b"\r\n"):
+        return raw[:-2]
+    if raw.endswith(b"\n") or raw.endswith(b"\r"):
+        return raw[:-1]
+    return raw
 
 
 def _receipt(*, profile: EngineProfile, command: Sequence[str], started: float,
@@ -402,14 +417,41 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
     inbound: "queue.Queue" = queue.Queue()
 
     def pump() -> None:
+        """Read the log as bytes and split it here, on both terminators.
+
+        ``readline`` waits for ``\n``, and a build reports progress with ``\r`` and no
+        newline at all - so the reader that waits for a newline delivers nothing, the
+        silence clock never moves, and a healthy engine is killed as hung. Chunks are read
+        instead and split here: a ``\n`` completes a line, and a ``\r`` in what is left is
+        progress, sent as it happens so the clock moves, without becoming a line of its
+        own. What follows the last ``\r`` is kept as the live segment; everything before it
+        was overwritten in place.
+        """
+        pending = b""
         try:
-            for raw in iter(stream.readline, b""):
-                inbound.put(_decode(raw))
+            while True:
+                chunk = stream.read(READ_CHUNK)
+                if not chunk:
+                    break
+                pending += chunk
+                while True:
+                    newline = pending.find(b"\n")
+                    if newline < 0:
+                        break
+                    segment, pending = pending[:newline], pending[newline + 1:]
+                    inbound.put(("line", *_decode(segment)))
+                if b"\r" in pending:
+                    inbound.put(("progress", *_decode(pending)))
+                    pending = pending[pending.rfind(b"\r") + 1:]
+            if pending:
+                # A last line the engine never terminated is still a line it printed.
+                inbound.put(("line", *_decode(pending)))
         finally:
             inbound.put(None)
 
     threading.Thread(target=pump, name="engine-output", daemon=True).start()
     last_output = started
+    progress_open = False
     hung = False
     stop: Optional[TreeStop] = None
     try:
@@ -417,13 +459,34 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
             try:
                 item = inbound.get(timeout=0.05)
             except queue.Empty:
-                item = ("", False)
+                item = ("line", "", False)
             if item is None:
                 break
-            line, was_replaced = item
+            kind, line, was_replaced = item
+            if kind == "progress":
+                # Progress is output - it is how a long build says it is alive - but it is
+                # not a new line: the ticks before this one were overwritten in place, so
+                # the line in flight is replaced rather than appended to. It counts as one
+                # line when it first appears, and not again however many ticks follow.
+                if line:
+                    if progress_open:
+                        lines[-1] = line
+                    else:
+                        lines.append(line)
+                        seen_lines += 1
+                        progress_open = True
+                    replaced = replaced or bool(was_replaced)
+                last_output = clock()
+                continue
             if line:
-                lines.append(line)
-                seen_lines += 1
+                if progress_open:
+                    # The line that was in flight, now terminated: its final content is
+                    # the line, and it has already been counted.
+                    lines[-1] = line
+                    progress_open = False
+                else:
+                    lines.append(line)
+                    seen_lines += 1
                 replaced = replaced or bool(was_replaced)
                 last_output = clock()
                 continue

@@ -675,7 +675,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2283 tests, no network
+python -m unittest discover -s tests -t .          # 2288 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -840,6 +840,20 @@ answered no. Lines are kept without their terminator, and a Windows CRLF is one
 terminator: the Windows job is where that was found, when every line of every receipt
 there carried a carriage return the engine never printed and a blank CRLF line counted as
 output, which is how a hung engine would have escaped the silence check.
+
+The log is read as bytes in chunks and split here, on both terminators, rather than with
+`readline`. A build reports progress with a carriage return and no newline at all - Unity
+does - and a reader that waits for a newline delivers nothing from such a run, so the
+silence clock never moves and a healthy engine is killed as hung. A `\r` tick is
+therefore output, because it is how a long build says it is alive, and it is not a line:
+each tick overwrites the last in place, so a line's content is what follows its last
+carriage return. Ten thousand ticks land in the receipt as one line with the final
+content, not as ten thousand. `output_lines` counts lines - a run that prints only ticks
+and never terminates one counts one when the first tick arrives, and does not count again
+however many follow - and `output_truncated` stays what it was: the tail limit's own fact,
+true only when the receipt dropped whole lines. A tick stream is not truncated by that
+limit, it is overwritten by the terminal's own rule, and the receipt says nothing it
+cannot back about the ticks it never showed.
 
 **What is not proven, and is not claimed anywhere.** That a real Unity editor accepts
 `-executeMethod` on this machine, that a real Blender accepts `--background --python`,
