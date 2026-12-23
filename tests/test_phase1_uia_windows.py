@@ -1048,6 +1048,7 @@ class TestRealEnterActivation(unittest.TestCase):
         # it decided instead of only what the platform answered. No assertion reads these.
         self.last_observation = observation
         self.last_buttons = buttons
+        self.last_tree = tree
         target = activation.resolve(
             "Enter", (), focused=focused,
             observation=observation,
@@ -1543,6 +1544,9 @@ class TestRealEnterActivation(unittest.TestCase):
                          f"target reason {target.reason!r}, "
                          f"buttons seen {len(self.last_buttons)} "
                          f"{[b.get('name') for b in self.last_buttons]}, "
+                         f"tree {self.last_tree.get('source')!r} with "
+                         f"{len(self.last_tree.get('nodes') or [])} nodes "
+                         f"({self.last_tree.get('reason') or 'no reason'}), "
                          f"Windows activated {observed}")
             self.assertEqual(target.kind, "dialog_default")
             self.assertEqual((target.control or {}).get("control_id"), IDOK)

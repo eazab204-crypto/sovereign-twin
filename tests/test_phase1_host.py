@@ -879,3 +879,82 @@ class TestWhatThisEnvironmentCannotProve(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAWindowWhoseControlsUIACannotSee(unittest.TestCase):
+    """A tree that is available and holds only the window is not a tree with controls.
+
+    On the owner's machine UI Automation saw the dialog and none of its buttons, so the
+    button list the resolver was handed was empty and a dialog with an OK button was
+    treated as a dialog with none - while Windows itself activated that OK. The Win32
+    child list sees those buttons whatever the provider does, so it is merged in.
+    """
+
+    def _backend(self):
+        # The class refuses to be constructed off Windows; these checks exercise two
+        # methods that need no instance state, so the object is made without __init__.
+        from core.host.win32 import WindowsBackend
+        return object.__new__(WindowsBackend)
+
+    def _window_node(self):
+        return {"role": "window", "name": "Untitled - Notepad", "automation_id": "",
+                "rect": {}, "enabled": True, "visible": True, "patterns": [],
+                "children": []}
+
+    def test_the_win32_children_are_added_when_uia_sees_no_button(self):
+        from unittest import mock
+
+        from core.host.backend import Control, Rect
+        from core.host import uia
+
+        backend = self._backend()
+        children = [Control(handle=11, class_name="Button", text="OK",
+                            rect=Rect(0, 0, 80, 26), visible=True, enabled=True),
+                    Control(handle=12, class_name="Button", text="Cancel",
+                            rect=Rect(90, 0, 170, 26), visible=True, enabled=True)]
+        with mock.patch.object(uia, "tree", return_value={
+                "available": True, "reason": "", "source": "uia",
+                "nodes": [self._window_node()]}), \
+             mock.patch("core.host.win32._mark_focus", lambda *a, **k: None), \
+             mock.patch.object(backend, "children", return_value=children):
+            tree = backend.gui_tree(4096)
+        roles = [node["role"] for node in tree["nodes"]]
+        self.assertIn("button", roles, tree)
+        names = [node["name"] for node in tree["nodes"] if node["role"] == "button"]
+        self.assertEqual(names, ["OK", "Cancel"])
+        self.assertEqual(tree["source"], "uia+win32")
+
+    def test_a_uia_tree_that_already_has_a_button_is_left_alone(self):
+        from unittest import mock
+
+        from core.host import uia
+
+        backend = self._backend()
+        node = self._window_node()
+        node["children"] = [{"role": "button", "name": "OK", "automation_id": "",
+                             "rect": {}, "enabled": True, "visible": True,
+                             "patterns": ["invoke"], "children": []}]
+        with mock.patch.object(uia, "tree", return_value={
+                "available": True, "reason": "", "source": "uia", "nodes": [node]}), \
+             mock.patch("core.host.win32._mark_focus", lambda *a, **k: None), \
+             mock.patch.object(backend, "children",
+                               side_effect=AssertionError("children were read anyway")):
+            tree = backend.gui_tree(4096)
+        self.assertEqual(tree["source"], "uia")
+
+    def test_the_fallback_still_applies_when_uia_is_unavailable(self):
+        from unittest import mock
+
+        from core.host.backend import Control, Rect
+        from core.host import uia
+
+        backend = self._backend()
+        with mock.patch.object(uia, "tree", return_value={
+                "available": False, "reason": "no provider", "source": "uia",
+                "nodes": []}), \
+             mock.patch.object(backend, "children", return_value=[
+                 Control(handle=11, class_name="Button", text="OK",
+                         rect=Rect(0, 0, 80, 26), visible=True, enabled=True)]):
+            tree = backend.gui_tree(4096)
+        self.assertEqual(tree["source"], "win32")
+        self.assertEqual([node["role"] for node in tree["nodes"]], ["button"])

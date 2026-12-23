@@ -196,9 +196,30 @@ class WindowsBackend(HostBackend):
         dangerous rather than empty.
         """
         tree = uia.tree(int(handle))
-        if tree.get("available") and tree.get("nodes"):
+        nodes = list(tree.get("nodes") or ())
+        if tree.get("available") and nodes:
             tree["source"] = "uia"
             _mark_focus(tree, int(handle))
+            if _has_a_button(nodes):
+                return tree
+            # UI Automation can see the window and not its controls. `uia.tree` always
+            # returns the window itself as a node, so "available and non-empty" is not
+            # the same as "the tree was read": a dialog whose buttons the provider does
+            # not expose arrives here as one node, and the button list built from it is
+            # empty - which is how a dialog with an OK button reached the resolver as a
+            # dialog with none, on a machine where Windows then activated that button.
+            # Win32 can enumerate those children whatever the provider does, so they are
+            # added rather than the tree being thrown away.
+            try:
+                controls = self.children(int(handle))
+            except HostError:
+                controls = []
+            extra = [_control_node(control) for control in controls]
+            if extra:
+                merged = dict(tree)
+                merged["nodes"] = nodes + extra
+                merged["source"] = "uia+win32"
+                return merged
             return tree
         try:
             controls = self.children(int(handle))
@@ -576,6 +597,16 @@ def _same_element(node: Dict[str, Any], element: Dict[str, Any]) -> bool:
     return (str(node.get("automation_id") or "") == str(element.get("automation_id") or "")
             and str(node.get("name") or "") == str(element.get("name") or "")
             and str(node.get("role") or "") == str(element.get("role") or ""))
+
+
+def _has_a_button(nodes) -> bool:
+    """Whether any node in this tree is a button, at any depth."""
+    for node in nodes or ():
+        if str(node.get("role") or "").casefold() in ("button", "splitbutton"):
+            return True
+        if _has_a_button(node.get("children") or ()):
+            return True
+    return False
 
 
 def _control_node(control: Any) -> Dict[str, Any]:
