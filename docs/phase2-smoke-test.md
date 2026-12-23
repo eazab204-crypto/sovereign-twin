@@ -62,10 +62,11 @@ Expect `Ran 135 tests` and `OK`. These are the tests for everything this phase a
 py -m unittest discover -s tests -t .
 ```
 
-Expect `OK (skipped=...)` with the skips named. On 3.12 on Windows you will also see 21
-teardown errors before that line; section 6 says what they are. The count is 2416 executed; the tree
-declares 2468 `def test_` lines, of which 43 are the native acceptance module that this
-discovery does not collect and 9 are lines inside fixture strings. `docs/phase2-final-hardening-report.md`
+Expect `OK (skipped=...)` with the skips named. The count is 2418 executed; the tree
+declares 2470 `def test_` lines, of which 43 are the native acceptance module that this
+discovery does not collect and 9 are lines inside fixture strings. If you are on a commit
+before `be6d4ac` you will also see 21 teardown errors on 3.12 on Windows before that
+line; section 6 says what they were and what fixed them. `docs/phase2-final-hardening-report.md`
 section C explains the three figures.
 
 On Windows the native acceptance module is worth running on its own, because it is the
@@ -91,8 +92,8 @@ downloaded `google_re2-1.1.20251105-1-cp312-cp312-manylinux_2_28_x86_64.whl` on 
 Linux leg and `google_re2-1.1.20251105-1-cp312-cp312-win_amd64.whl` in the 3.12 Windows
 smoke job. The pin is not a 3.12 obstacle, and no shim is involved.
 
-What 3.12 on Windows does show is 21 tests that fail in teardown rather than in their
-assertions:
+What 3.12 on Windows showed, on every commit before `be6d4ac`, was 21 tests failing in
+teardown rather than in their assertions:
 
 ```
 PermissionError: [WinError 32] The process cannot access the file because it is being
@@ -100,13 +101,17 @@ used by another process: '...\Temp\tmpXXXXXXXX\saga.db'
 ```
 
 The traceback is inside `tempfile`'s cleanup, after the test body has passed. The same
-2416 tests pass on 3.10 on the same runner image, so what differs is when the sqlite
-connection is released, not what the code does: the fixtures are relying on the
-connection being collected by reference counting before the temporary directory is
-removed, and on 3.12 on Windows the handle outlives it. Expect those 21 errors on your
-machine. They are a defect in the tests' cleanup, not in your setup and not in the code
-under test, and the fix is to close the objects the fixtures create instead of leaving
-them to the collector.
+tests passed on 3.10 on the same runner image, so what differed was when a sqlite
+connection was released, not what the code did. The connections were real leaks, in the
+product rather than in the tests: one per dispatch, opened in
+`tools/dispatch_team_tool.py` and never closed, and one opened in `core/saga.py` before
+the gate check, which a refused construction left behind. Linux cannot show either,
+because unlinking a file that is still open is allowed there, so no test on the Linux
+legs could fail on it.
+
+`be6d4ac` closes both, and the two regression tests it adds pin them. On that commit or
+later, expect `OK` with no teardown errors on your machine. On an earlier commit, the
+21 errors are the leak, not your setup.
 
 ## The same steps, run by a machine
 
