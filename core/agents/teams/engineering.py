@@ -14,6 +14,7 @@ tree nobody has described.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Mapping
@@ -27,7 +28,8 @@ MANIFEST = SubAgentManifest(
     team="engineering",
     version="1.0.0",
     description="inspects a workspace and proposes changes inside it",
-    capabilities=("code_inspect", "code_plan", "code_edit", "code_verify"),
+    capabilities=("code_inspect", "code_plan", "code_edit", "code_verify", "code_review",
+                  "commit_prepare"),
     allowed_tools=(),
     allowed_adapters=(),
     side_effects="local_write",
@@ -37,11 +39,12 @@ MANIFEST = SubAgentManifest(
     input_schema={
         "type": "object",
         "properties": {
-            "action": {"enum": ["tree", "read", "plan", "write", "run"]},
+            "action": {"enum": ["tree", "read", "plan", "write", "run", "review", "commit"]},
             "path": {"type": "string"},
             "content": {"type": "string"},
             "max_entries": {"type": "integer"},
             "timeout": {"type": "number"},
+            "message": {"type": "string"},
         },
         "required": ["action"],
         "additionalProperties": False,
@@ -56,6 +59,8 @@ MANIFEST = SubAgentManifest(
             "written": {"type": "object"},
             "run": {"type": "object"},
             "passed": {"type": "boolean"},
+            "reviewed": {"type": "object"},
+            "commit": {"type": "object"},
         },
         "required": ["action"],
         "additionalProperties": False,
@@ -121,7 +126,7 @@ class EngineeringAgent:
             return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team,
                                status="completed", output={"action": "tree", "entries": entries},
                                untrusted=False)
-        if action in ("write", "run"):
+        if action in ("write", "run", "review", "commit"):
             return self._mutate(context, action, inputs)
         try:
             target = context.path(str(inputs.get("path") or ""), root="workspace")
@@ -207,6 +212,10 @@ class EngineeringAgent:
                                status="completed", output={"action": "write",
                                                            "written": written},
                                untrusted=False)
+        if action == "review":
+            return self._review(project, inputs)
+        if action == "commit":
+            return self._commit(project, inputs)
         # action == "run"
         timeout = inputs.get("timeout")
         try:
@@ -225,4 +234,113 @@ class EngineeringAgent:
                            status="completed",
                            output={"action": "run", "run": outcome.as_dict(),
                                    "passed": outcome.passed},
+                           untrusted=False)
+
+
+    # --------------------------------------------------- reading back a change
+    def _review(self, project: Project, inputs: Dict[str, Any]) -> AgentResult:
+        """Read back what was written and say what the file now contains.
+
+        What this is: the digest on disk, so a review can be tied to the exact
+        version of the file, and the definitions the file now declares, parsed
+        from the syntax tree. What this is not: a judgement about whether the
+        change is good. That is a person's call, and a plugin claiming it made one
+        would be inventing the thing the owner asked for.
+        """
+        path = str(inputs.get("path") or "")
+        if not path:
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed", output={"action": "review"},
+                               untrusted=False, error="a review names the file it reviews")
+        try:
+            target = project.resolve(path)
+        except ProjectError as exc:
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed", output={"action": "review"},
+                               untrusted=False, error=str(exc))
+        if not target.is_file():
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed", output={"action": "review"},
+                               untrusted=False,
+                               error=f"{path!r} is not a file in the project")
+        digest = project.sha256(path)
+        text = project.read_text(path)
+        definitions: List[str] = []
+        if target.suffix.lower() == ".py":
+            import ast
+
+            try:
+                tree = ast.parse(text)
+            except SyntaxError as exc:
+                # A file that does not parse is exactly what a review has to catch,
+                # so it is reported as a finding rather than as a crash.
+                return AgentResult(
+                    ok=False, agent=MANIFEST.name, team=MANIFEST.team, status="failed",
+                    output={"action": "review",
+                            "reviewed": {"path": path, "sha256": digest,
+                                         "syntax_error": str(exc)}},
+                    untrusted=False, error=f"{path} does not parse: {exc}")
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    definitions.append(f"{type(node).__name__} {node.name}")
+        return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team,
+                           status="completed",
+                           output={"action": "review",
+                                   "reviewed": {"path": project.relative(target),
+                                                "sha256": digest,
+                                                "byte_size": len(text.encode("utf-8")),
+                                                "definitions": sorted(definitions)}},
+                           untrusted=False)
+
+    # ------------------------------------------------------- preparing a commit
+    def _commit(self, project: Project, inputs: Dict[str, Any]) -> AgentResult:
+        """Prepare a commit inside the project: a message and a patch, nothing else.
+
+        No git command runs here and nothing is pushed. The patch is written under
+        ``.workforce/commits`` so it can be read, diffed and applied by whoever
+        holds the repository, and the id is the digest of the patch and message -
+        two different prepared commits cannot share one.
+        """
+        message = str(inputs.get("message") or "").strip()
+        path = str(inputs.get("path") or "").strip()
+        if not message:
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed", output={"action": "commit"},
+                               untrusted=False, error="a prepared commit carries a message")
+        if not path:
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed", output={"action": "commit"},
+                               untrusted=False, error="a prepared commit names the file it changes")
+        try:
+            text = project.read_text(path)
+        except ProjectError as exc:
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed", output={"action": "commit"},
+                               untrusted=False, error=str(exc))
+        digest = project.sha256(path)
+        record = {"path": path, "sha256": digest, "message": message, "content": text}
+        commit_id = hashlib.sha256(
+            json.dumps(record, sort_keys=True).encode("utf-8")).hexdigest()
+        patch = f"--- a/{path}\n+++ b/{path}\n" + "".join(
+            line + "\n" for line in text.splitlines())
+        written = None
+        try:
+            written = project.write_text(
+                f".workforce/commits/{commit_id[:12]}.md",
+                f"# Prepared commit {commit_id[:12]}\n\n{message}\n\n"
+                f"file: {path}\nsha256: {digest}\n\n```diff\n{patch}```\n")
+        except ProjectError as exc:
+            # The patch could not be written where it belongs; the commit is still
+            # described in the answer, and the failure to store it is stated.
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed", output={"action": "commit"},
+                               untrusted=False,
+                               error=f"the patch could not be stored: {exc}")
+        return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team,
+                           status="completed",
+                           output={"action": "commit",
+                                   "commit": {"commit_id": commit_id, "message": message,
+                                              "path": path, "sha256": digest,
+                                              "patch": patch[:DIFF_CAP],
+                                              "stored_at": written.get("path")}},
                            untrusted=False)

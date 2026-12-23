@@ -1,0 +1,342 @@
+"""The plan, the roster it implies, the record of the run, and the run itself.
+
+The run tests use the real registry, the real bridge and a real project with a
+real defect: the failure the runner reads is a real test failure from a real
+process, because a mocked run would prove nothing about the thing this file is for.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from core.agents.orchestrator import SubAgentBridge
+from core.agents.registry import SubAgentRegistry
+from core.agents.teams.engineering import EngineeringAgent
+from core.workforce.plan import (CAPABILITIES, PlanError, Step, WorkPlan, WorkRequest,
+                                 plan_for, roster_for)
+from core.workforce.project import Project
+from core.workforce.record import RecordError, WorkRecord
+from core.workforce.runner import WorkforceRunner
+
+BROKEN = "def add(a, b):\n    return a - b\n"
+WRONG_FIX = "def add(a, b):\n    return a * b\n"
+FIXED = "def add(a, b):\n    return a + b\n"
+TEST_FILE = """import unittest
+from calc import add
+
+
+class TestAdd(unittest.TestCase):
+    def test_adds(self):
+        self.assertEqual(add(2, 3), 5)
+"""
+
+
+class AllowGate:
+    """A gate that says yes, and counts what it was asked."""
+
+    def __init__(self) -> None:
+        self.asked = []
+
+    def consume(self, binding) -> bool:
+        self.asked.append(binding)
+        return True
+
+
+class DenyGate:
+    """A gate with no approval behind it: the owner has not answered."""
+
+    def __init__(self) -> None:
+        self.asked = []
+
+    def consume(self, binding) -> bool:
+        self.asked.append(binding)
+        return False
+
+    def issue(self, binding, *, workflow_id: str = "") -> None:
+        self.asked.append(("issued", binding, workflow_id))
+
+
+class FakeAudit:
+    def __init__(self) -> None:
+        self.events = []
+
+    def append(self, event: str, **fields) -> None:
+        self.events.append((event, fields))
+
+
+class FakeRuntime:
+    def __init__(self) -> None:
+        self.audit = FakeAudit()
+        self.redactor = None
+
+
+def build_project(root: Path) -> Project:
+    (root / "tests").mkdir(parents=True, exist_ok=True)
+    (root / "calc.py").write_text(BROKEN, encoding="utf-8")
+    (root / "tests" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "tests" / "test_calc.py").write_text(TEST_FILE, encoding="utf-8")
+    (root / ".workforce.json").write_text(json.dumps(
+        {"test_command": [sys.executable, "-m", "unittest", "-q", "tests.test_calc"]}),
+        encoding="utf-8")
+    return Project.open(root, [sys.executable, "-m", "unittest", "-q", "tests.test_calc"])
+
+
+class TestTheRosterFollowsThePlan(unittest.TestCase):
+    def test_a_request_with_nothing_to_write_runs_one_role(self):
+        plan = plan_for(WorkRequest(objective="read the module", path="calc.py", verify=False))
+        self.assertEqual(roster_for(plan), ("code_inspect",))
+        self.assertEqual([step.step_id for step in plan.steps], ["inspect"])
+
+    def test_a_full_change_plans_the_five_phases_in_order(self):
+        plan = plan_for(WorkRequest(objective="fix add", path="calc.py", change=FIXED))
+        self.assertEqual([step.step_id for step in plan.steps],
+                         ["inspect", "edit", "verify", "review", "commit"])
+        self.assertEqual(roster_for(plan),
+                         ("code_inspect", "code_edit", "code_verify", "code_review",
+                          "commit_prepare"))
+        self.assertEqual(plan.steps[1].depends_on, ("inspect",))
+        self.assertEqual(plan.steps[4].depends_on, ("review",))
+
+    def test_a_verify_only_request_has_no_edit_role(self):
+        plan = plan_for(WorkRequest(objective="check the tests", path="calc.py"))
+        self.assertEqual(roster_for(plan), ("code_inspect", "code_verify"))
+
+    def test_a_change_with_no_path_is_refused(self):
+        with self.assertRaises(PlanError):
+            plan_for(WorkRequest(objective="fix something", change=FIXED))
+
+    def test_a_step_naming_an_unknown_capability_is_refused(self):
+        with self.assertRaises(PlanError):
+            Step(step_id="x", capability="code_vibe", summary="make it nice")
+
+    def test_two_steps_with_one_id_are_refused(self):
+        one = Step(step_id="edit", capability="code_edit", summary="write it")
+        with self.assertRaises(PlanError):
+            WorkPlan(objective="x", steps=(one, one))
+
+    def test_a_dependency_that_is_not_in_the_plan_is_refused(self):
+        step = Step(step_id="edit", capability="code_edit", summary="write it",
+                    depends_on=("verify",))
+        with self.assertRaises(PlanError):
+            WorkPlan(objective="x", steps=(step,))
+
+    def test_the_vocabulary_is_the_teams_own(self):
+        # A plan may only name a capability the tree can dispatch. If the team
+        # grows a capability, it appears here; if the plan names one it does not
+        # have, the run fails at dispatch with a routing error nobody planned for.
+        from core.agents.teams.engineering import MANIFEST
+
+        self.assertTrue(set(CAPABILITIES).issubset(set(MANIFEST.capabilities)))
+
+
+class TestTheRecordRefusesUnprovenStates(unittest.TestCase):
+    def setUp(self) -> None:
+        self.record = WorkRecord(objective="fix add", clock=lambda: 1.0)
+        self.edit = Step(step_id="edit", capability="code_edit", summary="write the fix")
+        self.verify = Step(step_id="verify", capability="code_verify", summary="run the tests",
+                           depends_on=("edit",))
+        self.review = Step(step_id="review", capability="code_review", summary="read it back")
+        self.commit = Step(step_id="commit", capability="commit_prepare", summary="prepare it")
+        for step in (self.edit, self.verify, self.review, self.commit):
+            self.record.propose(step)
+
+    def test_a_step_is_proposed_once(self):
+        with self.assertRaises(RecordError):
+            self.record.advance("edit", "proposed", role="plan", evidence={})
+
+    def test_a_state_cannot_be_skipped(self):
+        with self.assertRaises(RecordError) as caught:
+            self.record.advance("edit", "tested", role="code_verify",
+                                evidence={"command": ["x"], "exit_code": 0, "passed": True})
+        self.assertIn("not tested", str(caught.exception))
+
+    def test_a_verify_step_reaches_tested_without_passing_through_written(self):
+        # The record describes the work each role did, not a state machine every
+        # step is dragged through: a verify step is tested and is never "written".
+        self._write()
+        self._test()
+        self.assertEqual(self.record.state_of("verify"), "tested")
+        self.assertEqual(self.record.progression_of("verify"), ("proposed", "tested"))
+
+    def test_a_write_needs_its_digests_and_its_diff(self):
+        with self.assertRaises(RecordError) as caught:
+            self.record.advance("edit", "written", role="code_edit",
+                                evidence={"path": "calc.py"})
+        self.assertIn("sha256", str(caught.exception))
+
+    def test_a_test_claim_with_no_run_is_refused(self):
+        self._write()
+        with self.assertRaises(RecordError) as caught:
+            self.record.advance("verify", "tested", role="code_verify", evidence={})
+        self.assertIn("command", str(caught.exception))
+
+    def test_a_red_run_is_not_a_tested_step(self):
+        self._write()
+        with self.assertRaises(RecordError) as caught:
+            self.record.advance("verify", "tested", role="code_verify",
+                                evidence={"command": ["python3", "-m", "unittest"],
+                                          "exit_code": 1, "passed": False})
+        self.assertIn("red run is not a tested step", str(caught.exception))
+
+    def test_an_exit_code_that_is_a_boolean_is_refused(self):
+        self._write()
+        with self.assertRaises(RecordError):
+            self.record.advance("verify", "tested", role="code_verify",
+                                evidence={"command": ["x"], "exit_code": True, "passed": True})
+
+    def test_a_review_with_nothing_written_behind_it_is_refused(self):
+        with self.assertRaises(RecordError) as caught:
+            self.record.advance("review", "reviewed", role="code_review",
+                                evidence={"path": "calc.py", "sha256": "a" * 64})
+        self.assertIn("no write in the record", str(caught.exception))
+
+    def test_a_review_of_another_version_of_the_file_is_refused(self):
+        self._write()
+        self._test()
+        with self.assertRaises(RecordError) as caught:
+            self.record.advance("review", "reviewed", role="code_review",
+                                evidence={"path": "calc.py", "sha256": "0" * 64})
+        self.assertIn("another version", str(caught.exception))
+
+    def test_a_commit_without_a_test_behind_it_is_refused(self):
+        self._write()
+        with self.assertRaises(RecordError) as caught:
+            self.record.advance("commit", "committed", role="commit_prepare",
+                                evidence={"commit_id": "a", "message": "m", "patch": "p",
+                                          "path": "calc.py"})
+        self.assertIn("no tested evidence", str(caught.exception))
+
+    def test_a_commit_after_write_run_and_review_is_allowed(self):
+        self._write()
+        self._test()
+        self.record.advance("review", "reviewed", role="code_review",
+                            evidence={"path": "calc.py", "sha256": "a" * 64})
+        self.record.advance("commit", "committed", role="commit_prepare",
+                            evidence={"commit_id": "a", "message": "m", "patch": "p",
+                                      "path": "calc.py"})
+        self.assertEqual(self.record.state_of("commit"), "committed")
+        self.assertEqual(self.record.holder("commit"), "commit_prepare")
+
+    def test_the_record_is_append_only(self):
+        self._write()
+        first = [dict(item.as_dict()) for item in self.record.transitions]
+        self._test()
+        self.assertEqual([dict(item.as_dict()) for item in
+                          self.record.transitions[:len(first)]], first)
+        self.assertEqual(len(self.record.transitions), len(first) + 1)
+
+    def _write(self) -> None:
+        self.record.advance("edit", "written", role="code_edit", evidence={
+            "path": "calc.py", "sha256": "a" * 64, "before_sha256": "b" * 64,
+            "diff": "--- a/calc.py\n+++ b/calc.py\n"})
+
+    def _test(self) -> None:
+        self.record.advance("verify", "tested", role="code_verify", evidence={
+            "command": ["python3", "-m", "unittest"], "exit_code": 0, "passed": True,
+            "path": "calc.py"})
+
+
+class WorkforceRunTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="workforce-run-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.project = build_project(self.root)
+
+    def runner(self, gate, repair=None, message="fix add"):
+        registry = SubAgentRegistry()
+        registry.register(EngineeringAgent())
+        runtime = FakeRuntime()
+        bridge = SubAgentBridge(registry=registry, runtime=runtime, gate=gate)
+        return WorkforceRunner(bridge=bridge, project=self.project, repair=repair,
+                               commit_message=message), runtime
+
+
+class TestTheRunHoldsTheEvidenceTogether(WorkforceRunTestCase):
+    def test_a_change_that_passes_first_time_reaches_a_prepared_commit(self):
+        runner, runtime = self.runner(AllowGate())
+        outcome = runner.run(plan_for(WorkRequest(objective="fix add", path="calc.py",
+                                                  change=FIXED)))
+        self.assertTrue(outcome.completed, outcome.stopped_because)
+        record = outcome.record
+        self.assertEqual(record.state_of("edit"), "written")
+        self.assertEqual(record.state_of("verify"), "tested")
+        self.assertEqual(record.state_of("review"), "reviewed")
+        self.assertEqual(record.state_of("commit"), "committed")
+        self.assertEqual((self.root / "calc.py").read_text(encoding="utf-8"), FIXED)
+        self.assertTrue(record.evidence_for("commit", "committed")["commit_id"])
+        # The dispatch was audited, by the bridge, where it always was.
+        self.assertTrue(any(event == "subagent_completed" for event, _ in runtime.audit.events))
+
+    def test_a_red_run_is_read_and_corrected_and_the_second_run_proves_it(self):
+        seen = {}
+
+        def repair(failure):
+            seen["reason"] = failure.get("reason")
+            return FIXED
+
+        runner, _ = self.runner(AllowGate(), repair=repair)
+        outcome = runner.run(plan_for(WorkRequest(objective="fix add", path="calc.py",
+                                                  change=WRONG_FIX)))
+        self.assertTrue(outcome.completed, outcome.stopped_because)
+        record = outcome.record
+        self.assertEqual(record.state_of("repair-1"), "written")
+        self.assertEqual(record.state_of("repair-1-verify"), "tested")
+        self.assertIn("tests failed", seen["reason"])
+        self.assertTrue(record.refusals)
+        self.assertIn("tests failed", record.refusals[0]["reason"])
+        self.assertEqual((self.root / "calc.py").read_text(encoding="utf-8"), FIXED)
+        # The steps after the repair ran against the repaired file.
+        self.assertEqual(record.state_of("commit"), "committed")
+
+    def test_a_failure_nobody_can_fix_stops_the_run_with_the_failure_in_the_record(self):
+        runner, _ = self.runner(AllowGate(), repair=lambda failure: None)
+        outcome = runner.run(plan_for(WorkRequest(objective="fix add", path="calc.py",
+                                                  change=WRONG_FIX)))
+        self.assertFalse(outcome.completed)
+        self.assertEqual(outcome.stopped_at, "verify")
+        self.assertIn("no fix could be named", outcome.stopped_because)
+        self.assertEqual(outcome.record.state_of("commit"), None)
+        self.assertFalse((self.root / ".workforce" / "commits").exists())
+
+    def test_a_gated_step_stops_the_run_and_nothing_is_written(self):
+        gate = DenyGate()
+        runner, runtime = self.runner(gate)
+        outcome = runner.run(plan_for(WorkRequest(objective="fix add", path="calc.py",
+                                                  change=FIXED)))
+        self.assertFalse(outcome.completed)
+        # The gate comes first, before even the read: this team's manifest asks for
+        # approval for the whole plugin, so the first dispatch is the one that waits.
+        self.assertEqual(outcome.stopped_at, "inspect")
+        self.assertIn("owner has not approved", outcome.stopped_because)
+        self.assertTrue(gate.asked)  # the gate was consulted, not bypassed
+        self.assertEqual((self.root / "calc.py").read_text(encoding="utf-8"), BROKEN)
+        self.assertTrue(any(event == "subagent_approval_required"
+                            for event, _ in runtime.audit.events))
+
+    def test_the_record_says_which_role_held_which_step(self):
+        runner, _ = self.runner(AllowGate())
+        outcome = runner.run(plan_for(WorkRequest(objective="fix add", path="calc.py",
+                                                  change=FIXED)))
+        held = {line["step_id"]: line["held_by"] for line in outcome.record.summary()}
+        self.assertEqual(held["edit"], "code_edit")
+        self.assertEqual(held["verify"], "code_verify")
+        self.assertEqual(held["commit"], "commit_prepare")
+
+    def test_the_prepared_commit_is_stored_inside_the_project(self):
+        runner, _ = self.runner(AllowGate())
+        outcome = runner.run(plan_for(WorkRequest(objective="fix add", path="calc.py",
+                                                  change=FIXED)))
+        commit_id = outcome.record.evidence_for("commit", "committed")["commit_id"]
+        stored = self.root / ".workforce" / "commits" / f"{commit_id[:12]}.md"
+        self.assertTrue(stored.is_file(), stored)
+        text = stored.read_text(encoding="utf-8")
+        self.assertIn("fix add", text)
+        self.assertIn("calc.py", text)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()
