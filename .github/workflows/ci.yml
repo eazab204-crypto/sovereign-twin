@@ -5,6 +5,9 @@ on:
     branches: ["**"]
   pull_request:
     branches: [main]
+  # The smoke job below is started by hand: it exists so the commands in
+  # docs/phase2-smoke-test.md are executed by a machine and not only written down.
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -19,8 +22,10 @@ jobs:
       fail-fast: false
       matrix:
         # 3.10 is what the google-re2 pin ships wheels for; 3.11 is the next
-        # interpreter the project is expected to run on, checked early.
-        python-version: ["3.10", "3.11"]
+        # interpreter the project is expected to run on, checked early. 3.12 is
+        # here because the owner's own machine runs 3.12.10: the one version
+        # nothing had ever tested was the one he would run it on.
+        python-version: ["3.10", "3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
 
@@ -130,6 +135,60 @@ jobs:
           python -m unittest discover -s tests -t . -v 2>&1 | Tee-Object -FilePath suite.log
           if (Select-String -Path suite.log -Pattern '^(FAILED|ERROR)') { exit 1 }
           Get-Content suite.log | Select-String -Pattern '^Ran [0-9]+ tests'
+
+  smoke:
+    # The commands in docs/phase2-smoke-test.md, run by a machine. Started by hand,
+    # on Windows, on Python 3.12 - the interpreter the owner's laptop has and the
+    # one the rest of the matrix does not cover. It fails loudly when a step does
+    # not do what the document says it does, so the document and the workflow
+    # cannot drift apart.
+    name: Smoke test on Windows, Python 3.12
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Which Python this is
+        run: python --version
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: The workforce demo
+        run: |
+          python scripts/workforce_demo.py
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::workforce_demo.py did not complete"; exit 1 }
+
+      - name: The criteria demo
+        run: |
+          python scripts/workforce_criteria_demo.py
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::workforce_criteria_demo.py reported a FAIL"; exit 1 }
+
+      - name: The workforce test modules
+        run: |
+          python -m unittest tests.test_workforce_engineering tests.test_workforce_plan_record tests.test_workforce_diagnose tests.test_workforce_derive tests.test_workforce_commit tests.test_workforce_review tests.test_workforce_gitguard
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::the workforce test modules did not pass"; exit 1 }
+
+      - name: The whole suite
+        run: |
+          python -m unittest discover -s tests -t . -v 2>&1 | Tee-Object -FilePath suite.log
+          if (Select-String -Path suite.log -Pattern '^(FAILED|ERROR)') { Write-Host "::error::the suite reported failures"; exit 1 }
+          Get-Content suite.log | Select-String -Pattern '^Ran [0-9]+ tests'
+
+      - name: The native acceptance module
+        run: |
+          python -m tests.test_phase1_uia_windows 2>&1 | Tee-Object -FilePath native.log
+          $verdict = (Get-Content native.log | Select-String -Pattern '^VERDICT' | Select-Object -Last 1).Line
+          if (-not $verdict) { Write-Host "::error::the native module printed no verdict"; exit 1 }
+          Write-Host $verdict
 
   docker:
     name: Docker image builds

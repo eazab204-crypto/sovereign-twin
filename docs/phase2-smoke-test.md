@@ -14,8 +14,12 @@ cd C:\path\to\sovereign-twin
 py --version
 ```
 
-Expect `Python 3.12.10` or similar. The CI covers 3.10 and 3.11; this run is the 3.12
-check, and it is the only 3.12 evidence the project will have.
+Expect `Python 3.12.10` or similar.
+
+3.12 is also covered by CI now: the Linux matrix runs 3.10, 3.11 and 3.12, and the
+`smoke` job (started by hand with `workflow_dispatch`) runs these same steps on
+`windows-latest` with 3.12. So this run on your laptop is a check on your machine, not
+the only 3.12 evidence the project has.
 
 ## 2. Which branch and commit
 
@@ -80,6 +84,23 @@ Report it with the failing test's name and the traceback. Do not patch around it
 same session: a 3.12-only failure is either a real incompatibility worth fixing
 deliberately or a platform assumption worth correcting on purpose, and neither should be
 rushed to make a smoke test go green.
+
+One dependency is known to be version-sensitive: `google-re2` is pinned to
+`1.1.20251105`, which ships wheels for 3.10 and 3.11 and none for 3.12. If `pip install
+-r requirements.txt` fails on 3.12, that pin is why, and the fix is the tracked runtime
+upgrade to a re2 release that ships cp312 wheels - not a shim in this pass.
+
+## The same steps, run by a machine
+
+`.github/workflows/ci.yml` has a `smoke` job that runs exactly the commands in sections
+2 to 5 on `windows-latest` with Python 3.12, started by hand:
+
+```
+gh workflow run ci.yml --ref phase-2-workforce
+```
+
+or from the Actions tab, "Run workflow". It fails loudly when a step does not do what
+this document says it does, so the two cannot drift apart.
 
 ## What this does not prove
 
