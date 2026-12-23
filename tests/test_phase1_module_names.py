@@ -45,9 +45,13 @@ def _own_nodes(nodes):
     while stack:
         node = stack.pop()
         yield node
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
-                             ast.Lambda)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             # Its name is bound in this scope; its parameters and body are its own.
+            continue
+        if isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp,
+                             ast.GeneratorExp)):
+            # Its body is its own scope, handled by `_lambda_scope` and
+            # `_comprehension_scope`; the enclosing scope binds none of its names.
             continue
         stack.extend(ast.iter_child_nodes(node))
 
@@ -96,6 +100,28 @@ def _function_scope(node, outer: set) -> set:
     return own | (outer - _declared_global(node.body))
 
 
+def _comprehension_scope(node, outer: set) -> set:
+    """What a comprehension's own body can see: its targets, then the enclosing scope."""
+    own = set()
+    for generator in node.generators:
+        for child in ast.walk(generator.target):
+            if isinstance(child, ast.Name):
+                own.add(child.id)
+        for child in ast.walk(generator.iter):
+            if isinstance(child, ast.Name):
+                own.add(child.id)
+    return own | outer
+
+
+def _lambda_scope(node, outer: set) -> set:
+    arguments = list(node.args.args) + list(node.args.kwonlyargs)
+    own = {argument.arg for argument in arguments}
+    for argument in (node.args.vararg, node.args.kwarg):
+        if argument is not None:
+            own.add(argument.arg)
+    return own | outer
+
+
 def _annotation_ids(tree) -> set:
     """Names that appear only inside annotations, which are never evaluated at runtime."""
     inside = set()
@@ -126,17 +152,56 @@ def unbound_names(source: str):
     annotations = _annotation_ids(tree)
     problems = []
 
-    def visit(body, scope: set, where: str) -> None:
-        for node in _own_nodes(body):
+    def check(nodes, scope: set, where: str) -> None:
+        for node in nodes:
             if (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
                     and id(node) not in annotations and node.id not in scope):
                 problems.append(f"{where}:{node.lineno} uses {node.id!r}, which nothing "
                                 "in that scope binds")
+
+    def check_comprehension(node, scope: set, where: str) -> None:
+        """A comprehension binds its targets for itself, and nested ones for themselves."""
+        inner = _comprehension_scope(node, scope)
+        nested = [child for child in ast.walk(node)
+                  if child is not node
+                  and isinstance(child, (ast.ListComp, ast.SetComp, ast.DictComp,
+                                         ast.GeneratorExp, ast.Lambda))]
+        inside_nested = set()
+        for child in nested:
+            for grandchild in ast.walk(child):
+                inside_nested.add(id(grandchild))
+        for child in ast.walk(node):
+            if id(child) in inside_nested:
+                continue
+            if (isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load)
+                    and id(child) not in annotations and child.id not in inner):
+                problems.append(f"{where}:{child.lineno} uses {child.id!r}, which nothing "
+                                "in that scope binds")
+        for child in nested:
+            if isinstance(child, ast.Lambda):
+                visit([child.body], _lambda_scope(child, inner), where)
+            else:
+                check_comprehension(child, inner, where)
+
+    def visit(body, scope: set, where: str) -> None:
+        check(list(_own_nodes(body)), scope, where)
         for node in _own_nodes(body):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                # A decorator and a default argument are evaluated where the def is,
+                # not inside it: `@register(helper)` and `def f(x=default)` both need
+                # names the enclosing scope has to bind.
+                check(list(_own_nodes(node.decorator_list)), scope, where)
+                check(list(_own_nodes(list(node.args.defaults)
+                                      + [d for d in node.args.kw_defaults if d])),
+                      scope, where)
                 visit(node.body, _function_scope(node, scope), f"{where}.{node.name}")
             elif isinstance(node, ast.ClassDef):
                 visit(node.body, scope | _bindings_in(node.body), f"{where}.{node.name}")
+            elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp,
+                                   ast.GeneratorExp)):
+                check_comprehension(node, scope, where)
+            elif isinstance(node, ast.Lambda):
+                visit([node.body], _lambda_scope(node, scope), where)
 
     visit(tree.body, _module_scope(tree), "<module>")
     return problems
@@ -220,6 +285,53 @@ class TestTheCheckerItself(unittest.TestCase):
         problems = unbound_names(source)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("'local'", problems[0])
+
+    def test_a_comprehension_variable_used_outside_it_is_reported(self):
+        source = (
+            "def f():\n"
+            "    values = [item for item in range(3)]\n"
+            "    return item\n"
+        )
+        problems = unbound_names(source)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("'item'", problems[0])
+
+    def test_a_nested_comprehension_binds_its_own_variable(self):
+        source = (
+            "def f(accepted, produced):\n"
+            "    return [v for v in produced\n"
+            "            if not any(type(v) is type(c) and v == c for c in accepted)]\n"
+        )
+        self.assertEqual(unbound_names(source), [])
+
+    def test_a_lambda_body_sees_its_own_arguments(self):
+        source = (
+            "def f():\n"
+            "    return lambda item: item + 1\n"
+        )
+        self.assertEqual(unbound_names(source), [])
+
+    def test_a_lambda_body_using_an_unknown_name_is_reported(self):
+        source = (
+            "def f():\n"
+            "    return lambda item: item + missing\n"
+        )
+        problems = unbound_names(source)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("'missing'", problems[0])
+
+    def test_a_decorator_and_a_default_argument_are_checked_where_they_run(self):
+        source = (
+            "def f():\n"
+            "    @decorate\n"
+            "    def inner(value=default):\n"
+            "        return value\n"
+            "    return inner\n"
+        )
+        problems = unbound_names(source)
+        names = " ".join(problems)
+        self.assertIn("'decorate'", names)
+        self.assertIn("'default'", names)
 
     def test_a_closure_is_not_reported(self):
         source = (

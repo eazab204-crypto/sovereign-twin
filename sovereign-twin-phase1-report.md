@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 124 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 125 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -213,6 +213,19 @@ the total down, such as "66 for the core" (prose cannot be read for a breakdown)
 sentence about a past run, a commit or a quoted past claim. So the check is a checker of
 totals, not of every number in this document, and the four skips are named rather than
 left to be discovered.
+
+A past run's output is marked, not guessed. Lines between `<!-- run-numbers: <run id> -->`
+and `<!-- /run-numbers -->` are that run's numbers and are excluded from the current-count
+rule; in this document that is the job table in section E, marked with run 51194857095. A
+block with no run id, a block that is never closed, and a block that starts inside another
+are failures, not licence - each was checked by breaking it and watching `--check` exit 1.
+
+The name-resolution check in `tests/test_phase1_module_names.py` has one known gap: a bare
+class attribute used inside a method is not reported, because a class body's names are
+handed to its methods while Python does not give a method its class's namespace. Everything
+else the reviewer found - a comprehension variable used outside its comprehension, a name
+used only in a lambda body, a name used only in a decorator or a default argument - is now
+reported, and each has its own self-test.
 
 **6. Regression and CI.** The Phase 1 suite, the full Phase 0 suite, Linux 3.10, Linux
 3.11, Windows 3.10 and the Docker build, all in the run named in section E. Security
@@ -589,7 +602,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2165 tests
+None of this is verified on his machine yet. It is verified where it can be: 2170 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -742,9 +755,9 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | met here, native unrun | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, run once on real Windows, **failed, fixed, not re-run** | `tests/test_phase1_uia_windows.py`, 34 checks: 15 against native windows and dialogs, 11 activation methods of which 8 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51194857095 on `628a881`: all 4 jobs success, Linux `OK (skipped=67)` twice, Windows `OK (skipped=153)`, Docker green, `Ran 2165 tests` on all three suites. The commits after `628a881` change this document only, and a document cannot cite the run of the commit that adds it |
+| 12 | full CI matrix passes | met for `628a881`, not for this tip | run 51194857095 on `628a881`: all 4 jobs success, Linux `OK (skipped=67)` twice, Windows `OK (skipped=153)`, Docker green, `Ran 2160 tests` on all three suites - that run's own count. The commits `3c8fd95` and `9ab9c5b` after it change this document and `tests/test_phase1_module_names.py` / `tests/test_phase1_uia_windows.py`, so this run does not cover this tip's tests |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met | run 51194857095 on `628a881`: all 4 jobs success on both Linux versions, Windows and the Docker build; the suite green locally in chunks at the same tip; README counts machine-checked |
+| 14 | no regressions | met for `628a881`, not for this tip | run 51194857095 on `628a881`: all 4 jobs success on both Linux versions, Windows and the Docker build. The suite is green locally in chunks at this tip, which is a local run, not CI, and the commits since that run touch test modules |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
 **The commit that carries this document has no CI run of its own** - a document cannot
@@ -857,16 +870,21 @@ Run 51194857095 on `628a881`, the last full matrix run of this branch's code, wi
 numbers that run printed:
 https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51194857095
 
+<!-- run-numbers: 51194857095 -->
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 2165 tests`, `OK (skipped=67)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 2165 tests`, `OK (skipped=67)` |
-| Windows 3.10 (windows-latest) | success | `Ran 2165 tests`, `OK (skipped=153)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 2160 tests`, `OK (skipped=67)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 2160 tests`, `OK (skipped=67)` |
+| Windows 3.10 (windows-latest) | success | `Ran 2160 tests`, `OK (skipped=153)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
+<!-- /run-numbers -->
 
-The commits after `628a881` change this document and nothing else, so that run is the one
-that proves this code. A run's own numbers are never restated as the current suite's:
-that is how this document came to claim 2120 tests for a run that printed 2106.
+That run proves the code at `628a881` and not this tip: `3c8fd95` and `9ab9c5b` change this
+document and the test modules (`tests/test_phase1_module_names.py`, the name-resolution
+check, and `tests/test_phase1_uia_windows.py`, one import line). The numbers above are that
+run's own, and the table is marked as a quoted run so the numbers checker does not treat
+them as this suite's: a run's own numbers are never restated as the current suite's, which
+is how this document came to claim 2120 tests for a run that printed 2106.
 
 67 skips on Linux, 153 on Windows. 32 of them are the native checks -
 UI Automation, real Enter activation, the real COM apartment - and they skip on every
@@ -888,7 +906,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2165 tests green in chunks over all 44 modules.
+Local, this session: 2170 tests green in chunks over all 44 modules.
 
 ## F. Capability verification matrix
 
@@ -1043,13 +1061,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-124 commits, then this document, which is the 125th. Its own sha
+125 commits, then this document, which is the 126th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 125.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 126.
 
 ```
 this commit  The report's numbers are this run's numbers
+9ab9c5b The native harness binds its names, and the checker resolves them by scope
 3c8fd95 Section E and rows 12 and 14 cite the run that proves this code
 628a881 The test-decision helper is named as a route, and the numbers check checks numbers
 2ff3276 The decision is recorded, not just sealed; the harness works off Windows again

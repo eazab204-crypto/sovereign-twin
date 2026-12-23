@@ -196,6 +196,50 @@ def numbers() -> dict:
             "commits": commits()}
 
 
+def _quoted_run_lines(text: str) -> tuple:
+    """The lines that quote a past run's own output, and the lines that are ambiguous.
+
+    A run's numbers are that run's, not this suite's, and the two must not be compared:
+    the check that did compare them is how this document came to claim a run printed the
+    size of today's suite. A block is marked, not guessed:
+
+        <!-- run-numbers: <run id> -->
+        ...lines that quote that run...
+        <!-- /run-numbers -->
+
+    Anything inside a marked block is checked for the marker's shape only. A line that
+    says "Ran N tests" outside such a block is a claim about this tree and is checked as
+    one; a marked block without a run id, or one that is never closed, is a failure
+    rather than a licence to say anything.
+    """
+    quoted = set()
+    problems = []
+    inside = False
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if stripped.startswith("<!-- run-numbers:"):
+            if inside:
+                problems.append(f"line {number}: a run-numbers block starts inside another")
+            run_id = stripped[len("<!-- run-numbers:"):].strip(" ->")
+            if not re.fullmatch(r"\d{6,}", run_id):
+                problems.append(f"line {number}: a run-numbers block names no run id "
+                                f"({run_id!r})")
+            inside = True
+            quoted.add(number)
+            continue
+        if stripped == "<!-- /run-numbers -->":
+            if not inside:
+                problems.append(f"line {number}: a run-numbers block ends without starting")
+            inside = False
+            quoted.add(number)
+            continue
+        if inside:
+            quoted.add(number)
+    if inside:
+        problems.append("a run-numbers block is never closed")
+    return quoted, problems
+
+
 def _without_commit_list(text: str) -> str:
     """The document with git's generated commit list removed.
 
@@ -279,7 +323,11 @@ def check(report_text=None, document_text=None, readme_text=None) -> int:
         # check knew. This walks each integer followed by one of the four nouns and
         # compares it with the number the code and git actually produce.
         body = _without_commit_list(text)
+        quoted, block_problems = _quoted_run_lines(body)
+        problems.extend(f"{name}: {problem}" for problem in block_problems)
         for line_number, line in enumerate(body.splitlines(), 1):
+            if line_number in quoted:
+                continue
             if _historical(line):
                 continue
             files_named = [path for path in data["per_module"] if path in line]
