@@ -759,6 +759,13 @@ class ActivationDialog:
 
         self.keys = []
 
+        # "Cancel" is the second half of the matrix: a dialog whose default really is
+        # Cancel, so the focus and the default agree and a resolver that returned the
+        # focused control instead of the default would answer the same. The style alone
+        # is not enough - Windows gives a fresh dialog the first push button as its
+        # default - so DM_SETDEFID below makes the dialog manager say Cancel as well.
+        default_is_cancel = str(default or "").strip().casefold() == "cancel"
+
         def proc(hwnd, message, wparam, lparam):
             try:
                 return _dialog_proc(self, hwnd, message, wparam, lparam)
@@ -812,15 +819,18 @@ class ActivationDialog:
             _item(ID_DELETE if destructive else IDOK, 0x0080,
                   "Delete" if destructive else "OK", 30, 150, 80, 26,
                   WS_CHILD | WS_VISIBLE | WS_TABSTOP
-                  | (BS_PUSHBUTTON if no_default else BS_DEFPUSHBUTTON)),
+                  | (BS_PUSHBUTTON if no_default or default_is_cancel
+                     else BS_DEFPUSHBUTTON)),
             _item(IDCANCEL, 0x0080, "Cancel", 130, 150, 80, 26,
-                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON),
+                  WS_CHILD | WS_VISIBLE | WS_TABSTOP
+                  | (BS_DEFPUSHBUTTON if default_is_cancel and not no_default
+                     else BS_PUSHBUTTON)),
             _item(IDOK if destructive else ID_DELETE, 0x0080,
                   "OK" if destructive else "Delete", 230, 150, 80, 26,
                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON),
         ]
         self.default_control_id = 0 if no_default else (
-            ID_DELETE if destructive else IDOK)
+            IDCANCEL if default_is_cancel else (ID_DELETE if destructive else IDOK))
         raw = _template(title, items)
         self.template = ctypes.create_string_buffer(raw, len(raw))
         self.kernel32.GetCurrentThreadId.restype = wintypes.DWORD
@@ -830,6 +840,10 @@ class ActivationDialog:
             ctypes.cast(self.template, ctypes.c_void_p), None, self.proc, 0) or 0)
         if not self.handle:
             raise OSError(f"the dialog could not be created: {ctypes.get_last_error()}")
+        if default_is_cancel:
+            # DM_SETDEFID: the dialog manager's own answer, which is what the layer
+            # reads. The style above is for the user's eye and for DefDlgProc.
+            self.user32.SendMessageW(wintypes.HWND(self.handle), 0x0402, IDCANCEL, 0)
         if no_default:
             # Windows gives a fresh dialog a default button whether or not one carries
             # BS_DEFPUSHBUTTON, so a fixture that only omits the style still answers
@@ -1374,6 +1388,100 @@ class TestRealEnterActivation(unittest.TestCase):
                          f"observed {observed}, sent {sent}, "
                          f"manager default {dialog.default_id()}")
             self.assertEqual(observed, [IDCANCEL])
+        finally:
+            dialog.close()
+
+    def test_b3_cancel_focused_with_cancel_as_the_default_enter_activates_cancel(self):
+        """Focus and default agree, so the answer has to come from the right one.
+
+        With Cancel focused *and* Cancel the dialog's default, a resolver that returned
+        the focused control would produce the same id as one that read the dialog
+        manager, and the comparison of ids would pass either way. So this asserts where
+        the answer came from as well: the target's source is the dialog manager's
+        DM_GETDEFID, not the focus. The timeline is printed for the same reason the B row
+        prints it - what Windows did, in what order, on which thread.
+        """
+        from core.host import activation
+
+        dialog = ActivationDialog(default="Cancel")
+        try:
+            self.assertEqual(dialog.default_id(), IDCANCEL,
+                             "the fixture did not make Cancel the default")
+            self.assertTrue(dialog.focus(IDCANCEL), "Cancel could not be focused")
+            target, reported, focused_handle = self._observe(dialog)
+            predicted, caption = self._predicted_control(dialog, target, reported,
+                                                         focused_handle)
+            dialog.activations.clear()
+            dialog.trace.clear()
+            sent_at = time.monotonic()
+            self._deliver_enter(dialog)
+            self._print_trace(dialog, "B3", sent_at)
+            observed = [identifier for identifier, _ in dialog.activations]
+            self._report("B3 (Enter): Cancel focused and Cancel the default, Enter "
+                         "activates Cancel",
+                         observed == [predicted] and predicted == IDCANCEL
+                         and target.source == "dm_getdefid",
+                         f"predicted id {predicted} ({caption!r}), observed {observed}, "
+                         f"kind {target.kind}, source {target.source!r}, manager default "
+                         f"{dialog.default_id()}, focused {dialog.focused_control_id()}, "
+                         f"dialog foreground {dialog.foreground()}, "
+                         f"delivery {self.last_delivery}")
+            self.assertEqual(predicted, IDCANCEL)
+            self.assertEqual(observed, [IDCANCEL])
+            self.assertEqual(target.kind, activation.FROM_DIALOG_DEFAULT)
+            # The point of this row: the id alone could have come from the focus.
+            self.assertEqual(target.source, "dm_getdefid",
+                             "the target did not come from the dialog manager, so this "
+                             "row would pass with a resolver that read the focus")
+            self.assertIn("default button", target.reason.lower())
+        finally:
+            dialog.close()
+
+    def test_b4_cancel_focused_with_cancel_as_the_default_space_activates_cancel(self):
+        """The same agreement on the Space branch, where the focus is the right answer.
+
+        Space presses the focused control, so here the classification must name the
+        focused Cancel - and the same coincidence applies in reverse: the id would match
+        if the classification had read the default. The judgement's identity is asserted
+        to name the button by its caption, which the default's own answer would not.
+        """
+        from core.host import gui as gui_module
+
+        dialog = ActivationDialog(default="Cancel")
+        try:
+            self.assertEqual(dialog.default_id(), IDCANCEL,
+                             "the fixture did not make Cancel the default")
+            self.assertTrue(dialog.focus(IDCANCEL), "Cancel could not be focused")
+            self._observe(dialog)
+            nodes = self.last_tree.get("nodes") or []
+            focused = next((node for node in nodes if node.get("focused")), None)
+            self.assertIsNotNone(focused, "no control reports the focus")
+            judged = gui_module.classify_key(
+                "space", (), focused=focused,
+                window_title=str(self.last_tree.get("title") or ""),
+                dialog_text=gui_module.dialog_text_of(nodes),
+                source=str(self.last_tree.get("source") or "uia"))
+            predicted = int(focused.get("control_id") or 0) or \
+                dialog.control_id_by_caption(str(focused.get("name") or ""))
+            dialog.activations.clear()
+            dialog.trace.clear()
+            sent_at = time.monotonic()
+            sent = self._deliver("space", 0.6, dialog)
+            self._print_trace(dialog, "B4", sent_at)
+            observed = [identifier for identifier, _ in dialog.activations]
+            self._report("B4 (Space): Cancel focused and Cancel the default, Space "
+                         "activates Cancel",
+                         observed == [predicted] and predicted == IDCANCEL
+                         and sent == 2,
+                         f"classification {judged.kind} on {judged.control!r}, "
+                         f"predicted id {predicted}, observed {observed}, sent {sent}, "
+                         f"manager default {dialog.default_id()}, focused "
+                         f"{dialog.focused_control_id()}, delivery {self.last_delivery}")
+            self.assertEqual(predicted, IDCANCEL)
+            self.assertEqual(observed, [IDCANCEL])
+            self.assertEqual(judged.kind, gui_module.IDENTIFIED_SAFE)
+            self.assertIn("cancel", judged.control.lower(),
+                          "the classification did not name the focused Cancel")
         finally:
             dialog.close()
 

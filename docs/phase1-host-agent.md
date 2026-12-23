@@ -589,7 +589,10 @@ through `SendInput`, one delivers a real Tab, and two press no key at all - they
 dialog destroyed before activation and an invalid handle, and prove the resolver fails
 closed and asks instead of guessing.
 
-Scenarios: edit focused with a default button; Cancel focused; **real Tab** navigation,
+Scenarios: edit focused with a default button; Cancel focused; **Cancel focused with
+Cancel as the default**, pressed with Enter and with Space - the two cases where the
+focus and the default agree, so the row asserts where the answer came from (the
+dialog manager's `DM_GETDEFID`) rather than only that the ids match; **real Tab** navigation,
 with the focused handle, its control id, `DM_GETDEFID` and the predicted control
 recorded before and after, so whether the default follows the focus is reported rather
 than assumed; a destructive default with the focus elsewhere;
@@ -641,7 +644,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2202 tests, no network
+python -m unittest discover -s tests -t .          # 2204 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed

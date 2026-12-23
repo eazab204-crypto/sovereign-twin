@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 145 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 146 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -317,6 +317,8 @@ would not distinguish.
 | --- | --- | --- |
 | A edit focused, OK default | predicted id vs activated id | ran at `cc5fc7e` |
 | B Cancel focused | predicted id vs activated id | ran at `cc5fc7e` |
+| B3 Cancel focused, Cancel the default, Enter | predicted id vs activated id, and that the answer came from `DM_GETDEFID` rather than the focus | new in block 2 |
+| B4 Cancel focused, Cancel the default, Space | the classification names the focused button, and Windows activates it | new in block 2 |
 | C real Tab, default before/after | predicted id vs activated id; focus handle, control id, default and prediction recorded before and after | ran at `cc5fc7e` |
 | D destructive default | predicted id vs activated id, classification asks | ran at `cc5fc7e` |
 | E harmless default | predicted id vs activated id, does not ask | ran at `cc5fc7e` |
@@ -610,7 +612,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2202 tests
+None of this is verified on his machine yet. It is verified where it can be: 2204 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -761,7 +763,7 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 7 | selection invalidation verified | met | focus, window, process, dialog, click, drag, typing, expiry and unknown focus each have a test that asserts the decision |
 | 8 | approval bound to the activation target and context | met | the selection is in the digest; an approval for one target is `DENIED` on another; a changed default after approval is `DENIED` |
 | 9 | COM lifecycle reviewed and tested | met | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself was exercised on the owner's machine at `cc5fc7e`, where its 8 checks passed |
-| 10 | real Windows UI Automation suite implemented | met: **34 of 34 on the owner's machine at `cc5fc7e`, and 34 of 34 on the Windows CI job from run 147** | `tests/test_phase1_uia_windows.py`, 34 checks: 15 against native windows and dialogs, 11 activation methods of which 8 deliver Enter through SendInput, 8 for the COM apartment against ole32. The Windows job installs `comtypes` and runs the module as its own gating step; discovery does not collect it, because it needs the foreground |
+| 10 | real Windows UI Automation suite implemented | met: **34 of 34 on the owner's machine at `cc5fc7e`, and 34 of 34 on the Windows CI job from run 147** | `tests/test_phase1_uia_windows.py`, 36 checks: 15 against native windows and dialogs, 13 activation methods of which 9 deliver Enter through SendInput, 8 for the COM apartment against ole32. The Windows job installs `comtypes` and runs the module as its own gating step; discovery does not collect it, because it needs the foreground |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
 | 12 | full CI matrix passes | met through `cc5fc7e` | every code and test commit from `3c8fd95` to `cc5fc7e` has its own green matrix, 4 of 4 jobs each, listed in section E with the run id that proves it. The run on `628a881` printed `Ran 2160 tests` with `OK (skipped=67)` on both Linux versions and `OK (skipped=153)` on Windows, quoted as that run's own count and not this suite's |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
@@ -779,7 +781,7 @@ open item closed on his machine: the native suite ran at `cc5fc7e` on 2026-12-23
 **34 of 34 checks passed, 0 failed, 0 skipped**. That run is quoted as a run, in the
 table below, with its own numbers.
 
-The 34 native checks are 15 against native windows and dialogs, 11 activation methods of which 8
+The 36 native checks are 15 against native windows and dialogs, 13 activation methods of which 9
 deliver real Enter through `SendInput` and compare the control id the resolver named with
 the id Windows reported, and 8 for the COM apartment against ole32. The other two methods
 press no key: one takes a dialog destroyed before activation, one an invalid handle, and
@@ -986,7 +988,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2202 tests green in chunks over all 44 modules.
+Local, this session: 2204 tests green in chunks over all 44 modules.
 
 ## F. Capability verification matrix
 
@@ -1141,13 +1143,14 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-145 commits, then this document, which is the 146th. Its own sha
+146 commits, then this document, which is the 147th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 146.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 147.
 
 ```
 this commit  The report's numbers are this run's numbers
+7d77dc5 The README's prose counts follow the listing, and the module that checks them runs
 7e33166 An apartment-bound object refuses another thread instead of dying there
 2be0ce5 The context label is the nearest window, not the outermost one
 3ad0ae7 A command id that names two buttons no longer names one control
