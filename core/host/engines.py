@@ -225,6 +225,73 @@ def _classify(exit_code: int) -> str:
     return "failed"
 
 
+@dataclass(frozen=True)
+class TreeStop:
+    """What was done about the processes the run started, and what is actually known.
+
+    Three facts, kept apart because they are different claims:
+
+    * ``child_stopped`` - the process this layer started is gone.
+    * ``group_confirmed_empty`` - the process group it created holds no live process.
+      This is what POSIX can see, and it is not the tree: a descendant that called
+      ``setsid`` left the group and is invisible here.
+    * ``tree_confirmed_stopped`` - the platform confirmed the *tree* is gone. On Windows
+      that is ``taskkill /T`` reporting success, which is the platform's own tree
+      operation. On POSIX there is no tree operation, so this stays False: a group that
+      looks empty can still have an escapee, and saying otherwise would be the kind of
+      claim this receipt exists to avoid.
+    """
+
+    child_stopped: bool
+    group_confirmed_empty: Optional[bool]
+    tree_confirmed_stopped: bool
+    note: str
+
+
+def _decode(raw: bytes) -> Any:
+    """Decode one line of log, and say whether the bytes were not valid UTF-8.
+
+    Strict first: a log that prints U+FFFD itself is a log printing that character, not a
+    log that failed to decode, and inferring one from the other is how a receipt comes to
+    say something it does not know.
+    """
+    try:
+        return raw.decode("utf-8"), False
+    except UnicodeDecodeError:
+        return raw.decode("utf-8", errors="replace"), True
+
+
+def _receipt(*, profile: EngineProfile, command: Sequence[str], started: float,
+             finished: float, lines: Sequence[str], seen_lines: int, replaced: bool,
+             hung: bool, still_running: bool, exit_code: int, stop: Optional[TreeStop],
+             pass_through: bool) -> Dict[str, Any]:
+    """Build the receipt. Pure, so every field can be proved without a real process."""
+    if still_running:
+        # The child is still there. A status taken from its exit code would be inventing
+        # one, and the signal would be inventing a signal nobody sent.
+        status = "unkillable"
+        signal_number = 0
+        reported_code = 0
+    else:
+        status = "hung" if hung else _classify(int(exit_code))
+        signal_number = -int(exit_code) if int(exit_code) < 0 and os.name != "nt" else 0
+        reported_code = int(exit_code)
+    return {"engine": profile.name, "status": status, "exit_code": reported_code,
+            "signal": signal_number,
+            "command": list(command), "duration_s": round(finished - started, 3),
+            "output_tail": _tail(lines), "output_lines": seen_lines,
+            "output_truncated": seen_lines > len(lines),
+            "output_decoded_with_replacement": bool(replaced),
+            "hung": bool(hung), "still_running": bool(still_running),
+            "child_stopped": bool(stop.child_stopped) if stop else not still_running,
+            "group_confirmed_empty": (stop.group_confirmed_empty if stop else None),
+            "tree_confirmed_stopped": bool(stop.tree_confirmed_stopped) if stop else False,
+            "tree_stop_note": stop.note if stop else "the tree was not touched",
+            "environment": ("this process's environment" if pass_through
+                            else "an allowlist of the variables a build needs"),
+            "executable": profile.executable, "configured_by": profile.configured_by}
+
+
 def run(profile: EngineProfile, arguments: Sequence[str], *,
         timeout_s: float = 600.0, silence_s: float = DEFAULT_SILENCE_S,
         cwd: Optional[str] = None, env: Optional[Dict[str, str]] = None,
@@ -241,10 +308,11 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
     between this and a driver call: a Win32 call inside another process cannot be
     stopped, and this can.
 
-    Three things the receipt tells you that a bare exit code does not: whether the run
-    was killed because it stopped talking, whether its children may have survived (on
-    Windows this layer can only kill the tree through ``taskkill``, and says so), and
-    whether the output it kept is the whole log or its tail. The child gets
+    The receipt separates the things a bare exit code cannot: ``hung`` (killed for
+    silence), ``still_running`` (it outlived its kill, and then its exit code is not
+    reported at all), ``child_stopped`` (the process this layer started is gone),
+    ``tree_confirmed_stopped`` (the platform confirmed the tree is gone, not merely that
+    a signal was sent) and ``tree_stop_note`` (what the platform said). The child gets
     :func:`child_environment`, not this process's environment, unless the caller asks for
     the pass-through.
     """
@@ -261,11 +329,10 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
             command, cwd=cwd,
             env=child_environment(env, pass_through=pass_through_environment),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            # The log is UTF-8 because that is what both engines write; the locale
-            # encoding on a Windows runner is not, and decoding with it raised inside the
-            # reader thread and truncated the log with nothing in the receipt to say so.
-            text=True, encoding="utf-8", errors="replace", bufsize=1,
-            start_new_session=(os.name != "nt"))
+            # Bytes, decoded here: a TextIOWrapper with errors="replace" cannot say
+            # whether it replaced anything, and a receipt that guesses is worse than one
+            # that records.
+            bufsize=0, start_new_session=(os.name != "nt"))
     except OSError as exc:
         raise HostUnavailable(
             f"{profile.name} could not be started from {profile.executable!r}: {exc}")
@@ -286,28 +353,31 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
 
     def pump() -> None:
         try:
-            for line in stream:
-                inbound.put(line)
+            for raw in iter(stream.readline, b""):
+                inbound.put(_decode(raw))
         finally:
             inbound.put(None)
 
     threading.Thread(target=pump, name="engine-output", daemon=True).start()
     last_output = started
     hung = False
+    stop: Optional[TreeStop] = None
     try:
         while True:
             try:
-                line = inbound.get(timeout=0.05)
+                item = inbound.get(timeout=0.05)
             except queue.Empty:
-                line = ""
+                item = ("", False)
+            if item is None:
+                break
+            line, was_replaced = item
             if line:
                 lines.append(line)
                 seen_lines += 1
-                if "\ufffd" in line:
-                    replaced = True
+                replaced = replaced or bool(was_replaced)
                 last_output = clock()
                 continue
-            if line is None or process.poll() is not None:
+            if process.poll() is not None:
                 break
             now = clock()
             if now - last_output >= float(silence_s):
@@ -318,38 +388,150 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
                 break
     finally:
         if hung:
-            _terminate(process, group=group)
+            stop = _stop_tree(process, group=group)
     try:
         exit_code = process.wait(timeout=KILL_GRACE_S * 2)
         still_running = False
     except subprocess.TimeoutExpired:
-        # The child outlived even the kill. Reporting a number for a process that is
-        # still there would be a receipt describing something that is not true.
-        exit_code = -1
+        exit_code = 0
         still_running = True
     finished = clock()
-    status = "hung" if hung else _classify(int(exit_code))
-    children_survived = False
-    if status != "completed" and not still_running:
-        # A run that failed or crashed can leave children behind - importers, compilers,
-        # a licence daemon - and they hold the run's files open. Cleaning up only on a
-        # hang left them running for every other abnormal end.
-        children_survived = not _terminate(process, group=group)
+    if not hung and not still_running:
+        status_now = _classify(int(exit_code))
+        if status_now != "completed":
+            # A run that failed or crashed can leave children behind - importers,
+            # compilers, a licence daemon - and they hold the run's files open. Cleaning
+            # up only on a hang left them running for every other abnormal end.
+            stop = _stop_tree(process, group=group)
     # Closing the pipe waits for the reader thread, which waits for every writer to let
     # go - and a child that inherited the pipe holds it open for as long as it lives.
     # Bounded, so the supervisor never waits on a process it is not supervising.
     _close_quietly(stream)
-    return {"engine": profile.name, "status": status, "exit_code": int(exit_code),
-            "signal": (-int(exit_code) if int(exit_code) < 0 else 0),
-            "command": command, "duration_s": round(finished - started, 3),
-            "output_tail": _tail(lines), "output_lines": seen_lines,
-            "output_truncated": seen_lines > len(lines),
-            "output_decoded_with_replacement": bool(replaced),
-            "hung": bool(hung), "still_running": bool(still_running),
-            "children_may_have_survived": bool(children_survived),
-            "environment": ("this process's environment" if pass_through_environment
-                            else "an allowlist of the variables a build needs"),
-            "executable": profile.executable, "configured_by": profile.configured_by}
+    return _receipt(profile=profile, command=command, started=started, finished=finished,
+                    lines=lines, seen_lines=seen_lines, replaced=replaced, hung=hung,
+                    still_running=still_running, exit_code=exit_code, stop=stop,
+                    pass_through=pass_through_environment)
+
+
+def _stop_tree(process: subprocess.Popen, *, group: int = 0) -> TreeStop:
+    """Stop the engine and the processes it started, and say what was confirmed.
+
+    A build spawns children (compilers, importers, a licence daemon), and killing only the
+    parent leaves them running with the run's files open. On POSIX the process is started
+    in its own session for exactly this, so the whole group can be signalled and then
+    asked whether it is empty. On Windows there is no session to signal from Python, so
+    ``taskkill /T`` is asked and its exit code is the only evidence there is - a job
+    object is the real answer and is not built here.
+
+    ``tree_confirmed_stopped`` is therefore evidence, not hope: it is true only when the
+    platform said so. A descendant that leaves the group or the job is outside both.
+    """
+    if os.name == "nt":
+        asked = _taskkill(process.pid)
+        if asked:
+            _kill(process)
+        try:
+            process.wait(timeout=KILL_GRACE_S)
+            child_stopped = True
+        except subprocess.TimeoutExpired:
+            child_stopped = False
+        return TreeStop(child_stopped=child_stopped, group_confirmed_empty=None,
+                        tree_confirmed_stopped=asked,
+                        note=("taskkill /T reported success" if asked else
+                              "taskkill /T failed, so the tree may still be running; a "
+                              "job object is the fix and is not built here"))
+    # POSIX: signal the group, then ask whether the group is empty.
+    if group:
+        try:
+            os.killpg(int(group), signal.SIGTERM)
+        except (OSError, ProcessLookupError):
+            pass
+    else:
+        try:
+            process.send_signal(signal.SIGTERM)
+        except (OSError, ProcessLookupError):
+            pass
+    try:
+        process.wait(timeout=KILL_GRACE_S)
+        child_stopped = True
+    except subprocess.TimeoutExpired:
+        child_stopped = False
+        if group:
+            try:
+                os.killpg(int(group), signal.SIGKILL)
+            except (OSError, ProcessLookupError):
+                pass
+        try:
+            process.wait(timeout=KILL_GRACE_S)
+            child_stopped = True
+        except subprocess.TimeoutExpired:
+            child_stopped = False
+    if not group:
+        return TreeStop(child_stopped=child_stopped, group_confirmed_empty=None,
+                        tree_confirmed_stopped=False,
+                        note="no process group was recorded, so only the child was "
+                             "signalled")
+    # A killed process that nobody reaped is a zombie, and a zombie is still a member of
+    # its group: `killpg(pgid, 0)` answers "yes, something is there" for a process that is
+    # not running at all. So the members are counted and the zombies are discounted.
+    members = _live_group_members(int(group))
+    if members is None:
+        return TreeStop(
+            child_stopped=child_stopped, group_confirmed_empty=None,
+            tree_confirmed_stopped=False,
+            note="the process group could not be asked what is left in it, so nothing "
+                 "about the tree is confirmed")
+    return TreeStop(
+        child_stopped=child_stopped, group_confirmed_empty=not members,
+        # Never True on POSIX: an empty group is not an empty tree, and this layer has no
+        # way to see a descendant that left it.
+        tree_confirmed_stopped=False,
+        note=("no live process is left in the group (a killed process waiting to be "
+              "reaped is not running); a descendant that left the group is not visible "
+              "to this layer" if not members else
+              f"{len(members)} process(es) are still alive in the group"))
+
+
+def _live_group_members(group: int) -> Optional[List[int]]:
+    """The processes in a group that are actually running, or None when unaskable."""
+    if not group:
+        return None
+    live: List[int] = []
+    proc = Path("/proc")
+    if proc.is_dir():
+        try:
+            for entry in proc.iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    stat_line = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                # pid (comm) state ppid pgrp ... ; comm can contain spaces and brackets,
+                # so the fields are read from the last ')'.
+                fields = stat_line[stat_line.rfind(")") + 2:].split()
+                if len(fields) < 3:
+                    continue
+                state, pgrp = fields[0], fields[2]
+                if state != "Z" and pgrp.isdigit() and int(pgrp) == int(group):
+                    live.append(int(entry.name))
+        except OSError:
+            return None
+        return live
+    try:
+        finished = subprocess.run(["ps", "-A", "-o", "pid=,stat=,pgid="],
+                                  capture_output=True, text=True, timeout=KILL_GRACE_S)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if finished.returncode != 0:
+        return None
+    for line in finished.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 3 or not parts[0].isdigit() or not parts[2].isdigit():
+            continue
+        if int(parts[2]) == int(group) and not parts[1].startswith("Z"):
+            live.append(int(parts[0]))
+    return live
 
 
 def profiles_from_settings(settings: Any) -> Dict[str, Dict[str, Any]]:
@@ -364,9 +546,27 @@ def profiles_from_settings(settings: Any) -> Dict[str, Dict[str, Any]]:
         described["reason"] = "" if profile.available else (
             f"not configured: set {profile.configured_by}"
             if not profile.executable else
-            f"{profile.executable!r} is not there")
+            f"{profile.executable!r} is not an executable file")
         answer[profile.name] = described
     return answer
+
+
+def _taskkill(pid: int) -> bool:
+    """Ask Windows to take the tree, and say whether it said it did."""
+    try:
+        finished = subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(pid))],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  timeout=KILL_GRACE_S, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return int(finished.returncode) == 0
+
+
+def _kill(process: subprocess.Popen) -> None:
+    try:
+        process.kill()
+    except OSError:
+        pass
 
 
 def _close_quietly(stream: Any, seconds: float = 1.0) -> None:
@@ -380,57 +580,3 @@ def _close_quietly(stream: Any, seconds: float = 1.0) -> None:
     closer = threading.Thread(target=close, name="engine-close", daemon=True)
     closer.start()
     closer.join(float(seconds))
-
-
-def _terminate(process: subprocess.Popen, *, group: int = 0) -> bool:
-    """Stop the engine and the processes it started, and say whether it is gone.
-
-    A build spawns children (compilers, importers, a licence daemon), and killing only the
-    parent leaves them running with the run's files open. On POSIX the process is started
-    in its own session for exactly this, so the whole group can be signalled. On Windows
-    there is no session to signal from Python, so ``taskkill /T`` is used and the receipt
-    says the tree was asked for rather than guaranteed - a job object is the real answer
-    and is not built here.
-
-    Returns True when the process is gone by the end, False when it is still there.
-    """
-    _signal_tree(process, hard=False, group=group)
-    try:
-        process.wait(timeout=KILL_GRACE_S)
-        return True
-    except subprocess.TimeoutExpired:
-        pass
-    _signal_tree(process, hard=True, group=group)
-    try:
-        process.wait(timeout=KILL_GRACE_S)
-        return True
-    except subprocess.TimeoutExpired:
-        return False
-
-
-def _signal_tree(process: subprocess.Popen, *, hard: bool, group: int = 0) -> None:
-    if os.name == "nt":
-        # /T takes the tree, /F forces it. A failure here is not fatal: the direct kill
-        # below is the fallback and the receipt records that the tree was only asked for.
-        try:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=KILL_GRACE_S, check=False)
-        except (OSError, subprocess.SubprocessError):
-            pass
-        try:
-            process.kill()
-        except OSError:
-            pass
-        return
-    number = signal.SIGKILL if hard else signal.SIGTERM
-    if group:
-        try:
-            os.killpg(int(group), number)
-            return
-        except (OSError, ProcessLookupError):
-            pass
-    try:
-        process.send_signal(number)
-    except (OSError, ProcessLookupError):
-        return

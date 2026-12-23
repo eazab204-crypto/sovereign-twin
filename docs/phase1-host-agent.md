@@ -675,7 +675,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2262 tests, no network
+python -m unittest discover -s tests -t .          # 2268 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -772,15 +772,31 @@ A missing or wrong path is refused with the setting named - `HOST_UNITY_PATH` is
 guessed, because an editor install path differs per machine and per version.
 
 **What is proven, exactly.** The profiles, the argument builders, the refusal for a
-missing install, and the runner are proved by `tests/test_phase1_engines.py` on Linux and
-on the Windows CI job - and every one of those runs executes a small Python script in
-place of the engine. The stand-in is run through the interpreter (`sys.executable` plus
-the script path), because Windows honours neither a shebang nor a bare `.py`; the crash
-case asserts the shape the platform actually reports, a negative exit code on POSIX and
-the terminating code on Windows. What that proves is the supervisor: a real child process
-is started, its output is read as it arrives, a non-zero exit is a failure, a crash is
-distinguished from a failure, a run that says nothing is killed and reported as hung, the
-log kept in the receipt is bounded, and a failed run's children are stopped with it.
+missing install, and the runner are proved by `tests/test_phase1_engines.py`, and every
+one of those runs executes a small Python script in place of the engine. The stand-in is
+run through the interpreter (`sys.executable` plus the script path), because Windows
+honours neither a shebang nor a bare `.py`; the crash case asserts the shape the platform
+actually reports, a negative exit code on POSIX and the terminating code on Windows. That
+is what makes the cases run on the Windows job rather than skip there.
+
+What it proves is the supervisor: a real child process is started, its output is read as
+it arrives, a non-zero exit is a failure, a crash is distinguished from a failure, a run
+that says nothing is killed and reported as hung, the log kept in the receipt is bounded,
+and a failed run's child is stopped.
+
+**What the tree claims.** Three separate fields, because they are three separate facts:
+`child_stopped` (the process this layer started is gone), `group_confirmed_empty` (the
+process group holds no live process - what POSIX can see) and `tree_confirmed_stopped`
+(the platform confirmed the *tree* is gone, which on Windows is `taskkill /T` reporting
+success and on POSIX is never claimed, because an empty group is not an empty tree). A
+descendant that starts its own session is outside all three, and `tree_stop_note` says
+which check was made. `tests/test_phase1_engines.py` pins that limit with a run whose
+grandchild escapes and writes a marker file.
+
+**What is not proven.** That a real Unity editor accepts `-executeMethod` here, that a
+real Blender accepts `--background --python`, what either prints when it fails, and what a
+project's own method does. Those need a real install, a real project and a real scene, and
+nothing in this tree claims them.
 
 **What the child can see, and what the receipt says about it.** A project's
 `-executeMethod` and a `--python` script are arbitrary code by design, so the child does

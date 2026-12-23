@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 156 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 157 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -612,9 +612,11 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2262 tests
-green on Linux, Windows and in the Docker build, and the new checks fail against the
-previous commit.
+None of this is verified on his machine yet. It is verified where it can be, and this
+sentence says what was observed rather than what is expected: 2268 tests green on Linux
+here, and the last complete CI run quoted in section E is the one whose four jobs all
+finished - a commit by commit list, not a blanket claim. Every new check fails against the
+commit before it.
 
 **The fifth run, and the defect that hid the cluster.** The owner ran again at
 `70918c7`: 19 of 32, 13 failed, 0 skipped. That is one fewer pass than the run before and
@@ -998,7 +1000,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2262 tests green in chunks over all 44 modules.
+Local, this session: 2268 tests green in chunks over all 44 modules.
 
 ## F. Capability verification matrix
 
@@ -1153,13 +1155,22 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-156 commits, then this document, which is the 157th. Its own sha
+157 commits, then this document, which is the 158th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 157.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 158.
+
+One subject in the list below over-claims, and it is left as it is rather than
+rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
+run's Windows job was cancelled before it finished, so no Windows job had run
+`tests/test_phase1_engines.py` when that commit was written. The subjects are read
+from git and reproduced verbatim, so this note is here to stop the list being read as
+a claim; what the module actually establishes, and what it does not, is in
+"What is proven, exactly" in `docs/phase1-host-agent.md`.
 
 ```
 this commit  The report's numbers are this run's numbers
+986748a The engine runner is proved on Windows too, and stops the tree it started
 90eb612 A budget for the machine the layer runs on, and a refusal when it is spent
 c58615c Unity and Blender run through their own command lines, and the runner is what is proved
 6cb10ee Every input receipt names the application the action belonged to

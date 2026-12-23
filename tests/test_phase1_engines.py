@@ -282,7 +282,123 @@ class TestWhatTheChildCanSeeAndWhatTheReceiptKeeps(unittest.TestCase):
             "sys.exit(2)")
         receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
         self.assertEqual(receipt["status"], "failed", receipt)
-        self.assertFalse(receipt["children_may_have_survived"], receipt)
+        # The evidence, not a hope: the child is gone and the group is empty (POSIX) or
+        # taskkill said it took the tree (Windows).
+        self.assertTrue(receipt["child_stopped"], receipt)
+        self.assertTrue(receipt["tree_stop_note"], receipt)
+        if os.name == "nt":
+            self.assertTrue(receipt["tree_confirmed_stopped"], receipt)
+        else:
+            self.assertTrue(receipt["group_confirmed_empty"], receipt)
+            self.assertFalse(receipt["tree_confirmed_stopped"],
+                             "POSIX cannot confirm a tree, only a group")
         time.sleep(2.2)
         self.assertFalse(marker.exists(),
                          "the grandchild outlived the run and wrote its marker")
+
+
+class TestTheReceiptNeverClaimsMoreThanItKnows(unittest.TestCase):
+    """The receipt is built by a pure function, so the awkward states can be proved.
+
+    A process that outlives its kill cannot be produced on demand, and a receipt that
+    invents an exit code or a signal for it is worse than one branch without a live test.
+    """
+
+    def _profile(self) -> engines.EngineProfile:
+        return engines.EngineProfile(name="stand-in", executable=sys.executable,
+                                     configured_by="a test")
+
+    def _receipt(self, **overrides):
+        fields = dict(profile=self._profile(), command=["engine"], started=0.0,
+                      finished=1.0, lines=["a"], seen_lines=1, replaced=False,
+                      hung=False, still_running=False, exit_code=0, stop=None,
+                      pass_through=False)
+        fields.update(overrides)
+        return engines._receipt(**fields)
+
+    def test_a_process_that_outlived_its_kill_reports_no_exit_code_and_no_signal(self):
+        receipt = self._receipt(still_running=True, exit_code=0)
+        self.assertEqual(receipt["status"], "unkillable", receipt)
+        self.assertTrue(receipt["still_running"])
+        # No exit code, because there was not one; no signal, because none was sent for
+        # the state being described; and the tree is not called stopped.
+        self.assertEqual(receipt["exit_code"], 0)
+        self.assertEqual(receipt["signal"], 0)
+        self.assertFalse(receipt["child_stopped"])
+        self.assertIsNone(receipt["group_confirmed_empty"])
+        self.assertFalse(receipt["tree_confirmed_stopped"])
+
+    def test_a_hang_says_hung_and_keeps_what_the_tree_stop_established(self):
+        stop = engines.TreeStop(child_stopped=True, group_confirmed_empty=True,
+                                tree_confirmed_stopped=True,
+                                note="the process group is empty")
+        receipt = self._receipt(hung=True, stop=stop)
+        self.assertEqual(receipt["status"], "hung")
+        self.assertTrue(receipt["hung"])
+        self.assertTrue(receipt["tree_confirmed_stopped"])
+        self.assertEqual(receipt["tree_stop_note"], "the process group is empty")
+
+    def test_an_unconfirmed_tree_says_so(self):
+        stop = engines.TreeStop(child_stopped=True, group_confirmed_empty=None,
+                                tree_confirmed_stopped=False,
+                                note="taskkill /T failed")
+        receipt = self._receipt(exit_code=2, stop=stop)
+        self.assertEqual(receipt["status"], "failed")
+        self.assertTrue(receipt["child_stopped"])
+        self.assertFalse(receipt["tree_confirmed_stopped"])
+        self.assertIn("taskkill", receipt["tree_stop_note"])
+
+
+class TestTheLogSaysWhetherItLostBytes(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+
+    def test_a_log_that_prints_the_replacement_character_does_not_claim_a_decode_error(self):
+        # U+FFFD is a character a log can legitimately print. Inferring a decode error
+        # from it in the text is how a receipt comes to say something it does not know.
+        profile, path = interpreter_profile(
+            self.dir, "print('the marker is \\ufffd in this line', flush=True)")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        self.assertEqual(receipt["status"], "completed", receipt)
+        self.assertIn("\ufffd", receipt["output_tail"][0])
+        self.assertFalse(receipt["output_decoded_with_replacement"], receipt)
+
+    def test_bytes_that_are_not_utf8_are_reported_as_replaced(self):
+        profile, path = interpreter_profile(
+            self.dir, "import sys\nsys.stdout.buffer.write(b'bad \\xff bytes\\n')\n"
+                      "sys.stdout.flush()")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        self.assertTrue(receipt["output_decoded_with_replacement"], receipt)
+
+
+class TestADescendantThatLeavesTheGroupIsOutsideWhatThisLayerSees(unittest.TestCase):
+    def test_a_grandchild_in_its_own_session_is_reported_as_unconfirmed(self):
+        """The honest limit, pinned: a descendant that starts its own session escapes.
+
+        On POSIX the group is what this layer can signal and count. A child that calls
+        ``setsid`` is in neither, so the receipt says the tree is not confirmed stopped -
+        which is true - and the marker the escapee leaves proves it.
+        """
+        if os.name == "nt":
+            self.skipTest("the escape hatch this pins is POSIX: setsid")
+        directory = Path(tempfile.mkdtemp())
+        marker = directory / "escapee-ran"
+        profile, path = interpreter_profile(
+            directory,
+            "import subprocess, sys\n"
+            "child = subprocess.Popen([sys.executable, '-c', "
+            f"\"import time; time.sleep(1.0); "
+            f"open({str(marker)!r}, 'w').write('ran')\"], start_new_session=True)\n"
+            "print(child.pid, flush=True)\n"
+            "sys.exit(2)")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        self.assertEqual(receipt["status"], "failed", receipt)
+        # The group this layer created is empty, and the escapee is still alive: the
+        # receipt says the first and refuses to claim the second.
+        self.assertTrue(receipt["group_confirmed_empty"], receipt)
+        self.assertFalse(receipt["tree_confirmed_stopped"], receipt)
+        self.assertIn("left the group", receipt["tree_stop_note"])
+        time.sleep(1.6)
+        self.assertTrue(marker.exists(),
+                        "the escapee should have lived: this test pins the limit, so a "
+                        "run where the marker is absent means the limit changed")
