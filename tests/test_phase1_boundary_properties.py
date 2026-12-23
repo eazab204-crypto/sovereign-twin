@@ -45,11 +45,71 @@ class TestNoBypass(unittest.TestCase):
                          f"SendInput is reached from more than one place: {senders}")
         source = (HOST / "winapi.py").read_text(encoding="utf-8")
         body = source[source.index("def _send("):source.index("def _mouse_input(")]
-        self.assertIn("grants.require_open(grant, operation=operation)", body,
-                      "_send reaches SendInput without checking a grant")
+        # Parsed, not matched as text: the call grew a command id and a target digest,
+        # and an assertion on the exact string fails for that reason rather than because
+        # the boundary moved. What has to hold is that `_send` calls `grants.require_open`
+        # with the grant it was given.
+        send_tree = ast.parse(body)
+        checks = [call for node in ast.walk(send_tree)
+                  if isinstance(node, ast.FunctionDef) and node.name == "_send"
+                  for call in ast.walk(node)
+                  if isinstance(call, ast.Call)
+                  and isinstance(call.func, ast.Attribute)
+                  and call.func.attr == "require_open"]
+        self.assertEqual(len(checks), 1,
+                         f"_send does not check a grant exactly once: {len(checks)}")
+        presented = checks[0].args[0] if checks[0].args else None
+        self.assertIsInstance(presented, ast.Name)
+        self.assertEqual(presented.id, "grant",
+                         "_send checks something other than the grant it was given")
         # And the check comes before the array is built, not after the events are queued.
         self.assertLess(body.index("require_open"), body.index("SendInput"),
                         "the grant is checked after the events are already queued")
+
+
+class TestThePolicyDoesNotHandOutDecisions(unittest.TestCase):
+    """Property 1b: no production module can record a decision nobody made.
+
+    The policy used to export `_register_test_decision` - a production entry point for
+    sealing a decision the policy never made - and a reviewer minted a key press with it.
+    It is gone. What remains is `_seal_decision` and the `_DECISIONS` table, both module
+    internals; in-process Python cannot hide them, so this test holds the line that can
+    be held: nothing in `core/` outside `policy.py` may name either, and the policy may
+    not grow a second way to seal a caller's decision.
+    """
+
+    def test_the_policy_offers_no_way_to_register_a_decision(self):
+        from core.host import policy
+
+        self.assertFalse(hasattr(policy, "_register_test_decision"),
+                         "the policy hands out a way to record a decision again")
+
+    def test_no_production_module_reaches_the_decision_store(self):
+        offenders = []
+        for path in sorted((HOST.parent).glob("*.py")) + sorted(HOST.glob("*.py")):
+            if path.name == "policy.py":
+                continue
+            source = path.read_text(encoding="utf-8")
+            if "_seal_decision" in source or "_DECISIONS" in source:
+                offenders.append(path.name)
+        self.assertEqual(offenders, [],
+                         f"production modules name the decision store: {offenders}")
+
+    def test_sealing_happens_only_where_the_policy_decides(self):
+        source = (HOST / "policy.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        callers = [node.name for node in ast.walk(tree)
+                   if isinstance(node, ast.FunctionDef)
+                   for child in ast.walk(node)
+                   if isinstance(child, ast.Call)
+                   and isinstance(child.func, ast.Name)
+                   and child.func.id == "_seal_decision"]
+        # `_decide` is where the policy decides - both the approved and the refused
+        # path go through it - and `describe_decision` seals the decision it returns so
+        # a caller can hand it to the dispatcher. Anything else appearing here is a new
+        # way to record a decision, which is what this test exists to catch.
+        self.assertEqual(sorted(set(callers)), ["_decide", "describe_decision"],
+                         f"_seal_decision is called from {sorted(set(callers))}")
 
 
 class TestCapabilityNotPosition(unittest.TestCase):

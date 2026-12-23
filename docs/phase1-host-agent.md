@@ -641,7 +641,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2189 tests, no network
+python -m unittest discover -s tests -t .          # 2192 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -755,6 +755,18 @@ the receipt records what ran, what it printed and what the check observed.
   is what CI and the owner's procedure do. Fix path, block 2: assert the foreground
   before injecting and fail with that reason, and consider a foreground precondition in
   the product's dispatch rather than only in the harness.
+- **A decision can still be recorded from inside the process.** The policy used to
+  export `_register_test_decision`, a production entry point for sealing a decision the
+  policy never made; it is gone, because a production affordance for forging a decision
+  is worse than a test that names the internals it needs. What remains is
+  `_seal_decision` and the `_DECISIONS` table. Python has no private names, so a caller
+  who reaches them gets a decision nobody made, and `grants.mint` will accept it.
+  Severity: high in the hostile-code model, none for the product's own paths, which reach
+  the policy only through `authorize`. Workaround: none inside this process. Fix path: a
+  process boundary, or a decision store the dispatcher cannot write to - the same
+  redesign the seal's limitation needs. `tests/test_phase1_boundary_properties.py` holds
+  what can be held here: no production module outside `policy.py` may name either
+  internal, and the policy may not grow a second sealing path.
 - **An apartment-bound object can be carried out of its thread, and nothing stops it.**
   `uia._automation()` returns a `CUIAutomation` that belongs to the thread that created
   it. The module's cache is per-thread and never hands one thread's object to another,

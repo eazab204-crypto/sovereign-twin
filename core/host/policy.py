@@ -373,19 +373,6 @@ def decision_record(decision_id: str) -> Optional[Dict[str, Any]]:
     return dict(record) if record is not None else None
 
 
-def _register_test_decision(decision: Authorization) -> Authorization:
-    """Record a decision made outside ``authorize``. Internal: for test support only.
-
-    It exists so tests and the native harness can state a decision in the policy's own
-    form without standing up a gate. It is *not* a boundary: it is an ordinary function
-    in this module, production code can call it, and the reviewer did - it recorded a
-    decision for a key press and minted from it. The underscore says what it is for, not
-    who can reach it. Nothing here is unreachable from inside the process, and the report
-    says so in the same place as the seal.
-    """
-    return _seal_decision(decision)
-
-
 @dataclass(frozen=True)
 class Authorization:
     """What the policy decided, before the action runs.

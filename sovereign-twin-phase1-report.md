@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 139 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 140 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -610,7 +610,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2189 tests
+None of this is verified on his machine yet. It is verified where it can be: 2192 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -891,8 +891,8 @@ this report does not call the boundary complete while they stand:
 | `importlib.import_module("core.host.winapi")` | the import sweep reads string arguments too, so this one is caught; `__import__` with a computed name is not | a process boundary |
 | `command_id` on the grant | it is carried and checked when a caller passes one; the two dispatch sites do not pass one, so it is a record, not an enforcement | compute the command id at dispatch time in `agent.py` and pass it |
 | the target digest at the two dispatch sites | the digest is bound at approval and re-checked by `_revalidate_target`, but the grant does not carry it into `_send` | pass the digest into `grants.mint` at both sites and check it in the lease |
-| the native harness's decision | the harness asks the policy to record a decision for its own presses, through `tests/decisions.py` | nothing. The wrapper is in the test tree; the function it calls is not. `policy._register_test_decision`, `policy._seal_decision` and a write into `policy._DECISIONS` are ordinary production code, and the reviewer reached one of them and minted a key press. The underscore says what they are for, not who can call them |
-| a decision recorded from production code | nothing in the process stops it: a caller who names `policy._register_test_decision` or `_seal_decision` is asking the policy for a decision nobody made, and gets one | a process boundary, or a decision store the dispatcher cannot write to |
+| the native harness's decision | the harness seals a decision through `tests/decisions.py`, which names `policy._seal_decision` directly. The production entry point, `_register_test_decision`, is gone: a production affordance for recording a decision nobody made was worse than a test that names the internals it needs | a process boundary. What remains is `_seal_decision` and the `_DECISIONS` table, ordinary internals any code in this process can name. `tests/test_phase1_boundary_properties.py` holds the line that can be held: no production module may name either, and the policy may not grow a second way to seal a caller's decision |
+| a decision recorded from production code | nothing in the process stops it: a caller who names `policy._seal_decision` is asking the policy for a decision nobody made, and gets one. The named entry point is gone, so it takes a deliberate reach into an internal | a process boundary, or a decision store the dispatcher cannot write to |
 | the simulated backend's own key lists | they are ordinary Python attributes | not a production path; the real backend has no such lists |
 
 The honest statement is narrower than "the boundary holds". Every route this tree
@@ -983,7 +983,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2189 tests green in chunks over all 44 modules.
+Local, this session: 2192 tests green in chunks over all 44 modules.
 
 ## F. Capability verification matrix
 
@@ -1138,13 +1138,14 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-139 commits, then this document, which is the 140th. Its own sha
+140 commits, then this document, which is the 141st. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 140.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 141.
 
 ```
 this commit  The report's numbers are this run's numbers
+352a3fb The target the approval was bound to travels with the grant and the send
 c7f566b A lease is bound to the command it was opened for, and the press carries it
 55b048a The native checks run as their own gate, because they need the foreground
 73ab5e6 Two objects are compared while both are alive, and the suite stops losing the apartment
