@@ -1365,19 +1365,33 @@ class TestEnterIsKeptOnlyWhenTheControlAsksForIt(unittest.TestCase):
 class TestADestructiveConfirmationCannotBePressedWithoutApproval(GuiCase):
     """The security regression set for the fail-open that this round introduced.
 
-    A dialog titled "Delete project" with a neutral body, OK focused, no default button.
-    The IDOK fallback names the OK button, and for one commit that button lost the dialog
-    it sits in, so the classification called it ordinary and Enter was delivered. These
-    four checks are the property, not the incident: each one fails if approval
-    enforcement is removed or if the target loses its dialog context.
+    A dialog whose title is the only thing that says it destroys, with a neutral body,
+    OK focused, no default button. The IDOK fallback names the OK button, and for one
+    commit that button lost the dialog it sits in, so the classification called it
+    ordinary and Enter was delivered.
+
+    These four checks are the property, not the incident. The first two fail if the
+    target loses its dialog context or if approval enforcement is removed; the third
+    pins the unknown-handler refusal, and the fourth pins the handler gap that is still
+    open. Each of those two has its own mutation: see the class's commit.
     """
 
     def _delete_project(self):
+        """The dialog is destructive in its title, and nowhere else.
+
+        The body text is neutral on purpose. The older fixture said "cannot be undone"
+        in the body, which the classification reads on its own, so these checks passed
+        even when the button lost the dialog it sits in - the property they claim to
+        guard was never exercised. Here the only source of the dialog is the title of
+        the window the button sits in, which is what ``buttons_with_dialog`` carries
+        onto the button: remove that carry and the two checks that classify and withhold
+        Enter fail.
+        """
         return self.controls(self.dialog(
-            "This cannot be undone.",
+            "Choose a colour.",
             self.button("OK", x=300, y=500, focused=True),
             self.button("Cancel", x=440, y=500),
-            title="Delete project"))
+            title="Delete project? This cannot be undone."))
 
     def test_the_operation_is_classified_destructive(self):
         self._delete_project()
@@ -1420,10 +1434,10 @@ class TestADestructiveConfirmationCannotBePressedWithoutApproval(GuiCase):
         # The same window, the same button, a different default: what Enter would send is
         # no longer what was analysed, so the approval is spent on a different action.
         self.backend.set_enter_target(handle, default=None, dialog=True)
-        self.controls(self.dialog("This cannot be undone.",
+        self.controls(self.dialog("Choose a colour.",
                                   self.button("OK", x=300, y=500, focused=True),
                                   self.button("Delete", x=440, y=500),
-                                  title="Delete project"))
+                                  title="Delete project? This cannot be undone."))
         self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
         receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window},
                                      approval_token=asked["token"])
