@@ -8,8 +8,8 @@ check plus a single verdict.
 
 It runs only on Windows, with comtypes installed, and only where there is an
 interactive desktop - it has to give a control the focus, and a session nobody is
-sitting at has no foreground window to give it to. On a hosted runner it skips with
-that reason, and a skip here is not a pass anywhere: the Phase 1 report lists these as
+sitting at has no foreground window to give it to. The reason string says which of the
+two is missing. A skip here is not a pass anywhere: the Phase 1 report lists these as
 *not run in CI* and names the command that runs them.
 
     python -m tests.test_phase1_uia_windows          # one line per check, and a verdict

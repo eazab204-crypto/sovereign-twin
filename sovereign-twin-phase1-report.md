@@ -1,13 +1,16 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 130 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 132 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
 
 **Status: the native suite passes on the owner's machine.** Run at `cc5fc7e` on his
 Windows 10 laptop on 2026-12-23: **34 of 34 checks passed, 0 failed, 0 skipped** - the
-first full pass. This document records that run and what it took to get there. Merging to
+first full pass. That run covers the native module; the acceptance procedure's other two
+test steps - `scripts/host_acceptance.py` and the full suite - have not been run on his
+machine, so the operations that depend on them are listed in section F as awaiting local
+acceptance. This document records the run and what it took to get there. Merging to
 `main` and any final acceptance wording are the owner's decision, not this report's.
 
 ## A. Engineering summary
@@ -49,8 +52,9 @@ What is proved where:
 - **CI on Windows only:** the PowerShell and CMD paths.
 - **His laptop only:** capture, monitors, input injection, window focus and state
   changes, application launch and close against a real window, and the UI Automation
-  tree. A hosted Windows runner has no interactive session; a green tick there is not
-  evidence of a desktop.
+  tree. No CI job in this tree runs them: the Windows job does not install `comtypes`,
+  so they skip there with that reason, and no job has tried them on a runner with a
+  desktop. A green tick from a job that skipped them is not evidence of a desktop.
 
 ## B. Architecture
 
@@ -217,7 +221,8 @@ left to be discovered.
 
 A past run's output is marked, not guessed. Lines between `<!-- run-numbers: <run id> -->`
 and `<!-- /run-numbers -->` are that run's numbers and are excluded from the current-count
-rule; in this document that is the job table in section E, marked with run 51194857095. A
+rule; in this document those are the job table and the run list in section E, each marked with
+the run id it quotes. A
 block with no run id, a block that is never closed, and a block that starts inside another
 are failures, not licence - each was checked by breaking it and watching `--check` exit 1.
 
@@ -407,8 +412,8 @@ proof is part of every CI job rather than waiting for the owner's machine.
 
 The native suite and the acceptance script were run for the first time on a real Windows
 10 laptop on 2026-12-22, against `834ea22`. Three defects came back, none of which a
-hosted runner could have found, because a hosted runner has no interactive desktop, no
-comtypes and a working PATH.
+hosted runner in this tree could have found: the jobs do not install comtypes, so the
+native checks skip there, and no job has tried them on a runner with a desktop.
 
 **1. The native suite could not import its own type library.** 17 checks ran: 2 failures
 and 11 errors, all `ImportError: cannot import name 'UIAutomationClient' from
@@ -715,12 +720,12 @@ Enter to the default button however multiline it is. The fixture now sets it, so
 scenario tests the rule it claims to test. The product's rule - a focused text control
 that takes Enter keeps it - was right and is unchanged.
 
-Scenario B is not yet explained and nothing was changed for it. Cancel was focused and
-Windows activated OK. The record now carries the focused control id at the moment of
-injection as well as its handle, and B prints its own timeline, so the next run says
-whether the focus was really on Cancel when the key arrived or Windows routed Enter to the
-default anyway. Those are different defects with different fixes and the record decides
-which.
+Scenario B was unexplained after that run, and nothing was changed for it then. Cancel
+was focused and Windows activated OK. The record was extended to carry the focused
+control id at the moment of injection as well as its handle, and B prints its own
+timeline, so the next run would say whether the focus was really on Cancel when the key
+arrived or Windows routed Enter to the default anyway. It said the second: the focus was
+on Cancel and the default was what Enter activated, which is the rule stated below.
 
 The trace now also covers the focused control: for the duration of a delivery the child
 that has the focus is subclassed, its messages recorded, and its own procedure chained so
@@ -777,8 +782,9 @@ deliver real Enter through `SendInput` and compare the control id the resolver n
 the id Windows reported, and 8 for the COM apartment against ole32. The other two methods
 press no key: one takes a dialog destroyed before activation, one an invalid handle, and
 both prove the resolver fails closed and asks rather than guessing. They skip on every CI
-job with their reason - no hosted runner has an interactive desktop - which is why his
-machine is the only place they can run.
+job: the Windows job does not install `comtypes`, so that is the reason it gives, and no
+job has yet tried them on a runner with a desktop. Whether a hosted runner can run them
+is untested, not settled.
 
 **The runs before this one, and what they found.** 2026-12-22 at `cf487a0`: 26 of 33,
 7 failed. The boundary round then produced 18 of 34 at `3c8fd95` - ten NameErrors, nine
@@ -941,7 +947,8 @@ that passed on his machine is the code this matrix passed.
 
 67 skips on Linux, 153 on Windows. 32 of them are the native checks -
 UI Automation, real Enter activation, the real COM apartment - and they skip on every
-job because no hosted runner has an interactive session. **Real UI Automation, real
+job, on the Windows runner for a missing `comtypes` and on Linux because the API is
+Windows-only. **Real UI Automation, real
 Enter activation and the real COM apartment were not exercised in CI.** A skip is not a
 pass.
 
@@ -969,14 +976,14 @@ says where its result can be believed.
 
 | Operation | Risk | Implemented | Tested | Proved |
 | --- | --- | --- | --- | --- |
-| `app.close` | destructive | yes | yes | local acceptance (his laptop) |
-| `app.launch` | low_risk | yes | yes | local acceptance (his laptop) |
-| `app.list` | read_only | yes | yes | local acceptance (his laptop) |
+| `app.close` | destructive | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `app.launch` | low_risk | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `app.list` | read_only | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
 | `cmd.cmd` | destructive | yes | yes | CI, both platforms |
 | `cmd.elevated` | privileged | refused | - | - |
 | `cmd.powershell` | destructive | yes | yes | CI, both platforms |
 | `credential.read` | sensitive | refused | - | - |
-| `desktop.state` | read_only | yes | yes | local acceptance (his laptop) |
+| `desktop.state` | read_only | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
 | `disk.operate` | privileged | refused | - | - |
 | `fs.append` | moderate_risk | yes | yes | CI, both platforms |
 | `fs.copy` | moderate_risk | yes | yes | CI, both platforms |
@@ -989,31 +996,31 @@ says where its result can be believed.
 | `fs.rename` | moderate_risk | yes | yes | CI, both platforms |
 | `fs.stat` | read_only | yes | yes | CI, both platforms |
 | `fs.write` | moderate_risk | yes | yes | CI, both platforms |
-| `key.hotkey` | destructive | yes | yes | local acceptance (his laptop) |
-| `key.press` | low_risk | yes | yes | local acceptance (his laptop) |
-| `mouse.click` | low_risk | yes | yes | local acceptance (his laptop) |
-| `mouse.drag` | low_risk | yes | yes | local acceptance (his laptop) |
-| `mouse.move` | low_risk | yes | yes | local acceptance (his laptop) |
-| `mouse.scroll` | low_risk | yes | yes | local acceptance (his laptop) |
+| `key.hotkey` | destructive | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `key.press` | low_risk | yes | yes | proved at `cc5fc7e` by the native suite |
+| `mouse.click` | low_risk | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `mouse.drag` | low_risk | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `mouse.move` | low_risk | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `mouse.scroll` | low_risk | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
 | `proc.inspect` | read_only | yes | yes | CI, both platforms |
 | `proc.list` | read_only | yes | yes | CI, both platforms |
 | `proc.terminate` | destructive | yes | yes | CI, both platforms |
 | `registry.write` | privileged | refused | - | - |
-| `screen.capture` | read_only | yes | yes | local acceptance (his laptop) |
-| `screen.monitors` | read_only | yes | yes | local acceptance (his laptop) |
+| `screen.capture` | read_only | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `screen.monitors` | read_only | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
 | `service.control` | privileged | refused | - | - |
 | `system.config` | privileged | refused | - | - |
-| `text.type` | destructive | yes | yes | local acceptance (his laptop) |
-| `window.active` | read_only | yes | yes | local acceptance (his laptop) |
-| `window.close` | destructive | yes | yes | local acceptance (his laptop) |
-| `window.focus` | moderate_risk | yes | yes | local acceptance (his laptop) |
-| `window.inspect` | read_only | yes | yes | local acceptance (his laptop) |
-| `window.list` | read_only | yes | yes | local acceptance (his laptop) |
-| `window.maximize` | low_risk | yes | yes | local acceptance (his laptop) |
-| `window.minimize` | low_risk | yes | yes | local acceptance (his laptop) |
-| `window.move` | moderate_risk | yes | yes | local acceptance (his laptop) |
-| `window.resize` | moderate_risk | yes | yes | local acceptance (his laptop) |
-| `window.restore` | low_risk | yes | yes | local acceptance (his laptop) |
+| `text.type` | destructive | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `window.active` | read_only | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `window.close` | destructive | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `window.focus` | moderate_risk | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `window.inspect` | read_only | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `window.list` | read_only | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `window.maximize` | low_risk | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `window.minimize` | low_risk | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `window.move` | moderate_risk | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `window.resize` | moderate_risk | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
+| `window.restore` | low_risk | yes | yes | awaiting local acceptance (`scripts/host_acceptance.py`) |
 
 ## G. Owner acceptance on Windows, exactly
 
@@ -1114,13 +1121,15 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-130 commits, then this document, which is the 131st. Its own sha
+132 commits, then this document, which is the 133rd. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 131.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 133.
 
 ```
 this commit  The report's numbers are this run's numbers
+7d72dfd The Delete-Project regression set now fails when the button loses its dialog
+0168254 Every CI claim in the documents cites the run that proves it
 bd539ba The report records the owner's 34 of 34 run at cc5fc7e
 cc5fc7e A button node carries the control id the resolver names
 5071bd4 A tree that holds only the window is not a tree that holds its controls
