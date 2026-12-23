@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from core.workforce.diagnose import Diagnosis, diagnose_run
 from core.workforce.plan import Step, WorkPlan
 from core.workforce.project import Project
 from core.workforce.record import RecordError, WorkRecord
@@ -75,6 +76,7 @@ class WorkforceRunner:
     def __init__(self, *, bridge: Any, project: Project, record: Optional[WorkRecord] = None,
                  repair: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None,
                  commit_message: str = "", budget: Optional[RunBudget] = None,
+                 code_map: Any = None,
                  clock: Callable[[], float] = time.time) -> None:
         self.bridge = bridge
         self.project = project
@@ -86,6 +88,9 @@ class WorkforceRunner:
         self.repair = repair
         self.commit_message = commit_message
         self.budget = budget if budget is not None else RunBudget()
+        #: The project's own syntax tree, used to turn a failing line into the file
+        #: that defines what it called. Built once, from the project, on first use.
+        self._code_map = code_map
         self.max_repairs = int(self.budget.max_repairs)
         self.clock = clock
         self._contents: Dict[str, str] = {}
@@ -253,9 +258,14 @@ class WorkforceRunner:
             return RunOutcome(record=self.record, stopped_at=step.step_id,
                               stopped_because=(failure or {}).get("reason")
                               or "the run could not be continued", spent=self.spent())
+        run = dict(failure.get("evidence") or {})
+        diagnosis = diagnose_run(run, self.project, code_map=self._map())
+        self.record.refuse(step.step_id, f"the failure was read: {diagnosis.summary()}",
+                           role="diagnosis", evidence=diagnosis.as_dict())
         corrected = self.repair({"step_id": step.step_id,
                                  "reason": failure.get("reason"),
-                                 "run": dict(failure.get("evidence") or {})})
+                                 "run": run,
+                                 "diagnosis": diagnosis.as_dict()})
         # A repair may say which file it fixes - a stack trace names one - or it
         # may answer for the file the failed step was working on.
         repair_path = self._changed_path()
@@ -265,6 +275,16 @@ class WorkforceRunner:
             return RunOutcome(record=self.record, stopped_at=step.step_id,
                               stopped_because="the failure was read and no fix could be named",
                               spent=self.spent())
+        # A correction for a different file than the failure points at is not a
+        # diagnosis, it is a guess that happened to compile. The traceback and the
+        # syntax tree said where the defect is; a fix elsewhere is refused.
+        if diagnosis.located and repair_path != diagnosis.blame_file:
+            reason = (f"the failure points at {diagnosis.blame_file} and the fix names "
+                      f"{repair_path}, so it is not a fix for this failure")
+            self.record.refuse(step.step_id, reason, role="diagnosis",
+                               evidence=diagnosis.as_dict())
+            return RunOutcome(record=self.record, stopped_at=step.step_id,
+                              stopped_because=reason, spent=self.spent())
         attempt = f"repair-{repairs + 1}"
         edit = Step(step_id=attempt, capability="code_edit",
                     summary=f"write the corrected change to {repair_path}",
@@ -316,6 +336,17 @@ class WorkforceRunner:
         if step.capability == "code_review":
             return {"action": "review", "path": path}
         return None
+
+    def _map(self) -> Any:
+        """The project's syntax tree, built once and reused for every diagnosis."""
+        if self._code_map is None:
+            from core.code_map import CodeMap
+
+            try:
+                self._code_map = CodeMap.build(self.project.root)
+            except Exception:  # noqa: BLE001 - no map is a worse diagnosis, not a crash
+                self._code_map = False
+        return self._code_map or None
 
     def _changed_path(self) -> str:
         """The file this run changes, from the plan's request and nowhere else."""

@@ -12,10 +12,12 @@ read back, and a commit is prepared inside the project.
 The fixture is a fixture: it is this repository's own test project, not anybody's
 real code, and it is copied before anything runs so the tree is never modified.
 
-The repair step is a stand-in. A real run of this would ask a model what the fix
-is; the demo hands over the corrected file from the fixture instead, because what
-is being demonstrated is the pipeline - who holds which step, and which evidence
-lets a step move - not the intelligence at the middle of it.
+The repair step is a stand-in for a model. The file it corrects is not a stand-in:
+it comes from the failure's own traceback, through the project's syntax tree - the
+assertion line names a function, the map says which file defines it, and that file
+is the one the correction is for. A correction for any other file is refused by the
+runner before it is written. What is handed over is the corrected source text from
+the fixture; what is derived is where it goes and why.
 """
 from __future__ import annotations
 
@@ -98,23 +100,29 @@ def main() -> int:
     fixed_source = (project_root / "calc_fixed.py").read_text(encoding="utf-8")
 
     def repair(failure):
-        """Read the failure, and say what the fix is.
+        """Read the diagnosis, and answer for the file it names.
 
-        The demo's stand-in for a model: it takes the corrected source from the
-        fixture, but only after the failure it was handed names a failing test -
-        a repair offered without a failure to read would be a guess dressed up as
-        a diagnosis, and the record would show it as one.
+        The stand-in is the source text: the fixture keeps a corrected copy beside
+        the broken one. Everything about where it goes is read from the failure -
+        the traceback, the assertion's two values, and the map that says which file
+        defines the function the assertion called.
         """
-        run = failure.get("run") or {}
-        output = f"{run.get('stdout', '')}{run.get('stderr', '')}"
-        if "AssertionError" not in output:
-            return None
+        diagnosis = failure.get("diagnosis") or {}
         print(f"  the failure it read: {failure.get('reason')}")
-        for line in output.splitlines():
-            if "AssertionError" in line:
-                print(f"  the test said: {line.strip()}")
-                break
-        return fixed_source
+        if not diagnosis.get("located"):
+            print(f"  no line could be blamed: {diagnosis.get('reason')}")
+            return None
+        print(f"  the assertion: {diagnosis['file']}:{diagnosis['line']}  "
+              f"{diagnosis['source_line'].strip()}")
+        print(f"  it called {diagnosis['symbol']!r}, defined at "
+              f"{diagnosis['definition_file']}:{diagnosis['definition_line']}")
+        print(f"  expected {diagnosis['expected']}, found {diagnosis['actual']}")
+        blame = diagnosis.get("definition_file") or diagnosis.get("file")
+        if blame != "calc.py":
+            print(f"  the failure points at {blame}, and the fixture's corrected source is "
+                  "for calc.py, so no fix is offered")
+            return None
+        return (blame, fixed_source)
 
     runner = WorkforceRunner(bridge=bridge, project=project, repair=repair,
                              commit_message="calc: add adds, and the tests say so")
