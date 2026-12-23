@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 144 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 145 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1141,13 +1141,14 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-144 commits, then this document, which is the 145th. Its own sha
+145 commits, then this document, which is the 146th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 145.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 146.
 
 ```
 this commit  The report's numbers are this run's numbers
+7e33166 An apartment-bound object refuses another thread instead of dying there
 2be0ce5 The context label is the nearest window, not the outermost one
 3ad0ae7 A command id that names two buttons no longer names one control
 d844010 Refuse an import of the input layer by a computed name
