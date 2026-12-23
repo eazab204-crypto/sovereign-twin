@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 129 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 130 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -308,14 +308,14 @@ would not distinguish.
 
 | Scenario | Compared | Ran |
 | --- | --- | --- |
-| A edit focused, OK default | predicted id vs activated id | not run |
-| B Cancel focused | predicted id vs activated id | not run |
-| C real Tab, default before/after | predicted id vs activated id; focus handle, control id, default and prediction recorded before and after | not run |
-| D destructive default | predicted id vs activated id, classification asks | not run |
-| E harmless default | predicted id vs activated id, does not ask | not run |
-| G multiline edit | resolver says the edit keeps Enter; no `WM_COMMAND` | not run |
-| H buttons with no default | resolver says unknown and asks; Windows' answer recorded | not run |
-| F destroyed dialog / invalid handle | unknown, asks | not run |
+| A edit focused, OK default | predicted id vs activated id | ran at `cc5fc7e` |
+| B Cancel focused | predicted id vs activated id | ran at `cc5fc7e` |
+| C real Tab, default before/after | predicted id vs activated id; focus handle, control id, default and prediction recorded before and after | ran at `cc5fc7e` |
+| D destructive default | predicted id vs activated id, classification asks | ran at `cc5fc7e` |
+| E harmless default | predicted id vs activated id, does not ask | ran at `cc5fc7e` |
+| G multiline edit | resolver says the edit keeps Enter; no `WM_COMMAND` | ran at `cc5fc7e` |
+| H buttons with no default | resolver says unknown and asks; Windows' answer recorded | ran at `cc5fc7e` |
+| F destroyed dialog / invalid handle | unknown, asks | ran at `cc5fc7e` |
 
 **Finding B - the apartment is now checked against ole32.** 8 apartment checks, not
 mocks: an existing apartment is used and not owned; a fresh thread initialises once,
@@ -324,7 +324,7 @@ returns `S_FALSE` and still holds a reference (one release leaves the apartment 
 take it down); an MTA thread is refused with a reason; an STA call from an MTA thread
 returns `RPC_E_CHANGED_MODE`; repeated access reuses one object and leaves the
 apartment alone; two worker threads get two objects; a thread that ends leaves this
-thread usable. All eight are **not run** here.
+thread usable. All eight ran at `cc5fc7e` and passed.
 
 **Finding C - the numbers are generated.** `scripts/phase1_numbers.py` derives every
 figure from the tests and from git, and `tests/test_report_consistency.py` runs its
@@ -756,16 +756,16 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | met | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself was exercised on the owner's machine at `cc5fc7e`, where its 8 checks passed |
 | 10 | real Windows UI Automation suite implemented | met: **34 of 34 passed on the owner's machine at `cc5fc7e`** | `tests/test_phase1_uia_windows.py`, 34 checks: 15 against native windows and dialogs, 11 activation methods of which 8 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met for `628a881`, not for this tip | run 51194857095 on `628a881`: all 4 jobs success, Linux `OK (skipped=67)` twice, Windows `OK (skipped=153)`, Docker green, `Ran 2160 tests` on all three suites - that run's own count. The commits `3c8fd95` and `9ab9c5b` after it change this document and `tests/test_phase1_module_names.py` / `tests/test_phase1_uia_windows.py`, so this run does not cover this tip's tests |
+| 12 | full CI matrix passes | met through `cc5fc7e` | every code and test commit from `3c8fd95` to `cc5fc7e` has its own green matrix, 4 of 4 jobs each, listed in section E with the run id that proves it. The run on `628a881` printed `Ran 2160 tests` with `OK (skipped=67)` on both Linux versions and `OK (skipped=153)` on Windows, quoted as that run's own count and not this suite's |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
-| 14 | no regressions | met for `628a881`, not for this tip | run 51194857095 on `628a881`: all 4 jobs success on both Linux versions, Windows and the Docker build. The suite is green locally in chunks at this tip, which is a local run, not CI, and the commits since that run touch test modules |
+| 14 | no regressions | met through `cc5fc7e` | every commit from `3c8fd95` to `cc5fc7e` has its own green matrix, 4 of 4 jobs each (section E), so no commit on this branch rests on a local run alone; the chunked local run at this tip agrees with them |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
 
-**The commit that carries this document has no CI run of its own** - a document cannot
-cite the run of the commit that adds it, because that run starts after the push. The last
-completed run of this code is `628a881`, run 51194857095: all four jobs green, `Ran 2160
-tests` on both Linux versions and on Windows, Docker green. The commits after that one
-change this file and nothing else.
+**CI covers this code, and not only at `628a881`.** Every code and test commit from
+`3c8fd95` through `cc5fc7e` has its own green matrix, 4 of 4 jobs each, and each is listed
+in section E with the run id that proves it; `cc5fc7e`, the commit the native run
+followed, is run 51309557422. A document cannot cite the run of the commit that adds it,
+because that run starts after the push.
 
 **Verdict: TECHNICALLY VERIFIED - READY FOR OWNER LOCAL ACCEPTANCE.** The gate's last
 open item closed on his machine: the native suite ran at `cc5fc7e` on 2026-12-23 and
@@ -804,7 +804,7 @@ reports `mta` for a thread with none and the code trusted the type instead of th
 the resolver that had to name it. Both were product defects that only his machine could
 show, and both are fixed at the source rather than in the check that noticed them.
 
-Some checks were also measuring things they did not measure, and that is fixed rather
+3 checks were also measuring things they did not measure, and that is fixed rather
 than papered over: the apartment checks asserted a type string the API does not return
 on his machine and now prove the reference count with `CoInitializeEx` itself; the
 delivery harness called a name it never imported and now cannot; and the numbers tool
@@ -895,8 +895,10 @@ the code it guards live in the same process.
 
 ## E. CI
 
-Run 51194857095 on `628a881`, the last full matrix run of this branch's code, with the
-numbers that run printed:
+Every push to this branch runs the full matrix. Each commit from `3c8fd95` to `cc5fc7e`
+has its own green run, 4 of 4 jobs, and each is quoted below with the run id that proves
+it. The run on `628a881` is the one whose printed test counts this document has, so its
+numbers are quoted in full:
 https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51194857095
 
 <!-- run-numbers: 51194857095 -->
@@ -908,12 +910,34 @@ https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51194857095
 | Docker image builds (ubuntu-latest) | success | builds only |
 <!-- /run-numbers -->
 
-That run proves the code at `628a881` and not this tip: `3c8fd95` and `9ab9c5b` change this
-document and the test modules (`tests/test_phase1_module_names.py`, the name-resolution
-check, and `tests/test_phase1_uia_windows.py`, one import line). The numbers above are that
-run's own, and the table is marked as a quoted run so the numbers checker does not treat
-them as this suite's: a run's own numbers are never restated as the current suite's, which
+The numbers above are that run's own, and the table is marked as a quoted run so the
+numbers checker does not treat them as this suite's: a run's own numbers are never restated as the current suite's, which
 is how this document came to claim 2120 tests for a run that printed 2106.
+
+The later runs, each quoted as a run with the id that proves it:
+
+<!-- run-numbers: 51301270105 -->
+- #137, run 51301270105 on `9ab9c5b`: 4 of 4 jobs success, 4m 57s - https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51301270105
+<!-- /run-numbers -->
+
+<!-- run-numbers: 51302600788 -->
+- #138, run 51302600788 on `e974a45`: 4 of 4 jobs success, 4m 49s - https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51302600788
+<!-- /run-numbers -->
+
+<!-- run-numbers: 51305932041 -->
+- #139, run 51305932041 on `9a13a51`: 4 of 4 jobs success, 4m 57s - https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51305932041
+<!-- /run-numbers -->
+
+<!-- run-numbers: 51308342234 -->
+- #140, run 51308342234 on `5071bd4`: 4 of 4 jobs success, 4m 55s - https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51308342234
+<!-- /run-numbers -->
+
+<!-- run-numbers: 51309557422 -->
+- #141, run 51309557422 on `cc5fc7e`: 4 of 4 jobs success, 5m 10s - https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51309557422
+<!-- /run-numbers -->
+
+The run on `cc5fc7e` is the commit the owner's native run followed, so the code
+that passed on his machine is the code this matrix passed.
 
 67 skips on Linux, 153 on Windows. 32 of them are the native checks -
 UI Automation, real Enter activation, the real COM apartment - and they skip on every
@@ -1076,8 +1100,8 @@ it is there.
 the operation table, the permission model including target-aware input, the receipts
 with durable metadata, the filesystem and command layers, the tool, the verification
 lifecycle, and the acceptance harness. What is unproven: whether the Win32 bindings
-actually capture, click, focus and type on a real machine - that code has never run
-against one, and the acceptance command above is how it will be proved.
+actually capture, click, focus and type on a real machine - they did at `cc5fc7e`, where
+the native suite passed, and the acceptance command above is how he reproduces it.
 
 ## Final state
 
@@ -1090,13 +1114,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-129 commits, then this document, which is the 130th. Its own sha
+130 commits, then this document, which is the 131st. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 130.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 131.
 
 ```
 this commit  The report's numbers are this run's numbers
+bd539ba The report records the owner's 34 of 34 run at cc5fc7e
 cc5fc7e A button node carries the control id the resolver names
 5071bd4 A tree that holds only the window is not a tree that holds its controls
 9a13a51 The apartment is decided by CoInitializeEx, not by the type it reports

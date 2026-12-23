@@ -382,7 +382,7 @@ the design. The lifecycle is proved by unit tests against a fake `ole32` and a f
 `comtypes` - one initialisation per thread, one matching uninitialise, no initialisation
 when the apartment exists, a refusal in an MTA, no cached object after any failure, and
 two threads getting two apartments - and by the native suite, which exercises the real
-apartment on a real desktop. The native half has not run; see section 9.
+apartment on a real desktop. The native half ran on the owner's machine at `cc5fc7e` and passed; see section 9.
 
 **Without comtypes** the Win32 child windows answer, and nothing in the receipt calls
 that equivalent to full UI Automation: `gui.source` says `win32` or `none`, and Enter,
