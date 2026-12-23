@@ -419,6 +419,41 @@ OPERATIONS: Dict[str, Operation] = {op.name: op for op in _OPERATION_LIST}
 #: Every operation name, sorted, for error messages and capability listings.
 NAMES: Tuple[str, ...] = tuple(sorted(OPERATIONS))
 
+#: The version of this table's shape. A later phase that stores or reasons about
+#: operation names should read :func:`describe_table` and compare this number, rather
+#: than assuming the names it saw once are the names it will see. Version 1 is the table
+#: as Phase 1 shipped it: a name, a grade, the parameters, and whether it is implemented.
+#: A new operation does not bump this - a changed or removed field does, because that is
+#: what breaks a reader.
+TABLE_VERSION = 1
+
+
+def describe_table() -> Dict[str, Any]:
+    """The table's version and its operations, for a caller that must not guess.
+
+    Additive on purpose: a later phase reads ``version`` to decide whether it understands
+    this table at all, and the operations carry what it needs to plan without importing
+    the host agent's internals - a name, a grade, whether it runs today, and the
+    parameters it takes. Nothing here reveals how any operation is implemented, and
+    nothing here can be used to run one: dispatch goes through the agent, always.
+    """
+    return {
+        "version": TABLE_VERSION,
+        "operations": [
+            {
+                "name": operation.name,
+                "risk": operation.risk,
+                "summary": operation.summary,
+                "required": list(operation.required),
+                "optional": list(operation.optional),
+                "target": operation.target,
+                "implemented": bool(operation.implemented),
+                "idempotent": bool(operation.idempotent),
+            }
+            for operation in (OPERATIONS[name] for name in NAMES)
+        ],
+    }
+
 
 def get(name: str) -> Operation:
     """One operation, or an :class:`InvalidArgument` naming what is available."""

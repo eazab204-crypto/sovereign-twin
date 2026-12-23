@@ -686,7 +686,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2304 tests, no network
+python -m unittest discover -s tests -t .          # 2308 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -929,6 +929,33 @@ of threads nobody can stop.
 `ResourceGuard.usage()` reports what is live against each ceiling, and
 `ResourceGuard.refusals()` the refusals with their reasons - both bounded, both honest
 about what they dropped.
+
+## 9d. What a later phase can rely on, and what it must not
+
+Phase 2 onwards needs to use this layer without depending on how it is built. What is
+stable, and where each thing is declared:
+
+| what | declared as | what a later phase may do with it |
+| --- | --- | --- |
+| the receipt's shape | `receipts.RECEIPT_SCHEMA`, `receipts.SCHEMA_VERSION`, `receipts.RECEIPT_FIELDS`, `receipts.REQUIRED_FIELDS` | store receipts, compare versions, rely on `REQUIRED_FIELDS` and nothing else |
+| the statuses | `receipts.Status`, six of them | branch on them; a seventh is a schema change and the test says so |
+| the operation table | `risk.describe_table()`, `risk.TABLE_VERSION` | plan against the operations, their grades and parameters |
+| time | `timestamp_utc`, `timestamp_local`, `timezone` | order events and reason about them without knowing the machine |
+| identity | `action_id`, `project_id`, `session_id`, `agent_id` | join receipts to a project, a session and an agent |
+| errors | `error`, `warnings`, `checks` | report what went wrong without parsing prose |
+| cancellation | `TIMED_OUT`, `DENIED`, and a saga's `partial` block | tell "did not finish" from "did not start" from "stopped half way" |
+| permissions | the approval block on every receipt | see what was approved, for what target, and when it was spent |
+
+What a later phase must not do: import `core.host` internals to act - dispatch goes
+through the agent and its approvals, always; assume an operation name it saw once still
+exists, because the table has a version and `describe_table()` is how to read it; or treat
+a receipt it does not understand as an empty one, because `normalise_receipt` names what
+it does not know rather than guessing.
+
+`describe_table()` is data only. It carries no callable, no handle and no dispatch path,
+so reading the table cannot run anything - a test asserts exactly that. What it does not
+carry is equally deliberate: nothing about how an operation is implemented, so a later
+phase cannot come to depend on the current implementation by accident.
 
 ## 10. Known limitations
 

@@ -95,3 +95,37 @@ class TestAnUnknownShapeIsReportedRatherThanHalfRead(unittest.TestCase):
         parsed = receipts.normalise_receipt({"unreadable": "{\"truncated\": "})
         self.assertEqual(parsed["schema_version"], 0)
         self.assertTrue(parsed["warnings"], parsed)
+
+class TestTheOperationTableIsVersioned(unittest.TestCase):
+    """A later phase reads the table's version instead of assuming what it saw once."""
+
+    def test_the_table_says_which_version_it_is(self):
+        described = risk.describe_table()
+        self.assertEqual(described["version"], risk.TABLE_VERSION)
+        self.assertIsInstance(described["version"], int)
+
+    def test_the_table_describes_every_operation_and_no_others(self):
+        described = risk.describe_table()
+        self.assertEqual([entry["name"] for entry in described["operations"]],
+                         list(risk.NAMES))
+        for entry in described["operations"]:
+            self.assertEqual(set(entry), {"name", "risk", "summary", "required",
+                                          "optional", "target", "implemented",
+                                          "idempotent"})
+
+    def test_an_operation_that_is_not_implemented_says_so(self):
+        described = {entry["name"]: entry for entry in risk.describe_table()["operations"]}
+        unimplemented = [name for name, entry in described.items()
+                         if not entry["implemented"]]
+        self.assertTrue(unimplemented, "the table claims every operation runs")
+        for name in unimplemented:
+            self.assertFalse(risk.OPERATIONS[name].implemented, name)
+
+    def test_describing_the_table_cannot_run_anything(self):
+        # The description is data: no callable, no dispatch handle, nothing a caller
+        # could mistake for a way to act without the agent.
+        described = risk.describe_table()
+        self.assertIsInstance(described, dict)
+        self.assertFalse([key for key in described if callable(described[key])])
+        for entry in described["operations"]:
+            self.assertFalse([key for key in entry if callable(entry[key])], entry["name"])

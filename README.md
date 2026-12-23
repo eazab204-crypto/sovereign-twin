@@ -162,7 +162,7 @@ Stated, not hidden, because a wrong "closed" is worse than an honest gap.
 python -m unittest discover -s tests -v
 ```
 
-All 2304 tests run offline - no network and no API keys. One failure is expected and documented:
+All 2308 tests run offline - no network and no API keys. One failure is expected and documented:
 the JavaScript suite runs in real Node against jsdom, and on a machine that has
 Node but not jsdom, `TestNodeReallyRuns` fails on purpose rather than skipping
 quietly, so a missing dependency cannot look like a pass. The full listing of
@@ -331,7 +331,7 @@ sovereign-twin/
 │   ├── test_phase1_sequence.py Ctrl+A then Delete, as one action, across the fourteen cases: 24 unit tests
 │   ├── test_phase1_uia_windows.py real UI Automation on a real desktop: 42 unit tests (the Windows CI job runs them; elsewhere they skip with the reason)
 │   ├── test_phase1_engines.py Unity and Blender launch profiles, and the runner that watches them: 57 unit tests (a stand-in executable, not either engine)
-│   ├── test_phase1_receipt_schema.py the receipt's declared shape, its version, and an older receipt still reading: 10 unit tests
+│   ├── test_phase1_receipt_schema.py the receipt's declared shape, its version, and an older receipt still reading, plus the versioned operation table: 14 unit tests
 │   ├── test_phase1_resources.py the thread, memory and ledger budgets, and the agent obeying them: 12 unit tests
 │   ├── test_phase4d.py    the three canonical workflows: 28 unit tests
 │   ├── test_phase4d_cli.py the workflow CLI: 28 unit tests
@@ -968,7 +968,7 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-2304 tests, no network and no API keys: 8 for the input grants, 11 for every path to the keyboard and where it is stopped, 13 for names that resolve without a desktop, 18 for the four properties and the lease itself (a press without one is refused, one is spent once, and an expired, borrowed or wrong-target grant is refused), 66 for the core, 70 for the Windows host layer, 35 for the operations, 11 for the acceptance checks, 126 for the GUI target classification, 72 for which control Enter would activate, the identifiers it reads and the COM apartment, 24 for the select-all-then-delete sequences, 57 for the Unity and Blender launch profiles and the runner that watches them, 12 for the thread, memory and ledger budgets, 42 for real UI Automation, real Enter activation and the COM apartment against native windows (they run on the Windows CI job, which installs comtypes and has a desktop, and skip elsewhere with the reason)
+2308 tests, no network and no API keys: 8 for the input grants, 11 for every path to the keyboard and where it is stopped, 13 for names that resolve without a desktop, 18 for the four properties and the lease itself (a press without one is refused, one is spent once, and an expired, borrowed or wrong-target grant is refused), 66 for the core, 70 for the Windows host layer, 35 for the operations, 11 for the acceptance checks, 126 for the GUI target classification, 72 for which control Enter would activate, the identifiers it reads and the COM apartment, 24 for the select-all-then-delete sequences, 57 for the Unity and Blender launch profiles and the runner that watches them, 12 for the thread, memory and ledger budgets, 14 for the receipt's declared shape, its version and the versioned operation table, 42 for real UI Automation, real Enter activation and the COM apartment against native windows (they run on the Windows CI job, which installs comtypes and has a desktop, and skip elsewhere with the reason)
 (the operation table, the path rules, the single door, approvals, the facade on a
 simulated desktop, the command policy, receipts and the hostile attempts), 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 61 for the
