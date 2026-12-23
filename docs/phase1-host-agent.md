@@ -641,7 +641,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2194 tests, no network
+python -m unittest discover -s tests -t .          # 2196 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -755,6 +755,14 @@ the receipt records what ran, what it printed and what the check observed.
   is what CI and the owner's procedure do. Fix path, block 2: assert the foreground
   before injecting and fail with that reason, and consider a foreground precondition in
   the product's dispatch rather than only in the harness.
+- **The context label is only as good as the tree it was read from.** A control is
+  labelled with the nearest enclosing window, which is what makes a button inside
+  "Delete project? This cannot be undone." a yes to that question rather than an ordinary
+  OK in "Project Manager". The label still comes from the window's title, so an
+  application that puts the question in a text node and titles its dialog something
+  harmless is judged by the text node instead - `dialog_text_of` reads those, and the
+  grade is the worse of the two. Severity: low; both signals are read. Workaround: none.
+  Fix path: none needed.
 - **A command id can name more than one button, and the layer cannot tell which handler
   it reaches.** The layer reads a caption, a control id and the command id Windows sends;
   the handler behind that id is the application's. When two buttons in the dialog answer

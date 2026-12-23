@@ -1513,6 +1513,59 @@ class TestADestructiveConfirmationCannotBePressedWithoutApproval(GuiCase):
         self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
         self.assertEqual(self.backend.window(self.window).keys, [])
 
+    def _nested(self, app_title: str, dialog_title: str, *buttons):
+        """An application window holding a dialog, the way a real confirmation nests.
+
+        The destructive words are in the dialog's own title and nowhere else: no text
+        node repeats them. That is the case a label taken from the outermost window gets
+        wrong, and the one a real Win32 dialog presents - the question it asks is its
+        caption, and its caption is the window the buttons sit in.
+        """
+        return {"role": "window", "name": app_title, "automation_id": "",
+                "rect": {"left": 0, "top": 0, "width": 800, "height": 600},
+                "enabled": True, "visible": True, "patterns": [],
+                "children": [{"role": "window", "name": dialog_title,
+                              "automation_id": "",
+                              "rect": {"left": 100, "top": 100, "width": 400,
+                                       "height": 200},
+                              "enabled": True, "visible": True, "patterns": [],
+                              "children": list(buttons)}]}
+
+    def test_a_button_in_a_nested_dialog_is_labelled_with_that_dialog(self):
+        """The nearest enclosing window is the one that says what the button means.
+
+        "Project Manager" holds "Delete project? This cannot be undone.", and the OK
+        inside it is the yes to that question. Labelled with the application's title it
+        reads as an ordinary OK, and Enter is pressed without a question - which is the
+        mistake, and it is why the label is the nearest window rather than the outermost.
+        """
+        self.controls(self._nested("Project Manager",
+                                   "Delete project? This cannot be undone.",
+                                   self.button("OK", x=140, y=140, focused=True),
+                                   self.button("Cancel", x=280, y=140)))
+        self.backend.set_enter_target(self.window, default=None, dialog=True)
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window})
+        self.assertEqual(receipt["gui"]["dialog"],
+                         "Delete project? This cannot be undone.", receipt["gui"])
+        self.assertTrue(receipt["gui"]["destructive"], receipt["gui"])
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertEqual(self.backend.window(self.window).keys, [],
+                         "Enter confirmed a destructive dialog without a question")
+
+    def test_a_click_in_a_nested_dialog_is_labelled_with_that_dialog(self):
+        """The same rule where the click path judges the control under the point."""
+        self.controls(self._nested("Project Manager",
+                                   "Delete project? This cannot be undone.",
+                                   self.button("OK", x=140, y=140),
+                                   self.button("Cancel", x=280, y=140)))
+        receipt = self.agent.execute("mouse.click", {"x": 150, "y": 150})
+        self.assertEqual(receipt["gui"]["dialog"],
+                         "Delete project? This cannot be undone.", receipt["gui"])
+        self.assertTrue(receipt["gui"]["destructive"], receipt["gui"])
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertEqual(self.backend.window(self.window).clicks, [],
+                         "a click confirmed a destructive dialog without a question")
+
     def test_two_buttons_that_answer_to_one_command_id_are_refused(self):
         """A command id that names two buttons does not name one control.
 

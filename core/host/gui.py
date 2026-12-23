@@ -361,10 +361,14 @@ def classify_click_at(nodes: Sequence[Mapping[str, Any]], x: int, y: int, *,
                               reason=("the point is not inside any control the "
                                       "inspection could read"),
                               source=source, dialog=str(window_title or "")))
+    label = _nearest_window(chain)
     for node in reversed(chain):
         role = str(node.get("role") or "").strip().casefold()
         if role not in NON_ACTIVATING_ROLES:
-            return classify(node, window_title=window_title, source=source,
+            judged = dict(node)
+            if label and not judged.get("dialog"):
+                judged["dialog"] = label
+            return classify(judged, window_title=window_title, source=source,
                             dialog_text=dialog_text_of(nodes), operation=operation)
     deepest = chain[-1]
     deepest_role = str(deepest.get("role") or "").strip().casefold()
@@ -376,7 +380,8 @@ def classify_click_at(nodes: Sequence[Mapping[str, Any]], x: int, y: int, *,
                                       "nothing can say what a click would do"),
                               source=source, role=deepest_role,
                               name=normalise_name(deepest.get("name")),
-                              dialog=str(deepest.get("dialog") or window_title or ""),
+                              dialog=str(deepest.get("dialog") or _nearest_window(chain)
+                                         or window_title or ""),
                               control=control_identity(deepest)))
     return done(GuiTarget(identified=True, destructive=False, kind=NON_INTERACTIVE,
                           reason=(f"{deepest_role} "
@@ -671,14 +676,15 @@ def chain_under_point(nodes: Sequence[Mapping[str, Any]], x: int, y: int) -> Lis
             if width > 0 and height > 0 and left <= int(x) < left + width \
                     and top <= int(y) < top + height:
                 candidate = dict(node)
-                label = dialog or str(node.get("dialog") or "")
+                # The nearest window is the context, so a window deeper in the chain
+                # replaces the one above it. Keeping the first label made a click in a
+                # nested confirmation carry the application's title, and the button that
+                # said yes to "Delete project?" was graded an ordinary OK.
+                label = _window_label(node, dialog) or str(node.get("dialog") or "")
                 if label:
                     candidate["dialog"] = label
                 chain.append(candidate)
-                # A window is a dialog when it contains what is being clicked, and its
-                # own title is the context the click is happening in.
-                own = str(node.get("name") or "") if role == "window" else ""
-                walk(node.get("children") or (), label or own)
+                walk(node.get("children") or (), label)
 
     walk(list(nodes or ()))
     return chain
@@ -802,6 +808,29 @@ def _walk_nodes(nodes: Any) -> Any:
         yield from _walk_nodes(node.get("children") or ())
 
 
+def _window_label(node: Mapping[str, Any], inherited: str = "") -> str:
+    """The title the context comes from: this node's if it is a window, else inherited.
+
+    The nearest enclosing window is the one that says what a control is for. An
+    application window called "Project Manager" can hold a dialog called "Delete
+    project? This cannot be undone.", and the button inside that dialog means what the
+    dialog says, not what the application is called. Keeping the outermost title graded
+    a destructive confirmation ordinary, which is the one mistake this module exists to
+    prevent.
+    """
+    if str(node.get("role") or "").strip().casefold() == "window":
+        return str(node.get("name") or "").strip() or inherited
+    return inherited
+
+
+def _nearest_window(chain: Sequence[Mapping[str, Any]]) -> str:
+    """The nearest window title along a root-to-leaf chain."""
+    label = ""
+    for node in chain or ():
+        label = _window_label(node, label)
+    return label
+
+
 def buttons_with_dialog(nodes: Sequence[Mapping[str, Any]]) -> list:
     """Every button in the tree, each carrying the title of the dialog it sits in.
 
@@ -815,9 +844,7 @@ def buttons_with_dialog(nodes: Sequence[Mapping[str, Any]]) -> list:
 
     def walk(items: Sequence[Mapping[str, Any]], dialog: str = "") -> None:
         for node in items or ():
-            label = dialog
-            if str(node.get("role") or "").casefold() == "window":
-                label = dialog or str(node.get("name") or "")
+            label = _window_label(node, dialog)
             if str(node.get("role") or "").casefold() in ("button", "splitbutton"):
                 copy = dict(node)
                 if label and not copy.get("dialog"):
@@ -838,9 +865,7 @@ def focused_element(nodes: Sequence[Mapping[str, Any]]) -> Optional[Dict[str, An
     """
     def walk(items: Sequence[Mapping[str, Any]], dialog: str = "") -> Optional[Dict[str, Any]]:
         for node in items or ():
-            label = dialog
-            if str(node.get("role") or "").casefold() == "window":
-                label = dialog or str(node.get("name") or "")
+            label = _window_label(node, dialog)
             if node.get("focused"):
                 found = dict(node)
                 if label:
