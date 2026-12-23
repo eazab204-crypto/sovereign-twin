@@ -36,6 +36,15 @@ from core.workforce.project import Project, ProjectError
 #: parameters cannot turn a refusal into a search.
 MAX_CANDIDATES = 120
 
+#: The largest exponent this module will evaluate. 64 keeps a candidate cheap: the
+#: point of the bound is that a derivation cannot become a computation.
+MAX_EXPONENT = 64
+
+#: The largest result, in decimal digits, a candidate may produce. Past this the value
+#: is not a number anybody's function returns, and computing it is work done on
+#: somebody else's machine for nothing.
+MAX_DIGITS = 4096
+
 #: The binary operators a candidate may use, and how each is evaluated here.
 _BINARY = {
     ast.Add: lambda a, b: a + b,
@@ -44,7 +53,7 @@ _BINARY = {
     ast.Div: lambda a, b: a / b,
     ast.FloorDiv: lambda a, b: a // b,
     ast.Mod: lambda a, b: a % b,
-    ast.Pow: lambda a, b: a ** b,
+    ast.Pow: None,  # replaced below by a bounded power; see _power
 }
 
 #: How each operator is written when a candidate becomes source.
@@ -71,6 +80,34 @@ class Correction:
         return {"path": self.path, "expression": self.expression,
                 "arguments": list(self.arguments), "expected": self.expected,
                 "actual": self.actual, "derived": True}
+
+
+def _power(base: Any, exponent: Any) -> Any:
+    """A bounded power: an exponent out of range is a refusal, not a long wait."""
+    if isinstance(exponent, float) or isinstance(base, float):
+        raise DerivationError("a candidate raises a float to a power, which this module "
+                              "does not evaluate")
+    if abs(int(exponent)) > MAX_EXPONENT:
+        raise DerivationError(
+            f"a candidate raises to the power {exponent}, past the {MAX_EXPONENT} this "
+            "module evaluates")
+    if abs(int(base)) > 10 ** 6:
+        raise DerivationError(f"a candidate raises the base {base}, which is too large to "
+                              "raise to a power here")
+    return int(base) ** int(exponent)
+
+
+_BINARY[ast.Pow] = _power
+
+
+def _bounded(value: Any) -> Any:
+    """Refuse a result too large to be a value anybody's function returns."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        if value.bit_length() > MAX_DIGITS * 4:
+            raise DerivationError(
+                f"a candidate produced an integer of about {value.bit_length() // 3} digits, "
+                f"past the {MAX_DIGITS} this module allows")
+    return value
 
 
 def _literal(text: str) -> Any:
@@ -100,7 +137,15 @@ def _eval_node(node: ast.AST, env: Dict[str, Any]) -> Any:
             raise DerivationError(f"{node.id!r} is not one of the function's arguments")
         return env[node.id]
     if isinstance(node, ast.BinOp) and type(node.op) in _BINARY:
-        return _BINARY[type(node.op)](_eval_node(node.left, env), _eval_node(node.right, env))
+        left = _eval_node(node.left, env)
+        right = _eval_node(node.right, env)
+        try:
+            return _bounded(_BINARY[type(node.op)](left, right))
+        except ZeroDivisionError:
+            raise DerivationError(
+                f"a candidate divides by zero for these arguments ({left!r} and {right!r})")
+        except (OverflowError, ValueError, TypeError) as exc:
+            raise DerivationError(f"a candidate could not be evaluated: {exc}")
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
         return -_eval_node(node.operand, env)
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
@@ -220,6 +265,10 @@ def derive_correction(project: Project, diagnosis: Dict[str, Any]) -> Correction
         try:
             value = _evaluate(candidate, env)
         except DerivationError:
+            # An arithmetic failure in one candidate is that candidate being wrong, not
+            # the derivation failing: the next candidate is tried.
+            continue
+        except (ZeroDivisionError, OverflowError, ValueError, TypeError):
             continue
         if value == expected:
             matches.append((candidate, value))

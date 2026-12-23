@@ -147,6 +147,62 @@ class TestItRefusesWhenItCannotDerive(DerivationTestCase):
         self.assertIn("names no function", str(caught.exception))
 
 
+class TestArithmeticCannotEscape(DerivationTestCase):
+    def test_a_division_by_zero_among_the_candidates_does_not_escape(self):
+        from core.workforce.derive import _evaluate
+
+        with self.assertRaises(DerivationError) as caught:
+            _evaluate("a / b", {"a": 1, "b": 0})
+        self.assertIn("divides by zero", str(caught.exception))
+        with self.assertRaises(DerivationError):
+            _evaluate("a % b", {"a": 1, "b": 0})
+        with self.assertRaises(DerivationError):
+            _evaluate("a // b", {"a": 1, "b": 0})
+
+    def test_a_division_by_zero_in_one_candidate_does_not_stop_the_loop(self):
+        # Walking the candidates for arguments that include a zero: the dividing ones
+        # raise a controlled DerivationError and the rest are evaluated. Nothing
+        # escapes as a ZeroDivisionError.
+        from core.workforce.derive import _candidates, _evaluate
+
+        env = {"a": 1, "b": 0}
+        refused, evaluated = 0, 0
+        for candidate in _candidates(["a", "b"]):
+            try:
+                _evaluate(candidate, env)
+                evaluated += 1
+            except DerivationError:
+                refused += 1
+        self.assertGreaterEqual(refused, 3, "the dividing candidates were not refused")
+        self.assertGreater(evaluated, 0)
+
+    def test_an_exponent_past_the_bound_is_refused(self):
+        from core.workforce.derive import _evaluate
+
+        with self.assertRaises(DerivationError) as caught:
+            _evaluate("a ** b", {"a": 2, "b": 9999})
+        self.assertIn("past the", str(caught.exception))
+
+    def test_an_exponent_within_the_bound_still_works(self):
+        from core.workforce.derive import _evaluate
+
+        self.assertEqual(_evaluate("a ** b", {"a": 2, "b": 10}), 1024)
+
+    def test_an_enormous_result_is_refused_rather_than_kept(self):
+        from core.workforce.derive import _bounded
+
+        with self.assertRaises(DerivationError) as caught:
+            _bounded(10 ** 5000)
+        self.assertIn("digits", str(caught.exception))
+        # A number a function could plausibly return is kept.
+        self.assertEqual(_bounded(10 ** 100), 10 ** 100)
+
+    def test_a_valid_calculation_still_derives(self):
+        project = build(self.root, assertion="self.assertEqual(add(2, 3), 8)")
+        correction = derive_correction(project, self.diagnosis_for(project))
+        self.assertEqual(correction.expression, "a ** b")
+
+
 class TestTheRunDerivesItWithoutHelp(DerivationTestCase):
     def test_a_run_with_no_repair_callable_still_corrects_the_defect(self):
         project = build(self.root)

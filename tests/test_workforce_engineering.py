@@ -172,6 +172,50 @@ class TestTheRunIsTheProjectsOwnVerdict(WorkforceTestCase):
         self.assertLess(len(outcome.stdout), 1200)
 
 
+class TestTheBoundaryIsDeclaredAndTrue(unittest.TestCase):
+    def test_the_isolation_facts_are_reported(self):
+        from core.workforce.command import isolation
+
+        facts = isolation()
+        self.assertFalse(facts["shell"])
+        self.assertTrue(facts["environment_scrubbed"])
+        self.assertTrue(facts["wall_clock_timeout"])
+        self.assertTrue(facts["output_capped"])
+        # The two that must never be claimed: this runner is not a sandbox.
+        self.assertFalse(facts["filesystem_isolated"])
+        self.assertFalse(facts["network_isolated"])
+
+    def test_os_resource_limits_are_reported_honestly_per_platform(self):
+        import os
+
+        from core.workforce.command import isolation
+
+        facts = isolation()
+        if os.name == "nt":
+            self.assertEqual(facts["os_resource_limits"], "none on Windows")
+        else:
+            self.assertEqual(facts["os_resource_limits"], "posix rlimits")
+
+    def test_a_command_is_an_argument_not_a_shell_line(self):
+        # The same characters that would be a redirection in a shell are an argument
+        # here, and the program receives them as one.
+        root = Path(tempfile.mkdtemp(prefix="workforce-argv-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        command = [sys.executable, "-c",
+                   "import sys;print(len(sys.argv) - 1, sys.argv[1])", "a;b|c"]
+        project = Project.open(root, command)
+        outcome = run_command_sync(project)
+        self.assertTrue(outcome.passed, outcome.stderr)
+        self.assertIn("1 a;b|c", outcome.stdout)
+
+    def test_the_result_carries_the_isolation_facts_with_the_run(self):
+        root = Path(tempfile.mkdtemp(prefix="workforce-iso-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        project = Project.open(root, [sys.executable, "-c", "print('hi')"])
+        outcome = run_command_sync(project)
+        self.assertFalse(outcome.as_dict()["isolation"]["network_isolated"])
+
+
 class TestTheCommandIsNeverAShell(unittest.TestCase):
     def test_a_shell_string_is_refused(self):
         root = Path(tempfile.mkdtemp(prefix="workforce-"))

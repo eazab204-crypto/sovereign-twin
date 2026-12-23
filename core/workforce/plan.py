@@ -151,6 +151,17 @@ class WorkPlan:
                     raise PlanError(
                         f"step {step.step_id!r} depends on {dependency!r}, which is not in "
                         "the plan")
+        # A cycle is refused here rather than discovered by the runner as a step that
+        # never becomes runnable. The order of this tuple is what makes the check
+        # possible: every dependency must appear before the step that needs it.
+        position = {step.step_id: index for index, step in enumerate(self.steps)}
+        for step in self.steps:
+            for dependency in step.depends_on:
+                if position[dependency] >= position[step.step_id]:
+                    raise PlanError(
+                        f"step {step.step_id!r} depends on {dependency!r}, which comes at or "
+                        "after it; a plan whose dependencies run backwards (or in a cycle) is "
+                        "not executable")
 
     @property
     def roster(self) -> Tuple[str, ...]:

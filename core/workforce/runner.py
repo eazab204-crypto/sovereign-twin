@@ -113,10 +113,19 @@ class WorkforceRunner:
     def run(self, plan: WorkPlan) -> RunOutcome:
         if not isinstance(plan, WorkPlan):
             raise TypeError(f"a run is driven by a WorkPlan, not {type(plan).__name__}")
+        # The runner does not trust the plan builder to have produced a sane plan. It
+        # checks the one it was handed: ids, dependencies that exist, and no dependency
+        # that runs at or after the step that needs it.
+        self._validate(plan)
         self.record.objective = plan.objective
         self._started = self.clock()
         self._steps_run = 0
         self._verify_runs = 0
+        self._completed: List[str] = []
+        #: A step whose own attempt failed but whose repair later proved the change.
+        #: The dependency is satisfied by the repair, and the record still shows the
+        #: original attempt as the refusal it was.
+        self._superseded: Dict[str, str] = {}
         # Read once, from the project, before anything is written: a guard that asks
         # git after the edit is a guard that reports the damage.
         self._git = GitState.read(self.project)
@@ -130,12 +139,24 @@ class WorkforceRunner:
             over = self._over_budget(step.step_id)
             if over is not None:
                 return over
+            blocked = self._blocked_by(step)
+            if blocked is not None:
+                reason = (f"step {step.step_id!r} needs {blocked!r} to have completed, and it "
+                          "has not")
+                self.record.refuse(step.step_id, reason, role="plan")
+                return RunOutcome(record=self.record, stopped_at=step.step_id,
+                                  stopped_because=reason, spent=self.spent())
             guard = self._guard(step)
             if guard is not None:
                 return guard
             outcome = self._run_step(step)
             if outcome is not None:
                 return outcome
+            # A step counts as completed only when it reached the last state its
+            # capability has. A red verify has not: it is recorded as a refusal, and a
+            # step that depends on it must not run on the strength of it having tried.
+            if self._reached_its_end(step):
+                self._completed.append(step.step_id)
             if step.capability == "code_verify":
                 stopped = self._after_verify(plan, step, repairs)
                 if stopped is not None:
@@ -145,6 +166,39 @@ class WorkforceRunner:
         if sealed is not None:
             return sealed
         return RunOutcome(record=self.record, completed=True, spent=self.spent())
+
+    def _validate(self, plan: WorkPlan) -> None:
+        """Refuse a plan that cannot be executed as written."""
+        seen: Dict[str, int] = {}
+        for index, step in enumerate(plan.steps):
+            if step.step_id in seen:
+                raise ValueError(f"two steps share the id {step.step_id!r}")
+            seen[step.step_id] = index
+        for step in plan.steps:
+            for dependency in step.depends_on:
+                if dependency not in seen:
+                    raise ValueError(
+                        f"step {step.step_id!r} depends on {dependency!r}, which is not in "
+                        "the plan")
+                if seen[dependency] >= seen[step.step_id]:
+                    raise ValueError(
+                        f"step {step.step_id!r} depends on {dependency!r}, which comes at or "
+                        "after it; this plan is a cycle or runs backwards")
+
+    def _reached_its_end(self, step: Step) -> bool:
+        """Whether a step got all the way to the last state its capability has."""
+        from core.workforce.record import PROGRESSION
+
+        progression = PROGRESSION.get(step.capability, ("proposed",))
+        return self.record.state_of(step.step_id) == progression[-1]
+
+    def _blocked_by(self, step: Step) -> Optional[str]:
+        """The prerequisite of this step that has not completed, if there is one."""
+        for dependency in step.depends_on:
+            if dependency in self._completed or dependency in self._superseded:
+                continue
+            return dependency
+        return None
 
     def _over_budget(self, step_id: str) -> Optional[RunOutcome]:
         """The ceiling, checked before a step rather than after it.
@@ -382,10 +436,15 @@ class WorkforceRunner:
             outcome = self._run_step(follow)
             if outcome is not None:
                 return outcome
+            if self._reached_its_end(follow):
+                self._completed.append(follow.step_id)
         if self.record.state_of(verify.step_id) != "tested":
             return RunOutcome(record=self.record, stopped_at=verify.step_id,
                               stopped_because="the corrected change still fails the tests",
                               spent=self.spent())
+        # The repair's run is what proves the change now, so the steps that depended on
+        # the failed verify may proceed - on the repair, not on the failure.
+        self._superseded[step.step_id] = verify.step_id
         # The rest of the plan runs after the repair, against the repaired file.
         return None
 

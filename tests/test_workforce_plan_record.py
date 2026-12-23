@@ -169,6 +169,74 @@ class TestTheRosterFollowsThePlan(unittest.TestCase):
         self.assertTrue(set(CAPABILITIES).issubset(set(MANIFEST.capabilities)))
 
 
+class TestThePlanIsValidatedBeforeItRuns(unittest.TestCase):
+    def test_a_cycle_is_refused_when_the_plan_is_built(self):
+        one = Step(step_id="a", capability="code_edit", summary="a", depends_on=("b",))
+        two = Step(step_id="b", capability="code_edit", summary="b", depends_on=("a",))
+        with self.assertRaises(PlanError) as caught:
+            WorkPlan(objective="x", steps=(one, two))
+        self.assertIn("depends on", str(caught.exception))
+
+    def test_a_dependency_that_runs_after_its_step_is_refused(self):
+        first = Step(step_id="edit", capability="code_edit", summary="write")
+        second = Step(step_id="verify", capability="code_verify", summary="run",
+                      depends_on=("edit",))
+        # The same two steps in the wrong order: verify first, then the edit it needs.
+        with self.assertRaises(PlanError) as caught:
+            WorkPlan(objective="x", steps=(second, first))
+        self.assertIn("at or after", str(caught.exception))
+
+    def test_a_missing_dependency_is_refused(self):
+        step = Step(step_id="verify", capability="code_verify", summary="run",
+                    depends_on=("nothing",))
+        with self.assertRaises(PlanError):
+            WorkPlan(objective="x", steps=(step,))
+
+    def test_a_runner_refuses_a_plan_built_around_its_validation(self):
+        # A plan that never went through the builder - hand-built, or edited after the
+        # fact - is still checked by the runner that receives it.
+        import dataclasses
+
+        plan = plan_for(WorkRequest(objective="fix add", path="calc.py", change=FIXED))
+        # The builder refuses a broken plan, so this one is broken after the fact: the
+        # runner has to check the plan it is handed, not the one it hoped for.
+        broken = dataclasses.replace(plan)
+        object.__setattr__(broken, "steps", (plan.steps[1], plan.steps[0], *plan.steps[2:]))
+        root = Path(tempfile.mkdtemp(prefix="workforce-validate-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        project = build_project(root)
+        runner = WorkforceRunner(bridge=object(), project=project)
+        with self.assertRaises(ValueError) as caught:
+            runner.run(broken)
+        self.assertIn("at or after", str(caught.exception))
+
+    def test_a_step_does_not_run_before_its_prerequisite(self):
+        # A plan whose edit depends on a verify that has not run: the runner refuses
+        # the dependent step rather than running it.
+        import dataclasses
+
+        edit = Step(step_id="edit", capability="code_edit", summary="write", path="calc.py",
+                    depends_on=("verify",))
+        verify = Step(step_id="verify", capability="code_verify", summary="run",
+                      depends_on=())
+        plan = WorkPlan(objective="x", steps=(verify, edit))
+        root = Path(tempfile.mkdtemp(prefix="workforce-deps-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        project = build_project(root)
+        # A body the derivation refuses, so the verify really fails and no repair runs.
+        (root / "calc.py").write_text("def add(a, b):\n    total = a - b\n    return total\n",
+                                      encoding="utf-8")
+        registry = SubAgentRegistry()
+        registry.register(EngineeringAgent())
+        bridge = SubAgentBridge(registry=registry, runtime=FakeRuntime(), gate=AllowGate())
+        runner = WorkforceRunner(bridge=bridge, project=project, budget=RunBudget())
+        # The verify fails (the project is broken), so the edit that needs it must not run.
+        outcome = runner.run(plan)
+        self.assertFalse(outcome.completed)
+        self.assertEqual(outcome.stopped_at, "verify")
+        self.assertIsNone(outcome.record.state_of("edit"))
+
+
 class TestTheRecordRefusesUnprovenStates(unittest.TestCase):
     def setUp(self) -> None:
         self.record = WorkRecord(objective="fix add", clock=lambda: 1.0)

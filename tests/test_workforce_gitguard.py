@@ -18,6 +18,8 @@ from pathlib import Path
 from core.agents.orchestrator import SubAgentBridge
 from core.agents.registry import SubAgentRegistry
 from core.agents.teams.engineering import EngineeringAgent
+from unittest import mock
+
 from core.workforce.gitguard import (GitRefusal, GitState, refuse_a_dirty_target,
                                      refuse_an_existing_branch, refuse_a_moved_file)
 from core.workforce.plan import WorkRequest, plan_for
@@ -126,6 +128,68 @@ class TestTheGuardsReadRealGitState(GitTestCase):
         refuse_a_dirty_target(state, "calc.py")
 
 
+class TestItFailsClosedWhenItCannotSee(GitTestCase):
+    def test_a_reviewed_file_that_disappeared_is_refused(self):
+        # The reviewed digest is known and the file is gone: sha256 returns None, and
+        # None used to slip past the comparison.
+        (self.root / "calc.py").unlink()
+        with self.assertRaises(GitRefusal) as caught:
+            refuse_a_moved_file(self.state, "calc.py", "a" * 64, None)
+        self.assertIn("disappeared", str(caught.exception))
+
+    def test_a_file_that_changed_is_still_refused(self):
+        with self.assertRaises(GitRefusal) as caught:
+            refuse_a_moved_file(self.state, "calc.py", "a" * 64, "b" * 64)
+        self.assertIn("changed after it was reviewed", str(caught.exception))
+
+    def test_a_file_that_did_not_move_is_not_refused(self):
+        refuse_a_moved_file(self.state, "calc.py", "a" * 64, "a" * 64)  # does not raise
+
+    def test_a_git_status_failure_is_not_a_clean_tree(self):
+        import os
+        from unittest import mock
+
+        # Every other git call still works; only status fails, which is the shape of a
+        # locked index or a broken repository.
+        real_git = self.state
+
+        def fake_git(project, *args, timeout=20.0):
+            if args[:2] == ("status", "--porcelain"):
+                return 128, "fatal: index file smaller than expected"
+            return 0, "true"
+
+        with mock.patch("core.workforce.gitguard._git", side_effect=fake_git):
+            state = GitState.read(self.project)
+        self.assertFalse(state.ok)
+        self.assertIn("git status failed", state.reason)
+        with self.assertRaises(GitRefusal) as caught:
+            refuse_a_dirty_target(state, "calc.py")
+        self.assertIn("cannot be checked", str(caught.exception))
+
+    def test_a_git_that_cannot_be_asked_is_not_a_repository_with_nothing_to_protect(self):
+        from unittest import mock
+
+        def broken_git(project, *args, timeout=20.0):
+            return 127, "OSError: git not found"
+
+        with mock.patch("core.workforce.gitguard._git", side_effect=broken_git):
+            state = GitState.read(self.project)
+        self.assertFalse(state.ok)
+        self.assertIn("could not be asked", state.reason)
+        with self.assertRaises(GitRefusal):
+            refuse_an_existing_branch(state, "phase-2-workforce")
+
+    def test_a_folder_with_no_repository_is_still_allowed(self):
+        plain = Path(tempfile.mkdtemp(prefix="workforce-nogit2-"))
+        self.addCleanup(shutil.rmtree, plain, True)
+        (plain / "calc.py").write_text("x\n", encoding="utf-8")
+        project = Project.open(plain, [sys.executable, "-m", "unittest"])
+        state = GitState.read(project)
+        self.assertFalse(state.is_repo)
+        self.assertTrue(state.ok, state.reason)
+        refuse_a_dirty_target(state, "calc.py")  # no committed work to protect
+
+
 class TestTheRunRefusesToOverwriteWork(GitTestCase):
     def runner(self, pull_request=None):
         registry = SubAgentRegistry()
@@ -153,6 +217,31 @@ class TestTheRunRefusesToOverwriteWork(GitTestCase):
         self.assertEqual(outcome.stopped_at, "commit")
         self.assertIn("already exists", outcome.stopped_because)
         self.assertFalse((self.root / ".workforce" / "pulls").exists())
+
+    def test_a_file_that_disappears_before_sealing_stops_the_commit(self):
+        # The review reads the file, then it is deleted before the commit is sealed.
+        # The run must not prepare a commit over a file it no longer has.
+        original = EngineeringAgent.run
+
+        def run_then_delete(agent, context, inputs):
+            result = original(agent, context, inputs)
+            if str(inputs.get("action")) == "review":
+                (self.root / "calc.py").unlink()
+            return result
+
+        with mock.patch.object(EngineeringAgent, "run", run_then_delete):
+            outcome = self.runner().run(plan_for(WorkRequest(
+                objective="fix add", path="calc.py", change=FIXED)))
+        self.assertFalse(outcome.completed)
+        self.assertEqual(outcome.stopped_at, "commit")
+        # Two fail-closed paths can catch this and both are correct: the commit action
+        # will not read a file that is gone, and the seal will not bind a digest to a
+        # file that disappeared. Either way nothing is prepared.
+        self.assertTrue(
+            "disappeared" in outcome.stopped_because
+            or "not a file in the project" in outcome.stopped_because,
+            outcome.stopped_because)
+        self.assertFalse((self.root / ".workforce" / "commits").exists())
 
     def test_a_clean_repository_reaches_its_commit_and_its_pull_request(self):
         outcome = self.runner({"base": "main", "head": "phase-2-workforce", "title": "t",

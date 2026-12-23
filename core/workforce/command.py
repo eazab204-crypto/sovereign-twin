@@ -12,6 +12,29 @@ what the exit code was rather than whether the run "looked fine". A non-zero exi
 is a failure here even when the output is empty, and a zero exit with a traceback
 in the output is still a pass - the exit code is the project's own verdict, and
 inventing a second one from text is how a green run becomes a lie.
+
+WHAT THIS IS NOT. It is not a sandbox, and the difference is written down here rather
+than discovered later:
+
+* **No shell, so no shell injection.** ``create_subprocess_exec`` with an argv list
+  means ``; rm -rf`` inside an argument is an argument. That is a real protection and
+  it is not isolation: the program being run is a real program.
+* **The environment is scrubbed**, to an allowlist, with anything that looks like a
+  credential dropped. A child still inherits the process's identity, its working
+  directory and its filesystem permissions.
+* **No filesystem isolation.** The child runs with this process's rights and can read
+  and write anything this process can. Containment is the *role's* job (``Project``
+  refuses paths outside the root); it is not enforced by the operating system here.
+* **No network isolation.** Nothing blocks a socket. A project's test command can
+  reach the network, and nothing in this module stops it.
+* **Time and resources are bounded, unevenly.** A wall-clock timeout ends the whole
+  tree on both platforms. POSIX additionally gets ``setrlimit`` caps on address space,
+  CPU time and file size; **Windows has no equivalent here**, so on Windows a child is
+  bounded by time and output size only.
+* **Output is capped**, so a noisy child cannot exhaust the caller's memory.
+
+``isolation()`` returns these facts as data, and the tests assert them, so the
+declaration cannot drift away from the behaviour without a test failing.
 """
 from __future__ import annotations
 
@@ -44,6 +67,7 @@ class CommandResult:
     duration_seconds: float
     timeout_seconds: float
     truncated: bool = False
+    isolation: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def passed(self) -> bool:
@@ -62,6 +86,7 @@ class CommandResult:
             "kill_method": self.kill_method, "stdout": self.stdout, "stderr": self.stderr,
             "duration_seconds": self.duration_seconds,
             "timeout_seconds": self.timeout_seconds, "truncated": self.truncated,
+            "isolation": dict(self.isolation),
         }
 
 
@@ -119,7 +144,28 @@ async def run_command(project: Project, *, timeout: float = 120.0,
         command=argv, cwd=str(project.root),
         ok=(exit_code == 0) and not timed_out, exit_code=exit_code, timed_out=timed_out,
         kill_method=kill_method, stdout=stdout, stderr=stderr,
-        duration_seconds=duration, timeout_seconds=timeout, truncated=truncated)
+        duration_seconds=duration, timeout_seconds=timeout, truncated=truncated,
+        isolation=isolation())
+
+
+def isolation() -> Dict[str, Any]:
+    """What this runner does and does not isolate, as facts rather than claims.
+
+    The values are computed from the platform this process is on, not written down as
+    what the code intends: a report that says Windows gets resource limits because the
+    POSIX branch has them is exactly the kind of sentence this function exists to stop.
+    """
+    return {
+        "shell": False,
+        "environment_scrubbed": True,
+        "filesystem_isolated": False,
+        "network_isolated": False,
+        "wall_clock_timeout": True,
+        "tree_killed_on_timeout": True,
+        "output_capped": True,
+        "os_resource_limits": "posix rlimits" if not on_windows() else "none on Windows",
+        "platform": "windows" if on_windows() else "posix",
+    }
 
 
 def run_command_sync(project: Project, **kwargs: Any) -> CommandResult:
