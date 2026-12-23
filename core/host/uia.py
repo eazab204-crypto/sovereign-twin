@@ -267,9 +267,35 @@ def ensure_apartment() -> Tuple[bool, str]:
     if kind == "sta":
         state.reason = "the apartment was already initialised on this thread"
         return True, state.reason
-    if kind in ("mta", "neutral"):
-        named = "multi-threaded" if kind == "mta" else "neutral"
-        state.reason = (f"this thread is in a {named} apartment, and UI Automation is "
+    if kind == "mta":
+        # The apartment type alone does not settle this. On at least one real machine
+        # CoGetApartmentType answers "mta" for a thread that has no apartment at all, and
+        # the proof is that CoInitializeEx(APARTMENTTHREADED) returns S_OK there - a
+        # genuine multi-threaded apartment would answer RPC_E_CHANGED_MODE instead of
+        # creating one. So the call is made and the HRESULT decides: S_OK or S_FALSE means
+        # the thread had no apartment and this module now owns one; RPC_E_CHANGED_MODE
+        # means a real MTA and the refusal stands.
+        code = _coinitialize_ex()
+        if code in (S_OK, S_FALSE):
+            state.owned = True
+            state.reason = ("CoGetApartmentType reports a multi-threaded apartment, but "
+                            f"CoInitializeEx(APARTMENTTHREADED) returned "
+                            f"0x{code & 0xFFFFFFFF:08X}, so the thread had no apartment "
+                            "and this module owns the one it just created")
+            return True, state.reason
+        if code == RPC_E_CHANGED_MODE:
+            state.reason = ("this thread is in a multi-threaded apartment "
+                            "(CoInitializeEx returned RPC_E_CHANGED_MODE), and UI "
+                            "Automation is used only from a single-threaded one")
+            return False, state.reason
+        state.reason = (f"this thread reports a multi-threaded apartment and "
+                        f"CoInitializeEx returned 0x{code & 0xFFFFFFFF:08X}")
+        return False, state.reason
+    if kind == "neutral":
+        # Unchanged: the neutral apartment is a real apartment, and the only evidence
+        # for treating a reported MTA as "not initialised" is about MTA. Nothing here
+        # has observed a neutral thread answering S_OK, so this refusal stands.
+        state.reason = ("this thread is in the neutral apartment, and UI Automation is "
                         "used only from a single-threaded one")
         return False, state.reason
     if kind == "unknown":

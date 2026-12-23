@@ -1042,12 +1042,18 @@ class TestRealEnterActivation(unittest.TestCase):
             focused = found.get("element")
             focused_handle = int(found.get("window_handle") or 0)
         reported = backend.enter_target(dialog.handle, buttons_present=True)
+        observation = activation.EnterObservation.from_dict(reported)
+        buttons = gui_module.buttons_with_dialog(tree.get("nodes") or [])
+        # Kept for the report lines, so a run can say what the resolver was told and what
+        # it decided instead of only what the platform answered. No assertion reads these.
+        self.last_observation = observation
+        self.last_buttons = buttons
         target = activation.resolve(
             "Enter", (), focused=focused,
-            observation=activation.EnterObservation.from_dict(reported),
+            observation=observation,
             # The same buttons production passes, so this measures the call production
             # makes rather than a call it never makes.
-            buttons=gui_module.buttons_with_dialog(tree.get("nodes") or []))
+            buttons=buttons)
         return target, reported, focused_handle
 
     def _predicted_control(self, dialog, target, reported, focused_handle):
@@ -1526,6 +1532,17 @@ class TestRealEnterActivation(unittest.TestCase):
                          f"source {reported.get('default_source')!r}, "
                          f"named {reported.get('default')}, "
                          f"reason {reported.get('reason')!r}, "
+                         # What the resolver was told and what it decided, separately:
+                         # the observation's reason says what the platform answered,
+                         # the target's says why the layer chose. Without both, a run
+                         # cannot tell "the tree was unreadable" from "the rule asked".
+                         f"observation available {self.last_observation.available}, "
+                         f"dialog {self.last_observation.dialog} from "
+                         f"{self.last_observation.dialog_source!r}, "
+                         f"buttons_present {self.last_observation.buttons_present}, "
+                         f"target reason {target.reason!r}, "
+                         f"buttons seen {len(self.last_buttons)} "
+                         f"{[b.get('name') for b in self.last_buttons]}, "
                          f"Windows activated {observed}")
             self.assertEqual(target.kind, "dialog_default")
             self.assertEqual((target.control or {}).get("control_id"), IDOK)
@@ -1611,64 +1628,25 @@ class TestRealComApartment(unittest.TestCase):
         self.assertEqual(uia._apartment_type()[0], self.apartment_before,
                          "this test left the main thread in another apartment")
 
-    def _sta_thread(self, work):
-        """Run `work` on a thread this test has itself put into a single-threaded apartment.
+    def _thread_with_an_apartment(self, work):
+        """Run `work` on a thread that has an apartment before the call under test.
 
-        The "somebody already initialised this thread" case needs an apartment that exists
-        before the call under test. On a machine where the main thread is already in one -
-        importing the accessibility library initialises it, in whichever mode it likes -
-        the only thread whose state a test can state as a precondition is one it makes.
+        This used to force the thread to "none" by dropping references in a loop and put
+        them back afterwards. Two things were wrong with that: the loop is a guess at the
+        reference count, and it silently fails to restore on a machine where the apartment
+        type reports "mta" for a thread with no apartment. A thread is now given an
+        apartment the way any code would give it one - by asking - and gives it back in a
+        `finally`, which is exact.
         """
         from core.host import uia
 
         def run():
-            kind, _ = uia._apartment_type()
-            dropped = 0
-            while kind in ("sta", "mta") and dropped < 8:
-                uia._co_uninitialize()
-                dropped += 1
-                kind, _ = uia._apartment_type()
-            code = int(uia._coinitialize_ex())
+            code = uia._coinitialize_ex()
             try:
                 return work()
             finally:
-                if code == 0:
+                if code in (uia.S_OK, uia.S_FALSE):
                     uia._co_uninitialize()
-                for _ in range(dropped):
-                    uia._coinitialize_ex()
-
-        return self._thread(run)
-
-    def _clean_thread(self, work, seen=None):
-        """Run `work` on a thread this test puts into a known apartment and restores.
-
-        A fresh thread is not guaranteed to start uninitialised: the interpreter
-        initialises COM for the threads it creates, so a test that assumes "none" and
-        finds "sta" is testing the environment rather than the module. This drops what
-        the thread inherited, runs the test from "none", and gives the thread back the
-        apartment it had.
-        """
-        from core.host import uia
-
-        def run():
-            kind, code = uia._apartment_type()
-            if seen is not None:
-                # What this thread inherited, before anything of ours touches it: the
-                # number that says whether a fresh thread starts uninitialised here.
-                seen["inherited"] = (kind, code)
-            dropped = 0
-            while kind in ("sta", "mta") and dropped < 8:
-                uia._co_uninitialize()
-                dropped += 1
-                kind, _ = uia._apartment_type()
-            if seen is not None:
-                seen["dropped"] = dropped
-                seen["start"] = kind
-            try:
-                return work()
-            finally:
-                for _ in range(dropped):
-                    uia._coinitialize_ex()
 
         return self._thread(run)
 
@@ -1691,7 +1669,7 @@ class TestRealComApartment(unittest.TestCase):
     def test_an_existing_apartment_is_used_and_not_owned(self):
         from core.host import uia
 
-        seen = self._sta_thread(
+        seen = self._thread_with_an_apartment(
             lambda: assert_an_existing_apartment_is_used_and_not_owned(self, uia))
         self.assertNotIn("error", seen, seen.get("error"))
         kind, reason = seen["result"]
@@ -1702,23 +1680,30 @@ class TestRealComApartment(unittest.TestCase):
         from core.host import uia
 
         def work():
-            before, _ = uia._apartment_type()
             ok, reason = uia.ensure_apartment()
             owned = uia._state().owned
             uia.release_thread()
-            after, _ = uia._apartment_type()
-            return before, ok, owned, after, reason
+            # Whether the count reached zero is proved by asking for an apartment again:
+            # a thread whose apartment is gone answers S_OK, one that still holds a
+            # reference answers S_FALSE. The type string is not evidence here - this is
+            # the machine where it reports "mta" for a thread with no apartment at all.
+            probe = uia._coinitialize_ex()
+            if probe in (uia.S_OK, uia.S_FALSE):
+                uia._co_uninitialize()      # give back the probe's own reference
+            return ok, owned, probe, reason
 
-        seen = self._clean_thread(work)
+        seen = self._thread(work)
         self.assertNotIn("error", seen, seen.get("error"))
-        before, ok, owned, after, reason = seen["result"]
+        ok, owned, probe, reason = seen["result"]
         self._report("a fresh thread initialises once and gives the apartment back",
-                     before == "none" and ok and owned and after == "none",
-                     f"inherited {seen.get('inherited')}, dropped {seen.get('dropped')} "
-                     f"to {seen.get('start')}, then {before} -> owned={owned} -> "
-                     f"{after} ({reason})")
-        self.assertEqual(before, "none")
-        self.assertEqual(after, "none")
+                     ok and owned and probe == uia.S_OK,
+                     f"ensure_apartment {ok} owned {owned}, then CoInitializeEx after the "
+                     f"release returned 0x{probe & 0xFFFFFFFF:08X} ({reason})")
+        self.assertTrue(ok, reason)
+        self.assertTrue(owned, "the apartment this module created was not owned")
+        self.assertEqual(probe, uia.S_OK,
+                         "the apartment was still held after the module released it: "
+                         "CoInitializeEx answered S_FALSE, so a reference remained")
 
     def test_a_second_successful_call_returns_s_false_and_holds_a_reference(self):
         from core.host import uia
@@ -1726,29 +1711,33 @@ class TestRealComApartment(unittest.TestCase):
         def work():
             first = uia._coinitialize_ex()
             second = uia._coinitialize_ex()
-            kind, _ = uia._apartment_type()
             state = uia._state()
             state.owned = True          # the reference the module owes for its call
             uia.release_thread()        # gives that one back
-            remaining, _ = uia._apartment_type()
+            still_held = uia._coinitialize_ex()   # S_FALSE: one reference remained
+            if still_held in (uia.S_OK, uia.S_FALSE):
+                uia._co_uninitialize()  # the probe's own reference
             uia._co_uninitialize()      # the reference the first call took
-            gone, _ = uia._apartment_type()
-            return first, second, kind, remaining, gone
+            gone = uia._coinitialize_ex()         # S_OK: the count reached zero
+            if gone in (uia.S_OK, uia.S_FALSE):
+                uia._co_uninitialize()
+            return first, second, still_held, gone
 
-        seen = self._clean_thread(work)
+        seen = self._thread(work)
         self.assertNotIn("error", seen, seen.get("error"))
-        first, second, kind, remaining, gone = seen["result"]
+        first, second, still_held, gone = seen["result"]
         self._report("S_FALSE is a successful call that still holds a reference",
-                     first == 0 and second == 1 and kind == "sta" and remaining == "sta"
-                     and gone == "none",
-                     f"inherited {seen.get('inherited')}, dropped {seen.get('dropped')}; "
+                     first == uia.S_OK and second == uia.S_FALSE
+                     and still_held == uia.S_FALSE and gone == uia.S_OK,
                      f"first 0x{first & 0xFFFFFFFF:08X}, "
-                     f"second 0x{second & 0xFFFFFFFF:08X}, after one release "
-                     f"{remaining}, after both {gone}")
-        self.assertEqual(second, 1, "the second call did not return S_FALSE")
-        self.assertEqual(remaining, "sta",
+                     f"second 0x{second & 0xFFFFFFFF:08X}, after one release the probe "
+                     f"answered 0x{still_held & 0xFFFFFFFF:08X}, after both "
+                     f"0x{gone & 0xFFFFFFFF:08X}")
+        self.assertEqual(second, uia.S_FALSE, "the second call did not return S_FALSE")
+        self.assertEqual(still_held, uia.S_FALSE,
                          "one release dropped an apartment that was still held")
-        self.assertEqual(gone, "none")
+        self.assertEqual(gone, uia.S_OK,
+                         "the second release did not bring the count to zero")
 
     def test_a_multi_threaded_apartment_is_refused(self):
         from core.host import uia
@@ -1799,7 +1788,7 @@ class TestRealComApartment(unittest.TestCase):
             kind_after, _ = uia._apartment_type()
             return first, second, third, kind_before, kind_after
 
-        seen = self._clean_thread(work)
+        seen = self._thread(work)
         self.assertNotIn("error", seen, seen.get("error"))
         first, second, third, kind_before, kind_after = seen["result"]
         self._report("repeated access reuses one object and leaves the apartment alone",
@@ -1811,8 +1800,8 @@ class TestRealComApartment(unittest.TestCase):
     def test_two_threads_get_two_objects_and_never_share_one(self):
         from core.host import uia
 
-        one = self._clean_thread(lambda: uia._automation())
-        two = self._clean_thread(lambda: uia._automation())
+        one = self._thread(lambda: uia._automation())
+        two = self._thread(lambda: uia._automation())
         self.assertNotIn("error", one, one.get("error"))
         self.assertNotIn("error", two, two.get("error"))
         self._report("two worker threads get two automation objects",
@@ -1829,7 +1818,7 @@ class TestRealComApartment(unittest.TestCase):
             return {"kind": kind, "owned": uia._state().owned}
 
         seen, reason = assert_a_finished_thread_leaves_this_thread_untouched(
-            self, uia, lambda: self._clean_thread(work))
+            self, uia, lambda: self._thread(work))
         self._report("a finished thread leaves this thread's apartment usable", True,
                      f"worker {seen['result']}, main thread reason {reason!r}")
 

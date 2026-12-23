@@ -124,8 +124,13 @@ class TestTheIdentifiersAreTheSdkValues(unittest.TestCase):
             # Every COM test has to own the apartment it needs and restore it.
             self.assertTrue(hasattr(TestRealComApartment, "setUp"),
                             "the COM tests share the process's apartment state")
-            self.assertTrue(hasattr(TestRealComApartment, "_clean_thread"),
-                            "the COM tests assume the thread they get starts uninitialised")
+            # The forcing helper went with the product fix: a thread is now put into an
+            # apartment by asking for one and gives it back in a finally, so what the COM
+            # tests need is a thread runner, not a drop-to-zero loop.
+            self.assertTrue(hasattr(TestRealComApartment, "_thread"),
+                            "the COM tests have no way to run work on their own thread")
+            self.assertFalse(hasattr(TestRealComApartment, "_clean_thread"),
+                             "the drop-to-zero forcing loop is back")
 
         with self.subTest(guard="the generated comtypes module is imported in one place"):
             import inspect
@@ -559,13 +564,31 @@ class TestTheComApartmentLifecycle(unittest.TestCase):
         self.assertEqual(self.calls["couninitialize"], 1,
                          "the uninitialise does not match the initialise")
 
-    def test_a_multi_threaded_apartment_is_refused_rather_than_downgraded(self):
+    def test_a_genuine_multi_threaded_apartment_is_refused_rather_than_downgraded(self):
+        # The apartment type alone does not settle it: on a real machine the type reads
+        # "mta" for a thread that has no apartment. What settles it is CoInitializeEx,
+        # and RPC_E_CHANGED_MODE is the answer that means a real MTA. This test used to
+        # set only the type and expect a refusal, which encoded the old rule; the rule
+        # moved with the owner's machine, and the refusal is now proved by the HRESULT.
         self.apartment[0] = "mta"
+        self.init_result[0] = self.uia.RPC_E_CHANGED_MODE
         with self.assertRaises(Exception) as caught:
             self.uia._automation()
         self.assertIn("multi-threaded", str(caught.exception))
         self.assertEqual(self.calls["created"], 0)
-        self.assertEqual(self.calls["coinitialize"], 0)
+        self.assertEqual(self.calls["coinitialize"], 1,
+                         "the type was trusted without asking CoInitializeEx")
+
+    def test_a_reported_mta_that_initialises_is_not_refused(self):
+        # The other half, and the case the owner's machine is in: the type says mta, and
+        # CoInitializeEx says S_OK, which means there was no apartment to change from.
+        self.apartment[0] = "mta"
+        self.init_result[0] = self.uia.S_OK
+        automation = self.uia._automation()
+        self.assertIsNotNone(automation)
+        self.assertEqual(self.calls["coinitialize"], 1)
+        self.assertTrue(self.uia._state().owned,
+                        "the apartment this module created was not owned")
 
     def test_a_changed_mode_is_a_refusal_not_a_success(self):
         self.init_result[0] = self.uia.RPC_E_CHANGED_MODE
@@ -1004,6 +1027,34 @@ class TestTheApartmentLedger(unittest.TestCase):
         uia.release_thread()
         self.assertEqual(calls["init"], 0, "an existing apartment was initialised again")
         self.assertEqual(calls["uninit"], 0)
+
+    def test_a_thread_reported_as_mta_that_initialises_owes_one_uninitialise(self):
+        uia, state, calls = self._ledger(code=uia_s_ok(), kind="mta")
+        ok, reason = uia.ensure_apartment()
+        self.assertTrue(ok, reason)
+        self.assertTrue(state.owned, "an apartment created here was not claimed")
+        self.assertEqual(calls["init"], 1)
+        uia.release_thread()
+        self.assertEqual(calls["uninit"], 1)
+
+    def test_a_genuine_mta_owes_nothing_and_is_refused(self):
+        uia, state, calls = self._ledger(code=uia_changed_mode(), kind="mta")
+        ok, reason = uia.ensure_apartment()
+        self.assertFalse(ok)
+        self.assertIn("RPC_E_CHANGED_MODE", reason)
+        self.assertFalse(state.owned)
+        uia.release_thread()
+        self.assertEqual(calls["uninit"], 0)
+
+    def test_the_neutral_apartment_is_still_refused(self):
+        # Unchanged on purpose: the evidence for treating a reported MTA as "not
+        # initialised" is about MTA, and nothing here has seen a neutral thread answer
+        # S_OK. If that is ever observed, this row moves with it.
+        uia, state, calls = self._ledger(code=uia_s_ok(), kind="neutral")
+        ok, reason = uia.ensure_apartment()
+        self.assertFalse(ok)
+        self.assertIn("neutral", reason)
+        self.assertEqual(calls["init"], 0, "a neutral thread was initialised anyway")
 
     def test_a_thread_that_ends_releases_what_it_owned(self):
         from unittest import mock

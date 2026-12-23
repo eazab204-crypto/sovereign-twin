@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 125 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 126 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -602,7 +602,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2170 tests
+None of this is verified on his machine yet. It is verified where it can be: 2174 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -906,7 +906,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2170 tests green in chunks over all 44 modules.
+Local, this session: 2174 tests green in chunks over all 44 modules.
 
 ## F. Capability verification matrix
 
@@ -1061,13 +1061,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-125 commits, then this document, which is the 126th. Its own sha
+126 commits, then this document, which is the 127th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 126.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 127.
 
 ```
 this commit  The report's numbers are this run's numbers
+e974a45 A run's numbers stay that run's, and the checker can tell the two apart
 9ab9c5b The native harness binds its names, and the checker resolves them by scope
 3c8fd95 Section E and rows 12 and 14 cite the run that proves this code
 628a881 The test-decision helper is named as a route, and the numbers check checks numbers
