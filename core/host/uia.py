@@ -122,6 +122,81 @@ APTTYPE_NA = 2
 APTTYPE_MAINSTA = 3
 
 
+class ApartmentObject:
+    """A reference only the thread whose apartment owns it may use or drop.
+
+    A ``CUIAutomation`` and every element it hands out belong to the apartment of the
+    thread that created them. Using one from another thread does not raise: COM either
+    marshals it or the process dies. It died on 2026-12-23 - the Windows suite aborted
+    inside a test that carried an object back to the main thread and released it after
+    the worker's apartment was gone, and a process that aborts cannot report which line
+    did it.
+
+    So the module hands out this instead. It records the thread that created it, and any
+    other thread that reads an attribute or releases it gets ``HostUnavailable`` with both
+    thread ids in the message - an exception where the alternative is a dead process.
+    """
+
+    __slots__ = ("_object", "_thread", "_what")
+
+    def __init__(self, obj: Any, *, what: str = "the automation object") -> None:
+        self._thread = threading.get_ident()
+        self._object = obj
+        self._what = what
+
+    @property
+    def thread(self) -> int:
+        """The thread whose apartment owns the object."""
+        return self._thread
+
+    def _check(self, action: str) -> None:
+        current = threading.get_ident()
+        if current != self._thread:
+            raise HostUnavailable(
+                f"{self._what} belongs to the apartment on thread {self._thread} and "
+                f"was {action} from thread {current}: a COM object may only be used "
+                "and released on the thread whose apartment owns it")
+        if self._object is None and action == "used":
+            # Released is not usable. `close` stays idempotent: a second release of
+            # something already gone is not an error, but a use afterwards is.
+            raise HostUnavailable(
+                f"{self._what} was released on thread {self._thread} and cannot be "
+                "used afterwards")
+
+    def __getattr__(self, name: str) -> Any:
+        self._check("used")
+        return getattr(self._object, name)
+
+    def __repr__(self) -> str:
+        return f"<ApartmentObject {self._what} thread={self._thread}>"
+
+    def close(self) -> None:
+        """Drop the reference, on the owning thread only.
+
+        Refused from another thread *before* the reference is dropped: a refusal that
+        released the object anyway would cause the crash it exists to prevent, so the
+        check comes first and the object stays where it is.
+        """
+        self._check("released")
+        self._object = None
+
+
+def _guard(obj: Any, *, what: str = "the automation object") -> Any:
+    """Wrap an apartment-bound object, once. None and an existing guard pass through.
+
+    Applied where an object crosses out of this module - the automation object that is
+    cached and handed to callers, and the elements the module names - and not to every
+    element it reads on the way down a tree. Measured on 2026-12-23: an attribute read
+    through the guard costs 0.575 us against 0.051 us direct, and a node costs about
+    fifteen reads, so guarding every element of a two-thousand-node tree would add about
+    17 ms per inspection to protect objects that never leave the thread that made them.
+    The objects that do leave are the ones the abort came from, and they are guarded.
+    """
+    if obj is None or isinstance(obj, ApartmentObject):
+        return obj
+    return ApartmentObject(obj, what=what)
+
+
 class _ThreadApartment:
     """What this module knows about one thread's COM apartment.
 
@@ -158,6 +233,10 @@ class _ThreadApartment:
 
     def release(self) -> None:
         """Drop the automation object and give back an apartment this module owns."""
+        if self.automation is not None and isinstance(self.automation, ApartmentObject):
+            # Checked before the reference is dropped: a cross-thread release is the
+            # crash this guard exists for, and refusing it must not release it anyway.
+            self.automation.close()
         self.automation = None
         if not self.owned:
             return
@@ -560,7 +639,8 @@ def _tree_in_apartment(handle: int, max_depth: int = 4) -> Dict[str, Any]:
                 "reason": f"the automation client could not start: {exc}",
                 "nodes": [], "source": "uia"}
     try:
-        element = automation.ElementFromHandle(int(handle))
+        element = _guard(automation.ElementFromHandle(int(handle)),
+                         what="an automation element")
     except Exception as exc:  # noqa: BLE001 - a window with no provider is normal
         return {"available": False,
                 "reason": f"the window has no automation provider: {exc}",
@@ -596,7 +676,8 @@ def _focused_in_apartment() -> Dict[str, Any]:
         return {"available": False, "reason": f"the automation client could not start: {exc}",
                 "element": None, "window_handle": 0, "source": "uia"}
     try:
-        element = automation.GetFocusedElement()
+        element = _guard(automation.GetFocusedElement(),
+                         what="the focused automation element")
     except Exception as exc:  # noqa: BLE001 - a hung or refusing provider is a fact
         return {"available": False, "reason": f"the focused element could not be read: {exc}",
                 "element": None, "window_handle": 0, "source": "uia"}
@@ -724,8 +805,10 @@ def _automation() -> Any:
 
     created = comtypes.client.CreateObject(UIA.CUIAutomation,
                                            interface=UIA.IUIAutomation)
-    state.automation = created
-    return created
+    # Guarded before it is cached, so no caller can hold the raw object: everything that
+    # gets one gets the guard, and the guard refuses another thread.
+    state.automation = _guard(created)
+    return state.automation
 
 
 def _node(element: Any, automation: Any, *, depth: int, max_depth: int) -> Dict[str, Any]:
@@ -802,7 +885,8 @@ def _dialog_flag_in_apartment(handle: int) -> Dict[str, Any]:
         return {"available": False, "dialog": None, "reason": reason}
     try:
         automation = _automation()
-        element = automation.ElementFromHandle(int(handle))
+        element = _guard(automation.ElementFromHandle(int(handle)),
+                         what="an automation element")
         value = element.GetCurrentPropertyValue(IS_DIALOG_PROPERTY_ID)
     except Exception as exc:  # noqa: BLE001 - a provider that refuses is a fact
         return {"available": False, "dialog": None,
@@ -827,7 +911,8 @@ def _legacy_default_in_apartment(handle: int, max_depth: int = 6) -> Dict[str, A
         return {"available": False, "default": None, "count": 0, "reason": reason}
     try:
         automation = _automation()
-        element = automation.ElementFromHandle(int(handle))
+        element = _guard(automation.ElementFromHandle(int(handle)),
+                         what="an automation element")
     except Exception as exc:  # noqa: BLE001
         return {"available": False, "default": None, "count": 0,
                 "reason": f"the window has no automation provider: {exc}"}

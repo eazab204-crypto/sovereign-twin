@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 143 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 144 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -610,7 +610,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2196 tests
+None of this is verified on his machine yet. It is verified where it can be: 2202 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -881,6 +881,7 @@ Everything that is not closed is listed as not approved rather than described as
 | a lease opened against one target and used against another | refused: the decision's digest is minted with the grant and compared at `_send` | `TestALeaseIsBoundToTheTargetItWasOpenedFor` |
 | a command id that names more than one button in the dialog | refused: `activation._one_handler` will not name a control the id does not single out, so Enter asks instead of choosing a handler | `test_two_buttons_that_answer_to_one_command_id_are_refused`, `test_a_default_whose_command_id_is_claimed_twice_is_refused` |
 | a control in a nested dialog labelled with the application's title | refused: the label is the nearest enclosing window, so a button inside "Delete project?" is judged against that dialog | `test_a_button_in_a_nested_dialog_is_labelled_with_that_dialog`, `test_a_click_in_a_nested_dialog_is_labelled_with_that_dialog` |
+| an automation object or element carried to another thread | refused: `uia.ApartmentObject` records the creating thread and raises `HostUnavailable` on use or release from any other, before the reference is dropped | `TestAnApartmentBoundObjectRefusesAnotherThread` |
 | an import of the Win32 layer from outside `core/host` | refused by the structural sweep over `core/` and `scripts/` imports | `tests/test_phase1_input_boundary.py` |
 | a refusal nobody hears about | every refusal is recorded before it is raised, with the operation and the reason | `grants._refuse`, `grants.refusals()` |
 
@@ -985,7 +986,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2196 tests green in chunks over all 44 modules.
+Local, this session: 2202 tests green in chunks over all 44 modules.
 
 ## F. Capability verification matrix
 
@@ -1140,13 +1141,14 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-143 commits, then this document, which is the 144th. Its own sha
+144 commits, then this document, which is the 145th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 144.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 145.
 
 ```
 this commit  The report's numbers are this run's numbers
+2be0ce5 The context label is the nearest window, not the outermost one
 3ad0ae7 A command id that names two buttons no longer names one control
 d844010 Refuse an import of the input layer by a computed name
 4f7638f The policy stops handing out decisions, and a broken assertion from commit 1 is fixed

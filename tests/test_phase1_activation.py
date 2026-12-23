@@ -751,6 +751,96 @@ class TestTheComApartmentLifecycle(unittest.TestCase):
         self.assertEqual(self.calls["created"], 0)
 
 
+class _StandIn:
+    """A stand-in for an apartment-bound COM object: attributes, a method, a value."""
+
+    value = 7
+
+    def call(self) -> int:
+        return 11
+
+
+class TestAnApartmentBoundObjectRefusesAnotherThread(unittest.TestCase):
+    """The guard that turns the abort into an exception, proved on every platform.
+
+    The Windows suite aborted on 2026-12-23 inside a test that carried an automation
+    object back to the main thread and released it after the worker's apartment was
+    gone. A process that aborts reports nothing, so the guard is the only thing that can
+    say which thread did it - and these tests do not need COM to prove the guard.
+    """
+
+    def _elsewhere(self, work):
+        """Run `work` on another thread and return what it raised."""
+        seen: dict = {}
+
+        def run() -> None:
+            try:
+                seen["result"] = work()
+            except BaseException as exc:  # noqa: BLE001 - the exception is the result
+                seen["error"] = exc
+
+        thread = threading.Thread(target=run, name="the-other-thread")
+        thread.start()
+        thread.join(30)
+        self.assertFalse(thread.is_alive(), "the other thread never finished")
+        return seen
+
+    def test_the_owning_thread_uses_it_normally(self):
+        guarded = uia.ApartmentObject(_StandIn(), what="a stand-in")
+        self.assertEqual(guarded.value, 7)
+        self.assertEqual(guarded.call(), 11)
+        self.assertEqual(guarded.thread, threading.get_ident())
+
+    def test_another_thread_cannot_use_it(self):
+        guarded = uia.ApartmentObject(_StandIn(), what="a stand-in")
+        seen = self._elsewhere(lambda: guarded.value)
+        self.assertIsInstance(seen.get("error"), uia.HostUnavailable, seen)
+        message = str(seen["error"])
+        self.assertIn(str(guarded.thread), message)
+        self.assertIn("a stand-in", message)
+        self.assertIn("used", message)
+
+    def test_another_thread_cannot_release_it_and_it_still_works_afterwards(self):
+        guarded = uia.ApartmentObject(_StandIn(), what="a stand-in")
+        seen = self._elsewhere(guarded.close)
+        self.assertIsInstance(seen.get("error"), uia.HostUnavailable, seen)
+        self.assertIn("released", str(seen["error"]))
+        # The refusal must not have released it: that is the crash it exists to prevent.
+        self.assertEqual(guarded.value, 7,
+                         "a refused release dropped the object anyway")
+
+    def test_the_owning_thread_releases_it_and_later_use_is_refused(self):
+        guarded = uia.ApartmentObject(_StandIn(), what="a stand-in")
+        guarded.close()
+        with self.assertRaises(uia.HostUnavailable) as caught:
+            guarded.value
+        self.assertIn("released", str(caught.exception))
+
+    def test_the_apartment_release_refuses_an_object_from_another_thread(self):
+        # A state object holding a guard made on a different thread: `release` must refuse
+        # and leave the reference where it is, rather than dropping it here.
+        seen = self._elsewhere(lambda: uia.ApartmentObject(_StandIn(), what="a stand-in"))
+        foreign = seen["result"]
+        state = uia._state()
+        saved = (state.owned, state.automation, state.reason)
+        try:
+            state.owned = False
+            state.automation = foreign
+            with self.assertRaises(uia.HostUnavailable):
+                state.release()
+            self.assertIs(state.automation, foreign,
+                          "a refused release dropped the reference it refused")
+        finally:
+            state.owned, state.automation, state.reason = saved
+
+    def test_guarding_is_idempotent_and_passes_none_through(self):
+        stand = _StandIn()
+        once = uia._guard(stand)
+        self.assertIsInstance(once, uia.ApartmentObject)
+        self.assertIs(uia._guard(once), once)
+        self.assertIsNone(uia._guard(None))
+
+
 class TestUiAutomationRunsWhereItIsSafe(unittest.TestCase):
     """UI Automation must work when the process's main thread is in an MTA.
 

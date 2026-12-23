@@ -641,7 +641,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2196 tests, no network
+python -m unittest discover -s tests -t .          # 2202 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -795,18 +795,21 @@ the receipt records what ran, what it printed and what the check observed.
   redesign the seal's limitation needs. `tests/test_phase1_boundary_properties.py` holds
   what can be held here: no production module outside `policy.py` may name either
   internal, and the policy may not grow a second sealing path.
-- **An apartment-bound object can be carried out of its thread, and nothing stops it.**
-  `uia._automation()` returns a `CUIAutomation` that belongs to the thread that created
-  it. The module's cache is per-thread and never hands one thread's object to another,
-  so the layer itself is safe - but a caller that keeps a reference and drops it from a
-  different thread, or after the creating thread has given its apartment back, releases
-  a COM object whose apartment no longer exists. That is an access violation with no
-  Python traceback: it takes the whole process, not the call. It happened once in this
-  tree, in a test, and cost a Windows CI run to find. Severity: high for a caller that
-  does it, none for the product's own paths. Workaround: keep the object on its thread,
-  which is what every path here does. Fix path: hand out a proxy that records the
-  creating thread and raises `HostUnavailable` when used or released anywhere else -
-  block 1 work, because it is a small guard with a test that can run on every platform.
+- **An apartment-bound object is now guarded, and the guard is at the boundary.** The
+  module hands out `uia.ApartmentObject`, which records the thread that created it and
+  raises `HostUnavailable` with both thread ids when another thread uses it or releases
+  it - and refuses the release *before* dropping the reference, because a refusal that
+  released it anyway would cause the crash it exists to prevent. The automation object
+  and the elements the module names are guarded; the elements it reads on the way down a
+  tree are not. That is a measured decision, not an omission: an attribute read through
+  the guard costs 0.575 us against 0.051 us direct (2026-12-23, 300,000 reads), a node is
+  about fifteen reads, so guarding every element of a two-thousand-node tree would add
+  about 17 ms per inspection to protect objects that never leave their thread. What the
+  guard does not cover is a caller that takes an *element* out of this module through some
+  future path and uses it elsewhere: the elements that leave are guarded, and a new exit
+  is one `_guard()` call away. Severity of the remainder: low. Workaround: none needed.
+  Fix path: `_guard()` at whatever new exit appears, or a per-element guard if the tree
+  ever grows to the point where 17 ms is affordable and the risk is real.
 - **UI Automation needs `comtypes`**; without it the Win32 control tree is read
   instead, and the receipt says which.
 - **A driver call that hangs is abandoned on a daemon thread** after its timeout;
