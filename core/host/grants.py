@@ -189,7 +189,7 @@ def dispatch(grant: Optional[InputGrant], *, operation: str, digest: str = "",
 
 
 def require_open(grant: Optional[InputGrant], *, operation: str,
-                 command_id: int = 0) -> InputGrant:
+                 command_id: int = 0, digest: str = "") -> InputGrant:
     """The check the event insertion makes: is this grant inside a live dispatch?
 
     This is the boundary itself. It is called by the one function that inserts events,
@@ -220,6 +220,21 @@ def require_open(grant: Optional[InputGrant], *, operation: str,
     # action from the one the owner approved - a dialog's default moving from OK to
     # Delete is exactly that - and it is refused here, at the call that inserts events,
     # not only at the call that opened the lease.
+    # The target the lease was opened for is part of the lease, exactly as the command
+    # is. A send that names a different target, or names none while the lease was bound
+    # to one, is refused here - at the call that inserts the events - so a target that
+    # moved between the approval and the dispatch cannot be sent under the old lease.
+    if live.digest:
+        if not digest:
+            _refuse(
+                f"{operation} was refused: the lease was opened for a target and this "
+                "send names none",
+                operation=operation, presented=grant)
+        if str(live.digest) != str(digest):
+            _refuse(
+                f"{operation} was refused: the lease was opened for a different target "
+                f"({str(live.digest)[:12]}... is not {str(digest)[:12]}...)",
+                operation=operation, presented=grant)
     if live.command_id:
         if not command_id:
             _refuse(

@@ -442,7 +442,7 @@ last_send: Dict[str, Any] = {"sent": 0, "requested": 0, "error": 0, "thread": 0}
 
 
 def _send(inputs: Sequence[INPUT], *, grant: Any = None, operation: str = "",
-          command_id: int = 0) -> int:
+          command_id: int = 0, digest: str = "") -> int:
     """Send one sequence atomically. Returns how many events the OS accepted.
 
     This is the one function that inserts events, so this is where the boundary is: a
@@ -450,7 +450,8 @@ def _send(inputs: Sequence[INPUT], *, grant: Any = None, operation: str = "",
     built. Keys, typed text, clicks and drags all arrive through this call, so guarding
     it guards all of them.
     """
-    grants.require_open(grant, operation=operation, command_id=command_id)
+    grants.require_open(grant, operation=operation, command_id=command_id,
+                        digest=str(digest or ""))
     if not inputs:
         last_send.update({"sent": 0, "requested": 0, "error": 0})
         return 0
@@ -483,7 +484,7 @@ def _key_input(vk: int, *, up: bool = False, scan: int = 0, unicode: bool = Fals
 
 
 def click(x: int, y: int, *, button: str = "left", double: bool = False,
-          grant: Any = None) -> None:
+          grant: Any = None, digest: str = "") -> None:
     down, up = {
         "left": (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
         "right": (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
@@ -494,24 +495,26 @@ def click(x: int, y: int, *, button: str = "left", double: bool = False,
         sequence = sequence + [_mouse_input(down), _mouse_input(up)]
     # The dispatch opens before the pointer moves, so a caller with no grant is refused
     # before any part of the action has happened.
-    with grants.dispatch(grant, operation="mouse.click"):
+    with grants.dispatch(grant, operation="mouse.click", digest=str(digest or "")):
         set_cursor_position(x, y)
-        _send(sequence, grant=grant, operation="mouse.click")
+        _send(sequence, grant=grant, operation="mouse.click", digest=str(digest or ""))
 
 
-def scroll(x: int, y: int, clicks: int, *, grant: Any = None) -> None:
-    with grants.dispatch(grant, operation="mouse.scroll"):
+def scroll(x: int, y: int, clicks: int, *, grant: Any = None, digest: str = "") -> None:
+    with grants.dispatch(grant, operation="mouse.scroll", digest=str(digest or "")):
         set_cursor_position(x, y)
         _send([_mouse_input(MOUSEEVENTF_WHEEL, data=int(clicks) * 120)], grant=grant,
-              operation="mouse.scroll")
+              operation="mouse.scroll", digest=str(digest or ""))
 
 
-def drag(from_x: int, from_y: int, to_x: int, to_y: int, *, grant: Any = None) -> None:
-    with grants.dispatch(grant, operation="mouse.drag"):
+def drag(from_x: int, from_y: int, to_x: int, to_y: int, *, grant: Any = None,
+         digest: str = "") -> None:
+    with grants.dispatch(grant, operation="mouse.drag", digest=str(digest or "")):
         set_cursor_position(from_x, from_y)
         _send([_mouse_input(MOUSEEVENTF_LEFTDOWN),
                _mouse_input(MOUSEEVENTF_MOVE, dx=int(to_x - from_x), dy=int(to_y - from_y)),
-               _mouse_input(MOUSEEVENTF_LEFTUP)], grant=grant, operation="mouse.drag")
+               _mouse_input(MOUSEEVENTF_LEFTUP)], grant=grant, operation="mouse.drag",
+              digest=str(digest or ""))
 
 
 def vk_for(name: str) -> int:
@@ -524,7 +527,7 @@ def vk_for(name: str) -> int:
 
 
 def press_key(name: str, modifiers: Sequence[str] = (), *, grant: Any = None,
-              command_id: int = 0) -> int:
+              command_id: int = 0, digest: str = "") -> int:
     """Press and release a key, and say how many events were actually sent.
 
     The grant check lives here, at the call that inserts the events, so that reaching
@@ -541,20 +544,23 @@ def press_key(name: str, modifiers: Sequence[str] = (), *, grant: Any = None,
     sequence.append(_key_input(key_vk))
     sequence.append(_key_input(key_vk, up=True))
     sequence.extend(_key_input(vk, up=True) for vk in reversed(modifier_vks))
-    with grants.dispatch(grant, operation="key.press", command_id=int(command_id or 0)):
+    with grants.dispatch(grant, operation="key.press", command_id=int(command_id or 0),
+                         digest=str(digest or "")):
         return int(_send(sequence, grant=grant, operation="key.press",
-                         command_id=int(command_id or 0)))
+                         command_id=int(command_id or 0), digest=str(digest or "")))
 
 
-def type_text(text: str, *, interval_ms: int = 0, grant: Any = None) -> int:
+def type_text(text: str, *, interval_ms: int = 0, grant: Any = None,
+              digest: str = "") -> int:
     """Type a string with unicode scan codes, so any script reaches the window."""
     sent = 0
-    with grants.dispatch(grant, operation="text.type"):
-        return _type_text_locked(text, sent, interval_ms=interval_ms, grant=grant)
+    with grants.dispatch(grant, operation="text.type", digest=str(digest or "")):
+        return _type_text_locked(text, sent, interval_ms=interval_ms, grant=grant,
+                                 digest=str(digest or ""))
 
 
 def _type_text_locked(text: str, sent: int, *, interval_ms: int = 0,
-                      grant: Any = None) -> int:
+                      grant: Any = None, digest: str = "") -> int:
     """The typing loop, inside the dispatch the caller opened."""
     for character in str(text):
         code = ord(character)
@@ -568,7 +574,8 @@ def _type_text_locked(text: str, sent: int, *, interval_ms: int = 0,
         else:
             events = [_key_input(0, scan=code, unicode=True)]
             ups = [_key_input(0, scan=code, unicode=True, up=True)]
-        if _send(events + ups, grant=grant, operation="text.type") == len(events) + len(ups):
+        if _send(events + ups, grant=grant, operation="text.type",
+                 digest=str(digest or "")) == len(events) + len(ups):
             sent += 1
         if interval_ms:
             import time as _time

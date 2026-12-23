@@ -412,26 +412,30 @@ class WindowsBackend(HostBackend):
             raise HostUnavailable(f"the pointer could not be moved to ({x}, {y})")
 
     def click(self, x: int, y: int, *, button: str = "left", double: bool = False,
-              grant: Any = None) -> None:
+              grant: Any = None, digest: str = "") -> None:
         if button not in ("left", "right", "middle"):
             raise InvalidArgument(f"button has to be left, right or middle, not {button!r}")
-        winapi.click(int(x), int(y), button=button, double=bool(double), grant=grant)
+        winapi.click(int(x), int(y), button=button, double=bool(double), grant=grant,
+                     digest=str(digest or ""))
 
-    def scroll(self, x: int, y: int, clicks: int, *, grant: Any = None) -> None:
-        winapi.scroll(int(x), int(y), int(clicks), grant=grant)
+    def scroll(self, x: int, y: int, clicks: int, *, grant: Any = None,
+               digest: str = "") -> None:
+        winapi.scroll(int(x), int(y), int(clicks), grant=grant, digest=str(digest or ""))
 
     def drag(self, from_x: int, from_y: int, to_x: int, to_y: int, *,
-             grant: Any = None) -> None:
-        winapi.drag(int(from_x), int(from_y), int(to_x), int(to_y), grant=grant)
+             grant: Any = None, digest: str = "") -> None:
+        winapi.drag(int(from_x), int(from_y), int(to_x), int(to_y), grant=grant,
+                    digest=str(digest or ""))
 
     def press_key(self, key: str, modifiers: Sequence[str] = (), *,
-                  grant: Any = None, command_id: int = 0) -> None:
+                  grant: Any = None, command_id: int = 0, digest: str = "") -> None:
         winapi.press_key(str(key), [str(item) for item in modifiers], grant=grant,
-                         command_id=int(command_id or 0))
+                         command_id=int(command_id or 0), digest=str(digest or ""))
 
     def type_text(self, text: str, *, interval_ms: int = 0,
-                  grant: Any = None) -> int:
-        return int(winapi.type_text(str(text), interval_ms=int(interval_ms), grant=grant))
+                  grant: Any = None, digest: str = "") -> int:
+        return int(winapi.type_text(str(text), interval_ms=int(interval_ms), grant=grant,
+                                    digest=str(digest or "")))
 
     # ------------------------------------------------------------- windows
     def focus_window(self, handle: int) -> None:

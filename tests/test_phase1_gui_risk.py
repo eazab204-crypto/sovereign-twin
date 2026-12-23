@@ -1367,6 +1367,51 @@ class TestThePressCarriesTheCommandItWasDecidedAbout(GuiCase):
         self.assertEqual(minted.call_args.kwargs.get("command_id"), 0)
 
 
+class TestTheGrantCarriesTheTargetItWasApprovedFor(GuiCase):
+    """The decision's digest reaches the grant and the send, not only the approval.
+
+    The policy binds an approval to an action and a target by digest. The grant carries
+    it and the backend presents it, so a target that changed between the approval and the
+    dispatch is refused at the call that inserts the events.
+    """
+
+    def test_the_grant_and_the_send_carry_the_decisions_digest(self):
+        from unittest import mock
+
+        from core.host import grants as grants_module
+
+        self.controls(self.dialog("Choose a colour.",
+                                  self.button("OK", x=300, y=500),
+                                  self.button("Cancel", x=440, y=500, focused=True),
+                                  title="Preferences"))
+        asked = self.agent.request_approval("key.press",
+                                            {"key": "Enter", "window": self.window})
+        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
+        seen = {}
+        real_press = self.backend.press_key
+
+        def spy(key, modifiers=(), *, grant=None, command_id=0, digest=""):
+            seen["digest"] = digest
+            seen["grant_digest"] = getattr(grant, "digest", None)
+            return real_press(key, modifiers, grant=grant, command_id=command_id,
+                              digest=digest)
+
+        with mock.patch.object(grants_module, "mint", wraps=grants_module.mint) as minted:
+            self.backend.press_key = spy
+            try:
+                receipt = self.agent.execute("key.press",
+                                             {"key": "Enter", "window": self.window},
+                                             approval_token=asked["token"])
+            finally:
+                self.backend.press_key = real_press
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+        minted_digest = minted.call_args.kwargs.get("digest")
+        self.assertTrue(minted_digest, "the grant was minted with no target digest")
+        self.assertEqual(seen.get("digest"), minted_digest,
+                         "the send presented a different target from the grant's")
+        self.assertEqual(seen.get("grant_digest"), minted_digest)
+
+
 class TestEnterIsKeptOnlyWhenTheControlAsksForIt(unittest.TestCase):
     """ES_MULTILINE is not enough; Windows gives Enter away without ES_WANTRETURN.
 

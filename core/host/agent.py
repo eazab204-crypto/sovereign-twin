@@ -810,10 +810,13 @@ class WindowsHostAgent:
     def _mouse_click(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         self._revalidate_target("mouse.click", grant,
                                 self._target_now(params["x"], params["y"], operation="mouse.click"))
+        digest = self._decision_digest()
         self.backend.click(int(params["x"]), int(params["y"]),
                            button=str(params.get("button") or "left"),
                            double=bool(params.get("double", False)),
-                           grant=grants.mint(_DECISION_FOR_THIS_CALL.get(), operation="mouse.click"))
+                           grant=grants.mint(_DECISION_FOR_THIS_CALL.get(),
+                                             operation="mouse.click", digest=digest),
+                           digest=digest)
         after = self._target_now(params["x"], params["y"])
         return {"x": int(params["x"]), "y": int(params["y"]),
                 "button": str(params.get("button") or "left"),
@@ -824,8 +827,11 @@ class WindowsHostAgent:
     def _mouse_scroll(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         self._revalidate_target("mouse.scroll", grant,
                                 self._target_now(params["x"], params["y"], operation="mouse.scroll"))
+        digest = self._decision_digest()
         self.backend.scroll(int(params["x"]), int(params["y"]), int(params["clicks"]),
-                            grant=grants.mint(_DECISION_FOR_THIS_CALL.get(), operation="mouse.scroll"))
+                            grant=grants.mint(_DECISION_FOR_THIS_CALL.get(),
+                                              operation="mouse.scroll", digest=digest),
+                            digest=digest)
         return {"x": int(params["x"]), "y": int(params["y"]), "clicks": int(params["clicks"])}
 
     def _mouse_drag(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
@@ -837,11 +843,29 @@ class WindowsHostAgent:
         # against, and that window cannot be a shell.
         self._revalidate_target("mouse.drag", grant,
                                 self._target_now(params["to_x"], params["to_y"], operation="mouse.drag"))
+        digest = self._decision_digest()
         self.backend.drag(int(params["from_x"]), int(params["from_y"]),
                           int(params["to_x"]), int(params["to_y"]),
-                          grant=grants.mint(_DECISION_FOR_THIS_CALL.get(), operation="mouse.drag"))
+                          grant=grants.mint(_DECISION_FOR_THIS_CALL.get(),
+                                            operation="mouse.drag", digest=digest),
+                          digest=digest)
         return {"from_x": int(params["from_x"]), "from_y": int(params["from_y"]),
                 "to_x": int(params["to_x"]), "to_y": int(params["to_y"])}
+
+    @staticmethod
+    def _decision_digest() -> str:
+        """The digest the policy bound this action to, or "" when it bound none.
+
+        The approval covers one action against one target, and the policy's digest is
+        how it says which. The grant carries it and the send presents it, so a target
+        that changed between the approval and the dispatch is refused at the call that
+        inserts the events rather than only where it was re-read.
+        """
+        decision = _DECISION_FOR_THIS_CALL.get()
+        # The digest is on the decision's grant: the policy binds an approval to one
+        # action against one target there, and the authorization object carries it.
+        grant = getattr(decision, "grant", None)
+        return str(getattr(grant, "digest", "") or "")
 
     def _command_id_for(self, handle: int, params: Mapping[str, Any],
                         operation: str) -> int:
@@ -886,11 +910,12 @@ class WindowsHostAgent:
         # The dispatch demands a grant, and the only thing that mints one is the
         # authorisation this call already holds. A caller that reaches the backend
         # without passing through here has nothing to present.
+        digest = self._decision_digest()
         self.backend.press_key(str(params["key"]), modifiers,
                                grant=grants.mint(_DECISION_FOR_THIS_CALL.get(),
                                                  operation="key.press",
-                                                 command_id=command_id),
-                               command_id=command_id)
+                                                 command_id=command_id, digest=digest),
+                               command_id=command_id, digest=digest)
         if handle is not None:
             self._note_key("key.press", params, handle)
         return {"key": str(params["key"]), "modifiers": modifiers, "keys_sent": 1}
@@ -904,11 +929,12 @@ class WindowsHostAgent:
             command_id = self._command_id_for(handle, params, "key.hotkey")
         if not keys:
             raise InvalidArgument("a hotkey needs at least one key")
+        digest = self._decision_digest()
         self.backend.press_key(keys[-1], keys[:-1],
                                grant=grants.mint(_DECISION_FOR_THIS_CALL.get(),
                                                  operation="key.press",
-                                                 command_id=command_id),
-                               command_id=command_id)
+                                                 command_id=command_id, digest=digest),
+                               command_id=command_id, digest=digest)
         if handle is not None:
             self._note_key("key.hotkey", params, handle)
         return {"keys": keys, "keys_sent": 1}
@@ -918,9 +944,12 @@ class WindowsHostAgent:
         if params.get("window") is not None:
             self._focus_for_input(int(params["window"]), grant,
                                   operation="text.type", params=params)
+        digest = self._decision_digest()
         sent = int(self.backend.type_text(
             text, interval_ms=int(params.get("interval_ms", 0) or 0),
-            grant=grants.mint(_DECISION_FOR_THIS_CALL.get(), operation="text.type")))
+            grant=grants.mint(_DECISION_FOR_THIS_CALL.get(), operation="text.type",
+                              digest=digest),
+            digest=digest))
         return {"text": text, "characters_sent": sent, "characters": len(text)}
 
     # -- windows and applications

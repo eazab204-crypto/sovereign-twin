@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 138 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 139 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -610,7 +610,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2184 tests
+None of this is verified on his machine yet. It is verified where it can be: 2189 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -983,7 +983,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2184 tests green in chunks over all 44 modules.
+Local, this session: 2189 tests green in chunks over all 44 modules.
 
 ## F. Capability verification matrix
 
@@ -1138,13 +1138,14 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-138 commits, then this document, which is the 139th. Its own sha
+139 commits, then this document, which is the 140th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 139.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 140.
 
 ```
 this commit  The report's numbers are this run's numbers
+c7f566b A lease is bound to the command it was opened for, and the press carries it
 55b048a The native checks run as their own gate, because they need the foreground
 73ab5e6 Two objects are compared while both are alive, and the suite stops losing the apartment
 bc92af6 An apartment-bound object stops crossing threads, which is what aborted the suite

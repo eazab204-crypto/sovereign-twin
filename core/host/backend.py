@@ -314,7 +314,7 @@ class HostBackend(abc.ABC):
 
     @abc.abstractmethod
     def press_key(self, key: str, modifiers: Sequence[str] = (), *,
-                  grant: Any = None, command_id: int = 0) -> None:
+                  grant: Any = None, command_id: int = 0, digest: str = "") -> None:
         """Send one key press, and say which command it is meant to send.
 
         ``grant`` is not advisory: an implementation must refuse without one it accepts.

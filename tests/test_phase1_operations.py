@@ -245,10 +245,13 @@ class TestTheWindowIsCheckedByWhatItIsNotByItsNumber(OperationsCase):
             if self._when == "focus":
                 self._recycle()
 
-        def type_text(self, text: str, interval_ms: int = 0, *, grant=None) -> int:
-            # A stand-in for the backend has to carry the grant through like the real
-            # one does, or it is testing a backend that no longer exists.
-            sent = self._backend.type_text(text, interval_ms=interval_ms, grant=grant)
+        def type_text(self, text: str, interval_ms: int = 0, *, grant=None,
+                      digest: str = "") -> int:
+            # A stand-in for the backend has to carry the grant and the target digest
+            # through like the real one does, or it is testing a backend that no longer
+            # exists.
+            sent = self._backend.type_text(text, interval_ms=interval_ms, grant=grant,
+                                           digest=digest)
             if self._when == "type":
                 self._recycle()
             return sent

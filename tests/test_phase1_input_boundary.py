@@ -325,5 +325,51 @@ class TestALeaseIsBoundToTheCommandItWasOpenedFor(unittest.TestCase):
             self.assertEqual(winapi._send([], grant=grant, operation="key.press"), 0)
 
 
+class TestALeaseIsBoundToTheTargetItWasOpenedFor(unittest.TestCase):
+    """A grant for one target cannot be sent at another.
+
+    The approval covers an action against a target - this window, this control, this
+    dialog - and the policy's digest is how it says which. The digest is on the grant and
+    the send presents it, so a target that moved between the approval and the dispatch is
+    refused at the call that inserts the events, not only where it was last read.
+    """
+
+    def setUp(self):
+        grants.reset()
+        self.addCleanup(grants.reset)
+
+    def _grant(self, digest: str):
+        return grants.mint(decisions.decision("key.press"), operation="key.press",
+                           digest=digest)
+
+    def test_a_lease_for_one_target_cannot_send_at_another(self):
+        grant = self._grant("target-a")
+        with self.assertRaises(grants.GrantRefused) as caught:
+            with grants.dispatch(grant, operation="key.press", digest="target-a"):
+                winapi._send([], grant=grant, operation="key.press", digest="target-b")
+        self.assertIn("target", str(caught.exception).lower())
+
+    def test_a_lease_bound_to_a_target_refuses_a_send_that_names_none(self):
+        grant = self._grant("target-a")
+        with self.assertRaises(grants.GrantRefused) as caught:
+            with grants.dispatch(grant, operation="key.press", digest="target-a"):
+                winapi._send([], grant=grant, operation="key.press")
+        self.assertIn("names none", str(caught.exception).lower())
+
+    def test_the_target_the_lease_was_opened_for_is_accepted(self):
+        grant = self._grant("target-a")
+        with grants.dispatch(grant, operation="key.press", digest="target-a"):
+            self.assertEqual(winapi._send([], grant=grant, operation="key.press",
+                                          digest="target-a"), 0)
+
+    def test_a_lease_with_no_target_accepts_any_send(self):
+        # A decision that bound no target - a move, a plain press - must not be forced
+        # to invent one.
+        grant = grants.mint(decisions.decision("key.press"), operation="key.press")
+        with grants.dispatch(grant, operation="key.press"):
+            self.assertEqual(winapi._send([], grant=grant, operation="key.press",
+                                          digest="anything"), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

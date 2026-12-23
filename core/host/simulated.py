@@ -400,8 +400,8 @@ class SimulatedBackend(HostBackend):
         self._pointer = self._require_point(x, y)
 
     def click(self, x: int, y: int, *, button: str = "left", double: bool = False,
-              grant: Any = None) -> None:
-        grants.require(grant, operation="mouse.click")
+              grant: Any = None, digest: str = "") -> None:
+        grants.require(grant, operation="mouse.click", digest=str(digest or ""))
         self._call("click", x=x, y=y, button=button, double=double)
         px, py = self._require_point(x, y)
         if button not in ("left", "right", "middle"):
@@ -411,8 +411,9 @@ class SimulatedBackend(HostBackend):
         if target is not None:
             target.clicks.append((px, py, "double" if double else button))
 
-    def scroll(self, x: int, y: int, clicks: int, *, grant: Any = None) -> None:
-        grants.require(grant, operation="mouse.scroll")
+    def scroll(self, x: int, y: int, clicks: int, *, grant: Any = None,
+               digest: str = "") -> None:
+        grants.require(grant, operation="mouse.scroll", digest=str(digest or ""))
         self._call("scroll", x=x, y=y, clicks=clicks)
         px, py = self._require_point(x, y)
         try:
@@ -425,8 +426,8 @@ class SimulatedBackend(HostBackend):
             target.scrolls.append((px, py, amount))
 
     def drag(self, from_x: int, from_y: int, to_x: int, to_y: int, *,
-             grant: Any = None) -> None:
-        grants.require(grant, operation="mouse.drag")
+             grant: Any = None, digest: str = "") -> None:
+        grants.require(grant, operation="mouse.drag", digest=str(digest or ""))
         self._call("drag", from_x=from_x, from_y=from_y, to_x=to_x, to_y=to_y)
         start = self._require_point(from_x, from_y)
         end = self._require_point(to_x, to_y)
@@ -436,8 +437,9 @@ class SimulatedBackend(HostBackend):
             target.clicks.append((end[0], end[1], "drag"))
 
     def press_key(self, key: str, modifiers: Sequence[str] = (), *,
-                  grant: Any = None, command_id: int = 0) -> None:
-        grants.require(grant, operation="key.press", command_id=int(command_id or 0))
+                  grant: Any = None, command_id: int = 0, digest: str = "") -> None:
+        grants.require(grant, operation="key.press", command_id=int(command_id or 0),
+                       digest=str(digest or ""))
         self._call("press_key", key=key, modifiers=tuple(modifiers))
         if not str(key or "").strip():
             raise InvalidArgument("a key name is required")
@@ -448,8 +450,8 @@ class SimulatedBackend(HostBackend):
             self._desktop_keys.append(record)
 
     def type_text(self, text: str, *, interval_ms: int = 0,
-                  grant: Any = None) -> int:
-        grants.require(grant, operation="text.type")
+                  grant: Any = None, digest: str = "") -> int:
+        grants.require(grant, operation="text.type", digest=str(digest or ""))
         self._call("type_text", text=text, interval_ms=interval_ms)
         value = "" if text is None else str(text)
         if not value:
