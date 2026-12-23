@@ -221,6 +221,18 @@ class WindowsBackend(HostBackend):
                 controls = []
             extra = [_control_node(control) for control in controls]
             if extra:
+                # The Win32 children are appended as siblings, so nothing in the tree
+                # encloses them and a walk that inherits the enclosing window's title
+                # finds none - which graded a destructive dialog's OK as an ordinary OK
+                # and sent Enter without a question. They carry the caption of the window
+                # they were read from, because that is the dialog they sit in.
+                try:
+                    caption = winapi.window_text(int(handle))
+                except (OSError, HostError):
+                    caption = ""
+                if caption:
+                    for node in extra:
+                        node.setdefault("dialog", caption)
                 merged = dict(tree)
                 merged["nodes"] = nodes + extra
                 merged["source"] = "uia+win32"

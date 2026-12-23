@@ -1890,3 +1890,73 @@ class TestADestructiveConfirmationCannotBePressedWithoutApproval(GuiCase):
         self.assertEqual(self.backend.window(self.window).keys, [])
 
 
+
+
+class TestAFlatTreeStillSaysWhichDialogTheButtonIsIn(GuiCase):
+    """The tree Windows actually hands over is not always nested.
+
+    `win32.gui_tree` reads UI Automation first and appends the Win32 child list to those
+    nodes *as siblings* when the provider exposes no buttons - which is what a classic
+    dialog looks like on a machine where UIA sees the window and not its controls. A walk
+    that inherits the enclosing window's title finds no enclosing window in that tree, so
+    every button lost its dialog and a destructive dialog's OK was graded ordinary. The
+    Windows job found it: `H2: ... kind identified_safe, destructive False, asks False,
+    the OK button carries ''`.
+    """
+
+    def _flat_delete_project(self):
+        return [
+            {"role": "window", "name": "Delete this project?", "automation_id": "",
+             "rect": {"left": 0, "top": 0, "width": 400, "height": 200},
+             "enabled": True, "visible": True, "patterns": []},
+            {"role": "button", "name": "Delete", "automation_id": "",
+             "rect": {"left": 30, "top": 150, "width": 80, "height": 26},
+             "enabled": True, "visible": True, "patterns": [], "control_id": 6003},
+            {"role": "button", "name": "Cancel", "automation_id": "",
+             "rect": {"left": 130, "top": 150, "width": 80, "height": 26},
+             "enabled": True, "visible": True, "patterns": [], "control_id": 2},
+            {"role": "button", "name": "OK", "automation_id": "",
+             "rect": {"left": 230, "top": 150, "width": 80, "height": 26},
+             "enabled": True, "visible": True, "patterns": [], "control_id": 1},
+        ]
+
+    def test_the_ok_button_carries_the_window_it_was_read_from(self):
+        from core.host import gui
+
+        buttons = gui.buttons_with_dialog(self._flat_delete_project(),
+                                          window_title="Delete this project?")
+        named = [b for b in buttons if b.get("name") == "OK"]
+        self.assertTrue(named, buttons)
+        self.assertEqual(named[0].get("dialog"), "Delete this project?", named[0])
+
+    def test_the_target_the_fallback_names_carries_the_dialog_too(self):
+        """The consequence, not just the label: the resolved target keeps the dialog.
+
+        The simulated backend cannot declare an IDOK fallback, so this drives the
+        resolver the way the Windows backend answers - a dialog, no default, buttons
+        present - with the flat button list the Win32 merge produces.
+        """
+        from core.host import activation, gui
+
+        buttons = gui.buttons_with_dialog(self._flat_delete_project(),
+                                          window_title="Delete this project?")
+        observation = activation.EnterObservation(
+            available=True, dialog=True, dialog_source="class", default=None,
+            default_source="none", buttons_present=True)
+        target = activation.resolve("Enter", (), focused=None,
+                                    observation=observation,
+                                    window_title="Delete this project?", buttons=buttons)
+        self.assertIsNotNone(target)
+        self.assertEqual(target.kind, "dialog_default", target.kind)
+        self.assertEqual((target.control or {}).get("control_id"), 1, target.control)
+        self.assertEqual(target.dialog_title, "Delete this project?",
+                         "the target the IDOK fallback named lost the dialog")
+        self.assertTrue(target.dialog, "the target is not marked as a dialog at all")
+
+    def test_a_destructive_dialog_in_a_flat_tree_still_asks(self):
+        self.controls(*self._flat_delete_project())
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window})
+        self.assertTrue(receipt["gui"]["destructive"], receipt["gui"])
+        self.assertEqual(receipt["status"], Status.APPROVAL_REQUIRED, receipt)
+        self.assertEqual(self.backend.window(self.window).keys, [],
+                         "Enter reached a destructive dialog in a flat tree")

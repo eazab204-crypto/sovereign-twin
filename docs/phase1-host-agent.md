@@ -700,7 +700,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2321 tests, no network
+python -m unittest discover -s tests -t .          # 2324 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -1037,6 +1037,16 @@ phase cannot come to depend on the current implementation by accident.
   harmless is judged by the text node instead - `dialog_text_of` reads those, and the
   grade is the worse of the two. Severity: low; both signals are read. Workaround: none.
   Fix path: none needed.
+- **A tree is not always nested, and the label cannot depend on it.** `win32.gui_tree`
+  reads UI Automation first and appends the Win32 child list to those nodes *as siblings*
+  when the provider exposes no buttons - what a classic dialog looks like when UIA sees the
+  window and not its controls. In that tree nothing encloses the buttons, so a walk that
+  only inherits from parents found no dialog for any of them and a destructive dialog's OK
+  was graded ordinary: `H2` on the Windows job recorded `kind identified_safe,
+  destructive False, asks False, the OK button carries ''`. Closed in two places -
+  `buttons_with_dialog` takes the title of the window the nodes were read from and uses it
+  for a button with no enclosing window, and the Win32 children the merge adds carry that
+  caption themselves. A destructive dialog now asks whichever shape the tree arrives in.
 - **A command id can name more than one button, and the layer cannot tell which handler
   it reaches.** The layer reads a caption, a control id and the command id Windows sends;
   the handler behind that id is the application's. When two buttons in the dialog answer

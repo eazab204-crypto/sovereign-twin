@@ -831,7 +831,8 @@ def _nearest_window(chain: Sequence[Mapping[str, Any]]) -> str:
     return label
 
 
-def buttons_with_dialog(nodes: Sequence[Mapping[str, Any]]) -> list:
+def buttons_with_dialog(nodes: Sequence[Mapping[str, Any]],
+                        window_title: str = "") -> list:
     """Every button in the tree, each carrying the title of the dialog it sits in.
 
     A button called OK is harmless in a settings dialog and destructive in "Delete
@@ -839,8 +840,17 @@ def buttons_with_dialog(nodes: Sequence[Mapping[str, Any]]) -> list:
     button the layer names for another reason - the default, or the IDOK fallback - needs
     it too, or the classification judges the caption alone and calls a destructive
     confirmation ordinary.
+
+    ``window_title`` is the title of the window these nodes were read from, and it is the
+    answer for a button with no enclosing window in the tree at all. That is not a
+    hypothetical: ``win32.gui_tree`` appends the Win32 child list to the UI Automation
+    nodes *as siblings* when the provider exposes no buttons, so the tree of a classic
+    dialog arrives flat - the dialog's own node plus its buttons beside it - and a walk
+    that only inherits from parents finds no dialog for any of them. A destructive dialog
+    then graded its OK ordinary and Enter was sent without a question.
     """
     found: list = []
+    fallback = str(window_title or "").strip()
 
     def walk(items: Sequence[Mapping[str, Any]], dialog: str = "") -> None:
         for node in items or ():
@@ -849,6 +859,8 @@ def buttons_with_dialog(nodes: Sequence[Mapping[str, Any]]) -> list:
                 copy = dict(node)
                 if label and not copy.get("dialog"):
                     copy["dialog"] = label
+                if not copy.get("dialog") and fallback:
+                    copy["dialog"] = fallback
                 found.append(copy)
             walk(node.get("children") or (), label)
 

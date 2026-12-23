@@ -580,7 +580,7 @@ class WindowsHostAgent:
                 window_title=window_title,
                 # The buttons, so the fallback Enter uses with no default - IDOK - can
                 # be named instead of guessed at from the focused control.
-                buttons=gui_module.buttons_with_dialog(nodes))
+                buttons=gui_module.buttons_with_dialog(nodes, window_title=window_title))
         if element is None and not tree.get("available"):
             judged = gui_module.classify_key(
                 key, modifiers,
