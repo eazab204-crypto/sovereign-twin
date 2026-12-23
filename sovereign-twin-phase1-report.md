@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 134 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 135 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1122,13 +1122,14 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-134 commits, then this document, which is the 135th. Its own sha
+135 commits, then this document, which is the 136th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 135.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 136.
 
 ```
 this commit  The report's numbers are this run's numbers
+acb8163 The COM sequence that aborted the suite gets its own process and its own evidence
 7edefe5 The Windows job installs comtypes and asks the runner what it can actually do
 5af3385 The documents stop claiming a desktop the CI jobs never tried to reach
 7d72dfd The Delete-Project regression set now fails when the button loses its dialog

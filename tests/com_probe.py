@@ -13,6 +13,12 @@ The sequence is the one in
 an automation object created on the main thread, then `_automation()` called on a worker
 thread that has no apartment of its own, three times, then the apartment type read on
 both threads.
+
+One thing this does **not** do, and it is the thing that aborted the suite: it never
+hands an apartment-bound object from one thread to another. The old test returned the
+three objects to the caller, the worker ended and uninitialised its apartment, and the
+surviving references were then released on a thread with no apartment - an access
+violation with no traceback. Only identities cross threads here.
 """
 
 from __future__ import annotations

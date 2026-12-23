@@ -699,6 +699,14 @@ def _automation() -> Any:
     across threads would marshal every call or fail; and a creation failure caches
     nothing, so a later attempt retries against the same apartment.
 
+    The object belongs to the thread that made it. ``threading.local`` keeps one per
+    thread, and nothing here hands one to another thread: a ``CUIAutomation`` is
+    apartment-bound, and a reference that outlives its apartment and is released from a
+    thread with none is an access violation, not an exception. Three tests used to return
+    the object from a worker thread and did exactly that; the Windows suite aborted
+    inside one of them on 2026-12-23 until they were changed to compare identities
+    instead. Callers must keep the object on its own thread for the same reason.
+
     Checked against ``comtypes``' own source rather than its documentation: its
     ``__init__`` calls ``CoInitializeEx()`` at import time for the importing thread
     only, ``CoInitialize()`` is that same call with the apartment-threaded flag, and

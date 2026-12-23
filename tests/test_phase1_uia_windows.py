@@ -459,7 +459,10 @@ class TestRealUiAutomation(unittest.TestCase):
                 dropped += 1
                 kind, _ = uia._apartment_type()
             try:
-                seen["object"] = uia._automation()
+                # The object stays on the thread that made it: only its identity
+                # leaves. See the note in
+                # test_repeated_access_reuses_one_object_and_leaves_the_apartment_alone.
+                seen["object_id"] = id(uia._automation())
             except Exception as exc:  # noqa: BLE001 - the reason is the result
                 seen["error"] = str(exc)
             finally:
@@ -471,8 +474,8 @@ class TestRealUiAutomation(unittest.TestCase):
         thread.start()
         thread.join(timeout=20)
         self.assertNotIn("error", seen, seen.get("error"))
-        self.assertIsNot(seen.get("object"), uia._automation(),
-                         "two threads share one apartment-bound object")
+        self.assertNotEqual(seen.get("object_id"), id(uia._automation()),
+                            "two threads share one apartment-bound object")
         self._report("a second thread initialises its own apartment", True,
                      "one object per thread")
 
@@ -1785,9 +1788,12 @@ class TestRealComApartment(unittest.TestCase):
         from core.host import uia
 
         def work():
-            # Flushed line by line: when this sequence aborted the whole process in CI
-            # on 2026-12-23 there was no traceback, and the last printed line is what
-            # says how far it got.
+            # The comparison happens here, on the thread that made the objects, and only
+            # plain values leave. A CUIAutomation is apartment-bound: handing it to the
+            # caller and letting this thread end leaves references whose apartment no
+            # longer exists, and releasing one of those from a thread with no apartment
+            # is what aborted the whole Windows suite in CI on 2026-12-23 - exit code 1,
+            # no traceback. The object never crosses a thread now.
             import os
             print(f"diag com: worker thread {threading.get_ident()}", flush=True)
             first = uia._automation()
@@ -1799,28 +1805,30 @@ class TestRealComApartment(unittest.TestCase):
             kind_after, _ = uia._apartment_type()
             print(f"diag com: three objects, same {first is third}, apartment "
                   f"{kind_before} -> {kind_after}, process {os.getpid()}", flush=True)
-            return first, second, third, kind_before, kind_after
+            return {"same": first is second is third, "kind_before": kind_before,
+                    "kind_after": kind_after}
 
         seen = self._thread(work)
         self.assertNotIn("error", seen, seen.get("error"))
-        first, second, third, kind_before, kind_after = seen["result"]
+        result = seen["result"]
         self._report("repeated access reuses one object and leaves the apartment alone",
-                     first is second and second is third and kind_before == kind_after,
-                     f"same object {first is third}, apartment {kind_before} -> "
-                     f"{kind_after}")
-        self.assertIs(first, third)
+                     result["same"] and result["kind_before"] == result["kind_after"],
+                     f"same object {result['same']}, apartment "
+                     f"{result['kind_before']} -> {result['kind_after']}")
+        self.assertTrue(result["same"])
 
     def test_two_threads_get_two_objects_and_never_share_one(self):
         from core.host import uia
 
-        one = self._thread(lambda: uia._automation())
-        two = self._thread(lambda: uia._automation())
+        # Identity only: the objects stay on the threads that made them.
+        one = self._thread(lambda: id(uia._automation()))
+        two = self._thread(lambda: id(uia._automation()))
         self.assertNotIn("error", one, one.get("error"))
         self.assertNotIn("error", two, two.get("error"))
         self._report("two worker threads get two automation objects",
-                     one["result"] is not two["result"],
-                     f"{id(one['result'])} vs {id(two['result'])}")
-        self.assertIsNot(one["result"], two["result"])
+                     one["result"] != two["result"],
+                     f"{one['result']} vs {two['result']}")
+        self.assertNotEqual(one["result"], two["result"])
 
     def test_a_thread_that_ends_leaves_this_thread_untouched(self):
         from core.host import uia
