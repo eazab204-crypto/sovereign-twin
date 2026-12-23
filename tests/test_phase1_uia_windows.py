@@ -38,6 +38,7 @@ import time
 import unittest
 from ctypes import wintypes
 
+from core.host import grants, winapi
 from tests import decisions
 
 ON_WINDOWS = sys.platform == "win32"
@@ -495,8 +496,6 @@ class TestRealUiAutomation(unittest.TestCase):
                      f"{flag}")
 
     def test_the_dialog_manager_names_the_default_button(self):
-        from core.host import grants
-
         named = self.dialog.default_id()
         self._report("DM_GETDEFID answers with the default button's id",
                      named == IDOK, f"DM_GETDEFID={named}, expected {IDOK}")

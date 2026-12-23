@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 123 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 124 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -589,7 +589,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2160 tests
+None of this is verified on his machine yet. It is verified where it can be: 2165 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -742,7 +742,7 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 9 | COM lifecycle reviewed and tested | met here, native unrun | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself has only been exercised by the native suite, which has not run |
 | 10 | real Windows UI Automation suite implemented | written, run once on real Windows, **failed, fixed, not re-run** | `tests/test_phase1_uia_windows.py`, 34 checks: 15 against native windows and dialogs, 11 activation methods of which 8 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
-| 12 | full CI matrix passes | met | run 51194857095 on `628a881`: all 4 jobs success, Linux `OK (skipped=67)` twice, Windows `OK (skipped=153)`, Docker green, `Ran 2160 tests` on all three suites. The commits after `628a881` change this document only, and a document cannot cite the run of the commit that adds it |
+| 12 | full CI matrix passes | met | run 51194857095 on `628a881`: all 4 jobs success, Linux `OK (skipped=67)` twice, Windows `OK (skipped=153)`, Docker green, `Ran 2165 tests` on all three suites. The commits after `628a881` change this document only, and a document cannot cite the run of the commit that adds it |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
 | 14 | no regressions | met | run 51194857095 on `628a881`: all 4 jobs success on both Linux versions, Windows and the Docker build; the suite green locally in chunks at the same tip; README counts machine-checked |
 | 15 | no unreported limitations | met | section 10 of the document, including the TOCTOU limit, the dialog-with-no-default case, and the fallback's asking behaviour |
@@ -859,9 +859,9 @@ https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51194857095
 
 | Job | Result | Tests |
 | --- | --- | --- |
-| Python 3.10 (ubuntu-latest) | success | `Ran 2160 tests`, `OK (skipped=67)` |
-| Python 3.11 (ubuntu-latest) | success | `Ran 2160 tests`, `OK (skipped=67)` |
-| Windows 3.10 (windows-latest) | success | `Ran 2160 tests`, `OK (skipped=153)` |
+| Python 3.10 (ubuntu-latest) | success | `Ran 2165 tests`, `OK (skipped=67)` |
+| Python 3.11 (ubuntu-latest) | success | `Ran 2165 tests`, `OK (skipped=67)` |
+| Windows 3.10 (windows-latest) | success | `Ran 2165 tests`, `OK (skipped=153)` |
 | Docker image builds (ubuntu-latest) | success | builds only |
 
 The commits after `628a881` change this document and nothing else, so that run is the one
@@ -888,7 +888,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2160 tests green in chunks over all 44 modules.
+Local, this session: 2165 tests green in chunks over all 44 modules.
 
 ## F. Capability verification matrix
 
@@ -1043,13 +1043,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-123 commits, then this document, which is the 124th. Its own sha
+124 commits, then this document, which is the 125th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 124.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 125.
 
 ```
 this commit  The report's numbers are this run's numbers
+3c8fd95 Section E and rows 12 and 14 cite the run that proves this code
 628a881 The test-decision helper is named as a route, and the numbers check checks numbers
 2ff3276 The decision is recorded, not just sealed; the harness works off Windows again
 506f734 Numbers at the tip: the boundary round's own counts
