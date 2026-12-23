@@ -176,9 +176,12 @@ class TestTheRunSealsWhatItProved(unittest.TestCase):
         self.assertFalse((self.root / ".workforce" / "pulls").exists())
 
     def test_a_run_that_stops_before_a_commit_seals_nothing(self):
+        # A body the derivation refuses and no repair callable: the run stops at the
+        # verify step, so there is no commit to seal.
         outcome = self.runner({"base": "main", "head": "b", "title": "t", "body": "b"}
-                              ).run(plan_for(WorkRequest(objective="fix add", path="calc.py",
-                                                         change=WRONG_FIX)))
+                              ).run(plan_for(WorkRequest(
+                                  objective="fix add", path="calc.py",
+                                  change="def add(a, b):\n    total = a * b\n    return total\n")))
         self.assertFalse(outcome.completed)
         self.assertEqual(outcome.record.sealed, {})
         self.assertFalse((self.root / ".workforce" / "pulls").exists())

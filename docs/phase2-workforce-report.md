@@ -109,7 +109,7 @@ All numbers below were produced by running the commands, not by reading the code
 | Evidence | Result |
 | --- | --- |
 | tests in the tree | 2435 (43 of them native acceptance tests that discovery does not collect; discovery collects 2392) |
-| `python3 -m unittest discover` | run in four chunks on this branch: 536 OK (3 skips), 691 OK, 655 OK, 460 OK |
+| the whole suite | 54 test modules, run in five chunks over every module in the tree: 523 OK (3 skips), 325 OK, 903 OK, 322 OK, 321 OK - 2394 tests |
 | `python3 scripts/phase1_numbers.py --check` | OK |
 | `python3 scripts/workforce_demo.py` | completes; the run ends with a prepared commit and `opened: false` |
 | `python3 scripts/workforce_criteria_demo.py` | 9 PASS, 1 UNVERIFIED (criterion 10, see below) |
