@@ -644,7 +644,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2207 tests, no network
+python -m unittest discover -s tests -t .          # 2213 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -825,8 +825,18 @@ the receipt records what ran, what it printed and what the check observed.
   ever grows to the point where 17 ms is affordable and the risk is real.
 - **UI Automation needs `comtypes`**; without it the Win32 control tree is read
   instead, and the receipt says which.
-- **A driver call that hangs is abandoned on a daemon thread** after its timeout;
-  the thread can outlive the receipt. The receipt says `abandoned_thread`.
+- **A driver call that hangs is abandoned on a daemon thread** after its timeout; the
+  thread can outlive the receipt, and the receipt says `abandoned_thread` with the target.
+  Nothing in Python can cancel it, so what is guaranteed is the layer's own behaviour: the
+  abandoned call is bound to its window, and a second operation on that window is refused
+  while the call is alive (`_require_nothing_abandoned`), so the layer never writes a
+  receipt on top of an action it no longer controls. A UI Automation call that hangs
+  quarantines its thread the same way - the worker is marked poisoned, recorded in
+  `uia.abandoned_workers()`, and the next call gets a fresh thread instead of queueing
+  behind the hang and timing out too. What remains: the abandoned call itself still runs,
+  and a request that never started is dropped rather than run. Severity: moderate for a
+  provider that hangs on a window the owner is still using. Workaround: none needed.
+  Fix path: an out-of-process driver, where the call can be killed with its process.
 - **8.3 short names and trailing spaces** in a path are normalised where this
   process can see the disk; a path that does not exist yet is compared through
   its nearest existing ancestor.

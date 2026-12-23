@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -1533,6 +1534,86 @@ class TestAKeyIsOnlySentWhileTheTargetIsInFront(GuiCase):
         self.assertEqual(receipt["status"], Status.FAILED, receipt)
         self.assertIn("foreground", receipt["error"]["message"], receipt)
         self.assertEqual(self.backend.window(self.window).keys, [])
+
+
+class TestAnAbandonedCallBlocksTheNextOneOnThatWindow(GuiCase):
+    """A call that hangs is left running in the OS, so the next one must not build on it.
+
+    Python cannot cancel a Win32 call. What the layer can decide is whether to start a
+    second operation on the same window while the first may still act: an Enter abandoned
+    at the timeout can land afterwards, and a receipt written on top of it would describe
+    an action the layer no longer controls.
+    """
+
+    def setUp(self):
+        super().setUp()
+        from dataclasses import replace
+
+        from core.host import risk as risk_module
+
+        # A short budget, so the test measures the rule and not the wait.
+        self._spec = risk_module.OPERATIONS["key.press"]
+        risk_module.OPERATIONS["key.press"] = replace(self._spec, timeout_s=0.05)
+        self.addCleanup(risk_module.OPERATIONS.__setitem__, "key.press", self._spec)
+
+    def _approved(self):
+        asked = self.agent.request_approval("key.press", {"key": "Enter",
+                                                          "window": self.window})
+        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
+        return asked
+
+    def test_a_second_press_on_the_same_window_is_refused_while_the_first_is_alive(self):
+        release = threading.Event()
+        real = self.backend.press_key
+
+        def hangs(*args, **kwargs):
+            release.wait(10)
+            return real(*args, **kwargs)
+
+        self.backend.press_key = hangs
+        asked = self._approved()
+        try:
+            first = self.agent.execute("key.press", {"key": "Enter", "window": self.window},
+                                       approval_token=asked["token"])
+            self.assertEqual(first["status"], Status.TIMED_OUT, first)
+            self.assertTrue(first["error"]["detail"]["abandoned_thread"], first["error"])
+            # The abandoned call is still alive, so a second operation on that window is
+            # not started: its receipt could not describe what the first will do.
+            asked_again = self._approved()
+            second = self.agent.execute("key.press",
+                                        {"key": "Enter", "window": self.window},
+                                        approval_token=asked_again["token"])
+            self.assertEqual(second["status"], Status.FAILED, second)
+            self.assertIn("abandoned", second["error"]["message"], second)
+            self.assertEqual(self.backend.window(self.window).keys, [],
+                             "a key was sent while an abandoned call held the window")
+        finally:
+            release.set()
+
+    def test_another_window_is_not_blocked_by_an_abandoned_call(self):
+        other = self.backend.add_window("Notes")
+        release = threading.Event()
+        real = self.backend.press_key
+
+        def hangs(*args, **kwargs):
+            release.wait(10)
+            return real(*args, **kwargs)
+
+        self.backend.press_key = hangs
+        asked = self._approved()
+        try:
+            first = self.agent.execute("key.press", {"key": "Enter", "window": self.window},
+                                       approval_token=asked["token"])
+            self.assertEqual(first["status"], Status.TIMED_OUT, first)
+        finally:
+            self.backend.press_key = real
+            release.set()
+        asked_again = self.agent.request_approval("key.press", {"key": "Enter",
+                                                                "window": other})
+        self.assertTrue(self.agent.policy.grant_approval(asked_again["token"]))
+        second = self.agent.execute("key.press", {"key": "Enter", "window": other},
+                                    approval_token=asked_again["token"])
+        self.assertEqual(second["status"], Status.VERIFIED_SUCCESS, second)
 
 
 class TestADestructiveConfirmationCannotBePressedWithoutApproval(GuiCase):

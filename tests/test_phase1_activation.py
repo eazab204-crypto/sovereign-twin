@@ -841,6 +841,96 @@ class TestAnApartmentBoundObjectRefusesAnotherThread(unittest.TestCase):
         self.assertIsNone(uia._guard(None))
 
 
+class TestTheAutomationThreadUnderRepetitionAndAHang(unittest.TestCase):
+    """One worker, many calls; and what happens when one of them never returns.
+
+    A hang inside a Win32 or COM call cannot be cancelled from Python. What can be
+    decided is what the module does next: before this, the abandoned request stayed at
+    the head of the queue and every later call queued behind it and timed out too, so one
+    hung provider turned UI Automation off for the rest of the process without saying so.
+    """
+
+    def setUp(self):
+        self.saved = uia._STA_WORKER
+        uia._STA_WORKER = None
+        self.workers = []
+        self.addCleanup(self._cleanup)
+
+    def _cleanup(self):
+        for worker in self.workers:
+            worker.stop(0.2)
+        uia._STA_WORKER = self.saved
+
+    def _worker(self):
+        worker = uia._sta_worker()
+        self.workers.append(worker)
+        return worker
+
+    def test_many_calls_on_one_thread_are_all_answered_and_the_thread_is_reused(self):
+        worker = self._worker()
+        for number in range(50):
+            self.assertEqual(worker.call(lambda n=number: n * 2), number * 2)
+        self.assertIs(uia._sta_worker(), worker,
+                      "a second call built a second thread")
+        self.assertFalse(worker.poisoned)
+        mine = [entry for entry in uia.abandoned_workers()
+                if entry["thread"] == int(worker._thread.ident or 0)]
+        self.assertEqual(mine, [], "a worker that answered was recorded as abandoned")
+
+    def test_a_failure_inside_a_call_is_raised_and_the_thread_keeps_working(self):
+        worker = self._worker()
+
+        def explode() -> None:
+            raise ValueError("the provider said no")
+
+        with self.assertRaises(ValueError):
+            worker.call(explode)
+        self.assertEqual(worker.call(lambda: "still here"), "still here")
+        self.assertFalse(worker.poisoned)
+
+    def test_a_hung_call_quarantines_the_thread_and_the_next_call_gets_a_new_one(self):
+        from core.host.errors import HostUnavailable
+
+        worker = self._worker()
+        self.assertEqual(worker.call(lambda: "answered"), "answered")
+        release = threading.Event()
+        try:
+            with self.assertRaises(HostUnavailable) as caught:
+                worker.call(release.wait, timeout=0.05)
+        finally:
+            release.set()
+        self.assertIn("abandoned", str(caught.exception))
+        self.assertTrue(worker.poisoned, "a thread stuck in a call was left in service")
+        mine = [entry for entry in uia.abandoned_workers()
+                if entry["thread"] == int(worker._thread.ident or 0)]
+        self.assertEqual(len(mine), 1, mine)
+        self.assertEqual(mine[0]["timeout_s"], 0.05)
+        # And the quarantined thread takes nothing further, so nothing queues behind it.
+        with self.assertRaises(HostUnavailable):
+            worker.call(lambda: "never")
+        fresh = self._worker()
+        self.assertIsNot(fresh, worker, "the quarantined thread was handed out again")
+        self.assertEqual(fresh.call(lambda: "fresh"), "fresh")
+
+    def test_a_request_dropped_before_it_started_leaves_the_thread_in_service(self):
+        from core.host.errors import HostUnavailable
+
+        worker = self._worker()
+        release = threading.Event()
+        # One call occupies the thread; the second is still in the queue when it gives up.
+        worker._queue.put_nowait((release.wait, {}, threading.Event()))
+        ran = []
+        try:
+            with self.assertRaises(HostUnavailable):
+                worker.call(lambda: ran.append(1), timeout=0.05)
+        finally:
+            release.set()
+        self.assertFalse(worker.poisoned,
+                         "a request that never started should not condemn the thread")
+        self.assertEqual(worker.call(lambda: "after"), "after")
+        self.assertEqual(ran, [], "a request nobody waited for was still run")
+
+
 class TestUiAutomationRunsWhereItIsSafe(unittest.TestCase):
     """UI Automation must work when the process's main thread is in an MTA.
 

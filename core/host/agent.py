@@ -282,8 +282,35 @@ class WindowsHostAgent:
                 f"it was handed {type(grant).__name__}")
         grant.consume(operation, parameters)
 
+    def _require_nothing_abandoned(self, target: Any, operation: str) -> None:
+        """Refuse to start a second operation on a target an abandoned one still holds.
+
+        A driver call that does not answer is left running in the operating system, and
+        it may still act: an Enter abandoned at the timeout can land after the receipt
+        said it did not. Running the next operation on the same window while that one is
+        alive is how two actions overlap on one target, and the second one's receipt
+        cannot describe what the first is about to do. Nothing here can cancel the first
+        call; what it can do is not build on top of it.
+        """
+        if target is None:
+            return
+        lock = getattr(self, "_abandoned_lock", None)
+        if lock is None:
+            return
+        with lock:
+            alive = {key: thread for key, thread in self._abandoned.items()
+                     if thread.is_alive()}
+            self._abandoned.clear()
+            self._abandoned.update(alive)
+        stuck = alive.get(int(target))
+        if stuck is not None:
+            raise VerificationFailed(
+                f"an earlier {operation} on window {target} was abandoned while it was "
+                "still running in the operating system, and it may act at any moment; "
+                "nothing new was sent to that window")
+
     def _timeout_call(self, operation: str, timeout_s: float,
-                      call: Callable[[], Any]) -> Any:
+                      call: Callable[[], Any], target: Any = None) -> Any:
         """Run one driver call under a wall-clock budget.
 
         A Win32 call that hangs cannot be cancelled from Python, so the thread is
@@ -307,11 +334,19 @@ class WindowsHostAgent:
         thread.start()
         thread.join(max(0.05, float(timeout_s)))
         if thread.is_alive():
+            if target is not None:
+                lock = getattr(self, "_abandoned_lock", None)
+                if lock is None:
+                    lock = threading.Lock()
+                    self._abandoned_lock = lock
+                    self._abandoned = {}
+                with lock:
+                    self._abandoned[int(target)] = thread
             raise OperationTimeout(
                 f"{operation} did not finish inside {timeout_s} s; the call was abandoned "
                 "and may still be running in the operating system",
                 detail={"operation": operation, "timeout_s": float(timeout_s),
-                        "abandoned_thread": True})
+                        "abandoned_thread": True, "target": target})
         if "error" in box:
             raise box["error"]
         return box.get("value")
@@ -561,9 +596,12 @@ class WindowsHostAgent:
         if handler is None:
             raise PolicyDenied(f"{operation} is classified but has no implementation")
         spec = risk_module.OPERATIONS[operation]
+        target = params.get("window") if isinstance(params, Mapping) else None
+        self._require_nothing_abandoned(target, operation)
         try:
             return self._timeout_call(operation, spec.timeout_s,
-                                      lambda: handler(self, params, grant))
+                                      lambda: handler(self, params, grant),
+                                      target=target)
         finally:
             _DECISION_FOR_THIS_CALL.reset(token)
 

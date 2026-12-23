@@ -21,6 +21,7 @@ from __future__ import annotations
 import os
 import queue
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.host.errors import HostUnavailable
@@ -429,6 +430,7 @@ class _StaWorker:
         self._queue: "queue.Queue" = queue.Queue(maxsize=self.MAX_PENDING)
         self._ready = threading.Event()
         self._closed = False
+        self.poisoned = False
         self.apartment = "not started"
         self.code = 0
         self._thread = threading.Thread(target=self._run, name=name, daemon=True)
@@ -475,6 +477,10 @@ class _StaWorker:
                     # behind it.
                     done.set()
                     continue
+                # Recorded before the call, so a caller that gives up can tell a request
+                # that never started (skipped, worker still good) from one that is inside
+                # a call Python cannot interrupt (worker quarantined).
+                box["started"] = True
                 try:
                     box["result"] = work()
                 except BaseException as exc:  # noqa: BLE001 - handed to the caller
@@ -489,6 +495,10 @@ class _StaWorker:
                     pass
 
     def call(self, work: Any, timeout: float = 30.0) -> Any:
+        if self.poisoned:
+            raise HostUnavailable(
+                f"the {self.name} thread was abandoned after a call did not answer and "
+                "takes no further requests; a new thread is used instead")
         if self._closed or not self._thread.is_alive():
             raise HostUnavailable(f"the {self.name} thread is not running")
         box: Dict[str, Any] = {}
@@ -500,8 +510,29 @@ class _StaWorker:
                 f"the {self.name} thread already has {self.MAX_PENDING} requests "
                 "waiting; this one was not queued") from None
         if not done.wait(timeout):
+            # The work is inside a call Python cannot interrupt. Marking the request
+            # abandoned stops it running if it has not started; marking the *worker*
+            # poisoned is what stops the next caller queueing behind a call that may
+            # never return, which used to turn one hang into a module that timed out for
+            # the rest of the process.
             box["abandoned"] = True
-            raise HostUnavailable(f"the {self.name} thread did not answer in {timeout} s")
+            if box.get("started"):
+                # Inside a call that cannot be interrupted: this thread is gone for good,
+                # and every later request would queue behind it and time out too.
+                self.poisoned = True
+                with _ABANDONED_LOCK:
+                    _ABANDONED.append({"name": self.name,
+                                       "thread": int(self._thread.ident or 0),
+                                       "timeout_s": float(timeout),
+                                       "at": round(time.monotonic(), 3)})
+                raise HostUnavailable(
+                    f"the {self.name} thread did not answer in {timeout} s; it has been "
+                    "abandoned, the call may still be running in the operating system, "
+                    "and a new thread is used for later work")
+            # Not started yet: the worker skips it, and it is still usable.
+            raise HostUnavailable(
+                f"the {self.name} thread did not answer in {timeout} s and the request "
+                "was dropped before it ran")
         if "error" in box:
             raise box["error"]
         return box.get("result")
@@ -517,13 +548,25 @@ class _StaWorker:
 _STA_WORKER: Optional[_StaWorker] = None
 _STA_LOCK = threading.Lock()
 
+#: Workers that were given up on, with the request that hung them. A thread stuck inside
+#: a Win32 call cannot be stopped from Python, so the honest record is that it exists and
+#: what it was doing; the registry is what makes the state visible instead of silent.
+_ABANDONED: List[Dict[str, Any]] = []
+_ABANDONED_LOCK = threading.Lock()
+
+
+def abandoned_workers() -> List[Dict[str, Any]]:
+    """Every worker this module gave up on, oldest first, as a copy."""
+    with _ABANDONED_LOCK:
+        return [dict(entry) for entry in _ABANDONED]
+
 
 def _sta_worker() -> _StaWorker:
     """The module's STA thread, created on first use and kept for the process."""
     global _STA_WORKER
     with _STA_LOCK:
         worker = _STA_WORKER
-        if worker is None or not worker._thread.is_alive():
+        if worker is None or worker.poisoned or not worker._thread.is_alive():
             worker = _StaWorker()
             if not worker.start():
                 # A thread that could not enter a single-threaded apartment is not a

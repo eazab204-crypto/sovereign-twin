@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 147 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 148 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -612,7 +612,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2207 tests
+None of this is verified on his machine yet. It is verified where it can be: 2213 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -885,6 +885,7 @@ Everything that is not closed is listed as not approved rather than described as
 | a control in a nested dialog labelled with the application's title | refused: the label is the nearest enclosing window, so a button inside "Delete project?" is judged against that dialog | `test_a_button_in_a_nested_dialog_is_labelled_with_that_dialog`, `test_a_click_in_a_nested_dialog_is_labelled_with_that_dialog` |
 | an automation object or element carried to another thread | refused: `uia.ApartmentObject` records the creating thread and raises `HostUnavailable` on use or release from any other, before the reference is dropped | `TestAnApartmentBoundObjectRefusesAnotherThread` |
 | a key sent while another window holds the foreground | refused at dispatch: the foreground is read again immediately before `SendInput` and the press fails with the observed foreground in the reason; the receipt carries `foreground.target`, `foreground.foreground` and `was_foreground` | `TestAKeyIsOnlySentWhileTheTargetIsInFront` |
+| a call that hangs, and the operation that would run after it | the hung driver call is still abandoned - Python cannot cancel it - but it is bound to its window, and a second operation on that window is refused while the call is alive; the automation thread that hangs is quarantined and replaced instead of every later call queueing behind it | `TestAnAbandonedCallBlocksTheNextOneOnThatWindow`, `TestTheAutomationThreadUnderRepetitionAndAHang` |
 | an import of the Win32 layer from outside `core/host` | refused by the structural sweep over `core/` and `scripts/` imports | `tests/test_phase1_input_boundary.py` |
 | a refusal nobody hears about | every refusal is recorded before it is raised, with the operation and the reason | `grants._refuse`, `grants.refusals()` |
 
@@ -989,7 +990,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2207 tests green in chunks over all 44 modules.
+Local, this session: 2213 tests green in chunks over all 44 modules.
 
 ## F. Capability verification matrix
 
@@ -1144,13 +1145,14 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-147 commits, then this document, which is the 148th. Its own sha
+148 commits, then this document, which is the 149th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 148.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 149.
 
 ```
 this commit  The report's numbers are this run's numbers
+f71e73c The foreground is read again at dispatch, and the receipt says what it was
 2106103 B3 and B4: Cancel focused with Cancel as the default, pressed with Enter and Space
 7d77dc5 The README's prose counts follow the listing, and the module that checks them runs
 7e33166 An apartment-bound object refuses another thread instead of dying there
