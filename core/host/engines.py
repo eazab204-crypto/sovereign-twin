@@ -339,8 +339,8 @@ def _without_terminator(raw: bytes) -> bytes:
 def _receipt(*, profile: EngineProfile, command: Sequence[str], started: float,
              finished: float, lines: Sequence[str], seen_lines: int, replaced: bool,
              hung: bool, still_running: bool, exit_code: Optional[int],
-             stop: Optional[TreeStop],
-             pass_through: bool) -> Dict[str, Any]:
+             stop: Optional[TreeStop], pass_through: bool,
+             capped_bytes: int = 0) -> Dict[str, Any]:
     """Build the receipt. Pure, so every field can be proved without a real process."""
     if still_running:
         # The child is still there. A status taken from its exit code would be inventing
@@ -360,6 +360,14 @@ def _receipt(*, profile: EngineProfile, command: Sequence[str], started: float,
             "command": list(command), "duration_s": round(finished - started, 3),
             "output_tail": _tail(lines), "output_lines": seen_lines,
             "output_truncated": seen_lines > len(lines),
+            # Two different facts, kept apart. output_truncated is whole lines dropped by
+            # the tail limit; this is part of one line dropped because a segment with no
+            # terminator is capped. A reader that cannot tell a capped line from a printed
+            # one would read an incomplete log as a complete one.
+            "output_segment_capped": int(capped_bytes) > 0,
+            "output_segment_bytes_dropped": int(capped_bytes),
+            "output_segment_bytes_kept": min(MAX_SEGMENT_BYTES, int(capped_bytes) + MAX_SEGMENT_BYTES)
+            if int(capped_bytes) else 0,
             "output_decoded_with_replacement": bool(replaced),
             "hung": bool(hung), "still_running": bool(still_running),
             "child_stopped": bool(stop.child_stopped) if stop else not still_running,
@@ -435,6 +443,8 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
     assert process.stdout is not None
     stream = process.stdout
     inbound: "queue.Queue" = queue.Queue()
+    # Written by the reader thread and read once the run is over.
+    capped = {"bytes": 0}
 
     def pump() -> None:
         """Read the log as bytes and split it here, on both terminators.
@@ -462,7 +472,11 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
                     inbound.put(("line", *_decode(segment)))
                 if len(pending) > MAX_SEGMENT_BYTES:
                     # Nothing has terminated this segment, and it is longer than anything
-                    # worth keeping. Keep the newest part and say the line is alive.
+                    # worth keeping. Keep the newest part, count what was dropped, and say
+                    # the line is alive. The count travels to the receipt: a capped line
+                    # that a reader cannot tell from a printed one is the receipt implying
+                    # a complete log when it is not.
+                    capped["bytes"] += len(pending) - MAX_SEGMENT_BYTES
                     pending = pending[-MAX_SEGMENT_BYTES:]
                     if _decodes_cleanly(pending):
                         inbound.put(("progress", *_decode(pending)))
@@ -567,7 +581,8 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
     return _receipt(profile=profile, command=command, started=started, finished=finished,
                     lines=lines, seen_lines=seen_lines, replaced=replaced, hung=hung,
                     still_running=still_running, exit_code=exit_code, stop=stop,
-                    pass_through=pass_through_environment)
+                    pass_through=pass_through_environment,
+                    capped_bytes=capped["bytes"])
 
 
 def _stop_tree(process: subprocess.Popen, *, group: int = 0) -> TreeStop:

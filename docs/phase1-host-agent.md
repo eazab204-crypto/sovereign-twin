@@ -675,7 +675,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2292 tests, no network
+python -m unittest discover -s tests -t .          # 2294 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -874,9 +874,21 @@ a build writes as fast as it likes:
   `output_decoded_with_replacement` stays false for a character that was merely late.
 
 A segment that never terminates is bounded at `MAX_SEGMENT_BYTES` (64 KB), keeping the
-newest part and sending progress as it arrives. Unbounded, 32 MB of it hung the run on the
-silence window and dropped the entire log; a terminal shows the end of a line that long,
-and so does the receipt.
+newest part and sending progress as it arrives. Unbounded, 32 MB of it completed with the
+whole log dropped, because nothing was ever delivered to the tail; it hangs only when the
+silence window is shorter than the write takes, which is the measured half of that story
+and the only half worth claiming. A terminal shows the end of a line that long, and so does
+the receipt - and it says so: `output_segment_capped` is true, with
+`output_segment_bytes_dropped` and `output_segment_bytes_kept` alongside it.
+`output_truncated` keeps its own meaning, whole lines dropped by the tail limit, because a
+capped line and a dropped line are different facts and a reader that could not tell them
+apart would read an incomplete log as a complete one.
+
+One limit this leaves, on the page rather than discovered: progress is only sent for
+content that decodes cleanly, so a long unterminated write of bytes that are not UTF-8
+still sends nothing and is reported hung on the silence window. That is how it behaved
+before the cap, no build engine writes that, and it is a limit rather than a bug - but a
+reader of this document should not have to find it out from a hang.
 
 **What is not proven, and is not claimed anywhere.** That a real Unity editor accepts
 `-executeMethod` on this machine, that a real Blender accepts `--background --python`,

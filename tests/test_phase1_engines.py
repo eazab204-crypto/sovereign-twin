@@ -740,15 +740,37 @@ class TestTheCeilingHoldsAgainstAFastStream(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp())
 
     def _spinner(self, interval: float):
-        return interpreter_profile(
+        # The child records its pid so a failing test can kill it: the worker thread is a
+        # daemon, and a spinner left behind would eat CPU for the rest of the CI job.
+        pidfile = self.dir / "spinner.pid"
+        profile, path = interpreter_profile(
             self.dir,
-            "import sys, time\n"
+            "import os, sys, time\n"
+            f"open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
+            "sys.stdout.flush()\n"
             "n = 0\n"
             "while True:\n"
             "    sys.stdout.buffer.write(('%d%%\\r' % n).encode('ascii'))\n"
             "    sys.stdout.flush()\n"
             "    n += 1\n"
             f"    time.sleep({interval})")
+        return profile, path, pidfile
+
+    @staticmethod
+    def _kill(pidfile: Path) -> None:
+        try:
+            pid = int(pidfile.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return
+        try:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               check=False, timeout=5)
+            else:
+                os.kill(pid, 9)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     def _run_with_a_watchdog(self, profile, path, **kwargs):
         """Run it on a thread, because the defect is that run() never comes back."""
@@ -767,7 +789,8 @@ class TestTheCeilingHoldsAgainstAFastStream(unittest.TestCase):
     def test_a_tick_stream_faster_than_the_poll_gap_is_still_killed_at_its_ceiling(self):
         for interval in (0.001, 0.02):
             with self.subTest(interval=interval):
-                profile, path = self._spinner(interval)
+                profile, path, pidfile = self._spinner(interval)
+                self.addCleanup(self._kill, pidfile)
                 receipt = self._run_with_a_watchdog(profile, path, timeout_s=1.0,
                                                     silence_s=10)
                 self.assertEqual(receipt["status"], "hung", receipt)
@@ -807,6 +830,28 @@ class TestAReadBoundaryDoesNotLoseOrInventAnything(unittest.TestCase):
             receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
         self.assertEqual(receipt["output_tail"], ["é"], receipt)
         self.assertFalse(receipt["output_decoded_with_replacement"], receipt)
+
+    def test_a_capped_segment_says_so_instead_of_looking_like_a_printed_line(self):
+        # A 2MB line arrives as 64KB. If the receipt did not say so, a reader could not
+        # tell it from a line the engine really printed, which is the receipt implying a
+        # complete log when it is not.
+        profile, path = interpreter_profile(
+            self.dir, "import sys\n"
+                      "sys.stdout.buffer.write(b'x' * (2 * 1024 * 1024))\n"
+                      "sys.stdout.flush()")
+        receipt = engines.run(profile, [path], timeout_s=30, silence_s=5)
+        self.assertTrue(receipt["output_segment_capped"], receipt)
+        self.assertGreater(receipt["output_segment_bytes_dropped"], 0, receipt)
+        self.assertLessEqual(receipt["output_segment_bytes_kept"],
+                             engines.MAX_SEGMENT_BYTES)
+        # The tail limit dropped nothing: whole lines are a different fact.
+        self.assertFalse(receipt["output_truncated"], receipt)
+
+    def test_a_run_that_prints_whole_lines_says_nothing_was_capped(self):
+        profile, path = interpreter_profile(self.dir, "print('one')\nprint('two')")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        self.assertFalse(receipt["output_segment_capped"], receipt)
+        self.assertEqual(receipt["output_segment_bytes_dropped"], 0, receipt)
 
     def test_a_segment_that_never_ends_is_bounded_rather_than_swallowing_the_log(self):
         # 32 MB with no terminator used to grow the buffer without limit, hang the run on
