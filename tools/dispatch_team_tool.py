@@ -63,6 +63,9 @@ class DispatchTeamTool(BaseTool):
         self.gate = gate
         self.memory = memory
         self.channel = channel
+        #: The audit this tool opened for a bridge, when the runtime had none to
+        #: hand over. It is the tool's to close: see _close_opened_audit.
+        self._opened_audit: Any = None
         self.roots = dict(roots or {})
         self.budget = int(budget)
         #: Per session, not per process: a daemon serving two chats must not let one
@@ -97,11 +100,25 @@ class DispatchTeamTool(BaseTool):
         audit = getattr(runtime, "audit", None)
         if audit is None and gate is not None:
             audit = AuditLog(gate.path, redactor=getattr(runtime, "redactor", None))
+            self._opened_audit = audit
             runtime = SimpleNamespace(audit=audit, gate=gate,
                                       redactor=getattr(runtime, "redactor", None))
         return SubAgentBridge(registry=self.registry, runtime=runtime, gate=gate,
                               redactor=getattr(runtime, "redactor", None),
                               memory=self.memory)
+
+    def _close_opened_audit(self) -> None:
+        """Close the audit _bridge opened, if it opened one.
+
+        The bridge reads its audit log off a runtime, and the planner's runtime is
+        the chat runtime, so a dispatch normally opens one here on the gate's own
+        file. That connection belongs to this call: left to the collector it keeps
+        a sqlite handle open on Windows until the collector runs, and a daemon that
+        dispatches in a loop piles them up.
+        """
+        audit, self._opened_audit = self._opened_audit, None
+        if audit is not None:
+            audit.close()
 
     def begin_run(self, session: str = "") -> None:
         """A new turn starts with a fresh budget for that session."""
@@ -133,14 +150,17 @@ class DispatchTeamTool(BaseTool):
 
         bridge = self._bridge()
         self.dispatched[self.session] = used + 1
-        result = bridge.run(
-            capability, inputs, agent=team,
-            adapters=self.adapters or None,
-            approval_token=kwargs.get("approval_token") or None,
-            stage_root=self.roots.get("stage"),
-            workspace_root=self.roots.get("workspace"),
-            extra_roots=self.roots.get("extra") or None,
-        )
+        try:
+            result = bridge.run(
+                capability, inputs, agent=team,
+                adapters=self.adapters or None,
+                approval_token=kwargs.get("approval_token") or None,
+                stage_root=self.roots.get("stage"),
+                workspace_root=self.roots.get("workspace"),
+                extra_roots=self.roots.get("extra") or None,
+            )
+        finally:
+            self._close_opened_audit()
         report = getattr(result, "report", None)
         payload = {
             "ok": bool(getattr(result, "ok", False)),

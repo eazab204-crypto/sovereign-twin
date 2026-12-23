@@ -444,8 +444,9 @@ class SagaStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.redactor = redactor
-        self.audit = audit if audit is not None else AuditLog(self.path, redactor=redactor, clock=clock)
-        self._owns_audit = audit is None
+        # The gate is checked before anything is opened: a store that is refused
+        # must not leave a connection behind on the file it refused. The check
+        # reads the gate's path and clock, so it needs nothing from the audit.
         if gate is not None and Path(gate.path).resolve() != self.path.resolve():
             raise SagaValidationError(
                 "the approval gate is on another file, so its spend could not join this "
@@ -454,6 +455,8 @@ class SagaStore:
             raise SagaValidationError(
                 "the gate and the store must read one clock, or an approval can expire "
                 "between the two reads")
+        self.audit = audit if audit is not None else AuditLog(self.path, redactor=redactor, clock=clock)
+        self._owns_audit = audit is None
         self._owns_gate = gate is None
         self.gate = gate if gate is not None else DurableApprovalGate(
             self.path, redactor=redactor, clock=clock, audit=self.audit)

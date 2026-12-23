@@ -801,6 +801,43 @@ class TestTheGateBoundary(SagaFixture):
             SagaStore(self.root / "saga.db", clock=self.clock, gate=gate)
         self.assertIn("another file", str(caught.exception))
 
+    def test_a_refused_store_leaves_no_audit_connection_open(self):
+        """Refused construction must not open the file it refused.
+
+        The store opens an audit log on its own path, and the gate check can refuse
+        the store after that. Either the check comes first and nothing is opened, or
+        what was opened is closed before the error leaves the constructor: a
+        connection left behind is a handle on a file nobody will ever close.
+        """
+        import core.saga as saga_module
+
+        opened: List[Any] = []
+        real = saga_module.AuditLog
+
+        class Recording(real):  # type: ignore[misc, valid-type]
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                opened.append(self)
+
+        saga_module.AuditLog = Recording
+        self.addCleanup(setattr, saga_module, "AuditLog", real)
+
+        gate = DurableApprovalGate(self.root / "saga.db", clock=lambda: 5.0)
+        self.addCleanup(gate.close)
+        with self.assertRaises(SagaValidationError) as caught:
+            SagaStore(self.root / "saga.db", clock=self.clock, gate=gate)
+        self.assertIn("clock", str(caught.exception))
+
+        still_open = []
+        for audit in opened:
+            try:
+                audit._db.execute("select 1")
+            except sqlite3.ProgrammingError:
+                continue
+            still_open.append(audit)
+        self.assertEqual(still_open, [],
+                         "a refused store left its audit connection open")
+
     def test_a_gate_on_another_clock_is_refused(self):
         gate = DurableApprovalGate(self.root / "saga.db", clock=lambda: 5.0)
         self.addCleanup(gate.close)

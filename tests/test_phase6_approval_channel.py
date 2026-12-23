@@ -60,6 +60,13 @@ class ChannelCase(unittest.TestCase):
         channel = cli.telegram_approval_channel(self.system(**overrides), self.root)
         if channel is not None:
             channel.api = FakeTelegram()
+            # The channel holds the gate and the audit it was built with, and it has
+            # no close of its own: close both with the test. Left to the collector,
+            # the handles outlive the temporary directory on Windows and the cleanup
+            # then fails on a file nobody is using any more.
+            self.addCleanup(channel.gate.close)
+            if getattr(channel, "audit", None) is not None:
+                self.addCleanup(channel.audit.close)
         return channel
 
     def issue(self, binding: ActionBinding):
