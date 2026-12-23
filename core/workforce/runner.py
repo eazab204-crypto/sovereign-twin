@@ -15,14 +15,21 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
+import hashlib
+import json
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from core.workforce.commit import CommitError, VerifiedCommit
 from core.workforce.diagnose import Diagnosis, diagnose_run
 from core.workforce.plan import Step, WorkPlan
 from core.workforce.project import Project
 from core.workforce.record import RecordError, WorkRecord
 
 #: What a step of each capability is asked to do, before the step's own inputs.
+def _sha256(text: str) -> str:
+    return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
+
+
 ACTION_FOR_CAPABILITY: Dict[str, str] = {
     "code_inspect": "read", "code_edit": "write", "code_verify": "run",
     "code_review": "review", "commit_prepare": "commit",
@@ -76,7 +83,7 @@ class WorkforceRunner:
     def __init__(self, *, bridge: Any, project: Project, record: Optional[WorkRecord] = None,
                  repair: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None,
                  commit_message: str = "", budget: Optional[RunBudget] = None,
-                 code_map: Any = None,
+                 code_map: Any = None, pull_request: Optional[Dict[str, str]] = None,
                  clock: Callable[[], float] = time.time) -> None:
         self.bridge = bridge
         self.project = project
@@ -91,6 +98,9 @@ class WorkforceRunner:
         #: The project's own syntax tree, used to turn a failing line into the file
         #: that defines what it called. Built once, from the project, on first use.
         self._code_map = code_map
+        #: The pull request to prepare, when the caller wants one: base, head, title,
+        #: body. Preparing it is all this does - opening it is a person's decision.
+        self.pull_request = dict(pull_request or {})
         self.max_repairs = int(self.budget.max_repairs)
         self.clock = clock
         self._contents: Dict[str, str] = {}
@@ -122,6 +132,9 @@ class WorkforceRunner:
                 if stopped is not None:
                     return stopped
                 repairs += 1
+        sealed = self._seal()
+        if sealed is not None:
+            return sealed
         return RunOutcome(record=self.record, completed=True, spent=self.spent())
 
     def _over_budget(self, step_id: str) -> Optional[RunOutcome]:
@@ -218,6 +231,10 @@ class WorkforceRunner:
                         "passed": bool(output.get("passed")),
                         "duration_seconds": run.get("duration_seconds"),
                         "timed_out": run.get("timed_out"),
+                        # The digest of what the run printed, so a commit binds the
+                        # output it was justified by and not only its exit code.
+                        "stdout_sha256": _sha256(
+                            f"{run.get('stdout', '')}{run.get('stderr', '')}"),
                         # A single run proves the project after every edit, so its
                         # evidence is filed against each file it was run for: that
                         # is what makes the per-file commit check honest.
@@ -335,6 +352,56 @@ class WorkforceRunner:
             return {"action": "write", "path": path, "content": content}
         if step.capability == "code_review":
             return {"action": "review", "path": path}
+        return None
+
+    def _seal(self) -> Optional[RunOutcome]:
+        """Bind the change to its evidence, and prepare the pull request.
+
+        Only after a commit step: a plan that stops at a review has no commit to
+        seal, and sealing one would be inventing the last step of the plan.
+        """
+        if self.record.state_of("commit") != "committed":
+            return None
+        committed = self.record.evidence_for("commit", "committed") or {}
+        message = str(committed.get("message") or self.commit_message or "workforce change")
+        try:
+            verified = VerifiedCommit.build(self.record, message)
+        except CommitError as exc:
+            self.record.refuse("commit", str(exc), role="commit_prepare")
+            return RunOutcome(record=self.record, stopped_at="commit",
+                              stopped_because=str(exc), spent=self.spent())
+        bundle = verified.as_dict()
+        stored = None
+        try:
+            stored = self.project.write_text(
+                f".workforce/commits/{verified.commit_id[:12]}.json",
+                json.dumps(bundle, indent=2, sort_keys=True) + "\n")
+        except Exception as exc:  # noqa: BLE001 - a bundle that cannot be stored stops the run
+            self.record.refuse("commit", f"the evidence bundle could not be stored: {exc}",
+                               role="commit_prepare")
+            return RunOutcome(record=self.record, stopped_at="commit",
+                              stopped_because=f"the evidence bundle could not be stored: {exc}",
+                              spent=self.spent())
+        self.record.sealed = {"commit_id": verified.commit_id,
+                              "bundle": stored.get("path")}
+        if self.pull_request:
+            try:
+                payload = verified.pull_request(**{key: self.pull_request.get(key, "")
+                                                   for key in ("base", "head", "title",
+                                                               "body")})
+                written = self.project.write_text(
+                    f".workforce/pulls/{payload['id'][:12]}.json",
+                    json.dumps(payload, indent=2, sort_keys=True) + "\n")
+            except (CommitError, Exception) as exc:  # noqa: BLE001 - reported, not swallowed
+                self.record.refuse("commit", f"the pull request could not be prepared: {exc}",
+                                   role="commit_prepare")
+                return RunOutcome(record=self.record, stopped_at="commit",
+                                  stopped_because=(
+                                      f"the pull request could not be prepared: {exc}"),
+                                  spent=self.spent())
+            self.record.sealed["pull_request"] = written.get("path")
+            self.record.sealed["pull_request_id"] = payload["id"]
+            self.record.sealed["pull_request_opened"] = False
         return None
 
     def _map(self) -> Any:

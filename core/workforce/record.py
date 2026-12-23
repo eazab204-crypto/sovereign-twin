@@ -87,6 +87,9 @@ class WorkRecord:
     objective: str = ""
     transitions: List[Transition] = field(default_factory=list)
     refusals: List[Dict[str, Any]] = field(default_factory=list)
+    #: What the run sealed at the end: the verified commit's id, where its evidence
+    #: bundle went, and the prepared pull request. Empty until a commit is sealed.
+    sealed: Dict[str, Any] = field(default_factory=dict)
     clock: Callable[[], float] = field(default=time.time)
 
     # --------------------------------------------------------------- writing
@@ -224,7 +227,7 @@ class WorkRecord:
         return {"objective": self.objective,
                 "steps": self.summary(),
                 "transitions": [item.as_dict() for item in self.transitions],
-                "refusals": list(self.refusals)}
+                "refusals": list(self.refusals), "sealed": dict(self.sealed)}
 
     def to_json(self) -> str:
         return json.dumps(self.as_dict(), sort_keys=True, indent=2, default=str)
