@@ -62,6 +62,15 @@ class TestNoBypass(unittest.TestCase):
         self.assertIsInstance(presented, ast.Name)
         self.assertEqual(presented.id, "grant",
                          "_send checks something other than the grant it was given")
+        # And it names the operation: `require_open(grant)` alone would be a boundary
+        # that cannot tell a lease opened for a key press from one opened for typing.
+        operation = [keyword.value for keyword in checks[0].keywords
+                     if keyword.arg == "operation"]
+        self.assertEqual(len(operation), 1,
+                         "_send checks the grant without naming the operation")
+        self.assertIsInstance(operation[0], ast.Name)
+        self.assertEqual(operation[0].id, "operation",
+                         "_send names an operation other than the one it was given")
         # And the check comes before the array is built, not after the events are queued.
         self.assertLess(body.index("require_open"), body.index("SendInput"),
                         "the grant is checked after the events are already queued")

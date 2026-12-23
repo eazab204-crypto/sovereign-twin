@@ -180,29 +180,82 @@ class TestEverySendingFunctionDemandsAGrant(unittest.TestCase):
                                .rglob("*.py")):
                 if HOST == path.parent:
                     continue
-                tree = ast.parse(path.read_text(encoding="utf-8"))
-                for node in ast.walk(tree):
-                    names = []
-                    if isinstance(node, ast.ImportFrom) and node.module:
-                        names = [node.module] + [f"{node.module}.{alias.name}"
-                                                 for alias in node.names]
-                    elif isinstance(node, ast.Import):
-                        names = [alias.name for alias in node.names]
-                    for imported in names:
-                        if imported.startswith("core.host.winapi"):
-                            offenders.append(f"{path}: imports {imported}")
-                    # A string is a route too: importlib.import_module and __import__
-                    # take the module name as data, where no import statement appears.
-                    if isinstance(node, ast.Call):
-                        for argument in node.args:
-                            if (isinstance(argument, ast.Constant)
-                                    and isinstance(argument.value, str)
-                                    and argument.value.startswith("core.host.winapi")):
-                                offenders.append(
-                                    f"{path}: imports {argument.value} by name")
+                offenders.extend(_import_offenders(path,
+                                                   path.read_text(encoding="utf-8")))
         self.assertEqual(offenders, [],
                          "these modules import the input layer directly: "
                          f"{offenders}")
+
+    def test_a_computed_import_is_refused_even_with_no_name_to_read(self):
+        # The sweep cannot know what a computed name resolves to, so it refuses the
+        # form. Both spellings are covered, and a literal name of the host layer is
+        # still refused by the string check it always had.
+        computed = _import_offenders(
+            Path("some_module.py"),
+            "import importlib\n"
+            "name = 'core.host.' + 'winapi'\n"
+            "module = importlib.import_module(name)\n")
+        self.assertEqual(len(computed), 1, computed)
+        self.assertIn("computed name", computed[0])
+
+        dunder = _import_offenders(
+            Path("other_module.py"), "name = 'core.host.winapi'\nmodule = __import__(name)\n")
+        self.assertEqual(len(dunder), 1, dunder)
+        self.assertIn("computed name", dunder[0])
+
+        literal = _import_offenders(
+            Path("third_module.py"), "import importlib\n"
+            "module = importlib.import_module('core.host.winapi')\n")
+        self.assertEqual(len(literal), 1, literal)
+        self.assertIn("by name", literal[0])
+
+        clean = _import_offenders(
+            Path("fourth_module.py"), "import json\nvalue = json.dumps({'a': 1})\n")
+        self.assertEqual(clean, [], clean)
+
+
+def _import_offenders(path, source):
+    """Every way this source reaches the input layer, as text for the failure message.
+
+    Module-level so a test can hand it a synthetic module: the real tree is swept with
+    the same function, so what the test proves about a string is what runs on the code.
+    """
+    offenders = []
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        names = []
+        if isinstance(node, ast.ImportFrom) and node.module:
+            names = [node.module] + [f"{node.module}.{alias.name}"
+                                     for alias in node.names]
+        elif isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        for imported in names:
+            if imported.startswith("core.host.winapi"):
+                offenders.append(f"{path}: imports {imported}")
+        # A string is a route too: importlib.import_module and __import__ take the
+        # module name as data, where no import statement appears.
+        if isinstance(node, ast.Call):
+            for argument in node.args:
+                if (isinstance(argument, ast.Constant)
+                        and isinstance(argument.value, str)
+                        and argument.value.startswith("core.host.winapi")):
+                    offenders.append(f"{path}: imports {argument.value} by name")
+            # A computed name is a route this sweep cannot read, so the call form is
+            # refused outside the host layer, where nothing has a reason to import a
+            # module by a computed name. Module-name imports only: loading from a file
+            # path is a different route, used by the skill loader for skill files, and
+            # the report records it as not covered here.
+            called = node.func
+            name = (called.id if isinstance(called, ast.Name)
+                    else called.attr if isinstance(called, ast.Attribute) else "")
+            if name in ("__import__", "import_module"):
+                first = node.args[0] if node.args else None
+                literal = (isinstance(first, ast.Constant)
+                           and isinstance(first.value, str))
+                if not literal:
+                    offenders.append(f"{path}: imports a module by a computed name "
+                                     f"({name})")
+    return offenders
 
 
 class TestEachPathRefuses(unittest.TestCase):

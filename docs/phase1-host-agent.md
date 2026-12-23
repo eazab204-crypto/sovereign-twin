@@ -641,7 +641,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2192 tests, no network
+python -m unittest discover -s tests -t .          # 2193 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -755,6 +755,16 @@ the receipt records what ran, what it printed and what the check observed.
   is what CI and the owner's procedure do. Fix path, block 2: assert the foreground
   before injecting and fail with that reason, and consider a foreground precondition in
   the product's dispatch rather than only in the harness.
+- **A source sweep cannot see every way to import a module.** The boundary sweep
+  refuses an import of the input layer written as an import statement, as a literal
+  string, and - since this round - as `__import__` or `importlib.import_module` with a
+  computed name, anywhere outside `core/host`. What it cannot see is the same builtin
+  reached through `getattr`, and a module loaded from a file path
+  (`spec_from_file_location`, which the skill loader uses for skill files). Severity:
+  moderate; it is a route to the primitives only for code that is already inside this
+  process. Workaround: none needed for the product's own paths. Fix path: the same
+  process boundary the seal needs; a sweep over source is a detection aid, not an
+  enforcement point.
 - **A decision can still be recorded from inside the process.** The policy used to
   export `_register_test_decision`, a production entry point for sealing a decision the
   policy never made; it is gone, because a production affordance for forging a decision
