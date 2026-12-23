@@ -675,7 +675,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2225 tests, no network
+python -m unittest discover -s tests -t .          # 2242 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -752,6 +752,37 @@ PowerShell alias for a refused verb, a parameter abbreviation outside the
 encoded-command family, and any program on the machine that does the same thing under
 another name. Approval is a decision about a command, not a proof about its effect;
 the receipt records what ran, what it printed and what the check observed.
+
+## 9b. Unity and Blender
+
+Both engines have a documented non-interactive entry point, and this layer uses it rather
+than driving their windows: a batch run reports its own exit code and log, and a GUI
+reports neither.
+
+| What | Where |
+| --- | --- |
+| Unity profile, from `HOST_UNITY_PATH` | `engines.unity_profile` |
+| Blender profile, from `HOST_BLENDER_PATH` or the `blender` on `PATH` | `engines.blender_profile` |
+| Unity's entry point: `-batchmode -quit -nographics -projectPath P -executeMethod M -logFile -` | `engines.unity_batch_arguments` |
+| Blender's entry point: `--background [file.blend] --python script.py` | `engines.blender_background_arguments` |
+| The runner: exit code, crash versus failure, hang detection, kill | `engines.run` |
+| A health read that names the missing setting | `engines.profiles_from_settings` |
+
+A missing or wrong path is refused with the setting named - `HOST_UNITY_PATH` is not
+guessed, because an editor install path differs per machine and per version.
+
+**What is proven, exactly.** The profiles, the argument builders, the refusal for a
+missing install, and the runner are proved by `tests/test_phase1_engines.py` on every
+platform - and every one of those runs executes a small Python script in place of the
+engine. That proves the supervisor: a real child process is started, its output is read
+as it arrives, a non-zero exit is a failure, a signal death is a crash, a run that says
+nothing is killed and reported as hung, and the output kept in the receipt is bounded.
+
+**What is not proven, and is not claimed anywhere.** That a real Unity editor accepts
+`-executeMethod` on this machine, that a real Blender accepts `--background --python`,
+what either prints when it fails, and what a project's own `-executeMethod` target does.
+Those need a real install, a real project and a real scene. Nothing in this tree says
+Unity interaction works, and no test in it has run either engine.
 
 ## 10. Known limitations
 
