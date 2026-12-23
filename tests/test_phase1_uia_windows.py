@@ -1749,7 +1749,11 @@ class TestRealEnterActivation(unittest.TestCase):
             self.assertEqual(observed, [IDOK],
                              "Windows did not activate IDOK with no default button")
             self.assertEqual(predicted, IDOK)
-            self.assertEqual(judged.kind, "dialog_default")
+            # The kind names what the control is, and the control is destructive: the
+            # grade follows the dialog the OK carries, which is the whole point of the
+            # row. Asserting "dialog_default" here was wrong and the Windows job said so -
+            # it reported identified_destructive, destructive True, asks True.
+            self.assertEqual(judged.kind, "identified_destructive")
             self.assertTrue(judged.destructive,
                             "the destructive dialog was graded ordinary")
             self.assertTrue(judged.asks,

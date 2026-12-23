@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 170 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 171 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1155,12 +1155,12 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-170 commits, then this document, which is the 171st. Its own sha
+171 commits, then this document, which is the 172nd. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 171.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 172.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1172,6 +1172,7 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+c42306d A flat tree still says which dialog the button is in
 9ed9f3b The documents say what the module is now, not what it was in run 147
 fb7d727 The Delete Project shape gets a native row, not only a simulated one
 138a942 A line nothing could parse does not say who asked for it
