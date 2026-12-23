@@ -2,7 +2,7 @@
 
     python3 scripts/workforce_demo.py [--keep]
 
-What it does, in order: copies ``tests/fixtures/workforce-demo`` to a temporary
+What it does, in order: copies ``fixtures/workforce-demo`` to a temporary
 directory, plans a change to ``calc.py``, and runs the plan through the real
 registry, the real bridge and the real approval gate. The first change it writes
 is deliberately wrong, so the project's own tests come back red, the failure is
@@ -37,7 +37,7 @@ from core.workforce.plan import WorkRequest, plan_for          # noqa: E402
 from core.workforce.project import Project                     # noqa: E402
 from core.workforce.runner import WorkforceRunner              # noqa: E402
 
-FIXTURE = REPO / "tests" / "fixtures" / "workforce-demo"
+FIXTURE = REPO / "fixtures" / "workforce-demo"
 WRONG_FIX = '''"""A tiny calculator, with one defect deliberately in it."""
 
 
@@ -77,7 +77,7 @@ def main() -> int:
     project_root = workdir / "project"
     shutil.copytree(FIXTURE, project_root)
     project = Project.open(project_root, [sys.executable, "-m", "unittest", "-q",
-                                          "tests.test_calc"])
+                                          "tests.check_calc"])
 
     registry = SubAgentRegistry()
     registry.register(EngineeringAgent())

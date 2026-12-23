@@ -83,8 +83,14 @@ def truncate(text: str, cap: int, stream: str = "output") -> str:
     return text[:cap] + f"\n[proc] {stream} truncated: {dropped} more characters dropped"
 
 
+#: "The caller did not say", which is different from "the caller says there is no
+#: resource module here". A plain None default would make the second unsayable.
+_UNSET: Any = object()
+
+
 def resource_limits(memory_mb: int = 512, cpu_seconds: int = 60,
-                    max_file_mb: int = 64) -> Optional[Callable[[], None]]:
+                    max_file_mb: int = 64, *,
+                    resource_module: Any = _UNSET) -> Optional[Callable[[], None]]:
     """The ``preexec_fn`` that caps a child's resources, or None where there are none.
 
     Runs in the child between fork and exec, so it can only use
@@ -92,18 +98,22 @@ def resource_limits(memory_mb: int = 512, cpu_seconds: int = 60,
     to the current hard limit, and a limit the platform refuses is skipped rather
     than killing the run.
     """
-    if resource is None:  # pragma: no cover - Windows
+    # The module is a seam, not a constant: the sandbox's own tests replace it to
+    # ask what happens on a platform with no resource limits, and a second copy of
+    # the check here would ignore them.
+    limits = resource if resource_module is _UNSET else resource_module
+    if limits is None:  # pragma: no cover - Windows
         return None
 
     memory_bytes = int(memory_mb) * 1024 * 1024
     file_bytes = int(max_file_mb) * 1024 * 1024
     cpu_soft = max(1, int(cpu_seconds))
     wanted = (
-        (resource.RLIMIT_AS, (memory_bytes, memory_bytes)),
-        (resource.RLIMIT_DATA, (memory_bytes, memory_bytes)),
-        (resource.RLIMIT_CPU, (cpu_soft, cpu_soft + 2)),
-        (resource.RLIMIT_FSIZE, (file_bytes, file_bytes)),
-        (resource.RLIMIT_CORE, (0, 0)),
+        (limits.RLIMIT_AS, (memory_bytes, memory_bytes)),
+        (limits.RLIMIT_DATA, (memory_bytes, memory_bytes)),
+        (limits.RLIMIT_CPU, (cpu_soft, cpu_soft + 2)),
+        (limits.RLIMIT_FSIZE, (file_bytes, file_bytes)),
+        (limits.RLIMIT_CORE, (0, 0)),
     )
 
     def _apply() -> None:
@@ -114,18 +124,18 @@ def resource_limits(memory_mb: int = 512, cpu_seconds: int = 60,
             pass
         for what, (soft, hard) in wanted:
             try:
-                _, current_hard = resource.getrlimit(what)
+                _, current_hard = limits.getrlimit(what)
                 if current_hard != resource.RLIM_INFINITY:
                     soft = min(soft, current_hard)
                     hard = min(hard, current_hard)
-                resource.setrlimit(what, (soft, hard))
+                limits.setrlimit(what, (soft, hard))
             except (ValueError, OSError):
                 continue
 
     return _apply
 
 
-async def terminate_tree(process: Any) -> str:
+async def terminate_tree(process: Any, *, platform: Optional[Callable[[], bool]] = None) -> str:
     """End the child and what it started, on the platform we are actually on.
 
     POSIX: the child runs in its own process group (``os.setsid`` in the
@@ -141,7 +151,10 @@ async def terminate_tree(process: Any) -> str:
     import signal
 
     method = "none"
-    if on_windows():
+    # Same seam as the resource module: the caller's platform answer decides, so a
+    # test that says "this is Windows now" is obeyed here too.
+    is_windows = on_windows if platform is None else platform
+    if is_windows():
         try:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
                            capture_output=True, timeout=15, check=False)

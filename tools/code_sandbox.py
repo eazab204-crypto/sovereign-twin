@@ -19,6 +19,11 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
+try:  # POSIX only; the guardrails degrade to "timeout only" elsewhere.
+    import resource
+except ImportError:  # pragma: no cover - Windows
+    resource = None  # type: ignore[assignment]
+
 from core.proc import (
     child_env as _proc_child_env,
     on_windows as _proc_on_windows,
@@ -141,7 +146,8 @@ class CodeSandboxTool(BaseTool):
         One implementation, in :mod:`core.proc`, because the workforce runner
         caps a child the same way and a second copy would drift.
         """
-        return _proc_resource_limits(self.memory_mb, self.cpu_seconds, self.max_file_mb)
+        return _proc_resource_limits(self.memory_mb, self.cpu_seconds, self.max_file_mb,
+                                     resource_module=resource)
 
     @staticmethod
     def _on_windows() -> bool:
@@ -150,7 +156,7 @@ class CodeSandboxTool(BaseTool):
 
     async def _terminate_tree(self, process: Any) -> str:
         """End the child and what it started; the rules live in :mod:`core.proc`."""
-        return await _proc_terminate_tree(process)
+        return await _proc_terminate_tree(process, platform=self._on_windows)
 
     def _truncate(self, text: str, stream: str) -> str:
         """Cap captured output so a noisy script cannot exhaust the caller."""

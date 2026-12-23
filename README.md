@@ -162,7 +162,7 @@ Stated, not hidden, because a wrong "closed" is worse than an honest gap.
 python -m unittest discover -s tests -v
 ```
 
-All 2324 tests run offline - no network and no API keys. One failure is expected and documented:
+All 2376 tests run offline - no network and no API keys. One failure is expected and documented:
 the JavaScript suite runs in real Node against jsdom, and on a machine that has
 Node but not jsdom, `TestNodeReallyRuns` fails on purpose rather than skipping
 quietly, so a missing dependency cannot look like a pass. The full listing of
@@ -353,6 +353,8 @@ sovereign-twin/
 │   ├── test_phase2_skills.py the written procedures - when they apply, the steps in order, the traps, and how anyone knows it is done: 8 unit tests
 │   ├── test_phase0_stabilization.py the foundation: declared dependencies match the imports, .env.example matches the code, every module imports, the vault refuses what it must, and the sandbox says when it has no limits: 33 unit tests
 │   ├── test_phase2_wiring.py memory and skills reaching the planner through build_system, a fact surviving into a new process, memory filling itself from a finished job, and a stuck planner being stopped: 21 unit tests
+│   ├── test_workforce_engineering.py the engineering team's write tier - a write that cannot leave the project, the digest and the diff it reports, the project's own command run as a process, the secret that does not reach the child, and the timeout that ends the tree: 25 unit tests
+│   ├── test_workforce_plan_record.py the roster the plan implies, the evidence each state needs before a step can claim it, and three real runs - green, red then repaired, and stopped: 27 unit tests
 ├── Dockerfile               agent image + a separate sandbox image
 ├── docker-compose.yml       run it 24/7, with volumes for state
 ├── main.py                  interactive console, vault CLI, --check
@@ -968,7 +970,7 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-2324 tests, no network and no API keys: 8 for the input grants, 11 for every path to the keyboard and where it is stopped, 13 for names that resolve without a desktop, 18 for the four properties and the lease itself (a press without one is refused, one is spent once, and an expired, borrowed or wrong-target grant is refused), 66 for the core, 70 for the Windows host layer, 35 for the operations, 11 for the acceptance checks, 129 for the GUI target classification, 72 for which control Enter would activate, the identifiers it reads and the COM apartment, 24 for the select-all-then-delete sequences, 57 for the Unity and Blender launch profiles and the runner that watches them, 12 for the thread, memory and ledger budgets, 26 for the receipt's declared shape, its version, the engine payload and the versioned operation table, 43 for real UI Automation, real Enter activation and the COM apartment against native windows (they run on the Windows CI job, which installs comtypes and has a desktop, and skip elsewhere with the reason)
+2376 tests, no network and no API keys: 8 for the input grants, 11 for every path to the keyboard and where it is stopped, 13 for names that resolve without a desktop, 18 for the four properties and the lease itself (a press without one is refused, one is spent once, and an expired, borrowed or wrong-target grant is refused), 66 for the core, 70 for the Windows host layer, 35 for the operations, 11 for the acceptance checks, 129 for the GUI target classification, 72 for which control Enter would activate, the identifiers it reads and the COM apartment, 24 for the select-all-then-delete sequences, 57 for the Unity and Blender launch profiles and the runner that watches them, 12 for the thread, memory and ledger budgets, 26 for the receipt's declared shape, its version, the engine payload and the versioned operation table, 43 for real UI Automation, real Enter activation and the COM apartment against native windows (they run on the Windows CI job, which installs comtypes and has a desktop, and skip elsewhere with the reason), 25 for the workforce write tier - a write that cannot leave the project, the project's own command run as a process, the secret that does not reach the child and the timeout that ends the tree, 27 for the plan's roster, the evidence each state needs, and three runs on a real project: one green, one red then repaired, and one stopped with its failure in the record
 (the operation table, the path rules, the single door, approvals, the facade on a
 simulated desktop, the command policy, receipts and the hostile attempts), 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 61 for the

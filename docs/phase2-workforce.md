@@ -36,7 +36,7 @@ A step moves only on evidence:
 
 ## The demo
 
-`python3 scripts/workforce_demo.py` copies `tests/fixtures/workforce-demo` to a temporary
+`python3 scripts/workforce_demo.py` copies `fixtures/workforce-demo` to a temporary
 directory and runs the whole thing on the copy: a deliberately wrong fix, the project's own
 tests failing for real, the failure read, the corrected fix, the tests passing, the file
 read back, and a commit prepared inside the project. The fixture is a fixture - this
