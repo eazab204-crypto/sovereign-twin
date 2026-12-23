@@ -675,7 +675,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2254 tests, no network
+python -m unittest discover -s tests -t .          # 2262 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -772,11 +772,25 @@ A missing or wrong path is refused with the setting named - `HOST_UNITY_PATH` is
 guessed, because an editor install path differs per machine and per version.
 
 **What is proven, exactly.** The profiles, the argument builders, the refusal for a
-missing install, and the runner are proved by `tests/test_phase1_engines.py` on every
-platform - and every one of those runs executes a small Python script in place of the
-engine. That proves the supervisor: a real child process is started, its output is read
-as it arrives, a non-zero exit is a failure, a signal death is a crash, a run that says
-nothing is killed and reported as hung, and the output kept in the receipt is bounded.
+missing install, and the runner are proved by `tests/test_phase1_engines.py` on Linux and
+on the Windows CI job - and every one of those runs executes a small Python script in
+place of the engine. The stand-in is run through the interpreter (`sys.executable` plus
+the script path), because Windows honours neither a shebang nor a bare `.py`; the crash
+case asserts the shape the platform actually reports, a negative exit code on POSIX and
+the terminating code on Windows. What that proves is the supervisor: a real child process
+is started, its output is read as it arrives, a non-zero exit is a failure, a crash is
+distinguished from a failure, a run that says nothing is killed and reported as hung, the
+log kept in the receipt is bounded, and a failed run's children are stopped with it.
+
+**What the child can see, and what the receipt says about it.** A project's
+`-executeMethod` and a `--python` script are arbitrary code by design, so the child does
+not inherit this process's environment: it gets an allowlist (`PATH`, `SystemRoot`,
+`TEMP`, `USERPROFILE` and the variables a build needs) plus whatever the caller passes.
+`pass_through_environment=True` hands over everything, and the receipt records which of
+the two was used. The receipt also says `output_truncated` when the log was longer than
+the tail it keeps, and `children_may_have_survived` when the tree could not be confirmed
+gone - on Windows the tree is stopped through `taskkill /T`, which asks rather than
+guarantees, and a job object is the real answer and is not built here.
 
 **What is not proven, and is not claimed anywhere.** That a real Unity editor accepts
 `-executeMethod` on this machine, that a real Blender accepts `--background --python`,

@@ -7,13 +7,16 @@ is a launcher and a supervisor, not a clicker.
 
 What is proven here and what is not, stated because the difference matters:
 
-* **Proven, on every platform:** the argument each engine is given is built from the
-  documented flags, the executable path comes from configuration and a missing one is
-  refused with a reason, and the runner starts a real process, reads its output,
-  reports its exit code, and kills it when it hangs.
-* **Proven only against a stand-in:** every test here runs a small Python script in
-  place of Unity or Blender. That proves the supervisor and nothing about either
-  engine.
+* **Proven on Linux and on the Windows CI job:** the argument each engine is given is
+  built from the documented flags, the executable path comes from configuration and a
+  missing one is refused with a reason, and the runner starts a real process, reads its
+  output, reports its exit code, stops its tree, and kills it when it hangs. The
+  stand-in is run through the interpreter rather than by a shebang, so the same seven
+  cases execute on Windows instead of failing there, and the crash case asserts the
+  shape that platform actually reports: a negative exit code on POSIX, the terminating
+  code on Windows.
+* **Proven only against a stand-in:** every test runs a small Python script in place of
+  Unity or Blender. That proves the supervisor and nothing about either engine.
 * **Not proven anywhere yet:** that a real Unity editor accepts `-executeMethod` on this
   machine, that a real Blender accepts `--background --python`, and what either prints
   when it fails. Those need a real install, a real project and a real scene, and no test
@@ -28,6 +31,7 @@ from __future__ import annotations
 
 import os
 import queue
+from collections import deque
 import shutil
 import signal
 import subprocess
@@ -65,7 +69,8 @@ class EngineProfile:
 
     @property
     def available(self) -> bool:
-        return bool(self.executable) and Path(self.executable).exists()
+        """A configured path that is a file. A directory is not an engine."""
+        return bool(self.executable) and Path(self.executable).is_file()
 
     def describe(self) -> Dict[str, Any]:
         return {"name": self.name, "executable": self.executable,
@@ -99,6 +104,13 @@ def blender_profile(settings: Any) -> EngineProfile:
     as ``blender``, so looking there is not a guess: it is the same lookup a shell does.
     The configuration still wins when it is set, because a machine can have several
     versions and the owner is the one who knows which.
+
+    **The two engines have different trust levels here, on purpose.** A ``PATH`` lookup
+    runs whichever binary the first directory on ``PATH`` holds, and anything that can
+    write to that directory can put one there. Unity is never found that way: its editor
+    path is per machine and per version, so a guess would be wrong anyway, and requiring
+    ``HOST_UNITY_PATH`` means the owner named the binary. A caller that wants the same
+    for Blender sets ``HOST_BLENDER_PATH``; the health read says which one it used.
     """
     configured = (_from_settings(settings, "host_blender_path")
                   or os.environ.get("HOST_BLENDER_PATH", "")).strip()
@@ -118,6 +130,10 @@ def require(profile: EngineProfile) -> EngineProfile:
             f"{profile.name} is not configured: set {profile.configured_by} to the "
             f"{profile.name} executable, and this layer will run it headless")
     if not profile.available:
+        if Path(profile.executable).exists():
+            raise HostUnavailable(
+                f"{profile.name} is configured as {profile.executable!r} "
+                f"({profile.configured_by}) and that is not an executable file")
         raise HostUnavailable(
             f"{profile.name} is configured as {profile.executable!r} "
             f"({profile.configured_by}) and that file is not there")
@@ -155,6 +171,33 @@ def blender_background_arguments(*, blend: str = "", script: str = "",
     return arguments
 
 
+#: What a child inherits when the caller does not say. A build engine needs its own
+#: directories and the search path; it does not need the owner's tokens, keys or the
+#: credentials this process was started with. A project's ``-executeMethod`` and a
+#: ``--python`` script are arbitrary code by design, so the default is a clean
+#: environment and passing the parent's through is something a caller asks for.
+INHERITED_ENVIRONMENT = ("PATH", "SystemRoot", "SystemDrive", "windir", "COMSPEC",
+                         "PATHEXT", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE",
+                         "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
+                         "PROGRAMFILES(X86)", "LANG", "LC_ALL", "TZ",
+                         "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE")
+
+
+def child_environment(extra: Optional[Dict[str, str]] = None, *,
+                      pass_through: bool = False) -> Dict[str, str]:
+    """The environment an engine run gets: an allowlist, not this process's.
+
+    ``pass_through=True`` hands the child everything this process has, which is what a
+    caller needs when the engine must reach a licensed service through the owner's own
+    configuration - and is also how a token in the environment reaches arbitrary project
+    code. It is off by default and named in the receipt either way.
+    """
+    base = dict(os.environ) if pass_through else {
+        name: os.environ[name] for name in INHERITED_ENVIRONMENT if name in os.environ}
+    base.update({str(key): str(value) for key, value in (extra or {}).items()})
+    return base
+
+
 def _tail(lines: Sequence[str]) -> List[str]:
     return [line.rstrip("\n") for line in list(lines)[-OUTPUT_TAIL_LINES:]]
 
@@ -169,11 +212,15 @@ def _classify(exit_code: int) -> str:
     """
     if exit_code == 0:
         return "completed"
-    if exit_code < 0:
+    if exit_code < 0 and os.name != "nt":
+        # POSIX reports a signal death as -N. On Windows a negative value is the same
+        # crash code seen as signed, which the mask below covers.
         return "crashed"
     # 0xC0000005 (access violation), 0xC0000409 (stack buffer overrun), 0xE0434352
     # (unhandled .NET exception): the three a Unity or Blender crash usually reports.
-    if exit_code in (0xC0000005, 0xC0000409, 0xE0434352):
+    # Masked, because Windows reports the same code as 3221225477 or as -1073741819
+    # depending on where it is read.
+    if (int(exit_code) & 0xFFFFFFFF) in (0xC0000005, 0xC0000409, 0xE0434352):
         return "crashed"
     return "failed"
 
@@ -181,6 +228,7 @@ def _classify(exit_code: int) -> str:
 def run(profile: EngineProfile, arguments: Sequence[str], *,
         timeout_s: float = 600.0, silence_s: float = DEFAULT_SILENCE_S,
         cwd: Optional[str] = None, env: Optional[Dict[str, str]] = None,
+        pass_through_environment: bool = False,
         clock: Callable[[], float] = time.monotonic) -> Dict[str, Any]:
     """Run the engine headless and report what happened, including a hang.
 
@@ -192,19 +240,42 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
     The process is this layer's own child, so it can be killed. That is the difference
     between this and a driver call: a Win32 call inside another process cannot be
     stopped, and this can.
+
+    Three things the receipt tells you that a bare exit code does not: whether the run
+    was killed because it stopped talking, whether its children may have survived (on
+    Windows this layer can only kill the tree through ``taskkill``, and says so), and
+    whether the output it kept is the whole log or its tail. The child gets
+    :func:`child_environment`, not this process's environment, unless the caller asks for
+    the pass-through.
     """
     require(profile)
     command = [profile.executable, *[str(item) for item in arguments]]
     started = clock()
-    lines: List[str] = []
+    # Only the tail is kept: a long build prints far more than a receipt can carry, and
+    # holding every line of an hour of output is a memory leak with a friendly name.
+    lines: "deque" = deque(maxlen=OUTPUT_TAIL_LINES)
+    seen_lines = 0
+    replaced = False
     try:
         process = subprocess.Popen(
-            command, cwd=cwd, env={**os.environ, **(env or {})} if env else None,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+            command, cwd=cwd,
+            env=child_environment(env, pass_through=pass_through_environment),
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            # The log is UTF-8 because that is what both engines write; the locale
+            # encoding on a Windows runner is not, and decoding with it raised inside the
+            # reader thread and truncated the log with nothing in the receipt to say so.
+            text=True, encoding="utf-8", errors="replace", bufsize=1,
             start_new_session=(os.name != "nt"))
     except OSError as exc:
         raise HostUnavailable(
             f"{profile.name} could not be started from {profile.executable!r}: {exc}")
+    # The group is taken while the parent is alive. After it exits, `getpgid` on its pid
+    # raises - which is exactly the moment a failed run's children are still running and
+    # need to be found.
+    try:
+        group = os.getpgid(process.pid) if os.name != "nt" else 0
+    except (OSError, ProcessLookupError):
+        group = 0
     # The output is read on its own thread and handed over through a queue. A blocking
     # `readline()` here would make the silence check unreachable - the supervisor would
     # sit in the read until the engine printed something or exited, which is the one
@@ -231,6 +302,9 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
                 line = ""
             if line:
                 lines.append(line)
+                seen_lines += 1
+                if "\ufffd" in line:
+                    replaced = True
                 last_output = clock()
                 continue
             if line is None or process.poll() is not None:
@@ -244,20 +318,38 @@ def run(profile: EngineProfile, arguments: Sequence[str], *,
                 break
     finally:
         if hung:
-            _terminate(process)
+            _terminate(process, group=group)
     try:
-        stream.close()
-    except OSError:
-        pass
-    exit_code = process.wait()
+        exit_code = process.wait(timeout=KILL_GRACE_S * 2)
+        still_running = False
+    except subprocess.TimeoutExpired:
+        # The child outlived even the kill. Reporting a number for a process that is
+        # still there would be a receipt describing something that is not true.
+        exit_code = -1
+        still_running = True
     finished = clock()
     status = "hung" if hung else _classify(int(exit_code))
+    children_survived = False
+    if status != "completed" and not still_running:
+        # A run that failed or crashed can leave children behind - importers, compilers,
+        # a licence daemon - and they hold the run's files open. Cleaning up only on a
+        # hang left them running for every other abnormal end.
+        children_survived = not _terminate(process, group=group)
+    # Closing the pipe waits for the reader thread, which waits for every writer to let
+    # go - and a child that inherited the pipe holds it open for as long as it lives.
+    # Bounded, so the supervisor never waits on a process it is not supervising.
+    _close_quietly(stream)
     return {"engine": profile.name, "status": status, "exit_code": int(exit_code),
             "signal": (-int(exit_code) if int(exit_code) < 0 else 0),
             "command": command, "duration_s": round(finished - started, 3),
-            "output_tail": _tail(lines), "output_lines": len(lines),
-            "hung": bool(hung), "executable": profile.executable,
-            "configured_by": profile.configured_by}
+            "output_tail": _tail(lines), "output_lines": seen_lines,
+            "output_truncated": seen_lines > len(lines),
+            "output_decoded_with_replacement": bool(replaced),
+            "hung": bool(hung), "still_running": bool(still_running),
+            "children_may_have_survived": bool(children_survived),
+            "environment": ("this process's environment" if pass_through_environment
+                            else "an allowlist of the variables a build needs"),
+            "executable": profile.executable, "configured_by": profile.configured_by}
 
 
 def profiles_from_settings(settings: Any) -> Dict[str, Dict[str, Any]]:
@@ -277,34 +369,68 @@ def profiles_from_settings(settings: Any) -> Dict[str, Dict[str, Any]]:
     return answer
 
 
-def _terminate(process: subprocess.Popen) -> None:
-    """Kill the engine and everything it started, then say whether it died.
+def _close_quietly(stream: Any, seconds: float = 1.0) -> None:
+    """Close a pipe without waiting forever for the writer that still holds it."""
+    def close() -> None:
+        try:
+            stream.close()
+        except (OSError, ValueError):
+            pass
 
-    A build spawns children (compilers, importers), and killing only the parent leaves
-    them running with the run's files open. On POSIX the process is started in its own
-    session for exactly this, so the whole group can be signalled.
+    closer = threading.Thread(target=close, name="engine-close", daemon=True)
+    closer.start()
+    closer.join(float(seconds))
+
+
+def _terminate(process: subprocess.Popen, *, group: int = 0) -> bool:
+    """Stop the engine and the processes it started, and say whether it is gone.
+
+    A build spawns children (compilers, importers, a licence daemon), and killing only the
+    parent leaves them running with the run's files open. On POSIX the process is started
+    in its own session for exactly this, so the whole group can be signalled. On Windows
+    there is no session to signal from Python, so ``taskkill /T`` is used and the receipt
+    says the tree was asked for rather than guaranteed - a job object is the real answer
+    and is not built here.
+
+    Returns True when the process is gone by the end, False when it is still there.
     """
-    try:
-        if os.name == "nt":
-            process.kill()
-        else:
-            os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-    except (OSError, ProcessLookupError):
-        return
+    _signal_tree(process, hard=False, group=group)
     try:
         process.wait(timeout=KILL_GRACE_S)
-        return
+        return True
     except subprocess.TimeoutExpired:
         pass
-    try:
-        if os.name == "nt":
-            process.kill()
-        else:
-            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-    except (OSError, ProcessLookupError):
-        return
+    _signal_tree(process, hard=True, group=group)
     try:
         process.wait(timeout=KILL_GRACE_S)
+        return True
     except subprocess.TimeoutExpired:
-        # Reported by the caller through the receipt: the process outlived its kill.
-        pass
+        return False
+
+
+def _signal_tree(process: subprocess.Popen, *, hard: bool, group: int = 0) -> None:
+    if os.name == "nt":
+        # /T takes the tree, /F forces it. A failure here is not fatal: the direct kill
+        # below is the fallback and the receipt records that the tree was only asked for.
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=KILL_GRACE_S, check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        try:
+            process.kill()
+        except OSError:
+            pass
+        return
+    number = signal.SIGKILL if hard else signal.SIGTERM
+    if group:
+        try:
+            os.killpg(int(group), number)
+            return
+        except (OSError, ProcessLookupError):
+            pass
+    try:
+        process.send_signal(number)
+    except (OSError, ProcessLookupError):
+        return

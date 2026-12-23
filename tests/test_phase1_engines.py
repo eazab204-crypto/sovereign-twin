@@ -12,6 +12,7 @@ import os
 import stat
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -27,11 +28,24 @@ class Settings:
 
 
 def script(directory: Path, name: str, body: str) -> str:
-    """A stand-in executable: a Python script with a shebang, marked executable."""
+    """A stand-in engine: a Python script, run through the interpreter, not by shebang.
+
+    Windows ``CreateProcess`` honours neither a shebang nor a bare ``.py``, so a stand-in
+    made executable that way would fail on the Windows job and the supervisor would be
+    unproved exactly where it matters. The stand-in is therefore the interpreter with the
+    script as its first argument: the same command on every platform.
+    """
     path = directory / name
-    path.write_text(f"#!{sys.executable}\n{body}\n", encoding="utf-8")
-    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    path.write_text(body + "\n", encoding="utf-8")
     return str(path)
+
+
+def interpreter_profile(directory: Path, body: str, name: str = "engine.py"):
+    """A profile whose executable is this interpreter and whose first argument is the
+    stand-in script."""
+    return engines.EngineProfile(name="stand-in", executable=sys.executable,
+                                 configured_by="a test", headless_flags=()), script(
+        directory, name, body)
 
 
 class TestAProfileComesFromConfigurationAndRefusesWhenMissing(unittest.TestCase):
@@ -116,14 +130,12 @@ class TestTheRunnerSupervisesARealProcess(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
 
-    def _profile(self, body: str) -> engines.EngineProfile:
-        return engines.EngineProfile(name="stand-in",
-                                     executable=script(self.dir, "engine.py", body),
-                                     configured_by="a test", headless_flags=())
+    def _profile(self, body: str):
+        return interpreter_profile(self.dir, body)
 
     def test_a_run_that_finishes_reports_completed_and_its_output(self):
-        profile = self._profile("print('importing assets')\nprint('done')")
-        receipt = engines.run(profile, ["--background"], timeout_s=10, silence_s=10)
+        profile, path = self._profile("print('importing assets')\nprint('done')")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
         self.assertEqual(receipt["status"], "completed", receipt)
         self.assertEqual(receipt["exit_code"], 0)
         self.assertEqual(receipt["output_tail"], ["importing assets", "done"])
@@ -131,25 +143,43 @@ class TestTheRunnerSupervisesARealProcess(unittest.TestCase):
         self.assertFalse(receipt["hung"])
 
     def test_a_run_that_exits_non_zero_is_failed_not_completed(self):
-        profile = self._profile("import sys\nprint('could not open the scene')\nsys.exit(3)")
-        receipt = engines.run(profile, [], timeout_s=10, silence_s=10)
+        profile, path = self._profile("import sys\nprint('could not open the scene')\nsys.exit(3)")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
         self.assertEqual(receipt["status"], "failed", receipt)
         self.assertEqual(receipt["exit_code"], 3)
 
-    def test_a_run_killed_by_a_signal_is_crashed_not_failed(self):
-        # The stand-in kills itself with SIGSEGV: on POSIX that is a negative exit code,
-        # which is what a real engine crash looks like to the parent.
-        profile = self._profile("import os, signal\nos.kill(os.getpid(), signal.SIGSEGV)")
-        receipt = engines.run(profile, [], timeout_s=10, silence_s=10)
-        self.assertEqual(receipt["status"], "crashed", receipt)
-        self.assertLess(receipt["exit_code"], 0)
-        self.assertGreater(receipt["signal"], 0)
+    def test_a_run_killed_by_a_signal_is_crashed_on_posix_and_terminated_on_windows(self):
+        """The platform's own way of dying, asserted the way that platform reports it.
+
+        POSIX reports a signal death as a negative exit code. Windows has no signals:
+        ``os.kill(pid, SIGSEGV)`` is ``TerminateProcess(pid, 11)``, which arrives as exit
+        code 11 and is a failure, not a crash. Asserting the POSIX shape everywhere is how
+        this test would have failed on the Windows job while proving nothing there.
+        """
+        profile, path = self._profile("import os, signal\nos.kill(os.getpid(), signal.SIGSEGV)")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        if os.name == "nt":
+            self.assertEqual(receipt["status"], "failed", receipt)
+            self.assertEqual(receipt["exit_code"], 11, receipt)
+            self.assertEqual(receipt["signal"], 0, receipt)
+        else:
+            self.assertEqual(receipt["status"], "crashed", receipt)
+            self.assertLess(receipt["exit_code"], 0)
+            self.assertGreater(receipt["signal"], 0)
+
+    def test_the_crash_codes_are_recognised_however_the_platform_reports_them(self):
+        # A Windows access violation arrives as 3221225477 or as -1073741819 depending on
+        # where it is read; both are the same code and both are a crash.
+        for code in (3221225477, -1073741819, 0xC0000409, 0xE0434352):
+            self.assertEqual(engines._classify(code), "crashed", code)
+        self.assertEqual(engines._classify(3), "failed")
+        self.assertEqual(engines._classify(0), "completed")
 
     def test_a_run_that_says_nothing_is_hung_and_is_killed(self):
         # flush=True because the stand-in's stdout is a pipe: without it the line sits in
         # the child's buffer until exit, and a killed child never exits.
-        profile = self._profile("import time\nprint('starting', flush=True)\ntime.sleep(30)")
-        receipt = engines.run(profile, [], timeout_s=30, silence_s=0.5)
+        profile, path = self._profile("import time\nprint('starting', flush=True)\ntime.sleep(30)")
+        receipt = engines.run(profile, [path], timeout_s=30, silence_s=0.5)
         self.assertEqual(receipt["status"], "hung", receipt)
         self.assertTrue(receipt["hung"])
         self.assertEqual(receipt["output_tail"], ["starting"])
@@ -157,15 +187,15 @@ class TestTheRunnerSupervisesARealProcess(unittest.TestCase):
         self.assertLess(receipt["duration_s"], 10, receipt)
 
     def test_a_run_that_outlives_its_ceiling_is_hung_even_while_it_prints(self):
-        profile = self._profile(
+        profile, path = self._profile(
             "import time\nfor n in range(200):\n    print(n, flush=True)\n    time.sleep(0.05)")
-        receipt = engines.run(profile, [], timeout_s=0.4, silence_s=10)
+        receipt = engines.run(profile, [path], timeout_s=0.4, silence_s=10)
         self.assertEqual(receipt["status"], "hung", receipt)
         self.assertLess(receipt["duration_s"], 10, receipt)
 
     def test_the_output_tail_is_bounded(self):
-        profile = self._profile("for n in range(200):\n    print(n)")
-        receipt = engines.run(profile, [], timeout_s=10, silence_s=10)
+        profile, path = self._profile("for n in range(200):\n    print(n)")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
         self.assertEqual(receipt["status"], "completed", receipt)
         self.assertEqual(receipt["output_lines"], 200)
         self.assertEqual(len(receipt["output_tail"]), engines.OUTPUT_TAIL_LINES)
@@ -177,3 +207,82 @@ class TestTheRunnerSupervisesARealProcess(unittest.TestCase):
                                         configured_by="a test")
         with self.assertRaises(HostUnavailable):
             engines.run(profile, [], timeout_s=5, silence_s=5)
+
+
+class TestWhatTheChildCanSeeAndWhatTheReceiptKeeps(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+
+    def test_the_child_does_not_inherit_this_process_s_environment_by_default(self):
+        os.environ["A_SECRET_TOKEN_FOR_THIS_TEST"] = "do-not-pass"
+        self.addCleanup(os.environ.pop, "A_SECRET_TOKEN_FOR_THIS_TEST", None)
+        profile, path = interpreter_profile(
+            self.dir, "import os\nprint('TOKEN' if 'A_SECRET_TOKEN_FOR_THIS_TEST' in "
+                      "os.environ else 'CLEAN', flush=True)")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        self.assertEqual(receipt["output_tail"], ["CLEAN"], receipt)
+        self.assertIn("allowlist", receipt["environment"])
+        passed = engines.run(profile, [path], timeout_s=10, silence_s=10,
+                             pass_through_environment=True)
+        self.assertEqual(passed["output_tail"], ["TOKEN"], passed)
+        self.assertIn("this process's environment", passed["environment"])
+
+    def test_a_caller_can_add_variables_without_handing_over_the_rest(self):
+        profile, path = interpreter_profile(
+            self.dir, "import os\nprint(os.environ.get('BUILD_TARGET', 'none'), flush=True)")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10,
+                              env={"BUILD_TARGET": "windows"})
+        self.assertEqual(receipt["output_tail"], ["windows"], receipt)
+
+    def test_a_long_log_keeps_only_its_tail_and_says_it_was_truncated(self):
+        profile, path = interpreter_profile(
+            self.dir, "for n in range(300):\n    print(n)")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        self.assertEqual(receipt["output_lines"], 300)
+        self.assertEqual(len(receipt["output_tail"]), engines.OUTPUT_TAIL_LINES)
+        self.assertTrue(receipt["output_truncated"], receipt)
+        self.assertEqual(receipt["output_tail"][-1], "299")
+
+    def test_a_short_log_is_not_reported_as_truncated(self):
+        profile, path = interpreter_profile(self.dir, "print('one')\nprint('two')")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        self.assertFalse(receipt["output_truncated"], receipt)
+
+    def test_a_utf8_log_does_not_break_the_reader(self):
+        profile, path = interpreter_profile(
+            self.dir, "import sys\nsys.stdout.buffer.write('importé — ✓\\n'.encode('utf-8'))"
+                      "\nsys.stdout.flush()")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        self.assertEqual(receipt["status"], "completed", receipt)
+        self.assertTrue(receipt["output_tail"], receipt)
+        self.assertFalse(receipt["output_decoded_with_replacement"], receipt)
+
+    def test_a_directory_is_not_an_executable(self):
+        profile = engines.EngineProfile(name="stand-in", executable=str(self.dir),
+                                        configured_by="a test")
+        self.assertFalse(profile.available)
+        with self.assertRaises(HostUnavailable) as caught:
+            engines.require(profile)
+        self.assertIn("not an executable file", str(caught.exception))
+
+    def test_a_run_that_dies_still_has_its_children_stopped(self):
+        """The grandchild would leave a marker if it lived; the marker must never appear.
+
+        Asked of the filesystem rather than of `kill(pid, 0)`: a killed child that its
+        parent never reaped is a zombie, and a zombie still answers `kill(pid, 0)` - so a
+        liveness probe would call a stopped process alive.
+        """
+        marker = self.dir / "grandchild-ran"
+        profile, path = interpreter_profile(
+            self.dir,
+            "import subprocess, sys\n"
+            "child = subprocess.Popen([sys.executable, '-c', "
+            f"\"import time; time.sleep(1.5); open({str(marker)!r}, 'w').write('ran')\"])\n"
+            "print(child.pid, flush=True)\n"
+            "sys.exit(2)")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        self.assertEqual(receipt["status"], "failed", receipt)
+        self.assertFalse(receipt["children_may_have_survived"], receipt)
+        time.sleep(2.2)
+        self.assertFalse(marker.exists(),
+                         "the grandchild outlived the run and wrote its marker")
