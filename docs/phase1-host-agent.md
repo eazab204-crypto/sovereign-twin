@@ -675,7 +675,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2281 tests, no network
+python -m unittest discover -s tests -t .          # 2283 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -814,6 +814,13 @@ which group init is in - and it is what stops a `ps` that ignores `-o` from turn
 group into a confident "confirmed empty". Five tests cover it, including a stand-in `ps`
 that exits 0 while printing the default columns, and the receipt is asserted, not only the
 helper.
+
+The cost of that rule, stated so it is not a surprise: on a host where `/proc` is mounted
+with `hidepid=2`, or any mount where `/proc/1/stat` is not readable by this user, the
+reader cannot see pid 1 and returns `None` on every run. `group_confirmed_empty` is then
+permanently unconfirmed and every abnormal end's note reads "the process group could not
+be asked what is left in it". That is the direction this field must fail in - unconfirmed
+rather than a false empty - and on such a host the tree claim is simply not available.
 
 **What is not proven.** That a real Unity editor accepts `-executeMethod` here, that a
 real Blender accepts `--background --python`, what either prints when it fails, and what a

@@ -365,6 +365,16 @@ class TestTheReceiptNeverClaimsMoreThanItKnows(unittest.TestCase):
         self.assertIsNone(receipt["group_confirmed_empty"])
         self.assertFalse(receipt["tree_confirmed_stopped"])
 
+    def test_a_run_whose_tree_was_never_touched_has_not_answered_the_question(self):
+        # False would say the platform's tree operation ran and found nothing it failed
+        # to end. A completed run never asked, so the honest value is None - the same as
+        # the reaped case - and this is the path that had no test at all.
+        receipt = self._receipt(stop=None)
+        self.assertEqual(receipt["status"], "completed", receipt)
+        self.assertTrue(receipt["child_stopped"], receipt)
+        self.assertIsNone(receipt["tree_confirmed_stopped"], receipt)
+        self.assertEqual(receipt["tree_stop_note"], "the tree was not touched")
+
     def test_a_hang_says_hung_and_keeps_what_the_tree_stop_established(self):
         stop = engines.TreeStop(child_stopped=True, group_confirmed_empty=True,
                                 tree_confirmed_stopped=True,
@@ -556,6 +566,19 @@ class TestTheWindowsTreeStop(unittest.TestCase):
         self.assertTrue(stop.child_stopped, stop)
         self.assertFalse(stop.tree_confirmed_stopped, stop)
         self.assertIn("parent was killed anyway", stop.note)
+
+    def test_a_group_that_cannot_be_signalled_still_loses_its_child(self):
+        # EPERM on this layer's own child's group is close to unreachable, but "the kill
+        # this layer can do" has to be true: the child is still signallable directly.
+        if os.name == "nt":
+            self.skipTest("this is the POSIX group path")
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(process.kill)
+        with mock.patch.object(engines.os, "killpg", side_effect=ProcessLookupError):
+            stop = engines._stop_tree(process, group=process.pid)
+        self.assertIsNotNone(process.poll(),
+                             "a group that could not be signalled left the child running")
+        self.assertTrue(stop.child_stopped, stop)
 
     def test_a_tree_stop_after_the_parent_has_exited_does_not_claim_a_tree(self):
         # `taskkill /T` walks the tree from this pid. A reaped pid is not a tree that was

@@ -167,7 +167,8 @@ def write_report(data) -> int:
         print("cannot read the branch's commits in this checkout")
         return 1
     block = "```\n" + "\n".join(
-        ["this commit  The report's numbers are this run's numbers"] + listing) + "\n```"
+        ["this commit, the tip of the branch  "
+         "The report's numbers are this run's numbers"] + listing) + "\n```"
     start = text.index("```\nthis commit")
     end = text.index("```", start + 3) + 3
     text = text[:start] + block + text[end:]

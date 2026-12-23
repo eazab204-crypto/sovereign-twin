@@ -331,7 +331,10 @@ def _receipt(*, profile: EngineProfile, command: Sequence[str], started: float,
             "group_confirmed_empty": (stop.group_confirmed_empty if stop else None),
             # Passed through, not coerced: None means "not answered", and a False would
             # say the platform answered no.
-            "tree_confirmed_stopped": (stop.tree_confirmed_stopped if stop else False),
+            # None when there was no tree stop at all: by the definition of this field,
+            # False means the platform's tree operation ran and found nothing it failed to
+            # end, and a completed run never asked.
+            "tree_confirmed_stopped": (stop.tree_confirmed_stopped if stop else None),
             "tree_stop_note": stop.note if stop else "the tree was not touched",
             "environment": ("this process's environment" if pass_through
                             else "an allowlist of the variables a build needs"),
@@ -512,7 +515,13 @@ def _stop_tree(process: subprocess.Popen, *, group: int = 0) -> TreeStop:
         try:
             os.killpg(int(group), signal.SIGTERM)
         except (OSError, ProcessLookupError):
-            pass
+            # The group could not be signalled - a permission on the group, a group that
+            # has already gone. The child is still this layer's own and can be signalled
+            # directly, so the kill this layer can do is done rather than skipped.
+            try:
+                process.send_signal(signal.SIGTERM)
+            except (OSError, ProcessLookupError):
+                pass
     else:
         try:
             process.send_signal(signal.SIGTERM)
@@ -527,7 +536,7 @@ def _stop_tree(process: subprocess.Popen, *, group: int = 0) -> TreeStop:
             try:
                 os.killpg(int(group), signal.SIGKILL)
             except (OSError, ProcessLookupError):
-                pass
+                _kill(process)
         try:
             process.wait(timeout=KILL_GRACE_S)
             child_stopped = True
