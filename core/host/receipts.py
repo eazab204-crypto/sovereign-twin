@@ -214,6 +214,11 @@ class ActionReceipt:
     #: What the input was aimed at, when the action was input: the window, the
     #: control, whether the inspection succeeded, and why it was graded as it was.
     gui: Dict[str, Any] = field(default_factory=dict)
+    #: Which application the action belonged to, as the approval bound it: the window,
+    #: its process, its class and its title. A workflow that switches applications
+    #: leaves one of these per action, so a reader can see which app each keystroke hit
+    #: instead of reconstructing it from a handle number that Windows recycles.
+    application: Dict[str, Any] = field(default_factory=dict)
 
     def stamp(self, *, clock: Callable[[], float] = time.time,
               timezone_name: str = "") -> None:
@@ -286,6 +291,7 @@ class ActionReceipt:
             # What an input action was aimed at, when it was input. Empty on every
             # other action, and on an input whose target could not be resolved.
             "gui": dict(self.gui),
+            "application": dict(self.application),
         }
 
 

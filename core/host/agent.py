@@ -169,6 +169,17 @@ class WindowsHostAgent:
             # look at it, delete" is an ordinary thing to do.
             self._forget_sequence()
         input_target = self._input_target(operation, params)
+        if input_target:
+            # Which application this action belongs to, in the receipt itself: a
+            # workflow that acts on one app, switches to another and comes back leaves
+            # a trail of these, and a handle number alone does not say which app a
+            # keystroke went to.
+            receipt.application = {
+                "handle": input_target.get("handle"),
+                "process_name": str(input_target.get("process_name") or ""),
+                "class_name": str(input_target.get("class_name") or ""),
+                "title": str(input_target.get("title") or ""),
+            }
         if input_target and input_target.get("gui"):
             # What the input would land on, in the receipt: which window, which
             # control, whether the inspection succeeded, and why it was graded as it

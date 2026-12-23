@@ -1689,6 +1689,56 @@ class TestAStaleWindowIsRefused(GuiCase):
         self.assertFalse(receipt["approval"]["granted"], receipt["approval"])
 
 
+class TestAWorkflowThatSwitchesApplications(GuiCase):
+    """Act on one app, switch to another, come back - and the record says which was which.
+
+    A handle is a number, and the same number can mean a different window after a
+    switch. So the receipt names the application each action belonged to, and a handle
+    held across the switch is re-checked rather than reused.
+    """
+
+    def _press(self, handle: int):
+        asked = self.agent.request_approval("key.press", {"key": "Enter", "window": handle})
+        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
+        return self.agent.execute("key.press", {"key": "Enter", "window": handle},
+                                  approval_token=asked["token"])
+
+    def test_each_action_names_the_application_it_hit(self):
+        other = self.backend.add_window("Notes")
+        first = self._press(self.window)
+        second = self._press(other)
+        third = self._press(self.window)
+        self.assertEqual(first["application"]["title"], "Project Manager", first)
+        self.assertEqual(second["application"]["title"], "Notes", second)
+        self.assertEqual(third["application"]["title"], "Project Manager", third)
+        self.assertEqual(first["application"]["handle"], self.window)
+        self.assertEqual(second["application"]["handle"], other)
+        for receipt in (first, second, third):
+            self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+            self.assertTrue(receipt["application"]["title"], receipt["application"])
+        # The first window belongs to a process the simulated desktop knows, so its
+        # application block names one; the second was added without a process, which is
+        # a fact about the fixture and is recorded as empty rather than invented.
+        self.assertEqual(first["application"]["process_name"], "app.exe")
+        self.assertEqual(second["application"]["process_name"], "")
+
+    def test_a_handle_held_across_a_switch_is_rechecked_rather_than_reused(self):
+        other = self.backend.add_window("Notes")
+        # The approval is given while the workflow is on A.
+        asked = self.agent.request_approval("key.press", {"key": "Enter",
+                                                          "window": self.window})
+        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
+        # The workflow goes to B, and while it is away A closes and its number is
+        # handed to a different window of the same process.
+        self.backend.focus_window(other)
+        self.backend.recycle_window(self.window, "Project Manager (recycled)")
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window},
+                                     approval_token=asked["token"])
+        self.assertEqual(receipt["status"], Status.DENIED, receipt)
+        self.assertEqual(self.backend.window(self.window).keys, [],
+                         "a keystroke went to a window that merely inherited the number")
+
+
 class TestADestructiveConfirmationCannotBePressedWithoutApproval(GuiCase):
     """The security regression set for the fail-open that this round introduced.
 

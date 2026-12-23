@@ -495,9 +495,16 @@ in Cairo that says `timezone: UTC` is a wrong fact that looks right, and a reade
 no way to tell.
 
 `session_id` is the runtime's own session, passed down from the orchestrator.
-`agent_id` is the requester. **`project_id` has no source in the product yet**: the
-field exists so the Phase 5 memory service has somewhere to put it, and it is empty
-until something fills it. It is named here rather than left looking populated. The wall-clock fields are additive: a receipt written
+`agent_id` is the requester. `project_id` comes from the caller: `agent_from_settings`
+takes it as an argument and otherwise reads `settings.project_id`, so a deployment that
+has no project passes none and the field stays empty rather than being invented here. The
+host agent never guesses one.
+
+Every input action also carries `application`: the handle, process name, class name and
+title of the window the action was aimed at, as the approval bound it. A workflow that
+acts on one application, switches to another and comes back leaves one of these per
+action, so a reader can see which application each keystroke hit instead of
+reconstructing it from a handle number Windows recycles. The wall-clock fields are additive: a receipt written
 before they existed still parses and verifies, and a test says so.
 
 ### What a cancelled workflow's receipt says
@@ -668,7 +675,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2223 tests, no network
+python -m unittest discover -s tests -t .          # 2225 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
