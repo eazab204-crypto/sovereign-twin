@@ -1706,6 +1706,59 @@ class TestRealEnterActivation(unittest.TestCase):
         finally:
             dialog.close()
 
+    def test_h2_a_destructive_dialog_with_no_default_asks_before_idok(self):
+        """The closure brief's scenario, natively: destructive dialog, OK, no default.
+
+        H proves Windows falls back to IDOK when a dialog has no default button, but its
+        dialog is harmless, so it proves the fallback is *named* and not that a
+        destructive context *asks*. D proves a destructive default asks, but its default
+        is ID_DELETE, which no fallback has to name. Neither is the case that matters:
+        a dialog whose only destructive words are its own title, an OK button, no default,
+        and Enter activating IDOK - which is the Delete Project shape.
+        """
+        from core.host import gui
+
+        dialog = ActivationDialog(destructive=True, no_default=True)
+        try:
+            # The fixture proves itself before the scenario proves anything: a dialog
+            # that quietly has a default would make this a test of something else.
+            self.assertEqual(dialog.default_id(), 0,
+                             "the fixture's dialog reports a default button")
+            self.assertTrue(dialog.focus(100), "the edit could not be focused")
+            target, reported, focused_handle = self._observe(dialog)
+            predicted, caption = self._predicted_control(dialog, target, reported,
+                                                         focused_handle)
+            judged = gui.classify_key("Enter", focused=None, activation=target)
+            # What the OK button carries: the dialog it sits in is the only place the
+            # destructive words are, and a button that lost it would read as an ordinary
+            # OK. This is the carry the earlier round broke.
+            named = [button for button in self.last_buttons
+                     if int(button.get("control_id") or 0) == IDOK]
+            self.assertTrue(named, "the tree named no OK button to carry the dialog")
+            carried = str(named[0].get("dialog") or "")
+            dialog.activations.clear()
+            self._deliver_enter(dialog)
+            observed = [identifier for identifier, _ in dialog.activations]
+            self._report(
+                "H2: a destructive dialog with no default asks before IDOK",
+                observed == [IDOK] and predicted == IDOK and judged.destructive
+                and judged.asks and "delete" in carried.casefold(),
+                f"predicted {predicted} ({caption!r}), Windows activated {observed}, "
+                f"kind {judged.kind}, destructive {judged.destructive}, "
+                f"asks {judged.asks}, the OK button carries {carried!r}")
+            self.assertEqual(observed, [IDOK],
+                             "Windows did not activate IDOK with no default button")
+            self.assertEqual(predicted, IDOK)
+            self.assertEqual(judged.kind, "dialog_default")
+            self.assertTrue(judged.destructive,
+                            "the destructive dialog was graded ordinary")
+            self.assertTrue(judged.asks,
+                            "a destructive confirmation was not sent for approval")
+            self.assertIn("delete", carried.casefold(),
+                          "the OK button lost the dialog it sits in")
+        finally:
+            dialog.close()
+
     def test_f_a_dialog_that_is_gone_before_activation_fails_closed(self):
         from core.host import activation
         from core.host.win32 import WindowsBackend
