@@ -251,11 +251,20 @@ suites, and the evidence for that criterion is the CI run above, which does.
 
 - Branch: `phase-2-workforce`
 - Cut from: `83e61cb` (main)
-- Final commit that changed code or tests: `6b7d488` (`6b7d488500807e2e0d1233c8cdcea2593fee6a84`),
-  green on all four CI jobs - run 51451604295.
-- The commit that carries this document changes only this file and the numbers it
-  cites, and its own SHA is named in the hand-off message. Its CI run is queued at the
-  time of writing and is not claimed here.
+**Superseded by the hardening pass.** This report describes Phase 2 as it stood at
+`6b7d488`. The branch then went through a final hardening and acceptance pass, and that
+pass is the current state of the phase: `docs/phase2-final-hardening-report.md` carries
+the verdict, the findings and their fixes, and the CI run for the tip.
+
+- At the time of this report: last code/test commit `6b7d488`
+  (`6b7d488500807e2e0d1233c8cdcea2593fee6a84`), green on all four CI jobs - run
+  51451604295.
+- After this report: `99f66e3` (four hardening fixes, 32 new regression tests),
+  `95088c1` and `37144b8` (the hardening report and its citation), with run 51456072446
+  at `95088c1` green on all four jobs - Windows `VERDICT: 37/37`, suite
+  `Ran 2416 tests in 217.682s` / `OK (skipped=129)`.
+- The phase's acceptance state is the one in the hardening report, not the "pending"
+  state this section was written in.
 
 Commits, oldest first: `96c28f1`, `7b613d7`, `41ece06`, `d5b8dab`, `884330a`,
 `60496f3`, `468670e`, `6828f96`, `4b73131`, `f966d02`, `f2d6128`, `b868c5f`,

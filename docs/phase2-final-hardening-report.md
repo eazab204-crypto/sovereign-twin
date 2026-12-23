@@ -42,8 +42,23 @@ python3 scripts/workforce_demo.py                                  # completes
 python3 scripts/workforce_criteria_demo.py                         # 9 PASS, 1 UNVERIFIED (criterion 10 = CI)
 ```
 
-- Tests in the tree: **2468** (43 of them native acceptance tests that discovery does
-  not collect; discovery collects 2425).
+- Tests in the tree: **2468**. That number is the count of `def test_` lines in
+  `tests/test_*.py`, which is the figure the documents' numbers guard is written
+  against. It is not the number of tests that run, and the three figures are different
+  on purpose:
+  - **2468** declared `def test_` lines in the tree;
+  - **43** of them are in `tests/test_phase1_uia_windows.py`, the native acceptance
+    module that discovery does not collect: it runs as its own step on the Windows job
+    and reports `VERDICT: 37/37`;
+  - **9** more are `def test_` lines inside the fixture source strings the workforce
+    tests build their temporary projects from (`test_workforce_plan_record.py` 3,
+    `test_workforce_review.py` 2, and one each in `test_workforce_derive.py`,
+    `test_workforce_diagnose.py`, `test_workforce_engineering.py`,
+    `test_workforce_gitguard.py`). They are text in a fixture, not tests of this
+    repository;
+  - so discovery executes **2416**, which is exactly what the Windows job ran:
+    `Ran 2416 tests in 217.682s` / `OK (skipped=129)`. The 129 skips are the documented
+    platform and optional-dependency skips.
 - Failures: none. Skips: 3 on Linux, plus the documented platform skips inside the
   native modules.
 - Platform and Python: Linux x86-64, Python 3.10.12, and the CI legs below.
