@@ -270,7 +270,13 @@ class WorkforceRunner:
             reviewed = dict(output.get("reviewed") or {})
             self.record.advance(step.step_id, "reviewed", role=capability, evidence={
                 "path": reviewed.get("path"), "sha256": reviewed.get("sha256"),
-                "definitions": list(reviewed.get("definitions") or [])})
+                "definitions": list(reviewed.get("definitions") or []),
+                # What the review read in the rest of the project travels with the
+                # evidence: a review that reported a reference count and did not keep
+                # it is a review nobody can check afterwards.
+                "references": list(reviewed.get("references") or []),
+                "regressions": list(reviewed.get("regressions") or []),
+                "cannot_tell": list(reviewed.get("cannot_tell") or [])})
             return
         if capability == "commit_prepare":
             commit = dict(output.get("commit") or {})
