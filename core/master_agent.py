@@ -576,6 +576,23 @@ class MasterAgent:
         self._after()
         return self._public(snapshot)
 
+    def cancel(self, workflow_id: str, *, reason: str = "",
+               requester: str = "owner") -> Dict[str, Any]:
+        """Stop a saga from the dispatcher, and hand back what it had already done.
+
+        Cancellation reaches the store through here so the runtime's own before/after
+        checks run - the audit anchor is advanced and the operator's log gets the
+        entry - instead of a caller reaching into the orchestrator behind the runtime's
+        back. The snapshot is the public one: the raw approval token is not in it.
+        """
+        self._before()
+        snapshot = self.orchestrator.cancel(workflow_id, reason=reason,
+                                            requester=requester)
+        self._after()
+        self._remember("saga", workflow_id, str(snapshot.get("status") or ""),
+                       detail=f"cancelled: {reason}".strip(), workflow_id=workflow_id)
+        return self._public(snapshot)
+
     def retry_compensation(self, workflow_id: str) -> Dict[str, Any]:
         spec = self._spec_for(workflow_id)
         self._before()

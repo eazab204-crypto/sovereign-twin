@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 151 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 152 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -612,7 +612,7 @@ it read back rather than assuming the call succeeded. Delivery is still a real
 runs on a thread the test creates and disposes, and the module records the main thread's
 apartment before any import, after comtypes, and after this module.
 
-None of this is verified on his machine yet. It is verified where it can be: 2218 tests
+None of this is verified on his machine yet. It is verified where it can be: 2223 tests
 green on Linux, Windows and in the Docker build, and the new checks fail against the
 previous commit.
 
@@ -890,6 +890,13 @@ Everything that is not closed is listed as not approved rather than described as
 | an import of the Win32 layer from outside `core/host` | refused by the structural sweep over `core/` and `scripts/` imports | `tests/test_phase1_input_boundary.py` |
 | a refusal nobody hears about | every refusal is recorded before it is raised, with the operation and the reason | `grants._refuse`, `grants.refusals()` |
 
+**Block 3.** The saga layer gained a way to be stopped: `SagaOrchestrator.cancel` and
+`MasterAgent.cancel` move a saga to `CANCELLED`, or to `NEEDS_MANUAL_REVIEW` when a step
+was inside `execute()` and the store cannot say whether it ran. Every snapshot now carries
+`partial`: what ran, what did not, what failed, what is unknown, why it stopped and
+whether execution is uncertain. A cancelled saga keeps its successful steps as succeeded,
+leaves the later ones `PENDING`, and `resume()` does not restart it.
+
 **Not approved.** These are real ways past the boundary today. They are not closed, and
 this report does not call the boundary complete while they stand:
 
@@ -991,7 +998,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2218 tests green in chunks over all 44 modules.
+Local, this session: 2223 tests green in chunks over all 44 modules.
 
 ## F. Capability verification matrix
 
@@ -1146,13 +1153,14 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-151 commits, then this document, which is the 152nd. Its own sha
+152 commits, then this document, which is the 153rd. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 152.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 153.
 
 ```
 this commit  The report's numbers are this run's numbers
+646bfe4 B4 finds the focus the way the layer does, not only in the control tree
 90ee1f3 A refusal that says which window changed, and a token that has to be the one spent
 aae6c8d A recycled handle and a closed window are refused, and the simulator can show them
 2de7314 A hang quarantines what it touched instead of silently poisoning everything after it

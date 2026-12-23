@@ -63,17 +63,20 @@ SAGA_COMPENSATED = "COMPENSATED"
 SAGA_COMPENSATION_FAILED = "COMPENSATION_FAILED"
 SAGA_FAILED_AFTER_PIVOT = "FAILED_AFTER_PIVOT"
 SAGA_NEEDS_MANUAL_REVIEW = "NEEDS_MANUAL_REVIEW"
+#: Stopped by a person, before it finished. Not a failure and not a completion: the
+#: steps that ran ran, the ones after them never did, and the receipt has to say both.
+SAGA_CANCELLED = "CANCELLED"
 
 SAGA_STATES = frozenset({
     SAGA_PENDING, SAGA_RUNNING, SAGA_AWAITING_APPROVAL, SAGA_COMPENSATING,
     SAGA_COMPLETED, SAGA_COMPENSATED, SAGA_COMPENSATION_FAILED,
-    SAGA_FAILED_AFTER_PIVOT, SAGA_NEEDS_MANUAL_REVIEW,
+    SAGA_FAILED_AFTER_PIVOT, SAGA_NEEDS_MANUAL_REVIEW, SAGA_CANCELLED,
 })
 
 #: A saga in one of these is finished: ``resume()`` returns it unchanged.
 TERMINAL_SAGA_STATES = frozenset({
     SAGA_COMPLETED, SAGA_COMPENSATED, SAGA_COMPENSATION_FAILED,
-    SAGA_FAILED_AFTER_PIVOT, SAGA_NEEDS_MANUAL_REVIEW,
+    SAGA_FAILED_AFTER_PIVOT, SAGA_NEEDS_MANUAL_REVIEW, SAGA_CANCELLED,
 })
 
 STEP_PENDING = "PENDING"
@@ -95,6 +98,43 @@ STEP_STATES = frozenset({
 
 #: The most a context, a result or an error may occupy once encoded.
 MAX_JSON_BYTES = 64 * 1024
+
+
+#: Step states that mean the step's work happened, as far as the store knows.
+RAN_STEP_STATES = frozenset({STEP_SUCCEEDED, STEP_COMPENSATED, STEP_COMPENSATION_FAILED})
+#: Step states that mean it never ran and never will.
+NOT_RUN_STEP_STATES = frozenset({STEP_PENDING, STEP_AWAITING_APPROVAL})
+
+
+def _partial(row: "SagaRow") -> Dict[str, Any]:
+    """What this saga did, what it did not, and what cannot be told.
+
+    A receipt that only carries a status word cannot answer the question a person
+    actually asks after a stop: did the send happen, and did the one after it? So every
+    snapshot carries this, and it separates the three answers that look alike from
+    outside - ran, did not run, and may have run - instead of collapsing them into
+    "failed".
+    """
+    ran = [step.step_index for step in row.steps if step.status in RAN_STEP_STATES]
+    not_run = [step.step_index for step in row.steps if step.status in NOT_RUN_STEP_STATES]
+    unknown = [step.step_index for step in row.steps if step.status == STEP_RUNNING]
+    failed = [step.step_index for step in row.steps if step.status == STEP_FAILED]
+    if row.status == SAGA_COMPLETED:
+        stopped = "completed"
+    elif row.status == SAGA_CANCELLED:
+        stopped = "cancelled"
+    elif unknown:
+        stopped = "uncertain"
+    elif row.status in (SAGA_FAILED_AFTER_PIVOT, SAGA_COMPENSATION_FAILED,
+                        SAGA_NEEDS_MANUAL_REVIEW):
+        stopped = "failed"
+    elif row.status in (SAGA_COMPENSATED, SAGA_COMPENSATING):
+        stopped = "undone"
+    else:
+        stopped = "not_finished"
+    return {"stopped": stopped, "reason": row.error_text or "",
+            "ran": ran, "not_run": not_run, "failed": failed, "unknown": unknown,
+            "execution_uncertain": bool(unknown)}
 
 
 class SagaError(RuntimeError):
@@ -670,6 +710,7 @@ class SagaOrchestrator:
                        "result": step.result(), "comp_result": step.comp_result(),
                        "error": step.error_text} for step in row.steps],
             "audit_head": self.store.audit.head_anchor(),
+            "partial": _partial(row),
         }
 
     # ------------------------------------------------------------------ write
@@ -743,6 +784,60 @@ class SagaOrchestrator:
             token = self._issued.pop(workflow_id, None)
             if token is not None and include_token:
                 snapshot["approval_token"] = token
+            return snapshot
+
+    def cancel(self, workflow_id: str, *, reason: str = "",
+               requester: str = "owner") -> Dict[str, Any]:
+        """Stop a saga that has not finished, and record what it had already done.
+
+        Cancellation is neither a failure nor a completion, and the three are easy to
+        confuse in a receipt: a cancelled saga whose first step sent an email has done
+        the send. So this never rewrites history - the steps that succeeded stay
+        succeeded - and it never pretends the later ones ran: they stay ``PENDING`` and
+        the snapshot's ``partial`` block names them as not run.
+
+        A saga cancelled while a step is inside ``execute()`` is the one case that
+        cannot be answered: the store has the write-ahead ``RUNNING`` row and nothing
+        else, so whether the side effect happened is unknown. That is recorded as
+        ``NEEDS_MANUAL_REVIEW`` with ``execution_uncertain`` true, not as a clean
+        cancellation - guessing either way is how a double send gets recorded as "did
+        not run" or a lost one as "done".
+        """
+        with self.store.lock:
+            row = self.store._get_locked(workflow_id)
+            if row is None:
+                raise SagaError(f"no saga {workflow_id!r}")
+            if row.status in TERMINAL_SAGA_STATES:
+                snapshot = self.snapshot(workflow_id)
+                snapshot["cancelled"] = {
+                    "cancelled": False,
+                    "reason": f"the saga had already finished as {row.status}; nothing "
+                              "was changed"}
+                return snapshot
+            running = [step for step in row.steps if step.status == STEP_RUNNING]
+            note = str(reason or "").strip()
+            if running:
+                index = running[0].step_index
+                text = (f"cancelled by {requester} while step {index} was running: "
+                        "whether it executed cannot be told from the store"
+                        + (f" ({note})" if note else ""))
+                self.store.transition(
+                    workflow_id, expect_status=row.status, expect_version=row.version,
+                    new_status=SAGA_NEEDS_MANUAL_REVIEW, event="saga_cancelled_uncertain",
+                    decision="deny", detail=text, step_index=index,
+                    saga_fields={"error_text": text})
+            else:
+                text = f"cancelled by {requester}" + (f": {note}" if note else "")
+                self.store.transition(
+                    workflow_id, expect_status=row.status, expect_version=row.version,
+                    new_status=SAGA_CANCELLED, event="saga_cancelled",
+                    decision="deny", detail=text,
+                    saga_fields={"error_text": text})
+            snapshot = self.snapshot(workflow_id)
+            snapshot["cancelled"] = {"cancelled": True,
+                                     "execution_uncertain": bool(running),
+                                     "reason": text}
+            self._issued.pop(workflow_id, None)
             return snapshot
 
     def retry_compensation(self, workflow_id: str, spec: Optional[SagaSpec] = None) -> Dict[str, Any]:

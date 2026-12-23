@@ -27,7 +27,8 @@ from core.master_agent import (
     SpecRegistry,
     build_runtime,
 )
-from core.saga import SAGA_COMPLETED, SagaError, SagaSpec, SagaStep, SagaValidationError
+from core.saga import (SAGA_COMPLETED, SagaError, SagaOrchestrator, SagaSpec,
+                       SagaStep, SagaValidationError)
 from core.secrets import SecretRedactor
 
 
@@ -70,6 +71,137 @@ def approval_step(name: str = "send") -> SagaStep:
         halts_on_raise=True,
         binding_for=lambda context: ActionBinding(operation="send", target="owner"),
     )
+
+
+class TestACancelledSagaSaysWhatItDid(unittest.TestCase):
+    """Cancellation leaves the steps that ran alone, the rest unrun, and says both.
+
+    The three outcomes that look alike from outside - finished, cancelled, and
+    stopped with a step possibly executed - have to be distinguishable in the
+    receipt, because the question a person asks after a stop is "did the send
+    happen", and a status word alone cannot answer it.
+    """
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.clock = Clock()
+        self.runtime = build_runtime(self.dir / "state", clock=self.clock)
+        self.addCleanup(self.runtime.store.close)
+        self.orchestrator = SagaOrchestrator(self.runtime.store, clock=self.clock)
+
+    def _spec(self, calls, *, second_requires_approval=False):
+        first = plain_step("first", calls=calls)
+        second = (approval_step("second") if second_requires_approval
+                  else plain_step("second", calls=calls))
+        third = plain_step("third", calls=calls)
+        return SagaSpec(name="three steps", steps=[first, second, third])
+
+    def test_cancelling_before_a_step_runs_leaves_the_later_steps_unrun(self):
+        calls: List[str] = []
+        spec = SagaSpec(name="two steps", steps=[plain_step("first", calls=calls),
+                                                 plain_step("second", calls=calls)])
+        # A saga that has not been resumed yet: nothing has run.
+        self.orchestrator.create("wf-cancel-1", spec, {})
+        snapshot = self.orchestrator.cancel("wf-cancel-1", reason="the owner changed his mind")
+        self.assertEqual(snapshot["status"], "CANCELLED")
+        self.assertEqual(calls, [], "a step ran after the saga was cancelled")
+        self.assertEqual(snapshot["partial"]["stopped"], "cancelled")
+        self.assertEqual(snapshot["partial"]["ran"], [])
+        self.assertEqual(snapshot["partial"]["not_run"], [0, 1])
+        self.assertIn("changed his mind", snapshot["partial"]["reason"])
+        self.assertTrue(snapshot["cancelled"]["cancelled"])
+        # And it stays cancelled: resuming does not restart it.
+        again = self.orchestrator.resume("wf-cancel-1", spec)
+        self.assertEqual(again["status"], "CANCELLED")
+        self.assertEqual(calls, [])
+
+    def test_a_cancelled_saga_keeps_the_steps_that_ran_and_names_the_ones_that_did_not(self):
+        calls: List[str] = []
+        spec = self._spec(calls, second_requires_approval=True)
+        self.orchestrator.create("wf-cancel-2", spec, {})
+        # The first step runs, the second waits for an approval, and the owner cancels
+        # while it waits - the case where the receipt has to say "one of three ran".
+        paused = self.orchestrator.resume("wf-cancel-2", spec)
+        self.assertEqual(paused["status"], "AWAITING_APPROVAL", paused)
+        self.assertEqual(calls, ["first"])
+        snapshot = self.orchestrator.cancel("wf-cancel-2", reason="too late to send")
+        self.assertEqual(snapshot["status"], "CANCELLED")
+        self.assertEqual(snapshot["partial"]["ran"], [0])
+        self.assertEqual(snapshot["partial"]["not_run"], [1, 2])
+        self.assertEqual(calls, ["first"], "cancelling ran something")
+        # The steps that did not run are still PENDING, not rewritten as skipped: the
+        # store says what happened, and the receipt says what it means.
+        statuses = [step["status"] for step in snapshot["steps"]]
+        # The waiting step is still AWAITING_APPROVAL: cancelling does not pretend the
+        # approval was refused, and `partial` counts it as not run either way.
+        self.assertEqual(statuses, ["SUCCEEDED", "AWAITING_APPROVAL", "PENDING"])
+
+    def test_cancelling_while_a_step_is_running_is_recorded_as_uncertain(self):
+        calls: List[str] = []
+
+        def slow(context: Dict[str, Any]) -> Dict[str, Any]:
+            calls.append("slow")
+            raise RuntimeError("the store is locked")
+
+        spec = SagaSpec(name="one step", steps=[SagaStep(
+            name="slow", execute=slow, idempotent=False, halts_on_raise=True)])
+        self.orchestrator.create("wf-cancel-3", spec, {})
+        # Leave the step in RUNNING the way a killed process would: the write-ahead row
+        # is there and nothing else is.
+        with self.runtime.store.lock:
+            self.runtime.store._db.execute(
+                "UPDATE saga_steps SET status = 'RUNNING' WHERE workflow_id = ?",
+                ("wf-cancel-3",))
+            self.runtime.store._db.execute(
+                "UPDATE sagas SET status = 'RUNNING' WHERE workflow_id = ?",
+                ("wf-cancel-3",))
+            self.runtime.store._db.commit()
+        snapshot = self.orchestrator.cancel("wf-cancel-3", reason="shutting down")
+        self.assertEqual(snapshot["status"], "NEEDS_MANUAL_REVIEW")
+        self.assertTrue(snapshot["partial"]["execution_uncertain"])
+        self.assertEqual(snapshot["partial"]["unknown"], [0])
+        self.assertEqual(snapshot["partial"]["stopped"], "uncertain")
+        self.assertIn("whether it executed cannot be told", snapshot["partial"]["reason"])
+
+    def test_cancelling_a_finished_saga_changes_nothing(self):
+        calls: List[str] = []
+        spec = SagaSpec(name="one step", steps=[plain_step("first", calls=calls)])
+        self.orchestrator.create("wf-cancel-4", spec, {})
+        finished = self.orchestrator.resume("wf-cancel-4", spec)
+        self.assertEqual(finished["status"], "COMPLETED")
+        snapshot = self.orchestrator.cancel("wf-cancel-4")
+        self.assertEqual(snapshot["status"], "COMPLETED")
+        self.assertFalse(snapshot["cancelled"]["cancelled"])
+        self.assertIn("already finished", snapshot["cancelled"]["reason"])
+        self.assertEqual(snapshot["partial"]["stopped"], "completed")
+
+
+class TestCancellationThroughTheDispatcher(unittest.TestCase):
+    """The dispatcher's own door, not the orchestrator's: the runtime still runs."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.clock = Clock()
+        self.calls: List[str] = []
+        spec = SagaSpec(name="two", steps=[plain_step("first", calls=self.calls),
+                                           plain_step("second", calls=self.calls)])
+        self.agent = MasterAgent.open(self.dir / "state", specs={"two": spec},
+                                      clock=self.clock)
+        self.addCleanup(self.agent.close)
+
+    def test_cancelling_through_the_dispatcher_stops_the_work_and_keeps_the_receipt(self):
+        self.agent.submit("two", "wf-dispatch-1", {})
+        view = self.agent.cancel("wf-dispatch-1", reason="the owner stopped it")
+        self.assertEqual(view["status"], "CANCELLED", view)
+        self.assertEqual(view["partial"]["stopped"], "cancelled")
+        self.assertEqual(view["partial"]["not_run"], [0, 1])
+        self.assertEqual(self.calls, [], "a step ran after the dispatcher cancelled")
+        # The dispatcher's view never carries the raw approval token.
+        self.assertNotIn("approval_token", view)
+        # And the run does not restart it.
+        again = self.agent.run_or_resume("wf-dispatch-1")
+        self.assertEqual(again["status"], "CANCELLED", again)
+        self.assertEqual(self.calls, [])
 
 
 class FakeChannel:

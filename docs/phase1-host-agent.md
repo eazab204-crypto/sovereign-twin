@@ -500,6 +500,30 @@ field exists so the Phase 5 memory service has somewhere to put it, and it is em
 until something fills it. It is named here rather than left looking populated. The wall-clock fields are additive: a receipt written
 before they existed still parses and verifies, and a test says so.
 
+### What a cancelled workflow's receipt says
+
+A saga can be stopped with `SagaOrchestrator.cancel` or `MasterAgent.cancel`. Stopping is
+neither a failure nor a completion, and a status word alone cannot answer the question a
+person asks afterwards - did the send happen, and did the one after it? - so every
+snapshot carries a `partial` block:
+
+| Field | Means |
+| --- | --- |
+| `stopped` | `completed`, `cancelled`, `failed`, `undone`, `uncertain` or `not_finished` |
+| `reason` | why it stopped, in words |
+| `ran` | step indices whose work happened |
+| `not_run` | step indices that never ran, and will not |
+| `failed` | step indices that raised |
+| `unknown` | step indices whose execution cannot be told |
+| `execution_uncertain` | true when `unknown` is not empty |
+
+A cancellation rewrites nothing: the steps that succeeded stay `SUCCEEDED`, the later ones
+stay `PENDING`, and `resume()` on a cancelled saga returns it unchanged rather than
+restarting it. The one case that cannot be answered is a cancellation while a step is
+inside `execute()`: the store has the write-ahead `RUNNING` row and nothing else, so the
+saga becomes `NEEDS_MANUAL_REVIEW` with `execution_uncertain` true. Guessing either way is
+how a double send is recorded as "did not run" or a lost one as "done".
+
 ## 8. Capability matrix
 
 45 operations. `no` in the implemented column means the operation is classified,
@@ -644,7 +668,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2218 tests, no network
+python -m unittest discover -s tests -t .          # 2223 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
