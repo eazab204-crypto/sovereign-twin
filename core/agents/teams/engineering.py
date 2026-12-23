@@ -46,6 +46,7 @@ MANIFEST = SubAgentManifest(
             "timeout": {"type": "number"},
             "message": {"type": "string"},
             "paths": {"type": "array", "items": {"type": "string"}},
+            "removed": {"type": "array", "items": {"type": "string"}},
         },
         "required": ["action"],
         "additionalProperties": False,
@@ -240,13 +241,20 @@ class EngineeringAgent:
 
     # --------------------------------------------------- reading back a change
     def _review(self, project: Project, inputs: Dict[str, Any]) -> AgentResult:
-        """Read back what was written and say what the file now contains.
+        """Read back what was written, and say what the rest of the project makes of it.
 
-        What this is: the digest on disk, so a review can be tied to the exact
-        version of the file, and the definitions the file now declares, parsed
-        from the syntax tree. What this is not: a judgement about whether the
-        change is good. That is a person's call, and a plugin claiming it made one
-        would be inventing the thing the owner asked for.
+        Three things, and each one is a fact rather than an opinion:
+
+        * the digest on disk, so the review is tied to the exact version of the file;
+        * the definitions the file now declares, parsed from the syntax tree;
+        * what the change does to the rest of the project, from the project's own
+          map: every definition in this file with the call sites that reach it, and -
+          for each name the change removed - whether anything still calls it. A name
+          that is gone and still called is a regression, not a style note.
+
+        What it still does not do: judge whether the change is good, or decide that a
+        call site "still holds" beyond the name being defined. When the map cannot
+        resolve a call it says so in ``cannot_tell`` instead of counting it as fine.
         """
         path = str(inputs.get("path") or "")
         if not path:
@@ -267,6 +275,7 @@ class EngineeringAgent:
         digest = project.sha256(path)
         text = project.read_text(path)
         definitions: List[str] = []
+        names: List[str] = []
         if target.suffix.lower() == ".py":
             import ast
 
@@ -284,14 +293,64 @@ class EngineeringAgent:
             for node in ast.walk(tree):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     definitions.append(f"{type(node).__name__} {node.name}")
+                    names.append(node.name)
+
+        references, regressions, cannot_tell = self._references(project, path, names,
+                                                                inputs.get("removed") or [])
         return AgentResult(ok=True, agent=MANIFEST.name, team=MANIFEST.team,
                            status="completed",
                            output={"action": "review",
                                    "reviewed": {"path": project.relative(target),
                                                 "sha256": digest,
                                                 "byte_size": len(text.encode("utf-8")),
-                                                "definitions": sorted(definitions)}},
+                                                "definitions": sorted(definitions),
+                                                "references": references,
+                                                "regressions": regressions,
+                                                "cannot_tell": cannot_tell}},
                            untrusted=False)
+
+    def _references(self, project: Project, path: str, names: List[str],
+                    removed: List[str]):
+        """What reaches the definitions in this file, and what a removal would break.
+
+        The map is built from the project as it stands now, after the change: that is
+        the tree the next reader will see, and a review of a tree that no longer
+        exists is a review of nothing.
+        """
+        from core.code_map import CodeMap
+
+        try:
+            code_map = CodeMap.build(project.root)
+        except Exception as exc:  # noqa: BLE001 - no map means an honest "cannot tell"
+            return [], [], [f"the project's map could not be built: {type(exc).__name__}"]
+
+        references: List[Dict[str, Any]] = []
+        regressions: List[Dict[str, Any]] = []
+        cannot_tell: List[str] = []
+        for name in names:
+            callers = [call for call in code_map.callers(name) if call.module != path]
+            references.append({"name": name,
+                               "callers": len(callers),
+                               "files": sorted({call.module for call in callers})})
+        for name in [str(item) for item in removed if str(item).strip()]:
+            if not name:
+                continue
+            still_defined = bool(code_map.define(name))
+            callers = [call for call in code_map.callers(name) if call.module != path]
+            unresolved = [call for call in callers if call.resolved is None]
+            if callers and unresolved:
+                cannot_tell.append(
+                    f"{len(unresolved)} of {len(callers)} call sites for {name!r} could not "
+                    "be resolved by the map, so whether they still hold is not known")
+            if callers and not still_defined:
+                regressions.append({
+                    "name": name,
+                    "reason": f"{name!r} is no longer defined in {path} and "
+                              f"{len(callers)} call site(s) still reach it",
+                    "callers": [{"module": call.module, "line": call.line,
+                                 "caller": call.caller} for call in callers[:10]],
+                })
+        return references, regressions, cannot_tell
 
     # ------------------------------------------------------- preparing a commit
     def _commit(self, project: Project, inputs: Dict[str, Any]) -> AgentResult:

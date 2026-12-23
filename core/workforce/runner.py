@@ -195,6 +195,21 @@ class WorkforceRunner:
             return RunOutcome(record=self.record, stopped_at=step.step_id,
                               stopped_because=reason)
         output = dict(getattr(result, "output", {}) or {})
+        if step.capability == "code_review":
+            reviewed = dict(output.get("reviewed") or {})
+            regressions = list(reviewed.get("regressions") or [])
+            if regressions:
+                # A review that found a call site the change breaks is not a step
+                # that passed with a note. It stops the run, and the reason names the
+                # sites, because a commit prepared over a broken call is worse than
+                # no commit at all.
+                reason = "; ".join(str(item.get("reason")) for item in regressions)[:600]
+                self.record.refuse(step.step_id,
+                                   f"the review found a regression: {reason}",
+                                   role="code_review", evidence=reviewed)
+                return RunOutcome(record=self.record, stopped_at=step.step_id,
+                                  stopped_because=f"the review found a regression: {reason}",
+                                  spent=self.spent())
         try:
             self._record_evidence(step, output)
         except RecordError as exc:
@@ -351,7 +366,8 @@ class WorkforceRunner:
                 return None
             return {"action": "write", "path": path, "content": content}
         if step.capability == "code_review":
-            return {"action": "review", "path": path}
+            return {"action": "review", "path": path,
+                    "removed": self._removed_for(path)}
         return None
 
     def _seal(self) -> Optional[RunOutcome]:
@@ -403,6 +419,25 @@ class WorkforceRunner:
             self.record.sealed["pull_request_id"] = payload["id"]
             self.record.sealed["pull_request_opened"] = False
         return None
+
+    def _removed_for(self, path: str) -> List[str]:
+        """The names this change deleted from ``path``, read from the diff it wrote.
+
+        The reviewer is told what the change removed, because the diff is the only
+        place that says so: the file on disk no longer contains the name, and a map
+        of the tree as it stands cannot tell that it ever did.
+        """
+        import re
+
+        written = self.record.latest("written", path=path) or {}
+        names: List[str] = []
+        for line in str(written.get("diff") or "").splitlines():
+            if not line.startswith("-") or line.startswith("---"):
+                continue
+            found = re.match(r"^-\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)", line)
+            if found and found.group(1) not in names:
+                names.append(found.group(1))
+        return names
 
     def _map(self) -> Any:
         """The project's syntax tree, built once and reused for every diagnosis."""
