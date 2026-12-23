@@ -102,7 +102,11 @@ def _split_assertion(detail: str) -> Tuple[str, str]:
     for separator in (" != ", " == "):
         if separator in text:
             left, right = text.split(separator, 1)
-            return left.strip(), right.strip()
+            # unittest prints "first != second" for assertEqual(first, second), so the
+            # LEFT side is what the code produced and the RIGHT side is what the test
+            # expected. Reading them the other way round makes every correction wrong
+            # in the one way that still compiles.
+            return right.strip(), left.strip()
     return "", ""
 
 

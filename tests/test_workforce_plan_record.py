@@ -406,6 +406,10 @@ class TestTheBudgetIsACeiling(unittest.TestCase):
             calls["n"] += 1
             return WRONG_FIX
 
+        # The derivation has to refuse for the repair path to be the one under test.
+        (self.root / "tests" / "test_calc.py").write_text(
+            TEST_FILE.replace("(2, 3), 5", "(2, 3), 7"), encoding="utf-8")
+
         runner = self.runner(RunBudget(max_repairs=1), repair=repair)
         outcome = runner.run(plan_for(WorkRequest(objective="fix add", path="calc.py",
                                                   change=WRONG_FIX)))
@@ -475,7 +479,9 @@ class TestTheRunHoldsTheEvidenceTogether(WorkforceRunTestCase):
         seen = {}
 
         def repair(failure):
-            seen["reason"] = failure.get("reason")
+            # The correction is derived from the failure, so this is never called.
+            # If it is, the derivation did not happen and the test says so below.
+            seen["called"] = True
             return FIXED
 
         runner, _ = self.runner(AllowGate(), repair=repair)
@@ -485,7 +491,10 @@ class TestTheRunHoldsTheEvidenceTogether(WorkforceRunTestCase):
         record = outcome.record
         self.assertEqual(record.state_of("repair-1"), "written")
         self.assertEqual(record.state_of("repair-1-verify"), "tested")
-        self.assertIn("tests failed", seen["reason"])
+        self.assertNotIn("called", seen, "the correction came from the repair, not the failure")
+        derived = [item for item in record.refusals if item.get("role") == "derive"]
+        self.assertTrue(derived, record.refusals)
+        self.assertIn("a + b", derived[0]["reason"])
         self.assertTrue(record.refusals)
         self.assertIn("tests failed", record.refusals[0]["reason"])
         self.assertEqual((self.root / "calc.py").read_text(encoding="utf-8"), FIXED)
@@ -493,6 +502,10 @@ class TestTheRunHoldsTheEvidenceTogether(WorkforceRunTestCase):
         self.assertEqual(record.state_of("commit"), "committed")
 
     def test_a_failure_nobody_can_fix_stops_the_run_with_the_failure_in_the_record(self):
+        # A test that expects 7 from add(2, 3): no arithmetic combination of the two
+        # arguments gives 7, so the derivation refuses and there is no repair here.
+        (self.root / "tests" / "test_calc.py").write_text(
+            TEST_FILE.replace("(2, 3), 5", "(2, 3), 7"), encoding="utf-8")
         runner, _ = self.runner(AllowGate(), repair=lambda failure: None)
         outcome = runner.run(plan_for(WorkRequest(objective="fix add", path="calc.py",
                                                   change=WRONG_FIX)))

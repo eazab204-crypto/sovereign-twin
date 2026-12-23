@@ -25,6 +25,7 @@ than replacing it:
 | the record | `core/workforce/record.py` | proposed, written, tested, reviewed, committed, each with its evidence |
 | the run | `core/workforce/runner.py` | dispatches each step through the existing bridge, under a budget |
 | the diagnosis | `core/workforce/diagnose.py` | a failure read down to a file, a line and the function that line called |
+| the derivation | `core/workforce/derive.py` | the corrected expression derived from the failure's own values, or a refusal with the reason |
 | the commit | `core/workforce/commit.py` | a change bound to the run behind it, and a pull request prepared but not opened |
 | the git guards | `core/workforce/gitguard.py` | refusals that keep a run from destroying work already there |
 
@@ -88,7 +89,7 @@ modules.
 python3 scripts/workforce_demo.py              # the narrow slice, printed step by step
 python3 scripts/workforce_criteria_demo.py     # the ten acceptance criteria
 python3 -m unittest tests.test_workforce_engineering tests.test_workforce_plan_record \
-    tests.test_workforce_diagnose tests.test_workforce_commit \
+    tests.test_workforce_diagnose tests.test_workforce_derive tests.test_workforce_commit \
     tests.test_workforce_review tests.test_workforce_gitguard
 ```
 
@@ -145,8 +146,10 @@ a test id differently.
  5  PASS       run the project's relevant tests
       evidence: 1 passing run(s) recorded; the first attempt was red: True
  6  PASS       diagnose and correct a deliberately introduced defect
-      evidence: fixture defect (this is a test fixture, not real code): assertion at
-                tests/check_calc.py:8 called 'add', defined at calc.py:4; expected 6, found 5
+      evidence: fixture defect (a test fixture, not real code): the assertion at
+                tests/check_calc.py:8 called 'add', defined at calc.py:4; the test
+                expected 5 and the code produced 6; the correction was DERIVED from
+                those values: a + b
  7  PASS       verify the correction through actual test execution
       evidence: second run of the project's own command: exit 0, passed=True
  8  PASS       review and summarise the resulting changes
@@ -161,13 +164,18 @@ written for this repository, not Esmail's code.** It is copied to a temporary
 directory before anything touches it, and nothing in this phase has run against any of
 his repositories.
 
-The repair's *source text* in the demo comes from the fixture's corrected copy. What is
-derived from the failure is where it goes and why: the traceback, the assertion's two
-values, the name the failing line called, and the definition that name resolves to in
-the project's syntax tree. A model would write that text; the pipeline would not
-change. **The demo therefore demonstrates the pipeline, not machine diagnosis.**
+Nothing in that run is handed over. The file, the line, the function, the two values
+and the corrected expression all come from the failure and the project's own syntax
+tree: the assertion called `add`, the map says `add` is defined at `calc.py:4`, the
+test expected 5 and the code produced 6, and `a + b` is the combination of the two
+parameters that produces 5 for the arguments 2 and 3. The demo's repair callable is
+reached only if the derivation refuses, and it hands nothing over.
 
 ## 7. Acceptance criteria
+
+The project every row was demonstrated on is `fixtures/workforce-demo`: **a test
+fixture written for this repository, not Esmail's code**, copied to a temporary
+directory before anything touches it.
 
 | # | Criterion | Status | Evidence |
 | --- | --- | --- | --- |
@@ -176,11 +184,33 @@ change. **The demo therefore demonstrates the pipeline, not machine diagnosis.**
 | 3 | Produce a coherent implementation plan | **passed** | the plan and its dependencies are printed and asserted: `inspect -> edit -> verify -> review -> commit` |
 | 4 | Execute real code modifications | **passed** | real file written, digest before/after and a unified diff; `test_workforce_engineering.py` |
 | 5 | Run the project's relevant tests | **passed** | the project's own command as a real process; exit code is the verdict |
-| 6 | Diagnose and correct a deliberately introduced defect | **passed** | fixture defect located from a real traceback: `tests/check_calc.py:8` called `add`, defined at `calc.py:4`, expected 6, found 5. **Test fixture, not real code.** |
+| 6 | Diagnose and correct a deliberately introduced defect | **passed** | located from a real traceback (`tests/check_calc.py:8` called `add`, defined at `calc.py:4`; the test expected 5, the code produced 6) and **the correction derived from those values**: expression `a + b`, from `core/workforce/derive.py`. See the class it covers and the class it refuses, below the table. **Test fixture, not real code.** |
 | 7 | Verify the correction through actual test execution | **passed** | second real run: exit 0, `passed=True`, recorded as the `tested` state |
 | 8 | Review and summarise the resulting changes | **passed** | digest, definitions, call sites per definition, and a regression that stops the run (`test_workforce_review.py`) |
 | 9 | Maintain safe Git operations and preserve existing user work | **passed** | three refusals against a real repository: a dirty file, an existing branch, a file that moved after its review (`test_workforce_gitguard.py`) |
 | 10 | Existing Phase 0 and Phase 1 regression tests remain green | **passed, by CI** | run 51445331643: four jobs success, Windows `37/37` and `Ran 2384 tests` / `OK (skipped=129)` |
+
+### What the derivation covers, and what it refuses
+
+It covers one shape: an assertion comparing a call to an expected value, over a
+function whose body is a single return of a simple expression, called with literal
+arguments. For that shape the expression is not guessed - the parameters are combined
+with the arithmetic operators, each candidate is evaluated over the values the call
+actually used, and a candidate that produces the expected value is the correction.
+
+It refuses, with the reason printed, when:
+- the body is not one return of one expression (a second statement, a branch, a loop);
+- a call argument is not a literal, so evaluating anything would mean running the
+  project's code;
+- no combination of the parameters produces the expected value;
+- **more than one combination does** - "one of these two" is not a diagnosis, so none
+  is applied;
+- the failing line names no function the code map can resolve, or the assertion
+  carries no expected value.
+
+Refusing those is part of the capability, not a gap in it. A defect outside that class
+stops the run with the failure in the record, which is the honest outcome for a system
+with no model in it.
 
 Criterion 10 is marked **UNVERIFIED** by the demo script and **passed** here, and the
 difference is stated rather than smoothed over: the script does not run the Phase 0/1
@@ -188,10 +218,12 @@ suites, and the evidence for that criterion is the CI run above, which does.
 
 ## 8. Known limitations and unresolved issues
 
-1. **No model in the loop.** Every role is deterministic: the plan is derived from the
-   request, the diagnosis from the traceback and the syntax tree, the review from the
-   code map. The one place a model would sit - writing the corrected text - is a
-   fixture stand-in in the demo. A real run needs a model there, and that is not built.
+1. **No model in the loop, by the owner's decision.** Every role is deterministic: the
+   plan comes from the request, the diagnosis from the traceback and the syntax tree,
+   the correction from the arithmetic the failure determines, the review from the code
+   map. That is enough for the class of defect the derivation covers (section 7) and
+   not enough for anything else: a defect outside it stops the run rather than being
+   guessed at.
 2. **The review resolves names, not meaning.** It reports which call sites reach a
    definition and which removed names are still called. It does not decide whether a
    call site's arguments still make sense, and it says so in `cannot_tell` when the map

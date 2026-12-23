@@ -151,12 +151,10 @@ def main() -> int:
         seen: Dict[str, Any] = {}
 
         def repair(failure):
+            # Reached only if the derivation refuses. It hands nothing over: the
+            # correction has to come from the failure or the run stops.
             seen["diagnosis"] = failure.get("diagnosis") or {}
-            diagnosis = seen["diagnosis"]
-            if not diagnosis.get("located"):
-                return None
-            blame = diagnosis.get("definition_file") or diagnosis.get("file")
-            return (blame, fixed_source)
+            return None
 
         plan, outcome, gate = run_workforce(project, change=WRONG_FIX, repair=repair,
                                             pull_request={"base": "main",
@@ -177,14 +175,21 @@ def main() -> int:
                f"{len(runs)} passing run(s) recorded; the first attempt was red: "
                f"{bool(red)}")
 
-        diagnosis = seen.get("diagnosis") or {}
+        # Read from the record, not from the repair callable: the correction was
+        # derived, so the callable never ran, and the record is where the diagnosis
+        # the run actually used is kept.
+        read = [item for item in record_.refusals if item.get("role") == "diagnosis"]
+        diagnosis = (read[-1]["evidence"] if read else {}) or {}
+        derived = [item for item in record_.refusals if item.get("role") == "derive"]
         record(6, "diagnose and correct a deliberately introduced defect",
-               "PASS" if diagnosis.get("located") else "FAIL",
-               "fixture defect (this is a test fixture, not real code): "
-               f"assertion at {diagnosis.get('file')}:{diagnosis.get('line')} called "
+               "PASS" if (diagnosis.get("located") and derived) else "FAIL",
+               "fixture defect (a test fixture, not real code): the assertion at "
+               f"{diagnosis.get('file')}:{diagnosis.get('line')} called "
                f"{diagnosis.get('symbol')!r}, defined at {diagnosis.get('definition_file')}:"
-               f"{diagnosis.get('definition_line')}; expected {diagnosis.get('expected')}, "
-               f"found {diagnosis.get('actual')}")
+               f"{diagnosis.get('definition_line')}; the test expected "
+               f"{diagnosis.get('expected')} and the code produced {diagnosis.get('actual')}; "
+               f"the correction was DERIVED from those values: "
+               f"{(derived[0]['evidence'] or {}).get('expression') if derived else 'none'}")
 
         record(7, "verify the correction through actual test execution",
                "PASS" if record_.state_of("repair-1-verify") == "tested" else "FAIL",
@@ -240,6 +245,8 @@ def main() -> int:
                 print(f"{item['criterion']:>2}  {item['status']:<10} {item['title']}")
                 print(f"      evidence: {item['evidence']}")
             print()
+            print("the project is fixtures/workforce-demo: a test fixture written for this")
+            print("repository, not Esmail's code, copied to a temporary directory first.")
             print(f"run completed: {outcome.completed}"
                   + (f" (stopped at {outcome.stopped_at}: {outcome.stopped_because})"
                      if not outcome.completed else ""))

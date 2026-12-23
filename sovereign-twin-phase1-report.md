@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 186 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 187 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -613,7 +613,7 @@ runs on a thread the test creates and disposes, and the module records the main 
 apartment before any import, after comtypes, and after this module.
 
 None of this is verified on his machine yet. It is verified where it can be, and this
-sentence says what was observed rather than what is expected: 2435 tests green on Linux
+sentence says what was observed rather than what is expected: 2446 tests green on Linux
 here, and the last complete CI run quoted in section E is the one whose four jobs all
 finished - a commit by commit list, not a blanket claim. Every new check fails against the
 commit before it.
@@ -1000,7 +1000,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2435 tests green in chunks over all 44 modules.
+Local, this session: 2446 tests green in chunks over all 44 modules.
 
 ## F. Capability verification matrix
 
@@ -1174,7 +1174,7 @@ access is covered, and the run above is `37/37, 0 failed, 0 skipped`.
 
 **5. The relevant regression suite passes, with all skips and limitations reported.** Met.
 Windows, run `51423619272`: `Ran 2281 tests in 207.031s` / `OK (skipped=129)`, and the native
-module `37/37, 0 failed, 0 skipped`. Locally: 2435 tests in two chunks over all 47 modules,
+module `37/37, 0 failed, 0 skipped`. Locally: 2446 tests in two chunks over all 47 modules,
 `OK (skipped=3)`. Every skip names its reason in the log; none is counted as a pass.
 
 **6. The final documentation matches the actual implementation and evidence.** Met by this
@@ -1265,12 +1265,12 @@ the owner's decisions, not this assessment's.
 
 ## The commits
 
-186 commits, then this document, which is the 187th. Its own sha
+187 commits, then this document, which is the 188th. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 187.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 188.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1282,6 +1282,7 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+2fd303e Workforce phase: the ten acceptance criteria, each one run and printed with its evidence
 b868c5f Workforce phase: a run refuses to overwrite work that is already there
 f2d6128 Workforce phase: the test id is read the same way on 3.10 and 3.11
 f966d02 Workforce phase: the review reads the project's call sites, and a regression stops the run

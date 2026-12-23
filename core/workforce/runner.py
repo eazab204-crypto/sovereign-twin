@@ -20,6 +20,7 @@ import json
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core.workforce.commit import CommitError, VerifiedCommit
+from core.workforce.derive import DerivationError, derive_correction
 from core.workforce.diagnose import Diagnosis, diagnose_run
 from core.workforce.gitguard import (GitRefusal, GitState, refuse_a_dirty_target,
                                      refuse_an_existing_branch, refuse_a_moved_file)
@@ -300,7 +301,9 @@ class WorkforceRunner:
             if refusal.get("step_id") == step.step_id:
                 failure = refusal
                 break
-        if self.repair is None or repairs >= self.max_repairs or failure is None:
+        # Not "no repair callable" - the derivation is the first way a correction is
+        # found, and a run with no callable at all can still correct a defect.
+        if repairs >= self.max_repairs or failure is None:
             return RunOutcome(record=self.record, stopped_at=step.step_id,
                               stopped_because=(failure or {}).get("reason")
                               or "the run could not be continued", spent=self.spent())
@@ -308,19 +311,49 @@ class WorkforceRunner:
         diagnosis = diagnose_run(run, self.project, code_map=self._map())
         self.record.refuse(step.step_id, f"the failure was read: {diagnosis.summary()}",
                            role="diagnosis", evidence=diagnosis.as_dict())
-        corrected = self.repair({"step_id": step.step_id,
-                                 "reason": failure.get("reason"),
-                                 "run": run,
-                                 "diagnosis": diagnosis.as_dict()})
-        # A repair may say which file it fixes - a stack trace names one - or it
-        # may answer for the file the failed step was working on.
-        repair_path = self._changed_path()
-        if isinstance(corrected, (tuple, list)) and len(corrected) == 2:
-            repair_path, corrected = str(corrected[0]), corrected[1]
-        if not isinstance(corrected, str) or not corrected.strip():
-            return RunOutcome(record=self.record, stopped_at=step.step_id,
-                              stopped_because="the failure was read and no fix could be named",
-                              spent=self.spent())
+
+        # First the correction the failure itself determines, then the caller's repair.
+        # The derived one comes first because it is the system's own work: the file, the
+        # expression and the value all come from the failure and the syntax tree.
+        correction = None
+        derivation_reason = ""
+        try:
+            correction = derive_correction(self.project, diagnosis.as_dict())
+        except DerivationError as exc:
+            derivation_reason = str(exc)
+        if correction is not None:
+            self.record.refuse(step.step_id,
+                               f"the correction was derived: {correction.expression}",
+                               role="derive", evidence=correction.as_dict())
+            repair_path, corrected = correction.path, correction.content
+        else:
+            if self.repair is None:
+                return RunOutcome(record=self.record, stopped_at=step.step_id,
+                                  stopped_because=(f"the failure was read and no correction "
+                                                   f"could be derived: {derivation_reason}"),
+                                  spent=self.spent())
+            corrected = self.repair({"step_id": step.step_id,
+                                     "reason": failure.get("reason"),
+                                     "run": run,
+                                     "diagnosis": diagnosis.as_dict()})
+            repair_path = self._changed_path()
+            if isinstance(corrected, (tuple, list)) and len(corrected) == 2:
+                repair_path, corrected = str(corrected[0]), corrected[1]
+            if not isinstance(corrected, str) or not corrected.strip():
+                return RunOutcome(record=self.record, stopped_at=step.step_id,
+                                  stopped_because=("the failure was read and no fix could be "
+                                                   "named"), spent=self.spent())
+        attempt = f"repair-{repairs + 1}"
+        edit = Step(step_id=attempt, capability="code_edit",
+                    summary=f"write the corrected change to {repair_path}",
+                    depends_on=(step.step_id,), path=repair_path)
+        verify = Step(step_id=f"{attempt}-verify", capability="code_verify",
+                      summary="run the project's own tests again", depends_on=(attempt,))
+        # The steps are proposed by the run itself when it reaches them; proposing
+        # them here as well put two "proposed" entries in the record for one step.
+        self._contents[repair_path] = corrected
+        if repair_path not in self._paths:
+            self._paths.append(repair_path)
         # A correction for a different file than the failure points at is not a
         # diagnosis, it is a guess that happened to compile. The traceback and the
         # syntax tree said where the defect is; a fix elsewhere is refused.

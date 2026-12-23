@@ -12,12 +12,13 @@ read back, and a commit is prepared inside the project.
 The fixture is a fixture: it is this repository's own test project, not anybody's
 real code, and it is copied before anything runs so the tree is never modified.
 
-The repair step is a stand-in for a model. The file it corrects is not a stand-in:
-it comes from the failure's own traceback, through the project's syntax tree - the
-assertion line names a function, the map says which file defines it, and that file
-is the one the correction is for. A correction for any other file is refused by the
-runner before it is written. What is handed over is the corrected source text from
-the fixture; what is derived is where it goes and why.
+Nothing here is handed over. The correction is derived from the failure: the
+traceback names the function the assertion called, the map says which file defines
+it, the assertion's two values say what the expression should have produced, and the
+correct expression is found by evaluating the arithmetic combinations of the
+function's parameters over the values the call actually used. When the body is not a
+single return expression, or no combination produces the expected value, or two of
+them do, the derivation refuses and the run stops with the reason.
 """
 from __future__ import annotations
 
@@ -97,32 +98,24 @@ def main() -> int:
     runtime.redactor = None
     bridge = SubAgentBridge(registry=registry, runtime=runtime, gate=gate)
 
-    fixed_source = (project_root / "calc_fixed.py").read_text(encoding="utf-8")
-
     def repair(failure):
-        """Read the diagnosis, and answer for the file it names.
+        """Report what the failure was read as. The correction itself is derived.
 
-        The stand-in is the source text: the fixture keeps a corrected copy beside
-        the broken one. Everything about where it goes is read from the failure -
-        the traceback, the assertion's two values, and the map that says which file
-        defines the function the assertion called.
+        This callable is only reached when the derivation refuses, and it refuses to
+        correct anything here: it prints what the failure said and returns None, so a
+        run that cannot derive a correction stops with the failure in the record
+        instead of being handed one.
         """
         diagnosis = failure.get("diagnosis") or {}
         print(f"  the failure it read: {failure.get('reason')}")
-        if not diagnosis.get("located"):
-            print(f"  no line could be blamed: {diagnosis.get('reason')}")
-            return None
-        print(f"  the assertion: {diagnosis['file']}:{diagnosis['line']}  "
-              f"{diagnosis['source_line'].strip()}")
-        print(f"  it called {diagnosis['symbol']!r}, defined at "
-              f"{diagnosis['definition_file']}:{diagnosis['definition_line']}")
-        print(f"  expected {diagnosis['expected']}, found {diagnosis['actual']}")
-        blame = diagnosis.get("definition_file") or diagnosis.get("file")
-        if blame != "calc.py":
-            print(f"  the failure points at {blame}, and the fixture's corrected source is "
-                  "for calc.py, so no fix is offered")
-            return None
-        return (blame, fixed_source)
+        if diagnosis.get("located"):
+            print(f"  the assertion: {diagnosis['file']}:{diagnosis['line']}  "
+                  f"{diagnosis['source_line'].strip()}")
+            print(f"  it called {diagnosis['symbol']!r}, defined at "
+                  f"{diagnosis['definition_file']}:{diagnosis['definition_line']}")
+            print(f"  the test expected {diagnosis['expected']}, the code produced "
+                  f"{diagnosis['actual']}")
+        return None
 
     runner = WorkforceRunner(bridge=bridge, project=project, repair=repair,
                              commit_message="calc: add adds, and the tests say so")

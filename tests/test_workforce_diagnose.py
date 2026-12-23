@@ -67,6 +67,14 @@ def build(root: Path) -> Project:
     return Project.open(root, command)
 
 
+#: A body that is not one return expression: the derivation refuses it by design, so
+#: these tests exercise the caller's repair path rather than the derived one.
+TWO_STATEMENT_BODY = """def add(a, b):
+    total = a - b
+    return total
+"""
+
+
 class DiagnosisTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="workforce-diag-"))
@@ -106,8 +114,10 @@ class TestARealFailureIsLocated(DiagnosisTestCase):
     def test_the_assertion_s_two_values_are_read(self):
         diagnosis = diagnose_run(self.failing_run(), self.project)
         self.assertEqual(diagnosis.error_kind, "AssertionError")
-        self.assertEqual(diagnosis.expected, "-1")
-        self.assertEqual(diagnosis.actual, "5")
+        # unittest prints "first != second" for assertEqual(first, second): the left
+        # side is what the code produced, the right side is what the test expected.
+        self.assertEqual(diagnosis.actual, "-1")
+        self.assertEqual(diagnosis.expected, "5")
 
     def test_the_source_line_is_read_from_the_file_not_the_log(self):
         diagnosis = diagnose_run(self.failing_run(), self.project)
@@ -161,22 +171,26 @@ class TestTheRunnerUsesTheDiagnosis(DiagnosisTestCase):
             seen["diagnosis"] = failure["diagnosis"]
             return FIXED
 
+        # This test is about what the repair is handed, so the body has to be one the
+        # derivation refuses: two statements, not one return expression.
         outcome = self.runner(repair).run(plan_for(WorkRequest(
-            objective="fix add", path="calc.py", change="def add(a, b):\n    return a * b\n")))
+            objective="fix add", path="calc.py", change=TWO_STATEMENT_BODY)))
         self.assertTrue(outcome.completed, outcome.stopped_because)
         diagnosis = seen["diagnosis"]
         self.assertEqual(diagnosis["definition_file"], "calc.py")
         self.assertEqual(diagnosis["definition_line"], 1)
         self.assertEqual(diagnosis["symbol"], "add")
-        self.assertEqual(diagnosis["expected"], "6")
-        self.assertEqual(diagnosis["actual"], "5")
+        # The body is "total = a - b; return total", so the value the code produced is
+        # -1 and the value the test expects is 5.
+        self.assertEqual(diagnosis["expected"], "5")
+        self.assertEqual(diagnosis["actual"], "-1")
 
     def test_a_fix_for_a_different_file_than_the_failure_points_at_is_refused(self):
         def repair(failure):
             return ("tests/test_calc.py", TEST_FILE.replace("(2, 3), 5", "(2, 3), 6"))
 
         outcome = self.runner(repair).run(plan_for(WorkRequest(
-            objective="fix add", path="calc.py", change="def add(a, b):\n    return a * b\n")))
+            objective="fix add", path="calc.py", change=TWO_STATEMENT_BODY)))
         self.assertFalse(outcome.completed)
         self.assertIn("not a fix for this failure", outcome.stopped_because)
         self.assertIn("calc.py", outcome.stopped_because)
@@ -187,7 +201,7 @@ class TestTheRunnerUsesTheDiagnosis(DiagnosisTestCase):
 
     def test_the_record_carries_what_the_failure_was_read_as(self):
         outcome = self.runner(lambda failure: None).run(plan_for(WorkRequest(
-            objective="fix add", path="calc.py", change="def add(a, b):\n    return a * b\n")))
+            objective="fix add", path="calc.py", change=TWO_STATEMENT_BODY)))
         self.assertFalse(outcome.completed)
         read = [item for item in outcome.record.refusals if item.get("role") == "diagnosis"]
         self.assertTrue(read, outcome.record.refusals)
