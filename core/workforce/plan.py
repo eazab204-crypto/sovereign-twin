@@ -41,12 +41,18 @@ class PlanError(ValueError):
 
 @dataclass(frozen=True)
 class Step:
-    """One step: what it is for, which capability runs it, and what it needs first."""
+    """One step: what it is for, which capability runs it, and what it needs first.
+
+    ``path`` is the file this step works on. A plan that changes several files has
+    one edit step and one review step per file, so the record can prove each file
+    separately instead of proving "the change" and leaving the files to trust.
+    """
 
     step_id: str
     capability: str
     summary: str
     depends_on: Tuple[str, ...] = ()
+    path: str = ""
 
     def __post_init__(self) -> None:
         if self.capability not in CAPABILITIES:
@@ -58,12 +64,18 @@ class Step:
 
     def as_dict(self) -> Dict[str, Any]:
         return {"step_id": self.step_id, "capability": self.capability,
-                "summary": self.summary, "depends_on": list(self.depends_on)}
+                "summary": self.summary, "depends_on": list(self.depends_on),
+                "path": self.path}
 
 
 @dataclass(frozen=True)
 class WorkRequest:
-    """What is being asked for, in the terms the plan is built from."""
+    """What is being asked for, in the terms the plan is built from.
+
+    ``changes`` is the change set: one (path, new content) pair per file. ``path``
+    and ``change`` stay as the one-file spelling of the same thing, so a caller
+    with one file does not have to build a tuple of one.
+    """
 
     objective: str
     path: str = ""
@@ -71,9 +83,32 @@ class WorkRequest:
     verify: bool = True
     review: bool = True
     commit: bool = True
+    changes: Tuple[Tuple[str, str], ...] = ()
+
+    def change_set(self) -> Tuple[Tuple[str, str], ...]:
+        """Every file this request changes, as (path, content) pairs."""
+        pairs: List[Tuple[str, str]] = []
+        if self.changes:
+            pairs.extend((str(path), str(content)) for path, content in self.changes)
+        elif self.change is not None:
+            if not str(self.path).strip():
+                raise PlanError("a change names the file it changes")
+            pairs.append((str(self.path), str(self.change)))
+        seen: List[str] = []
+        for path, _ in pairs:
+            if not path.strip():
+                raise PlanError("the change set holds a file with no name")
+            if path in seen:
+                raise PlanError(f"the change set names {path!r} twice")
+            seen.append(path)
+        return tuple(pairs)
+
+    def paths(self) -> Tuple[str, ...]:
+        return tuple(path for path, _ in self.change_set())
 
     def phases(self) -> Tuple[str, ...]:
-        """The phases this request actually needs, in order.
+        """The phases this request actually needs, in order. Kept for callers that
+        ask what the request is made of without building the plan.
 
         Reading is always worth doing; writing only when there is something to
         write; the rest only when the caller asked for it. This is where a narrow
@@ -142,24 +177,54 @@ class WorkPlan:
 
 
 def plan_for(request: WorkRequest) -> WorkPlan:
-    """Turn a request into the steps it needs, and nothing more."""
+    """Turn a request into the steps it needs, and nothing more.
+
+    A change set of several files plans one edit and one review per file, a single
+    verify after all of them, and a single commit. The verify is single on purpose:
+    a project's tests run against the project, and running them once per file would
+    report the same run several times as if it were evidence for each file.
+    """
     if not isinstance(request, WorkRequest):
         raise PlanError(f"a plan is built from a WorkRequest, not {type(request).__name__}")
     if not str(request.objective).strip():
         raise PlanError("a plan needs an objective; work with no stated goal is not plannable")
-    phases = request.phases()
-    if "edit" in phases and not str(request.path).strip():
-        raise PlanError("a change names the file it changes")
+    pairs = request.change_set()
+    if pairs and not request.verify and not request.review and not request.commit:
+        pass
     steps: List[Step] = []
-    previous = ""
-    for phase in phases:
-        capability = PHASE_CAPABILITY[phase]
-        step = Step(
-            step_id=phase, capability=capability,
-            summary=_summary(phase, request),
-            depends_on=(previous,) if previous else ())
+    first_path = pairs[0][0] if pairs else str(request.path or "")
+
+    def add(step_id: str, capability: str, summary: str, *, depends_on: Tuple[str, ...] = (),
+            path: str = "") -> Step:
+        step = Step(step_id=step_id, capability=capability, summary=summary,
+                    depends_on=depends_on, path=path)
         steps.append(step)
-        previous = phase
+        return step
+
+    add("inspect", "code_inspect", _summary("inspect", request), path=first_path)
+    if pairs:
+        edits: List[str] = []
+        for index, (path, _) in enumerate(pairs, start=1):
+            step_id = "edit" if len(pairs) == 1 else f"edit-{index}"
+            add(step_id, "code_edit", f"write the change to {path}", depends_on=("inspect",),
+                path=path)
+            edits.append(step_id)
+        previous: Tuple[str, ...] = tuple(edits)
+        if request.verify:
+            add("verify", "code_verify", _summary("verify", request), depends_on=previous)
+            previous = ("verify",)
+        if request.review:
+            reviews: List[str] = []
+            for index, (path, _) in enumerate(pairs, start=1):
+                step_id = "review" if len(pairs) == 1 else f"review-{index}"
+                add(step_id, "code_review", f"read back {path} and say what it now contains",
+                    depends_on=previous, path=path)
+                reviews.append(step_id)
+            previous = tuple(reviews)
+        if request.commit:
+            add("commit", "commit_prepare", _summary("commit", request), depends_on=previous)
+    elif request.verify and str(request.path).strip():
+        add("verify", "code_verify", _summary("verify", request), depends_on=("inspect",))
     return WorkPlan(objective=str(request.objective), steps=tuple(steps), request=request)
 
 

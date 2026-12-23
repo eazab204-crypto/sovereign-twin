@@ -74,6 +74,42 @@ class FakeRuntime:
         self.redactor = None
 
 
+TWO_MODULE_TESTS = """import unittest
+
+from calc import add
+from stats import mean
+
+
+class TestBoth(unittest.TestCase):
+    def test_add_adds(self):
+        self.assertEqual(add(2, 3), 5)
+
+    def test_mean(self):
+        self.assertEqual(mean([2, 4]), 3)
+"""
+
+BROKEN_STATS = """def mean(values):
+    # The defect: one more than the number of values, so the mean is wrong.
+    return sum(values) / (len(values) + 1)
+"""
+
+FIXED_STATS = """def mean(values):
+    return sum(values) / len(values)
+"""
+
+
+def build_two_module_project(root: Path) -> Project:
+    (root / "tests").mkdir(parents=True, exist_ok=True)
+    (root / "calc.py").write_text(BROKEN, encoding="utf-8")
+    (root / "stats.py").write_text(BROKEN_STATS, encoding="utf-8")
+    (root / "tests" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "tests" / "check_both.py").write_text(TWO_MODULE_TESTS, encoding="utf-8")
+    command = [sys.executable, "-m", "unittest", "-q", "tests.check_both"]
+    (root / ".workforce.json").write_text(json.dumps({"test_command": command}),
+                                          encoding="utf-8")
+    return Project.open(root, command)
+
+
 def build_project(root: Path) -> Project:
     (root / "tests").mkdir(parents=True, exist_ok=True)
     (root / "calc.py").write_text(BROKEN, encoding="utf-8")
@@ -207,7 +243,7 @@ class TestTheRecordRefusesUnprovenStates(unittest.TestCase):
         with self.assertRaises(RecordError) as caught:
             self.record.advance("commit", "committed", role="commit_prepare",
                                 evidence={"commit_id": "a", "message": "m", "patch": "p",
-                                          "path": "calc.py"})
+                                          "files": [{"path": "calc.py", "sha256": "a" * 64}]})
         self.assertIn("no tested evidence", str(caught.exception))
 
     def test_a_commit_after_write_run_and_review_is_allowed(self):
@@ -217,7 +253,7 @@ class TestTheRecordRefusesUnprovenStates(unittest.TestCase):
                             evidence={"path": "calc.py", "sha256": "a" * 64})
         self.record.advance("commit", "committed", role="commit_prepare",
                             evidence={"commit_id": "a", "message": "m", "patch": "p",
-                                      "path": "calc.py"})
+                                      "files": [{"path": "calc.py", "sha256": "a" * 64}]})
         self.assertEqual(self.record.state_of("commit"), "committed")
         self.assertEqual(self.record.holder("commit"), "commit_prepare")
 
@@ -238,6 +274,86 @@ class TestTheRecordRefusesUnprovenStates(unittest.TestCase):
         self.record.advance("verify", "tested", role="code_verify", evidence={
             "command": ["python3", "-m", "unittest"], "exit_code": 0, "passed": True,
             "path": "calc.py"})
+
+
+class TestATwoFileChange(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="workforce-two-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.project = build_two_module_project(self.root)
+
+    def test_the_plan_has_an_edit_and_a_review_per_file_and_one_verify(self):
+        plan = plan_for(WorkRequest(objective="fix both", changes=(
+            ("calc.py", FIXED), ("stats.py", FIXED_STATS))))
+        ids = [step.step_id for step in plan.steps]
+        self.assertEqual(ids, ["inspect", "edit-1", "edit-2", "verify", "review-1",
+                               "review-2", "commit"])
+        self.assertEqual([step.path for step in plan.steps if step.capability == "code_edit"],
+                         ["calc.py", "stats.py"])
+        # One verify, because a project's tests run against the project: running
+        # them once per file would report the same run twice as if it were two.
+        self.assertEqual(ids.count("verify"), 1)
+        self.assertEqual(plan.steps[3].depends_on, ("edit-1", "edit-2"))
+
+    def test_the_same_file_twice_in_the_change_set_is_refused(self):
+        with self.assertRaises(PlanError):
+            plan_for(WorkRequest(objective="x", changes=(("calc.py", FIXED),
+                                                        ("calc.py", FIXED))))
+
+    def test_a_two_file_change_reaches_one_commit_that_names_both_files(self):
+        registry = SubAgentRegistry()
+        registry.register(EngineeringAgent())
+        bridge = SubAgentBridge(registry=registry, runtime=FakeRuntime(), gate=AllowGate())
+        runner = WorkforceRunner(bridge=bridge, project=self.project,
+                                 commit_message="fix add and mean")
+        outcome = runner.run(plan_for(WorkRequest(objective="fix both", changes=(
+            ("calc.py", FIXED), ("stats.py", FIXED_STATS)))))
+        self.assertTrue(outcome.completed, outcome.stopped_because)
+        record = outcome.record
+        for path, expected in (("calc.py", FIXED), ("stats.py", FIXED_STATS)):
+            self.assertEqual((self.root / path).read_text(encoding="utf-8"), expected)
+            self.assertIsNotNone(record.latest("written", path=path), path)
+            self.assertIsNotNone(record.latest("reviewed", path=path), path)
+        committed = record.evidence_for("commit", "committed")
+        self.assertEqual(sorted(item["path"] for item in committed["files"]),
+                         ["calc.py", "stats.py"])
+        self.assertIn("stats.py", committed["patch"])
+        self.assertIn("calc.py", committed["patch"])
+
+
+class TestACommitNeedsEveryFileProven(unittest.TestCase):
+    def setUp(self) -> None:
+        self.record = WorkRecord(objective="two files", clock=lambda: 1.0)
+        self.commit = Step(step_id="commit", capability="commit_prepare", summary="prepare it")
+        self.record.propose(self.commit)
+        for path in ("calc.py", "stats.py"):
+            edit = Step(step_id=f"edit:{path}", capability="code_edit", summary="write")
+            self.record.propose(edit)
+            self.record.advance(edit.step_id, "written", role="code_edit", evidence={
+                "path": path, "sha256": "a" * 64, "before_sha256": "b" * 64, "diff": "d"})
+        verify = Step(step_id="verify", capability="code_verify", summary="run")
+        self.record.propose(verify)
+        self.record.advance("verify", "tested", role="code_verify", evidence={
+            "command": ["python3", "-m", "unittest"], "exit_code": 0, "passed": True,
+            "path": "calc.py", "paths": ["calc.py", "stats.py"]})
+
+    def test_a_file_with_no_review_stops_the_commit(self):
+        review = Step(step_id="review:calc.py", capability="code_review", summary="read")
+        self.record.propose(review)
+        self.record.advance(review.step_id, "reviewed", role="code_review",
+                            evidence={"path": "calc.py", "sha256": "a" * 64})
+        with self.assertRaises(RecordError) as caught:
+            self.record.advance("commit", "committed", role="commit_prepare", evidence={
+                "commit_id": "x", "message": "m", "patch": "p",
+                "files": [{"path": "calc.py", "sha256": "a" * 64},
+                          {"path": "stats.py", "sha256": "a" * 64}]})
+        self.assertIn("no reviewed evidence for 'stats.py'", str(caught.exception))
+
+    def test_a_commit_that_names_no_files_is_refused(self):
+        with self.assertRaises(RecordError) as caught:
+            self.record.advance("commit", "committed", role="commit_prepare", evidence={
+                "commit_id": "x", "message": "m", "patch": "p", "files": []})
+        self.assertIn("names no files", str(caught.exception))
 
 
 class WorkforceRunTestCase(unittest.TestCase):

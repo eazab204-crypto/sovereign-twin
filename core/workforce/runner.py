@@ -61,7 +61,7 @@ class WorkforceRunner:
         self.commit_message = commit_message
         self.max_repairs = int(max_repairs)
         self.clock = clock
-        self._content: Optional[str] = None
+        self._contents: Dict[str, str] = {}
         self._path = ""
 
     # ------------------------------------------------------------------- run
@@ -70,8 +70,10 @@ class WorkforceRunner:
             raise TypeError(f"a run is driven by a WorkPlan, not {type(plan).__name__}")
         self.record.objective = plan.objective
         request = plan.request
-        self._content = request.change if request is not None else None
-        self._path = str(request.path) if request is not None else ""
+        pairs = request.change_set() if request is not None else ()
+        self._contents = {path: content for path, content in pairs}
+        self._path = pairs[0][0] if pairs else (str(request.path) if request is not None else "")
+        self._paths = [path for path, _ in pairs]
         repairs = 0
         for step in plan.steps:
             outcome = self._run_step(step)
@@ -134,7 +136,7 @@ class WorkforceRunner:
                 "path": written.get("path"), "sha256": written.get("sha256"),
                 "before_sha256": written.get("before_sha256"),
                 "diff": written.get("diff"), "created": written.get("created")})
-            self._content = None
+            self._contents.pop(str(written.get("path")), None)
             return
         if capability == "code_verify":
             run = dict(output.get("run") or {})
@@ -143,7 +145,11 @@ class WorkforceRunner:
                         "passed": bool(output.get("passed")),
                         "duration_seconds": run.get("duration_seconds"),
                         "timed_out": run.get("timed_out"),
-                        "path": self._changed_path()}
+                        # A single run proves the project after every edit, so its
+                        # evidence is filed against each file it was run for: that
+                        # is what makes the per-file commit check honest.
+                        "path": self._changed_path(),
+                        "paths": list(self._paths or [self._changed_path()])}
             if output.get("passed") is True:
                 self.record.advance(step.step_id, "tested", role=capability, evidence=evidence)
             return
@@ -157,8 +163,8 @@ class WorkforceRunner:
             commit = dict(output.get("commit") or {})
             self.record.advance(step.step_id, "committed", role=capability, evidence={
                 "commit_id": commit.get("commit_id"), "message": commit.get("message"),
-                "patch": commit.get("patch"), "path": commit.get("path"),
-                "sha256": commit.get("sha256")})
+                "patch": commit.get("patch"), "files": list(commit.get("files") or []),
+                "path": commit.get("path"), "sha256": commit.get("sha256")})
             return
         # An inspect step has no state of its own beyond being proposed and run;
         # what it found is the project's tree, which the next step reads directly.
@@ -182,18 +188,25 @@ class WorkforceRunner:
         corrected = self.repair({"step_id": step.step_id,
                                  "reason": failure.get("reason"),
                                  "run": dict(failure.get("evidence") or {})})
+        # A repair may say which file it fixes - a stack trace names one - or it
+        # may answer for the file the failed step was working on.
+        repair_path = self._changed_path()
+        if isinstance(corrected, (tuple, list)) and len(corrected) == 2:
+            repair_path, corrected = str(corrected[0]), corrected[1]
         if not isinstance(corrected, str) or not corrected.strip():
             return RunOutcome(record=self.record, stopped_at=step.step_id,
                               stopped_because="the failure was read and no fix could be named")
         attempt = f"repair-{repairs + 1}"
         edit = Step(step_id=attempt, capability="code_edit",
-                    summary=f"write the corrected change to {self._changed_path()}",
-                    depends_on=(step.step_id,))
+                    summary=f"write the corrected change to {repair_path}",
+                    depends_on=(step.step_id,), path=repair_path)
         verify = Step(step_id=f"{attempt}-verify", capability="code_verify",
                       summary="run the project's own tests again", depends_on=(attempt,))
         self.record.propose(edit)
         self.record.propose(verify)
-        self._content = corrected
+        self._contents[repair_path] = corrected
+        if repair_path not in self._paths:
+            self._paths.append(repair_path)
         for follow in (edit, verify):
             outcome = self._run_step(follow)
             if outcome is not None:
@@ -209,22 +222,26 @@ class WorkforceRunner:
         action = ACTION_FOR_CAPABILITY.get(step.capability)
         if action is None:
             return None
-        path = self._changed_path()
         if step.capability == "code_verify":
             return {"action": "run"}
+        if step.capability == "commit_prepare":
+            paths = [path for path in self._paths if path]
+            if not paths:
+                return None
+            return {"action": "commit", "paths": paths,
+                    "message": self.commit_message or f"change {', '.join(paths)}"}
+        path = step.path or self._changed_path()
         if not path:
             return None
         if step.capability == "code_inspect":
             return {"action": "read", "path": path}
         if step.capability == "code_edit":
-            if self._content is None:
+            content = self._contents.get(path)
+            if content is None:
                 return None
-            return {"action": "write", "path": path, "content": self._content}
+            return {"action": "write", "path": path, "content": content}
         if step.capability == "code_review":
             return {"action": "review", "path": path}
-        if step.capability == "commit_prepare":
-            return {"action": "commit", "path": path,
-                    "message": self.commit_message or f"change {path}"}
         return None
 
     def _changed_path(self) -> str:

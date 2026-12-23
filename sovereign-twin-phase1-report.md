@@ -613,7 +613,7 @@ runs on a thread the test creates and disposes, and the module records the main 
 apartment before any import, after comtypes, and after this module.
 
 None of this is verified on his machine yet. It is verified where it can be, and this
-sentence says what was observed rather than what is expected: 2376 tests green on Linux
+sentence says what was observed rather than what is expected: 2383 tests green on Linux
 here, and the last complete CI run quoted in section E is the one whose four jobs all
 finished - a commit by commit list, not a blanket claim. Every new check fails against the
 commit before it.
@@ -1000,7 +1000,7 @@ zero commits; `7e22491` fixed the check to report the count as unverifiable ther
 checkout the commit comparisons were skipped, which the check's own mutation test
 caught; `8df696f` makes them agree with each other without git.
 
-Local, this session: 2376 tests green in chunks over all 44 modules.
+Local, this session: 2383 tests green in chunks over all 44 modules.
 
 ## F. Capability verification matrix
 
@@ -1174,7 +1174,7 @@ access is covered, and the run above is `37/37, 0 failed, 0 skipped`.
 
 **5. The relevant regression suite passes, with all skips and limitations reported.** Met.
 Windows, run `51423619272`: `Ran 2281 tests in 207.031s` / `OK (skipped=129)`, and the native
-module `37/37, 0 failed, 0 skipped`. Locally: 2376 tests in two chunks over all 47 modules,
+module `37/37, 0 failed, 0 skipped`. Locally: 2383 tests in two chunks over all 47 modules,
 `OK (skipped=3)`. Every skip names its reason in the log; none is counted as a pass.
 
 **6. The final documentation matches the actual implementation and evidence.** Met by this

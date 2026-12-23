@@ -45,6 +45,7 @@ MANIFEST = SubAgentManifest(
             "max_entries": {"type": "integer"},
             "timeout": {"type": "number"},
             "message": {"type": "string"},
+            "paths": {"type": "array", "items": {"type": "string"}},
         },
         "required": ["action"],
         "additionalProperties": False,
@@ -302,36 +303,48 @@ class EngineeringAgent:
         two different prepared commits cannot share one.
         """
         message = str(inputs.get("message") or "").strip()
-        path = str(inputs.get("path") or "").strip()
+        declared = inputs.get("paths")
+        if declared is not None and not isinstance(declared, (list, tuple)):
+            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                               status="failed", output={"action": "commit"},
+                               untrusted=False, error="'paths' is a list of files")
+        paths = [str(item) for item in (declared or [])] or [str(inputs.get("path") or "").strip()]
+        paths = [item for item in paths if item]
         if not message:
             return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
                                status="failed", output={"action": "commit"},
                                untrusted=False, error="a prepared commit carries a message")
-        if not path:
+        if not paths:
             return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
                                status="failed", output={"action": "commit"},
-                               untrusted=False, error="a prepared commit names the file it changes")
-        try:
-            text = project.read_text(path)
-        except ProjectError as exc:
-            return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
-                               status="failed", output={"action": "commit"},
-                               untrusted=False, error=str(exc))
-        digest = project.sha256(path)
-        record = {"path": path, "sha256": digest, "message": message, "content": text}
+                               untrusted=False,
+                               error="a prepared commit names the files it changes")
+        files: List[Dict[str, Any]] = []
+        patch_parts: List[str] = []
+        for path in paths:
+            try:
+                text = project.read_text(path)
+            except ProjectError as exc:
+                return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
+                                   status="failed", output={"action": "commit"},
+                                   untrusted=False, error=str(exc))
+            digest = project.sha256(path)
+            files.append({"path": path, "sha256": digest,
+                          "byte_size": len(text.encode("utf-8"))})
+            patch_parts.append(f"--- a/{path}\n+++ b/{path}\n" + "".join(
+                line + "\n" for line in text.splitlines()))
+        patch = "".join(patch_parts)
+        record = {"message": message, "files": files}
         commit_id = hashlib.sha256(
             json.dumps(record, sort_keys=True).encode("utf-8")).hexdigest()
-        patch = f"--- a/{path}\n+++ b/{path}\n" + "".join(
-            line + "\n" for line in text.splitlines())
+        body = "\n".join([f"- {item['path']}  {item['sha256']}" for item in files])
         written = None
         try:
             written = project.write_text(
                 f".workforce/commits/{commit_id[:12]}.md",
-                f"# Prepared commit {commit_id[:12]}\n\n{message}\n\n"
-                f"file: {path}\nsha256: {digest}\n\n```diff\n{patch}```\n")
+                f"# Prepared commit {commit_id[:12]}\n\n{message}\n\n{body}\n\n"
+                f"```diff\n{patch}```\n")
         except ProjectError as exc:
-            # The patch could not be written where it belongs; the commit is still
-            # described in the answer, and the failure to store it is stated.
             return AgentResult(ok=False, agent=MANIFEST.name, team=MANIFEST.team,
                                status="failed", output={"action": "commit"},
                                untrusted=False,
@@ -340,7 +353,9 @@ class EngineeringAgent:
                            status="completed",
                            output={"action": "commit",
                                    "commit": {"commit_id": commit_id, "message": message,
-                                              "path": path, "sha256": digest,
+                                              "path": files[0]["path"],
+                                              "sha256": files[0]["sha256"],
+                                              "files": files,
                                               "patch": patch[:DIFF_CAP],
                                               "stored_at": written.get("path")}},
                            untrusted=False)

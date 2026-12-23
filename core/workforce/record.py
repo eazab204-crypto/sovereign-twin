@@ -51,7 +51,7 @@ REQUIRED_EVIDENCE: Dict[str, Tuple[str, ...]] = {
     "written": ("path", "sha256", "before_sha256", "diff"),
     "tested": ("command", "exit_code", "passed"),
     "reviewed": ("path", "sha256"),
-    "committed": ("commit_id", "message", "patch"),
+    "committed": ("commit_id", "message", "patch", "files"),
 }
 
 
@@ -193,8 +193,11 @@ class WorkRecord:
         for transition in reversed(self.transitions):
             if transition.state != state:
                 continue
-            if path is not None and str(transition.evidence.get("path")) != str(path):
-                continue
+            if path is not None:
+                named = [str(transition.evidence.get("path"))]
+                named.extend(str(item) for item in (transition.evidence.get("paths") or []))
+                if str(path) not in named:
+                    continue
             return dict(transition.evidence)
         return None
 
@@ -264,9 +267,27 @@ class WorkRecord:
                 "file is not a review of this change")
 
     def _check_the_commit(self, step_id: str, evidence: Mapping[str, Any]) -> None:
-        path = evidence.get("path")
-        for required in ("written", "tested", "reviewed"):
-            if self.latest(required, path=path) is None:
+        """Every file in the commit needs its own write, run and review behind it.
+
+        A commit covering three files where one of them was never reviewed is a
+        commit that reads as reviewed. So the check is per file, and it names the
+        file that is missing its evidence rather than saying "the change" is short.
+        """
+        files = evidence.get("files")
+        if not isinstance(files, (list, tuple)) or not files:
+            raise RecordError(
+                f"committed for step {step_id!r} names no files; a prepared commit says what "
+                "it contains")
+        paths = [str((item or {}).get("path")) for item in files]
+        for path in paths:
+            for required in ("written", "tested", "reviewed"):
+                if self.latest(required, path=path) is None:
+                    raise RecordError(
+                        f"step {step_id!r} cannot be committed: there is no {required} evidence "
+                        f"for {path!r} behind it")
+            reviewed = self.latest("reviewed", path=path) or {}
+            written = self.latest("written", path=path) or {}
+            if str(reviewed.get("sha256")) != str(written.get("sha256")):
                 raise RecordError(
-                    f"step {step_id!r} cannot be committed: there is no {required} evidence "
-                    f"for {path!r} behind it")
+                    f"{path!r} was reviewed at {reviewed.get('sha256')!r} and written at "
+                    f"{written.get('sha256')!r}; the commit would carry a version nobody read")
