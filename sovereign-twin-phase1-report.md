@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 177 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 179 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1265,12 +1265,12 @@ the owner's decisions, not this assessment's.
 
 ## The commits
 
-177 commits, then this document, which is the 178th. Its own sha
+179 commits, then this document, which is the 180th. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 178.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 180.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1282,6 +1282,8 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+884330a Workforce phase: a plan can change several files, and the commit needs each one proven
+d5b8dab A rooted path is absolute on Windows too, and the refusal says so
 41ece06 The numbers, after the workforce commits, are produced rather than typed
 7b613d7 Workforce phase, item 2: the roster comes from the plan, and a step moves only on evidence
 96c28f1 Workforce phase, item 1: the engineering team can write a file and run the project's own tests
