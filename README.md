@@ -162,7 +162,7 @@ Stated, not hidden, because a wrong "closed" is worse than an honest gap.
 python -m unittest discover -s tests -v
 ```
 
-All 2177 tests run offline - no network and no API keys. One failure is expected and documented:
+All 2178 tests run offline - no network and no API keys. One failure is expected and documented:
 the JavaScript suite runs in real Node against jsdom, and on a machine that has
 Node but not jsdom, `TestNodeReallyRuns` fails on purpose rather than skipping
 quietly, so a missing dependency cannot look like a pass. The full listing of
@@ -329,7 +329,7 @@ sovereign-twin/
 │   ├── test_phase1_boundary_properties.py no bypass, capability, atomic enforcement, audit: 18 unit tests
 │   ├── test_phase1_activation.py which control Enter would activate, and the identifiers it reads: 62 unit tests
 │   ├── test_phase1_sequence.py Ctrl+A then Delete, as one action, across the fourteen cases: 24 unit tests
-│   ├── test_phase1_uia_windows.py real UI Automation on a real desktop: 39 unit tests (local only: skipped unless Windows with comtypes)
+│   ├── test_phase1_uia_windows.py real UI Automation on a real desktop: 40 unit tests (the Windows CI job runs them; elsewhere they skip with the reason)
 │   ├── test_phase4d.py    the three canonical workflows: 28 unit tests
 │   ├── test_phase4d_cli.py the workflow CLI: 28 unit tests
 │   ├── test_phase4e_01.py pinned connector transport, pinned download fetch, pinned browser launch, state lock, approval rehydration, 49 unit tests
@@ -965,7 +965,7 @@ seven real-browser tests skip.
 python -m unittest discover -s tests -v
 ```
 
-2177 tests, no network and no API keys: 8 for the input grants, 11 for every path to the keyboard and where it is stopped, 13 for names that resolve without a desktop, 18 for the four properties and the lease itself (a press without one is refused, one is spent once, and an expired, borrowed or wrong-target grant is refused), 66 for the core, 70 for the Windows host layer, 35 for the operations, 11 for the acceptance checks, 108 for the GUI target classification, 62 for which control Enter would activate, the identifiers it reads and the COM apartment, 24 for the select-all-then-delete sequences, 39 for real UI Automation, real Enter activation and the COM apartment against native windows (local only: they skip unless the machine is Windows with comtypes and an interactive desktop)
+2178 tests, no network and no API keys: 8 for the input grants, 11 for every path to the keyboard and where it is stopped, 13 for names that resolve without a desktop, 18 for the four properties and the lease itself (a press without one is refused, one is spent once, and an expired, borrowed or wrong-target grant is refused), 66 for the core, 70 for the Windows host layer, 35 for the operations, 11 for the acceptance checks, 108 for the GUI target classification, 62 for which control Enter would activate, the identifiers it reads and the COM apartment, 24 for the select-all-then-delete sequences, 40 for real UI Automation, real Enter activation and the COM apartment against native windows (they run on the Windows CI job, which installs comtypes and has a desktop, and skip elsewhere with the reason)
 (the operation table, the path rules, the single door, approvals, the facade on a
 simulated desktop, the command policy, receipts and the hostile attempts), 80 for the studio and
 the creative director, 44 for the code-review fixes, 108 for Stage 3, 61 for the

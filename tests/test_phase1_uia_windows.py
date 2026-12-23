@@ -1785,11 +1785,20 @@ class TestRealComApartment(unittest.TestCase):
         from core.host import uia
 
         def work():
+            # Flushed line by line: when this sequence aborted the whole process in CI
+            # on 2026-12-23 there was no traceback, and the last printed line is what
+            # says how far it got.
+            import os
+            print(f"diag com: worker thread {threading.get_ident()}", flush=True)
             first = uia._automation()
+            print(f"diag com: first object created, apartment "
+                  f"{uia._apartment_type()[0]}", flush=True)
             kind_before, _ = uia._apartment_type()
             second = uia._automation()
             third = uia._automation()
             kind_after, _ = uia._apartment_type()
+            print(f"diag com: three objects, same {first is third}, apartment "
+                  f"{kind_before} -> {kind_after}, process {os.getpid()}", flush=True)
             return first, second, third, kind_before, kind_after
 
         seen = self._thread(work)
@@ -1851,6 +1860,37 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+class TestTheSequenceThatAbortedTheSuite(unittest.TestCase):
+    """The COM sequence that killed the process, run where an abort can be reported.
+
+    On 2026-12-23 the whole Windows suite aborted - exit code 1, no traceback, no
+    summary - inside `TestRealComApartment`, at
+    `test_repeated_access_reuses_one_object_and_leaves_the_apartment_alone`, once
+    comtypes was installed in CI. The same module run on its own passed 34/34. A
+    process that dies inside a COM call cannot be reported by a test in the same
+    process: there is no traceback and no result, only a test that never finishes.
+
+    So the sequence runs in a child interpreter and this test reads what came back. The
+    child is `tests/com_probe.py`; it prints one line per step, so a failure here says
+    how far the sequence got rather than only that it stopped.
+    """
+
+    def test_the_repeated_access_sequence_finishes_in_a_child_process(self):
+        reason = _reason()
+        if reason:
+            self.skipTest(reason)
+        import subprocess
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        done = subprocess.run([sys.executable, "-m", "tests.com_probe"],
+                              capture_output=True, text=True, timeout=300, cwd=str(root))
+        output = (done.stdout or "") + (done.stderr or "")
+        self.assertEqual(done.returncode, 0,
+                         f"the child exited {done.returncode}:\n{output}")
+        self.assertIn("PROBE OK", done.stdout, output)
 
 
 class TestTheComparisonIsOfTheResolversAnswer(unittest.TestCase):
