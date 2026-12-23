@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 196 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 197 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1265,12 +1265,12 @@ the owner's decisions, not this assessment's.
 
 ## The commits
 
-196 commits, then this document, which is the 197th. Its own sha
+197 commits, then this document, which is the 198th. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 197.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 198.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1282,6 +1282,7 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+b0bed92 Workforce phase hardening: 3.12 on the matrix, and the smoke test as a job
 2f1c1c6 Workforce phase hardening: the two documentation inaccuracies, and a smoke test for his machine
 37144b8 Workforce phase hardening: the report cites the finished run for the fixes
 95088c1 Workforce phase hardening: the acceptance report

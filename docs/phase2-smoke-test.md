@@ -28,8 +28,7 @@ the only 3.12 evidence the project has.
 "C:\Program Files\Git\cmd\git.exe" log --oneline -1
 ```
 
-Expect a clean tree and `37144b8 Workforce phase hardening: the report cites the finished
-run for the fixes` (or the tip named in the hand-off). If `status` lists files you did
+Expect a clean tree and the commit named in the hand-off. If `status` lists files you did
 not change, stop and say so before running anything else: the workforce will refuse to
 write over uncommitted changes, and you should know why before it does.
 
@@ -63,7 +62,8 @@ Expect `Ran 135 tests` and `OK`. These are the tests for everything this phase a
 py -m unittest discover -s tests -t .
 ```
 
-Expect `OK (skipped=...)` with the skips named. The count is 2416 executed; the tree
+Expect `OK (skipped=...)` with the skips named. On 3.12 on Windows you will also see 21
+teardown errors before that line; section 6 says what they are. The count is 2416 executed; the tree
 declares 2468 `def test_` lines, of which 43 are the native acceptance module that this
 discovery does not collect and 9 are lines inside fixture strings. `docs/phase2-final-hardening-report.md`
 section C explains the three figures.
@@ -85,10 +85,28 @@ same session: a 3.12-only failure is either a real incompatibility worth fixing
 deliberately or a platform assumption worth correcting on purpose, and neither should be
 rushed to make a smoke test go green.
 
-One dependency is known to be version-sensitive: `google-re2` is pinned to
-`1.1.20251105`, which ships wheels for 3.10 and 3.11 and none for 3.12. If `pip install
--r requirements.txt` fails on 3.12, that pin is why, and the fix is the tracked runtime
-upgrade to a re2 release that ships cp312 wheels - not a shim in this pass.
+The dependency question is settled, and in 3.12's favour. `google-re2==1.1.20251105`
+ships a cp312 wheel for Linux and for Windows, and both install: the CI run at `b0bed92`
+downloaded `google_re2-1.1.20251105-1-cp312-cp312-manylinux_2_28_x86_64.whl` on the 3.12
+Linux leg and `google_re2-1.1.20251105-1-cp312-cp312-win_amd64.whl` in the 3.12 Windows
+smoke job. The pin is not a 3.12 obstacle, and no shim is involved.
+
+What 3.12 on Windows does show is 21 tests that fail in teardown rather than in their
+assertions:
+
+```
+PermissionError: [WinError 32] The process cannot access the file because it is being
+used by another process: '...\Temp\tmpXXXXXXXX\saga.db'
+```
+
+The traceback is inside `tempfile`'s cleanup, after the test body has passed. The same
+2416 tests pass on 3.10 on the same runner image, so what differs is when the sqlite
+connection is released, not what the code does: the fixtures are relying on the
+connection being collected by reference counting before the temporary directory is
+removed, and on 3.12 on Windows the handle outlives it. Expect those 21 errors on your
+machine. They are a defect in the tests' cleanup, not in your setup and not in the code
+under test, and the fix is to close the objects the fixtures create instead of leaving
+them to the collector.
 
 ## The same steps, run by a machine
 
