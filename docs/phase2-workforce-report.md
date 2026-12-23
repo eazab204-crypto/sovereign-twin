@@ -118,16 +118,21 @@ CI, the four jobs (Windows / Python 3.10 / Python 3.11 / Docker image builds):
 
 | Run | Commit | Result |
 | --- | --- | --- |
+| [51451604295](https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51451604295) | `6b7d488` | **success**, four jobs. Windows: `VERDICT: 37/37 checks passed, 0 failed, 0 skipped`, suite `Ran 2394 tests in 215.525s` / `OK (skipped=129)`. This is the run for the last commit that changed code or tests; the commit that carries this document differs from it only by this citation |
 | [51445331643](https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51445331643) | `b868c5f` | **success**, four jobs. Windows: `VERDICT: 37/37 checks passed, 0 failed, 0 skipped`, suite `Ran 2384 tests in 213.977s` / `OK (skipped=129)` |
 | [51440540566](https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51440540566) | `468670e` | success, four jobs |
 | [51437998512](https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51437998512) | `d5b8dab` | success, four jobs |
 | [51435523774](https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51435523774) | `41ece06` | **failure**, Windows: `test_an_absolute_path_is_refused`, fixed in `d5b8dab` |
 | [51443470482](https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51443470482) | `4b73131` | **failure**, Python 3.11: `test_the_failing_line_and_the_definition_are_both_named`, fixed in `f2d6128` |
+| [51448110375](https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51448110375) | `e722791` | **failure**, both Python legs: `test_a_run_that_stops_before_a_commit_seals_nothing` asserted the behaviour the derivation replaced, fixed in `8194ca2` |
+| [51450005635](https://github.com/eazab204-crypto/sovereign-twin/actions/runs/51450005635) | `8194ca2` | **failure**, Windows: the derived text keeps the file's own CRLF line endings, and the test compared it to LF, fixed in `6b7d488` |
 
-Two of those red runs are in this table on purpose. Both were real defects the tree
-found in itself, both are fixed, and both fixes are covered by a test that fails
-without them: a rooted path is absolute on Windows too, and Python 3.10 and 3.11 spell
-a test id differently.
+Four of those red runs are in this table on purpose. Each was a real defect the tree
+found in itself, each is fixed, and each fix is covered by a test that fails without
+it: a rooted path is absolute on Windows too; Python 3.10 and 3.11 spell a test id
+differently; a test asserted the old stop-the-run behaviour that the derivation
+replaced; and the derived text keeps the file's own line endings, which on Windows are
+CRLF.
 
 ## 6. End-to-end demonstration evidence
 
@@ -246,9 +251,13 @@ suites, and the evidence for that criterion is the CI run above, which does.
 
 - Branch: `phase-2-workforce`
 - Cut from: `83e61cb` (main)
-- Final commit: the commit that carries this document; its parent is `2fd303e`, and the
-  branch tip is named in the hand-off message that delivered this report.
+- Final commit that changed code or tests: `6b7d488` (`6b7d488500807e2e0d1233c8cdcea2593fee6a84`),
+  green on all four CI jobs - run 51451604295.
+- The commit that carries this document changes only this file and the numbers it
+  cites, and its own SHA is named in the hand-off message. Its CI run is queued at the
+  time of writing and is not claimed here.
 
 Commits, oldest first: `96c28f1`, `7b613d7`, `41ece06`, `d5b8dab`, `884330a`,
 `60496f3`, `468670e`, `6828f96`, `4b73131`, `f966d02`, `f2d6128`, `b868c5f`,
-`2fd303e`, plus the numbers commits that regenerate the documents' figures.
+`2fd303e`, `e722791`, `8194ca2`, `6b7d488`, plus the numbers commits that regenerate
+the documents' figures.
