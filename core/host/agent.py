@@ -726,6 +726,31 @@ class WindowsHostAgent:
                 f"the window {handle} is a shell now ({why}), not the window the "
                 "action was authorised against; nothing was sent")
 
+    def _require_foreground(self, handle: int, operation: str) -> Dict[str, Any]:
+        """Read the foreground back at the moment of dispatch, and refuse if it moved.
+
+        `_focus_for_input` puts the window in front and reads it back, and that check
+        happens before the classification, the authorisation and the revalidation - which
+        is a long way from the injection. The keyboard goes wherever the foreground is at
+        the instant SendInput runs, so a window that takes the foreground in between gets
+        the key: the action is dispatched and not executed, or executed somewhere the
+        owner never approved. Inside a full test process this was not hypothetical - the
+        native dialog received no WM_COMMAND at all while the same check passed standalone.
+
+        This is the second read, taken as late as the layer can take it, and the answer
+        goes into the receipt so a reader can tell "sent" from "sent while the target was
+        in front".
+        """
+        current = self.backend.active_window()
+        seen = None if current is None else int(current.handle)
+        if seen != int(handle):
+            raise VerificationFailed(
+                f"the window {handle} was not the foreground window at the moment of "
+                f"dispatch (the foreground is {seen}), so the {operation} was not sent: "
+                "a key goes wherever the foreground is, and that is not the window the "
+                "action was authorised against")
+        return {"target": int(handle), "foreground": seen, "was_foreground": True}
+
     def _target_now(self, x: Any, y: Any, *, operation: str = "mouse.click") -> Optional[Dict[str, Any]]:
         """The window under a point right now, or None when it cannot be told."""
         try:
@@ -911,6 +936,7 @@ class WindowsHostAgent:
         # authorisation this call already holds. A caller that reaches the backend
         # without passing through here has nothing to present.
         digest = self._decision_digest()
+        foreground = self._require_foreground(handle, "key.press") if handle is not None else {}
         self.backend.press_key(str(params["key"]), modifiers,
                                grant=grants.mint(_DECISION_FOR_THIS_CALL.get(),
                                                  operation="key.press",
@@ -918,7 +944,8 @@ class WindowsHostAgent:
                                command_id=command_id, digest=digest)
         if handle is not None:
             self._note_key("key.press", params, handle)
-        return {"key": str(params["key"]), "modifiers": modifiers, "keys_sent": 1}
+        return {"key": str(params["key"]), "modifiers": modifiers, "keys_sent": 1,
+                "foreground": foreground}
 
     def _key_hotkey(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         keys = [str(item) for item in (params.get("keys") or [])]
@@ -930,6 +957,7 @@ class WindowsHostAgent:
         if not keys:
             raise InvalidArgument("a hotkey needs at least one key")
         digest = self._decision_digest()
+        foreground = self._require_foreground(handle, "key.hotkey") if handle is not None else {}
         self.backend.press_key(keys[-1], keys[:-1],
                                grant=grants.mint(_DECISION_FOR_THIS_CALL.get(),
                                                  operation="key.press",
@@ -937,7 +965,7 @@ class WindowsHostAgent:
                                command_id=command_id, digest=digest)
         if handle is not None:
             self._note_key("key.hotkey", params, handle)
-        return {"keys": keys, "keys_sent": 1}
+        return {"keys": keys, "keys_sent": 1, "foreground": foreground}
 
     def _text_type(self, params: Mapping[str, Any], grant: Any = None) -> Dict[str, Any]:
         text = str(params["text"])

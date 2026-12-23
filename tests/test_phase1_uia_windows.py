@@ -1279,6 +1279,17 @@ class TestRealEnterActivation(unittest.TestCase):
         try:
             if dialog is not None:
                 dialog.bring_forward()
+                # Read back before anything is injected. A key goes to whatever holds the
+                # foreground, and inside a full test process another window can take it -
+                # that is what made the A scenario see no WM_COMMAND at all while the same
+                # check passed standalone. Failing here names the reason; failing on the
+                # comparison below reports a diff and says nothing about why.
+                if not dialog.foreground():
+                    self.fail(
+                        "the dialog is not the foreground window before the injection: "
+                        f"the foreground is {self._foreground_handle(dialog)}, the dialog "
+                        f"is {int(dialog.handle)}, so a key sent now would go to another "
+                        "window and this scenario would prove nothing")
                 self._trace_focused_control(dialog)
             # The harness is the approval path here: it says out loud that this press
             # is the one it means to make, instead of inheriting the right by holding
@@ -1345,6 +1356,13 @@ class TestRealEnterActivation(unittest.TestCase):
                          f"predicted id {predicted} ({caption!r}), observed {observed}, "
                          f"kind {target.kind}, dialog foreground {dialog.foreground()}, delivery {self.last_delivery}, events sent {self.last_send_count}, keys seen {dialog.keys}")
             self.assertEqual(predicted, IDOK)
+            # Nothing arriving is not a wrong prediction: it is a key that did not land,
+            # and the two are reported apart so a red run says which one it was.
+            self.assertTrue(
+                observed,
+                "the dialog received no WM_COMMAND at all, so the key did not land: "
+                f"foreground {dialog.foreground()}, delivery {self.last_delivery}, "
+                f"keys seen {dialog.keys}, dispatched {dialog.dispatched}")
             self.assertEqual(observed, [predicted])
         finally:
             dialog.close()

@@ -644,7 +644,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2204 tests, no network
+python -m unittest discover -s tests -t .          # 2207 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -758,6 +758,16 @@ the receipt records what ran, what it printed and what the check observed.
   is what CI and the owner's procedure do. Fix path, block 2: assert the foreground
   before injecting and fail with that reason, and consider a foreground precondition in
   the product's dispatch rather than only in the harness.
+- **A key goes wherever the foreground is, and the foreground can move between the check
+  and the send.** `_focus_for_input` puts the window in front and reads it back before the
+  classification and the authorisation; `_require_foreground` reads it again immediately
+  before `SendInput`, and refuses when it is not the target. What remains is the gap
+  between that read and the `SendInput` call itself, which is microseconds of Python and
+  cannot be closed from inside this process. Severity: low, and the failure direction is a
+  refusal. Workaround: none. Fix path: a hook that attaches the input to the target thread
+  (`AttachThreadInput`) or a check the platform performs, which is a larger change than
+  this block. The receipt says which foreground the press was sent under, so a reader can
+  tell "sent" from "sent while the target was in front".
 - **The context label is only as good as the tree it was read from.** A control is
   labelled with the nearest enclosing window, which is what makes a button inside
   "Delete project? This cannot be undone." a yes to that question rather than an ordinary

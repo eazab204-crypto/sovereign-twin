@@ -1457,6 +1457,84 @@ class TestEnterIsKeptOnlyWhenTheControlAsksForIt(unittest.TestCase):
         self.assertFalse(self._style(0))
 
 
+class TestAKeyIsOnlySentWhileTheTargetIsInFront(GuiCase):
+    """The foreground is read again at dispatch, not only before the classification.
+
+    `_focus_for_input` puts the window in front and reads it back, and that happens
+    before the classification, the authorisation and the revalidation. The keyboard goes
+    wherever the foreground is at the instant SendInput runs, so a window that takes the
+    foreground in between gets the key - and the receipt would still say the action was
+    sent. Inside a full test process the native dialog received no WM_COMMAND at all
+    while the same check passed standalone, which is this race with a witness.
+    """
+
+    def _approved_press(self, key: str = "Enter"):
+        asked = self.agent.request_approval("key.press", {"key": key, "window": self.window})
+        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
+        return asked
+
+    def test_a_press_carries_the_foreground_it_was_sent_under(self):
+        asked = self._approved_press()
+        receipt = self.agent.execute("key.press", {"key": "Enter", "window": self.window},
+                                     approval_token=asked["token"])
+        self.assertEqual(receipt["status"], Status.VERIFIED_SUCCESS, receipt)
+        self.assertEqual(receipt["result"]["foreground"]["target"], self.window)
+        self.assertEqual(receipt["result"]["foreground"]["foreground"], self.window)
+        self.assertTrue(receipt["result"]["foreground"]["was_foreground"])
+
+    def test_a_press_is_refused_when_another_window_takes_the_foreground(self):
+        other = self.backend.add_window("Terminal")
+        self.backend.focus_window(self.window)
+        other_info = self.backend.window_info(other)
+        real = self.backend.active_window
+        reads = {"n": 0}
+
+        def stolen():
+            # The first read is the focus check, which sees the target; every read after
+            # that sees the window that took the foreground while the rest of the work
+            # ran. This is the race, made deterministic.
+            reads["n"] += 1
+            return real() if reads["n"] == 1 else other_info
+
+        asked = self._approved_press()
+        self.backend.active_window = stolen
+        try:
+            receipt = self.agent.execute("key.press",
+                                         {"key": "Enter", "window": self.window},
+                                         approval_token=asked["token"])
+        finally:
+            self.backend.active_window = real
+        self.assertEqual(receipt["status"], Status.FAILED, receipt)
+        self.assertIn("foreground", receipt["error"]["message"], receipt)
+        self.assertEqual(self.backend.window(self.window).keys, [],
+                         "a key was sent to a window that was not in front")
+
+    def test_a_hotkey_is_refused_the_same_way(self):
+        other = self.backend.add_window("Terminal")
+        self.backend.focus_window(self.window)
+        other_info = self.backend.window_info(other)
+        real = self.backend.active_window
+        reads = {"n": 0}
+
+        def stolen():
+            reads["n"] += 1
+            return real() if reads["n"] == 1 else other_info
+
+        asked = self.agent.request_approval("key.hotkey",
+                                            {"keys": ["Control", "s"], "window": self.window})
+        self.assertTrue(self.agent.policy.grant_approval(asked["token"]))
+        self.backend.active_window = stolen
+        try:
+            receipt = self.agent.execute("key.hotkey",
+                                         {"keys": ["Control", "s"], "window": self.window},
+                                         approval_token=asked["token"])
+        finally:
+            self.backend.active_window = real
+        self.assertEqual(receipt["status"], Status.FAILED, receipt)
+        self.assertIn("foreground", receipt["error"]["message"], receipt)
+        self.assertEqual(self.backend.window(self.window).keys, [])
+
+
 class TestADestructiveConfirmationCannotBePressedWithoutApproval(GuiCase):
     """The security regression set for the fail-open that this round introduced.
 
