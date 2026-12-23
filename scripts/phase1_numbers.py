@@ -471,7 +471,10 @@ def check(report_text=None, document_text=None, readme_text=None) -> int:
         return 1
     commit_note = ("commits not verifiable in this checkout" if data["commits"] is None
                    else f"{data['commits']} commits on this branch")
-    print(f"OK: {data['tests']} tests, {data['native']} native checks, "
+    excluded = data["per_module"].get("test_phase1_uia_windows.py", 0)
+    print(f"OK: {data['tests']} tests in the tree, {excluded} of them in the native "
+          f"acceptance module that discovery does not collect (discovery collects "
+          f"{data['tests'] - excluded}), {data['native']} native checks, "
           f"{data['activation_methods']} activation methods of which "
           f"{data['enter_scenarios']} deliver Enter through SendInput, {commit_note}")
     return 0

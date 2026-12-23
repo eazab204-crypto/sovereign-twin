@@ -1905,6 +1905,28 @@ if __name__ == "__main__":
     sys.exit(main())
 
 
+def load_tests(loader, tests, pattern):
+    """Discovery must collect nothing from this file; the module's runner is how it runs.
+
+    Why: these checks need the dialog they create to hold the foreground, because
+    `SendInput` delivers to whatever has it. Inside a 2178-test process something else
+    usually does. On 2026-12-23 the whole Windows suite ran this module and
+    `test_a_edit_focused_activates_the_predicted_default` saw its dialog receive no
+    `WM_COMMAND` at all, while the same check passed standalone on the same runner
+    eighteen seconds earlier in the same job (run 147).
+
+    So it runs as its own gating step, on every push, on the Windows job:
+    `.github/workflows/ci.yml` installs comtypes and runs
+    `python -m tests.test_phase1_uia_windows`. That step fails the job when a check
+    fails, and reports a skip as a skip with its reason rather than as a pass. The
+    exclusion hides nothing: the same 34 checks are a gate in that step, and a reader
+    can confirm it there - the workflow file and this docstring are the two places.
+
+    Use `python -m tests.test_phase1_uia_windows` to run it.
+    """
+    return unittest.TestSuite()
+
+
 class TestTheSequenceThatAbortedTheSuite(unittest.TestCase):
     """The COM sequence up to the crossing, run where a crash can be reported.
 

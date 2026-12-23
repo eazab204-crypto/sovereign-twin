@@ -562,15 +562,14 @@ document will not let them run together.
 | --- | --- | --- | --- |
 | 1 | automated CI results | the logic: classification, activation resolution, approvals, digests, sequences, the facade, the identifiers | Linux 3.10, Linux 3.11, Windows 3.10 and the Docker build, on every push |
 | 2 | stand-in tests | the decision path, given what the platform reports: that an unknown target asks, that a stale state is not believed, that a failure cannot fall through to safe. **Never** what Windows returns | the same runs |
-| 3 | real interactive Windows integration | what `IUIAutomation`, `DM_GETDEFID` and the dialog manager actually return for a native dialog this suite creates, **and which control Windows actually activates** when real Enter arrives | `tests/test_phase1_uia_windows.py`, on the owner's desktop. **Not run in CI** |
+| 3 | real interactive Windows integration | what `IUIAutomation`, `DM_GETDEFID` and the dialog manager actually return for a native dialog this suite creates, **and which control Windows actually activates** when real Enter arrives | `tests/test_phase1_uia_windows.py`, on the owner's desktop and, since run 147, on the Windows CI job as its own step (34 of 34, nothing skipped) |
 | 4 | local acceptance by the owner | that the layer works on his machine, through `scripts/host_acceptance.py` | his laptop, by him. No result is claimed here until he gives one |
 | 5 | known limitations | what none of the above proves | section 10 |
 
 Rows 1 and 2 are what a green build means. Row 3 is the one that matters for this
 round's central claim - that the layer reads Windows' own answer about the default
-button rather than a constant - and it is the row the Windows job now tries to fill: it installs `comtypes` and runs
-the module as an experiment, and the verdict says whether that runner has a desktop. A
-skip is not a pass anywhere.
+button rather than a constant - and it is the row the Windows job fills: it installs `comtypes` and runs the module as
+its own step, where it passed 34 of 34 in run 147. A skip is still not a pass anywhere.
 
 The local suite creates a real `#32770` dialog with `CreateDialogIndirectParamW` and a
 plain window, moves the focus between its controls, and compares what the layer reports
@@ -742,6 +741,20 @@ the receipt records what ran, what it printed and what the check observed.
   is clicked without asking.
 - **The Windows tree kill is a tree walk**, not a job object: a grandchild that
   re-parents first can survive.
+- **The native checks need the foreground, and a long process does not give it to
+  them.** They create a dialog and press real keys into it, so the dialog has to be the
+  foreground window when `SendInput` runs. Inside the 2178-test suite on the Windows
+  runner, `test_a_edit_focused_activates_the_predicted_default` saw its dialog receive no
+  `WM_COMMAND` at all, while the same check passed standalone on the same runner eighteen
+  seconds earlier (run 147). The consequence is not only a test one: an Enter that does
+  not land leaves the action dispatched and not executed, and the command is the only
+  thing that proves it arrived - so a receipt that said the press was sent would be
+  telling the truth about the send and a lie about the effect. Severity: moderate; it
+  makes the acceptance harness unreliable in a busy process, and it is the same shape as
+  a dispatch that lands in the wrong window. Workaround: run the module on its own, which
+  is what CI and the owner's procedure do. Fix path, block 2: assert the foreground
+  before injecting and fail with that reason, and consider a foreground precondition in
+  the product's dispatch rather than only in the harness.
 - **An apartment-bound object can be carried out of its thread, and nothing stops it.**
   `uia._automation()` returns a `CUIAutomation` that belongs to the thread that created
   it. The module's cache is per-thread and never hands one thread's object to another,

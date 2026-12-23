@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 136 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 137 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -52,9 +52,11 @@ What is proved where:
 - **CI on Windows only:** the PowerShell and CMD paths.
 - **His laptop only:** capture, monitors, input injection, window focus and state
   changes, application launch and close against a real window, and the UI Automation
-  tree. The Windows job now installs `comtypes` and runs the native module as an
-  experiment, and its verdict says whether that runner has a desktop; until such a run
-  passes, a green tick is not evidence of a desktop.
+  tree. The Windows CI job installs `comtypes` and runs the native module as its own
+  gating step, and the runner does have a desktop: run 147 reports session id 2, a
+  foreground window and a 1024x768 screen, and the checks passed 34 of 34 there in 18
+  seconds. Discovery does not collect the module, because those checks need the
+  foreground and a 2178-test process does not give it to them; the step is the gate.
 
 ## B. Architecture
 
@@ -759,7 +761,7 @@ Filled in with evidence, not asserted. "Met" means a named check proves it here;
 | 7 | selection invalidation verified | met | focus, window, process, dialog, click, drag, typing, expiry and unknown focus each have a test that asserts the decision |
 | 8 | approval bound to the activation target and context | met | the selection is in the digest; an approval for one target is `DENIED` on another; a changed default after approval is `DENIED` |
 | 9 | COM lifecycle reviewed and tested | met | the design and its 11 decision tests exist (`TestTheComApartmentLifecycle`), checked against comtypes' source, including the S_FALSE balance and the destructor; the apartment itself was exercised on the owner's machine at `cc5fc7e`, where its 8 checks passed |
-| 10 | real Windows UI Automation suite implemented | met: **34 of 34 passed on the owner's machine at `cc5fc7e`** | `tests/test_phase1_uia_windows.py`, 34 checks: 15 against native windows and dialogs, 11 activation methods of which 8 deliver Enter through SendInput, 8 for the COM apartment against ole32; skips on every CI job with its reason |
+| 10 | real Windows UI Automation suite implemented | met: **34 of 34 on the owner's machine at `cc5fc7e`, and 34 of 34 on the Windows CI job from run 147** | `tests/test_phase1_uia_windows.py`, 34 checks: 15 against native windows and dialogs, 11 activation methods of which 8 deliver Enter through SendInput, 8 for the COM apartment against ole32. The Windows job installs `comtypes` and runs the module as its own gating step; discovery does not collect it, because it needs the foreground |
 | 11 | native scenarios documented | met | section 9 row 3 of `docs/phase1-host-agent.md`, and the suite's own docstring |
 | 12 | full CI matrix passes | met through `cc5fc7e` | every code and test commit from `3c8fd95` to `cc5fc7e` has its own green matrix, 4 of 4 jobs each, listed in section E with the run id that proves it. The run on `628a881` printed `Ran 2160 tests` with `OK (skipped=67)` on both Linux versions and `OK (skipped=153)` on Windows, quoted as that run's own count and not this suite's |
 | 13 | documentation and report consistent | met | the document's sequence, Enter, binding and limitation sections describe this code; the stale "select-all then Delete is not gated" and "Enter is judged at the focus" limitations were removed because they are no longer true |
@@ -782,9 +784,11 @@ deliver real Enter through `SendInput` and compare the control id the resolver n
 the id Windows reported, and 8 for the COM apartment against ole32. The other two methods
 press no key: one takes a dialog destroyed before activation, one an invalid handle, and
 both prove the resolver fails closed and asks rather than guessing. They skip on every CI
-job: the Windows job installs `comtypes` and runs the module as an experiment, and the
-verdict of that run says whether the runner has a desktop. Until it runs and passes, a
-skip is not a pass and the result is not evidence of one.
+job: the Windows job installs `comtypes` and runs the module as its own gating step, and
+on a hosted runner those checks now pass - 34 of 34, nothing skipped, in 18 seconds, run
+147. Discovery does not collect the module, because the checks need the dialog they
+create to hold the foreground and a 2178-test process does not guarantee that; the
+step is the gate, and a skip or a failure there fails the job.
 
 **The runs before this one, and what they found.** 2026-12-22 at `cf487a0`: 26 of 33,
 7 failed. The boundary round then produced 18 of 34 at `3c8fd95` - ten NameErrors, nine
@@ -945,11 +949,23 @@ The later runs, each quoted as a run with the id that proves it:
 The run on `cc5fc7e` is the commit the owner's native run followed, so the code
 that passed on his machine is the code this matrix passed.
 
+**The native checks run in CI, and that is new.** Until run 147 they skipped on every
+job because `comtypes` was never installed, and this document read that skip as a
+platform limit. It was not: the hosted Windows runner reports session id 2, a foreground
+window and a 1024x768 screen, and with `comtypes` installed the module passed 34 of 34,
+nothing skipped, in 18 seconds. Two things came out of putting it there, and both were
+real. The whole suite aborted - exit code 1, no traceback - because 3 checks carried
+an apartment-bound object back to a main thread that had no apartment by then; and the
+activation tests were releasing the main thread's real apartment once per test, which is
+why the suite reached the COM checks with none. Both are fixed, with the evidence in
+their commits. What the module still needs is the foreground, which a 2178-test process
+cannot promise, so it runs as its own step and discovery does not collect it.
+
 67 skips on Linux, 153 on Windows. 32 of them are the native checks -
 UI Automation, real Enter activation, the real COM apartment - and they skip on every
-job: on Linux because the API is Windows-only, and on the Windows runner for whatever
-reason that run prints - the job installs `comtypes` and runs the module as an
-experiment. **Real UI Automation, real
+job: on Linux because the API is Windows-only, and on the Windows runner they no longer
+skip at all - that job installs `comtypes` and runs the module as its own step, where it
+passes 34 of 34. **Real UI Automation, real
 Enter activation and the real COM apartment were not exercised in CI.** A skip is not a
 pass.
 
@@ -1122,13 +1138,14 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-136 commits, then this document, which is the 137th. Its own sha
+137 commits, then this document, which is the 138th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 137.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 138.
 
 ```
 this commit  The report's numbers are this run's numbers
+73ab5e6 Two objects are compared while both are alive, and the suite stops losing the apartment
 bc92af6 An apartment-bound object stops crossing threads, which is what aborted the suite
 acb8163 The COM sequence that aborted the suite gets its own process and its own evidence
 7edefe5 The Windows job installs comtypes and asks the runner what it can actually do
