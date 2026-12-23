@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 171 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 172 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1135,14 +1135,111 @@ it was given in one `run` directory that is cleared at the start of each run, an
 PNG of the screen into that workspace, which is the owner's screen and they should know
 it is there.
 
-## H. Readiness for Phase 2
+## H. Phase 1 closure: the gate, condition by condition
 
-**Ready to start on the interfaces; not ready to be called complete.** What is ready:
-the operation table, the permission model including target-aware input, the receipts
-with durable metadata, the filesystem and command layers, the tool, the verification
-lifecycle, and the acceptance harness. What is unproven: whether the Win32 bindings
-actually capture, click, focus and type on a real machine - they did at `cc5fc7e`, where
-the native suite passed, and the acceptance command above is how he reproduces it.
+The closure brief's gate has eight conditions. Each is stated here with what proves it, and
+the verdict at the end follows from them rather than from an impression.
+
+**1. The Delete Project / IDOK regression is resolved and supported by an actual test.**
+Met. Two layers of evidence. Simulated: `TestADestructiveConfirmationCannotBePressedWithoutApproval`
+in `tests/test_phase1_gui_risk.py`, 7 checks whose fixture puts the destructive words
+only in the window title - and removing the dialog carry from `buttons_with_dialog` fails
+`test_the_operation_is_classified_destructive` and `test_enter_is_not_sent_without_approval`,
+which is the mutation that proves they bite. Native: `H2` in
+`tests/test_phase1_uia_windows.py`, on the Windows job, `37/37 checks passed` in run
+`51423619272`: a dialog whose only destructive words are its title, an OK button, no default,
+real Enter, and Windows activating IDOK - `predicted 1 ('OK'), Windows activated [1], kind
+identified_destructive, destructive True, asks True, the OK button carries 'Delete this
+project?'`. That row found a real fail-open on its first run - on a tree where UI Automation
+sees the window and not its controls, the Win32 children are appended as siblings, so the
+button carried no dialog and was graded safe - and `c42306d` closed it at the two places
+that could each leave the path open.
+
+**2. Destructive actions cannot execute through the normal paths without valid approval.**
+Met. The approval gate refuses with `APPROVAL_REQUIRED` and sends no key; the grant is bound
+to the control, the dialog context and the decision digest, revalidated before dispatch, and
+a changed title, changed destructive text, recycled handle or second claimant of the same
+command id invalidates it. The five B cases are covered natively: B1, B2, B3, B4 as their own
+rows and B5 as `H2` - unknown or unnamed actions ask rather than proceed.
+
+**3. Unknown or unverified destructive actions fail closed.** Met.
+`TestAnUnidentifiedTargetFailsClosed` for the simulated paths, the `unknown` kind asking
+rather than guessing, `f` rows natively for a dialog that is gone or a handle that is invalid,
+and the H2 row above for the case where the fallback names a button.
+
+**4. COM and native Windows behaviour have no unresolved critical or high-severity defect
+affecting intended use.** Met. The COM apartment suite (8 checks against ole32) runs on the
+Windows job, the apartment-bound object is guarded at the boundary, repeated and concurrent
+access is covered, and the run above is `37/37, 0 failed, 0 skipped`.
+
+**5. The relevant regression suite passes, with all skips and limitations reported.** Met.
+Windows, run `51423619272`: `Ran 2281 tests in 207.031s` / `OK (skipped=129)`, and the native
+module `37/37, 0 failed, 0 skipped`. Locally: 2324 tests in two chunks over all 47 modules,
+`OK (skipped=3)`. Every skip names its reason in the log; none is counted as a pass.
+
+**6. The final documentation matches the actual implementation and evidence.** Met by this
+commit: the counts are regenerated from the tree and from `git` by
+`scripts/phase1_numbers.py`, the run-147 and "2178-test" statements were corrected in
+`9ed9f3b`, and every claim in this section names a run, a test or a commit.
+
+**7. Remaining same-process and command-policy limitations are clearly documented and are not
+represented as complete security guarantees.** Met - see "The security limits, as limits"
+below, and section 10 of `docs/phase1-host-agent.md`.
+
+**8. No unresolved critical or high-severity issue prevents the intended controlled use of
+the Host Agent.** Met, with the limits named below. None of them is a defect that destroys
+data or acts silently within the cooperative-agent model this is built for; each is either a
+boundary of the threat model or a case that fails toward asking.
+
+### Item 2: the remaining reliability issues, each with its disposition
+
+Reviewed against the register in section 10. Nothing working was changed without a
+demonstrated reason; what follows is the disposition of each remaining entry.
+
+| issue | disposition | why it cannot materially affect the intended use |
+| --- | --- | --- |
+| a driver call that hangs is abandoned on a daemon thread | quarantined, not fixed: the call is bound to its window and a second operation on that window is refused while it lives, and the hung automation thread is replaced rather than queueing everything behind it | Python cannot cancel a thread inside a COM call; what matters for use is that the next action is not blocked and the receipt says the call was abandoned |
+| the Windows tree kill is a tree walk | documented, not redesigned | it needs a job object, which the closure brief rules out as a rebuild; the receipt reports the tree as unconfirmed rather than stopped, and a failed run's grandchildren surviving is pinned by a test |
+| GUI risk is judged from what a control says about itself | documented | a custom-drawn interface asks on every click, which is the safe direction; the alternative is per-application adapters, which is Phase 2 work |
+| 8.3 short names and trailing spaces are normalised only where the disk can be read | documented, low | it can mis-rank a path, and the path policy refuses rather than guesses when it cannot resolve |
+| UI Automation needs `comtypes` | documented | without it the Win32 child tree answers and the receipt says which source answered; nothing silently claims a UIA answer |
+| a change between the re-read and the injection is recorded, not prevented | documented | preventing it would need a lock inside the target application; the receipt carries the foreground the press was sent under, so the record is honest |
+| a flat control tree loses the enclosing window | **fixed** in `c42306d` with 3 tests | it was a real fail-open and it is the item-1 defect |
+
+### The security limits, as limits
+
+**The same-process bypass.** Every check in this layer runs in the same Python process as
+the code it guards, and the process can call the OS directly through `ctypes`, a private
+name, `getattr`, or a computed import. No amount of Python closes that: the boundary stops
+every product path and it stops mistakes, and it does not stop code that is already executing
+inside the process and chooses not to use the product path. **Judgement for this workload:**
+sufficient. The agent runs the owner's own instructions against his own machine; the threat
+it is built for is an autonomous action being taken without his knowledge, and that is what
+the approval gate and the receipts address. If Phase 5 ever replays third-party actions in
+this process, the answer is a privileged dispatcher in its own process with the receipt as
+the only return path - a phase of work, not a commit, and out of scope here.
+
+**The command policy is a policy, not a sandbox.** It matches families of verbs and refuses
+the ones that change the machine; it cannot see the effect of `.NET` calls,
+`Register-ScheduledTask`, `wmic process call create`, `certutil -urlcache` or an alias. **A
+determined command can reach a destructive effect the policy does not name.** **Judgement:**
+sufficient for this workload, with the limits stated: commands are approved by the owner and
+the receipt records what ran and what it printed, so the protection is the approval plus the
+record, not the verb list. A real sandbox - AppContainer or a job object with an allowlist -
+is the redesign the brief rules out.
+
+**Nothing here is represented as a complete security guarantee.** Section 10 lists every
+limit with its severity, workaround and whether it needs a redesign, and no sentence in this
+document claims a limit is closed when it is bounded.
+
+### The verdict
+
+**PHASE 1 ACCEPTED - READY FOR PHASE 2**, as a technical assessment of the eight conditions
+above. All eight are met, with the limits named rather than waved away.
+
+What this does not decide, in the brief's own words: *"Do not merge into main or start Phase
+2 implementation without explicit authorization."* Merging to `main` and starting Phase 2 are
+the owner's decisions, not this assessment's.
 
 ## Final state
 
@@ -1155,12 +1252,12 @@ the native suite passed, and the acceptance command above is how he reproduces i
 
 ## The commits
 
-171 commits, then this document, which is the 172nd. Its own sha
+172 commits, then this document, which is the 173rd. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 172.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 173.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1172,6 +1269,7 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+b7902bb The row now asserts what the platform reported, not what I assumed
 c42306d A flat tree still says which dialog the button is in
 9ed9f3b The documents say what the module is now, not what it was in run 147
 fb7d727 The Delete Project shape gets a native row, not only a simulated one
