@@ -675,7 +675,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2279 tests, no network
+python -m unittest discover -s tests -t .          # 2281 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed
@@ -829,7 +829,10 @@ the two was used. The receipt also says `output_truncated` when the log was long
 the tail it keeps, and `child_stopped`, `group_confirmed_empty` and
 `tree_confirmed_stopped` say what was actually established about the processes the run
 started - `None` where the question was not answered, which is a different thing from
-answered no.
+answered no. Lines are kept without their terminator, and a Windows CRLF is one
+terminator: the Windows job is where that was found, when every line of every receipt
+there carried a carriage return the engine never printed and a blank CRLF line counted as
+output, which is how a hung engine would have escaped the silence check.
 
 **What is not proven, and is not claimed anywhere.** That a real Unity editor accepts
 `-executeMethod` on this machine, that a real Blender accepts `--background --python`,

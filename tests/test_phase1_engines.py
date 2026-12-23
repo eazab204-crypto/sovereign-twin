@@ -296,11 +296,18 @@ class TestWhatTheChildCanSeeAndWhatTheReceiptKeeps(unittest.TestCase):
         liveness probe would call a stopped process alive.
         """
         marker = self.dir / "grandchild-ran"
+        # The grandchild is its own script rather than code inside a string inside a
+        # script. Nested quoting is how a Windows path's backslashes get eaten, and that is
+        # what happened: the child died on a \U escape, wrote no marker, and the test then
+        # read as a pass or a failure for a reason unrelated to the tree stop.
+        grandchild = script(self.dir, "grandchild.py",
+                            "import time\n"
+                            "time.sleep(1.5)\n"
+                            f"open({str(marker)!r}, 'w').write('ran')")
         profile, path = interpreter_profile(
             self.dir,
             "import subprocess, sys\n"
-            "child = subprocess.Popen([sys.executable, '-c', "
-            f"\"import time; time.sleep(1.5); open({str(marker)!r}, 'w').write('ran')\"])\n"
+            f"child = subprocess.Popen([sys.executable, {grandchild!r}])\n"
             "print(child.pid, flush=True)\n"
             "sys.exit(2)")
         receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
@@ -383,11 +390,34 @@ class TestTheLogSaysWhetherItLostBytes(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
 
+    def test_a_windows_line_ending_is_one_terminator_and_leaves_no_carriage_return(self):
+        # Found by the Windows job: every receipt line on that platform ended in a
+        # carriage return the engine never printed, which broke every log comparison in
+        # this suite there. Pinned here so it cannot come back unseen.
+        self.assertEqual(engines._decode(b"done\r\n"), ("done", False))
+        self.assertEqual(engines._decode(b"done\n"), ("done", False))
+        # A blank CRLF line is a blank line, not output: otherwise a hung engine that
+        # prints nothing but newlines keeps the silence check refreshed forever.
+        self.assertEqual(engines._decode(b"\r\n"), ("", False))
+
+    def test_a_log_written_with_windows_line_endings_reads_as_plain_lines(self):
+        profile, path = interpreter_profile(
+            self.dir, "import sys\n"
+                      "sys.stdout.buffer.write(b'importing assets\\r\\ndone\\r\\n')\n"
+                      "sys.stdout.flush()")
+        receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
+        self.assertEqual(receipt["output_tail"], ["importing assets", "done"], receipt)
+
     def test_a_log_that_prints_the_replacement_character_does_not_claim_a_decode_error(self):
         # U+FFFD is a character a log can legitimately print. Inferring a decode error
         # from it in the text is how a receipt comes to say something it does not know.
+        # Bytes rather than print(): on a Windows console whose code page is cp1252,
+        # print() of U+FFFD raises UnicodeEncodeError and the run fails for a reason that
+        # has nothing to do with what this test is about.
         profile, path = interpreter_profile(
-            self.dir, "print('the marker is \\ufffd in this line', flush=True)")
+            self.dir, "import sys\n"
+                      "sys.stdout.buffer.write('the marker is \\ufffd in this line\\n'"
+                      ".encode('utf-8'))\nsys.stdout.flush()")
         receipt = engines.run(profile, [path], timeout_s=10, silence_s=10)
         self.assertEqual(receipt["status"], "completed", receipt)
         self.assertIn("\ufffd", receipt["output_tail"][0])

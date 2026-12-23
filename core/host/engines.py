@@ -273,16 +273,32 @@ class TreeStop:
 
 
 def _decode(raw: bytes) -> Any:
-    """Decode one line of log, and say whether the bytes were not valid UTF-8.
+    """Decode one line of log, drop its terminator, and say whether it lost bytes.
 
     Strict first: a log that prints U+FFFD itself is a log printing that character, not a
     log that failed to decode, and inferring one from the other is how a receipt comes to
     say something it does not know.
+
+    The terminator is removed here, and a Windows CRLF is one terminator rather than a
+    line with a stray carriage return on the end. Leaving the CR in put a character into
+    every receipt line on Windows that the engine never printed, made a blank CRLF line
+    look like output - which is how a hung engine escapes the silence check - and broke
+    every log comparison the suite makes on that platform.
     """
     try:
-        return raw.decode("utf-8"), False
+        text, replaced = raw.decode("utf-8"), False
     except UnicodeDecodeError:
-        return raw.decode("utf-8", errors="replace"), True
+        text, replaced = raw.decode("utf-8", errors="replace"), True
+    return _without_terminator(text), replaced
+
+
+def _without_terminator(text: str) -> str:
+    """One line ending removed: CRLF as one terminator, then LF, then a lone CR."""
+    if text.endswith("\r\n"):
+        return text[:-2]
+    if text.endswith("\n") or text.endswith("\r"):
+        return text[:-1]
+    return text
 
 
 def _receipt(*, profile: EngineProfile, command: Sequence[str], started: float,
