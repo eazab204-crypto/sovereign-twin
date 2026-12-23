@@ -176,7 +176,14 @@ def diagnose(output: str, project: Project, *, code_map: Any = None,
     for line_text in text.splitlines():
         match = _FAILURE.match(line_text.strip())
         if match:
-            failed_test = f"{match.group('where')}.{match.group('method')}"
+            # Python 3.10 prints "FAIL: test_adds (tests.test_calc.TestAdd)" and 3.11
+            # prints "FAIL: test_adds (tests.test_calc.TestAdd.test_adds)". Both are
+            # the same test, so the method is only appended when it is not already
+            # there - appending it twice named a test that does not exist.
+            where = match.group("where")
+            method = match.group("method")
+            failed_test = where if (where == method or where.endswith(f".{method}")) \
+                else f"{where}.{method}"
     error_kind, message, expected, actual = "", "", "", ""
     for line_text in reversed(tail.splitlines()):
         match = _ASSERTION.match(line_text.strip())

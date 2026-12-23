@@ -90,6 +90,19 @@ class TestARealFailureIsLocated(DiagnosisTestCase):
         self.assertEqual(diagnosis.definition_line, 1)
         self.assertEqual(diagnosis.blame_file, "calc.py")
 
+    def test_the_test_id_is_read_the_same_way_on_both_python_spellings(self):
+        # 3.10 prints the class, 3.11 prints class and method. Both lines are real
+        # output from a run of the same test; neither may name the test twice.
+        for line in ("FAIL: test_adds (tests.test_calc.TestAdd)",
+                     "FAIL: test_adds (tests.test_calc.TestAdd.test_adds)"):
+            output = ("Traceback (most recent call last):\n"
+                      '  File "' + str(self.root / "tests" / "test_calc.py") + '", line 7, '
+                      "in test_adds\n"
+                      "    self.assertEqual(add(2, 3), 5)\n"
+                      "AssertionError: -1 != 5\n" + line + "\n")
+            diagnosis = diagnose(output, self.project)
+            self.assertEqual(diagnosis.failed_test, "tests.test_calc.TestAdd.test_adds", line)
+
     def test_the_assertion_s_two_values_are_read(self):
         diagnosis = diagnose_run(self.failing_run(), self.project)
         self.assertEqual(diagnosis.error_kind, "AssertionError")
