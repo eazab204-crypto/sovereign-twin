@@ -140,6 +140,24 @@ class TestAnUnknownShapeIsReportedRatherThanHalfRead(unittest.TestCase):
         self.assertEqual(parsed["schema"], "")
         self.assertTrue(parsed["warnings"], parsed)
 
+    def test_an_unparsed_line_does_not_attribute_the_action_to_anyone(self):
+        # A fresh receipt's requester is "agent". Carrying that onto a line nothing could
+        # parse would attribute an action to someone on the strength of a default.
+        for payload in ({"unreadable": "{\"truncated\": "}, ["x"]):
+            with self.subTest(payload=payload):
+                parsed = receipts.normalise_receipt(payload)
+                for name in ("requester", "risk", "host", "started_at", "finished_at",
+                             "duration_ms", "timestamp_utc", "timestamp_local",
+                             "timezone", "project_id", "session_id", "agent_id"):
+                    self.assertIsNone(parsed[name], f"{name} was fabricated")
+
+    def test_a_receipt_that_parsed_keeps_what_it_says(self):
+        complete = receipts.ActionReceipt(operation="click").as_dict()
+        parsed = receipts.normalise_receipt(complete)
+        self.assertEqual(parsed["requester"], "agent")
+        self.assertEqual(parsed["status"], receipts.Status.FAILED)
+        self.assertEqual(parsed["risk"], "")
+
     def test_a_payload_that_is_not_a_receipt_has_no_version_to_mistake(self):
         for payload in (["x"], "not a receipt", 7, None):
             with self.subTest(payload=payload):

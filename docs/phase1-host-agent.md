@@ -521,7 +521,9 @@ not "nothing happened", so those fields come back as `None` and are named in the
 the required keys are always present, as `REQUIRED_FIELDS` promises, and every one the
 payload did not carry says so. A payload that is not a receipt at all, or a line the log
 could not parse, comes back with `schema_version: None`: no version, because there is none,
-so a reader comparing numbers cannot mistake it for one it understands.
+so a reader comparing numbers cannot mistake it for one it understands - and with every
+other field `None` too, because a fresh receipt's `requester: "agent"` on a line nothing
+recorded is a fabricated attribution, not a default.
 
 Every input action also carries `application`: the handle, process name, class name and
 title of the window the action was aimed at, as the approval bound it. A workflow that
@@ -698,7 +700,7 @@ nothing could be identified - so the weaker path is visible in the receipt rathe
 looking like a normal safe answer.
 
 ```bash
-python -m unittest discover -s tests -t .          # 2318 tests, no network
+python -m unittest discover -s tests -t .          # 2320 tests, no network
 python scripts/host_acceptance.py --workspace C:\host-acceptance   # 36 checks, every run
 python scripts/host_acceptance.py --workspace C:\host-acceptance --yes
 python scripts/host_acceptance.py --simulated      # no desktop needed

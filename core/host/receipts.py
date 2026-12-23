@@ -335,18 +335,26 @@ class ActionReceipt:
         }
 
 
-def _shell() -> Dict[str, Any]:
-    """Every declared field, with the required ones explicitly unknown.
+def _shell(*, with_defaults: bool) -> Dict[str, Any]:
+    """Every declared field, with the required ones always explicitly unknown.
 
     A required field this reader has not been told is ``None``, never the default a fresh
     receipt would carry. ``None`` says "this receipt does not say"; a default says "the
     action failed" or "nothing happened", which are claims about the world that a missing
     key does not support.
+
+    ``with_defaults`` fills the *optional* fields from a fresh receipt, which is right for a
+    receipt that parsed: an older one simply did not have them. It is wrong for a payload
+    that did not parse at all - a fresh receipt's ``requester: "agent"`` is a fabricated
+    attribution on a line nothing recorded, so those come back ``None`` too.
     """
     defaults = ActionReceipt(operation="").as_dict()
-    shell = {name: defaults.get(name) for name in RECEIPT_FIELDS}
-    for name in REQUIRED_FIELDS:
-        shell[name] = None
+    shell: Dict[str, Any] = {}
+    for name in RECEIPT_FIELDS:
+        if name in REQUIRED_FIELDS:
+            shell[name] = None
+        else:
+            shell[name] = defaults.get(name) if with_defaults else None
     return shell
 
 
@@ -371,7 +379,7 @@ def normalise_receipt(payload: Dict[str, Any]) -> Dict[str, Any]:
     """
     warnings: List[str] = []
     if not isinstance(payload, dict):
-        merged = _shell()
+        merged = _shell(with_defaults=False)
         merged["schema"] = ""
         merged["schema_version"] = None
         warnings.append(f"not a receipt: {type(payload).__name__}")
@@ -381,7 +389,7 @@ def normalise_receipt(payload: Dict[str, Any]) -> Dict[str, Any]:
         # ReceiptLog.read() puts a line it could not parse here. A reader that treated
         # that as an empty receipt would lose the fact that something in the log is
         # broken, which is worse than the broken line.
-        merged = _shell()
+        merged = _shell(with_defaults=False)
         merged.update(payload)
         merged["schema"] = ""
         merged["schema_version"] = None
@@ -389,13 +397,11 @@ def normalise_receipt(payload: Dict[str, Any]) -> Dict[str, Any]:
         warnings.extend(str(text) for text in (payload.get("warnings") or []))
         merged["warnings"] = warnings
         return merged
-    merged = _shell()
+    merged = _shell(with_defaults=True)
     merged.update(payload)
     stated = payload.get("schema_version")
     merged["schema"] = str(payload.get("schema") or RECEIPT_SCHEMA)
     merged["schema_version"] = SCHEMA_VERSION_UNVERSIONED if stated is None else stated
-    if payload.get("status") is None:
-        merged["status"] = None
     warnings.extend(str(text) for text in (payload.get("warnings") or []))
     absent = [name for name in REQUIRED_FIELDS if name not in payload]
     if absent:
