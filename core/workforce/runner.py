@@ -28,6 +28,31 @@ ACTION_FOR_CAPABILITY: Dict[str, str] = {
 }
 
 
+#: What one run may spend. A loop that cannot name its own ceiling is a loop that
+#: ends when somebody notices, and on a laptop that is an incident rather than a
+#: bug report. Every number here is a default a caller can lower or raise; the
+#: point is that there is one and the record says when it ran out.
+@dataclass(frozen=True)
+class RunBudget:
+    max_steps: int = 24
+    max_seconds: float = 900.0
+    max_repairs: int = 1
+    max_verify_runs: int = 4
+
+    def __post_init__(self) -> None:
+        if int(self.max_steps) <= 0:
+            raise ValueError("a run budget needs at least one step")
+        if float(self.max_seconds) <= 0:
+            raise ValueError("a run budget needs a positive wall-clock ceiling")
+        if int(self.max_repairs) < 0 or int(self.max_verify_runs) <= 0:
+            raise ValueError("repairs cannot be negative and a run needs one test run")
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {"max_steps": int(self.max_steps), "max_seconds": float(self.max_seconds),
+                "max_repairs": int(self.max_repairs),
+                "max_verify_runs": int(self.max_verify_runs)}
+
+
 @dataclass
 class RunOutcome:
     """What a run ended with: the record, and the first thing that stopped it."""
@@ -36,10 +61,11 @@ class RunOutcome:
     stopped_at: str = ""
     stopped_because: str = ""
     completed: bool = False
+    spent: Dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> Dict[str, Any]:
         return {"completed": self.completed, "stopped_at": self.stopped_at,
-                "stopped_because": self.stopped_because,
+                "stopped_because": self.stopped_because, "spent": dict(self.spent),
                 "record": self.record.as_dict()}
 
 
@@ -48,7 +74,7 @@ class WorkforceRunner:
 
     def __init__(self, *, bridge: Any, project: Project, record: Optional[WorkRecord] = None,
                  repair: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None,
-                 commit_message: str = "", max_repairs: int = 1,
+                 commit_message: str = "", budget: Optional[RunBudget] = None,
                  clock: Callable[[], float] = time.time) -> None:
         self.bridge = bridge
         self.project = project
@@ -59,7 +85,8 @@ class WorkforceRunner:
         #: rather than pretending the next attempt would be different.
         self.repair = repair
         self.commit_message = commit_message
-        self.max_repairs = int(max_repairs)
+        self.budget = budget if budget is not None else RunBudget()
+        self.max_repairs = int(self.budget.max_repairs)
         self.clock = clock
         self._contents: Dict[str, str] = {}
         self._path = ""
@@ -69,6 +96,9 @@ class WorkforceRunner:
         if not isinstance(plan, WorkPlan):
             raise TypeError(f"a run is driven by a WorkPlan, not {type(plan).__name__}")
         self.record.objective = plan.objective
+        self._started = self.clock()
+        self._steps_run = 0
+        self._verify_runs = 0
         request = plan.request
         pairs = request.change_set() if request is not None else ()
         self._contents = {path: content for path, content in pairs}
@@ -76,6 +106,9 @@ class WorkforceRunner:
         self._paths = [path for path, _ in pairs]
         repairs = 0
         for step in plan.steps:
+            over = self._over_budget(step.step_id)
+            if over is not None:
+                return over
             outcome = self._run_step(step)
             if outcome is not None:
                 return outcome
@@ -84,10 +117,44 @@ class WorkforceRunner:
                 if stopped is not None:
                     return stopped
                 repairs += 1
-        return RunOutcome(record=self.record, completed=True)
+        return RunOutcome(record=self.record, completed=True, spent=self.spent())
+
+    def _over_budget(self, step_id: str) -> Optional[RunOutcome]:
+        """The ceiling, checked before a step rather than after it.
+
+        Checked before, so a run that is out of budget does not spend one more
+        dispatch finding out, and so the step that did not run is named in the
+        record as the one the budget stopped.
+        """
+        spent = self.spent()
+        reason = ""
+        if self._steps_run >= int(self.budget.max_steps):
+            reason = (f"the run budget is {int(self.budget.max_steps)} steps and it has "
+                      "spent them")
+        elif spent["seconds"] > float(self.budget.max_seconds):
+            reason = (f"the run budget is {float(self.budget.max_seconds):g} seconds and it "
+                      f"has spent {spent['seconds']:.1f}")
+        elif (step_id and self._verify_runs >= int(self.budget.max_verify_runs)
+              and step_id.endswith("verify")):
+            reason = (f"the run budget allows {int(self.budget.max_verify_runs)} test runs and "
+                      "it has spent them")
+        if not reason:
+            return None
+        self.record.refuse(step_id, reason, role="budget")
+        return RunOutcome(record=self.record, stopped_at=step_id, stopped_because=reason,
+                          spent=spent)
+
+    def spent(self) -> Dict[str, Any]:
+        """What the run has used so far, in the terms the budget is written in."""
+        return {"steps": self._steps_run, "verify_runs": self._verify_runs,
+                "seconds": max(0.0, self.clock() - self._started),
+                "budget": self.budget.as_dict()}
 
     def _run_step(self, step: Step) -> Optional[RunOutcome]:
         """Run one step and move it as far as its evidence allows."""
+        self._steps_run += 1
+        if step.capability == "code_verify":
+            self._verify_runs += 1
         if self.record.state_of(step.step_id) is None:
             self.record.propose(step)
         inputs = self._inputs(step)
@@ -95,14 +162,15 @@ class WorkforceRunner:
             self.record.refuse(step.step_id, "this step has nothing to act on",
                                role=step.capability)
             return RunOutcome(record=self.record, stopped_at=step.step_id,
-                              stopped_because="this step has nothing to act on")
+                              stopped_because="this step has nothing to act on",
+                              spent=self.spent())
         result = self.bridge.run(step.capability, inputs, workspace_root=self.project.root)
         status = str(getattr(result, "status", ""))
         if status == "needs_approval":
             reason = "the host gated this step and the owner has not approved it"
             self.record.refuse(step.step_id, reason, role=step.capability)
             return RunOutcome(record=self.record, stopped_at=step.step_id,
-                              stopped_because=reason)
+                              stopped_because=reason, spent=self.spent())
         if not getattr(result, "ok", False):
             reason = str(getattr(result, "error", "") or f"the step finished as {status}")
             self.record.refuse(step.step_id, reason, role=step.capability)
@@ -114,7 +182,7 @@ class WorkforceRunner:
         except RecordError as exc:
             self.record.refuse(step.step_id, str(exc), role=step.capability)
             return RunOutcome(record=self.record, stopped_at=step.step_id,
-                              stopped_because=str(exc))
+                              stopped_because=str(exc), spent=self.spent())
         if step.capability == "code_verify" and output.get("passed") is not True:
             # The run happened and said no. The record keeps the refusal with the
             # run's own evidence, so the failure that follows is readable - and the
@@ -184,7 +252,7 @@ class WorkforceRunner:
         if self.repair is None or repairs >= self.max_repairs or failure is None:
             return RunOutcome(record=self.record, stopped_at=step.step_id,
                               stopped_because=(failure or {}).get("reason")
-                              or "the run could not be continued")
+                              or "the run could not be continued", spent=self.spent())
         corrected = self.repair({"step_id": step.step_id,
                                  "reason": failure.get("reason"),
                                  "run": dict(failure.get("evidence") or {})})
@@ -195,7 +263,8 @@ class WorkforceRunner:
             repair_path, corrected = str(corrected[0]), corrected[1]
         if not isinstance(corrected, str) or not corrected.strip():
             return RunOutcome(record=self.record, stopped_at=step.step_id,
-                              stopped_because="the failure was read and no fix could be named")
+                              stopped_because="the failure was read and no fix could be named",
+                              spent=self.spent())
         attempt = f"repair-{repairs + 1}"
         edit = Step(step_id=attempt, capability="code_edit",
                     summary=f"write the corrected change to {repair_path}",
@@ -208,12 +277,16 @@ class WorkforceRunner:
         if repair_path not in self._paths:
             self._paths.append(repair_path)
         for follow in (edit, verify):
+            over = self._over_budget(follow.step_id)
+            if over is not None:
+                return over
             outcome = self._run_step(follow)
             if outcome is not None:
                 return outcome
         if self.record.state_of(verify.step_id) != "tested":
             return RunOutcome(record=self.record, stopped_at=verify.step_id,
-                              stopped_because="the corrected change still fails the tests")
+                              stopped_because="the corrected change still fails the tests",
+                              spent=self.spent())
         # The rest of the plan runs after the repair, against the repaired file.
         return None
 

@@ -20,7 +20,7 @@ from core.workforce.plan import (CAPABILITIES, PlanError, Step, WorkPlan, WorkRe
                                  plan_for, roster_for)
 from core.workforce.project import Project
 from core.workforce.record import RecordError, WorkRecord
-from core.workforce.runner import WorkforceRunner
+from core.workforce.runner import RunBudget, WorkforceRunner
 
 BROKEN = "def add(a, b):\n    return a - b\n"
 WRONG_FIX = "def add(a, b):\n    return a * b\n"
@@ -354,6 +354,90 @@ class TestACommitNeedsEveryFileProven(unittest.TestCase):
             self.record.advance("commit", "committed", role="commit_prepare", evidence={
                 "commit_id": "x", "message": "m", "patch": "p", "files": []})
         self.assertIn("names no files", str(caught.exception))
+
+
+class TestTheBudgetIsACeiling(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="workforce-budget-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.project = build_project(self.root)
+
+    def runner(self, budget, repair=None, clock=None):
+        registry = SubAgentRegistry()
+        registry.register(EngineeringAgent())
+        bridge = SubAgentBridge(registry=registry, runtime=FakeRuntime(), gate=AllowGate())
+        return WorkforceRunner(bridge=bridge, project=self.project, repair=repair,
+                               commit_message="fix add", budget=budget,
+                               **({"clock": clock} if clock else {}))
+
+    def test_a_step_ceiling_stops_the_run_before_the_step_that_would_exceed_it(self):
+        runner = self.runner(RunBudget(max_steps=3))
+        outcome = runner.run(plan_for(WorkRequest(objective="fix add", path="calc.py",
+                                                  change=FIXED)))
+        self.assertFalse(outcome.completed)
+        self.assertEqual(outcome.spent["steps"], 3)
+        # Three steps ran (inspect, edit, verify); the fourth was named and not run.
+        self.assertEqual(outcome.stopped_at, "review")
+        self.assertIn("budget is 3 steps", outcome.stopped_because)
+        # The step the budget stopped never entered the record as work: it is a
+        # refusal naming it, which is the difference between "not done" and
+        # "proposed and abandoned".
+        self.assertIsNone(outcome.record.state_of("review"))
+        self.assertEqual(outcome.record.refusals[-1]["step_id"], "review")
+        self.assertFalse((self.root / ".workforce" / "commits").exists())
+
+    def test_a_wall_clock_ceiling_stops_the_run(self):
+        ticks = {"now": 0.0}
+
+        def clock():
+            ticks["now"] += 120.0
+            return ticks["now"]
+
+        runner = self.runner(RunBudget(max_seconds=300.0), clock=clock)
+        outcome = runner.run(plan_for(WorkRequest(objective="fix add", path="calc.py",
+                                                  change=FIXED)))
+        self.assertFalse(outcome.completed)
+        self.assertIn("seconds and it has spent", outcome.stopped_because)
+
+    def test_a_repair_ceiling_stops_a_second_repair(self):
+        calls = {"n": 0}
+
+        def repair(failure):
+            calls["n"] += 1
+            return WRONG_FIX
+
+        runner = self.runner(RunBudget(max_repairs=1), repair=repair)
+        outcome = runner.run(plan_for(WorkRequest(objective="fix add", path="calc.py",
+                                                  change=WRONG_FIX)))
+        self.assertFalse(outcome.completed)
+        self.assertEqual(calls["n"], 1, "the budget allowed a second repair")
+        self.assertIn("still fails", outcome.stopped_because)
+
+    def test_a_test_run_ceiling_is_enforced(self):
+        # A repair is available, so without the ceiling the second verify would
+        # run: this is the case the ceiling exists for, not the one where the run
+        # stops because nobody can name a fix.
+        runner = self.runner(RunBudget(max_verify_runs=1), repair=lambda failure: FIXED)
+        outcome = runner.run(plan_for(WorkRequest(objective="fix add", path="calc.py",
+                                                  change=WRONG_FIX)))
+        self.assertFalse(outcome.completed)
+        self.assertEqual(outcome.spent["verify_runs"], 1)
+        self.assertIn("test runs", outcome.stopped_because)
+
+    def test_the_budget_refuses_a_ceiling_that_would_never_stop_anything(self):
+        for bad in ({"max_steps": 0}, {"max_seconds": 0}, {"max_verify_runs": 0},
+                    {"max_repairs": -1}):
+            with self.assertRaises(ValueError):
+                RunBudget(**bad)
+
+    def test_the_outcome_says_what_the_run_spent(self):
+        runner = self.runner(RunBudget())
+        outcome = runner.run(plan_for(WorkRequest(objective="fix add", path="calc.py",
+                                                  change=FIXED)))
+        self.assertTrue(outcome.completed, outcome.stopped_because)
+        self.assertEqual(outcome.spent["steps"], 5)
+        self.assertEqual(outcome.spent["verify_runs"], 1)
+        self.assertEqual(outcome.spent["budget"]["max_steps"], 24)
 
 
 class WorkforceRunTestCase(unittest.TestCase):
