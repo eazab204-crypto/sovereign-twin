@@ -909,9 +909,11 @@ class TestAWindowWhoseControlsUIACannotSee(unittest.TestCase):
 
         backend = self._backend()
         children = [Control(handle=11, class_name="Button", text="OK",
-                            rect=Rect(0, 0, 80, 26), visible=True, enabled=True),
+                            rect=Rect(0, 0, 80, 26), visible=True, enabled=True,
+                            control_id=1),
                     Control(handle=12, class_name="Button", text="Cancel",
-                            rect=Rect(90, 0, 170, 26), visible=True, enabled=True)]
+                            rect=Rect(90, 0, 170, 26), visible=True, enabled=True,
+                            control_id=2)]
         with mock.patch.object(uia, "tree", return_value={
                 "available": True, "reason": "", "source": "uia",
                 "nodes": [self._window_node()]}), \
@@ -922,6 +924,11 @@ class TestAWindowWhoseControlsUIACannotSee(unittest.TestCase):
         self.assertIn("button", roles, tree)
         names = [node["name"] for node in tree["nodes"] if node["role"] == "button"]
         self.assertEqual(names, ["OK", "Cancel"])
+        # The id has to travel with the node: a resolver that names this button names
+        # its control id, and the check that proves Windows pressed the same control
+        # compares that id with the WM_COMMAND Windows sent.
+        ids = [node["control_id"] for node in tree["nodes"] if node["role"] == "button"]
+        self.assertEqual(ids, [1, 2])
         self.assertEqual(tree["source"], "uia+win32")
 
     def test_a_uia_tree_that_already_has_a_button_is_left_alone(self):
@@ -954,7 +961,8 @@ class TestAWindowWhoseControlsUIACannotSee(unittest.TestCase):
                 "nodes": []}), \
              mock.patch.object(backend, "children", return_value=[
                  Control(handle=11, class_name="Button", text="OK",
-                         rect=Rect(0, 0, 80, 26), visible=True, enabled=True)]):
+                         rect=Rect(0, 0, 80, 26), visible=True, enabled=True,
+                         control_id=1)]):
             tree = backend.gui_tree(4096)
         self.assertEqual(tree["source"], "win32")
         self.assertEqual([node["role"] for node in tree["nodes"]], ["button"])

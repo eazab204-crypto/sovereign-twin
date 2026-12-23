@@ -726,6 +726,16 @@ def dialog_default_id(handle: int, *, timeout_ms: int = 250) -> Optional[int]:
     return int(answer & 0xFFFF)
 
 
+def control_id(handle: int) -> int:
+    """The dialog control id of a child window, or 0 when it has none.
+
+    ``GetDlgCtrlID`` is what the dialog manager uses to turn a click into a WM_COMMAND
+    id, so it is the number a control's identity is made of - the same number the
+    resolver names and the same number Windows reports when it activates a button.
+    """
+    return int(_libs()["user32"].GetDlgCtrlID(wintypes.HWND(int(handle))) or 0)
+
+
 def dialog_item(handle: int, control_id: int) -> int:
     """The child window with this dialog control id, or 0 when there is none."""
     found = _libs()["user32"].GetDlgItem(wintypes.HWND(int(handle)), int(control_id))

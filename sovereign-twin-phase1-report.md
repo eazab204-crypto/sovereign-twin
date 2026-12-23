@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 127 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 128 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1061,13 +1061,14 @@ against one, and the acceptance command above is how it will be proved.
 
 ## The commits
 
-127 commits, then this document, which is the 128th. Its own sha
+128 commits, then this document, which is the 129th. Its own sha
 cannot appear in its own text, so the first line below names it rather than
 carrying a sha that would be wrong the moment the file is committed. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 128.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 129.
 
 ```
 this commit  The report's numbers are this run's numbers
+5071bd4 A tree that holds only the window is not a tree that holds its controls
 9a13a51 The apartment is decided by CoInitializeEx, not by the type it reports
 e974a45 A run's numbers stay that run's, and the checker can tell the two apart
 9ab9c5b The native harness binds its names, and the checker resolves them by scope

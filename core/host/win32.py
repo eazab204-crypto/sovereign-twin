@@ -160,11 +160,16 @@ class WindowsBackend(HostBackend):
                 rect = winapi.window_rect(child)
             except TargetNotFound:
                 continue
+            try:
+                identifier = winapi.control_id(child)
+            except (OSError, HostUnavailable):
+                identifier = 0
             controls.append(Control(
                 handle=int(child), class_name=winapi.class_name(child),
                 text=winapi.window_text(child),
                 rect=Rect(int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)),
-                visible=flags["visible"], enabled=flags["enabled"]))
+                visible=flags["visible"], enabled=flags["enabled"],
+                control_id=int(identifier)))
         return controls
 
     def control_text(self, handle: int) -> str:
@@ -624,7 +629,8 @@ def _control_node(control: Any) -> Dict[str, Any]:
         "sysheader32": "text", "systabcontrol32": "tab",
     }.get(class_name.casefold(), class_name.casefold() or "unknown")
     return {"role": role, "name": str(getattr(control, "text", "") or ""),
-            "automation_id": "", "rect": getattr(control, "rect", None).as_dict()
+            "automation_id": "", "control_id": int(getattr(control, "control_id", 0) or 0),
+            "rect": getattr(control, "rect", None).as_dict()
             if getattr(control, "rect", None) is not None else {},
             "enabled": bool(getattr(control, "enabled", True)),
             "visible": bool(getattr(control, "visible", True)),
