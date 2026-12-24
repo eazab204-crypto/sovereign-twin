@@ -542,3 +542,26 @@ is the ingestion path - pixel data, spacing, orientation, position and rescale, 
 files themselves. The larger series from the same collection was downloading when this run
 ended; the test takes any directory of `.dcm` files through `P4_DICOM_DIR`, and CI does not run
 it because the data is not in the repository.
+
+## What did not work: three attempts at segmenting the spleen (directive 4.2)
+
+The pipeline reconstructs from the dataset's expert mask and reports its own segmentation
+honestly at Dice 0.065. Before leaving it there, three classical methods were tried on the same
+case, each measured against the expert mask:
+
+| Method | Result |
+|---|---|
+| global intensity window 40–160 HU | 2 726 199 voxels vs 96 672 in the reference: Dice 0.065 |
+| narrower parenchymal windows (60–140, 50–130, 70–150 HU) plus connected components | the largest component is 3 900–5 500 cm³ of soft tissue that swallows the organ; Dice 0.10–0.12 |
+| seeded region growing: a seed from the parenchymal window in the left upper quadrant, grown with a ±25 HU tolerance | the seed landed on a small bright structure at the body wall and grew to 0.1 cm³: Dice 0.0 |
+
+The honest conclusion is that none of these is an organ segmentation, and the reason is the same
+in all three: on this contrast phase the spleen's intensity range overlaps the surrounding
+viscera, so intensity alone does not separate it. A method that would work - a learned
+segmentation, or a shape-constrained deformable model - is not implemented here, and this
+document does not pretend the threshold is a substitute.
+
+What the pipeline therefore claims is what it can support: **image ingestion verified,
+segmentation generated and compared against a reference standard (and poor), surface
+reconstructed from the expert mask, geometry validated in Blender, clinical review not
+performed.** Those are five different states, and the record keeps them apart.
