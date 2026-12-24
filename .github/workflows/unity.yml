@@ -148,6 +148,7 @@ jobs:
               # credential; the account is masked in any line that does.
               grep -E "error CS|warning CS" /tmp/activation.log | head -40 || true
               grep -cE "error CS" /tmp/activation.log || true
+              echo "the editor path being handed to the host: [$UNITY_PATH]"
               python3 -m pip install --quiet -r requirements.txt
               python3 scripts/unity_bridge_demo.py --project fixtures/unity-mini \
                 --unity-path "$UNITY_PATH" --require-editor

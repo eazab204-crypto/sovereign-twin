@@ -294,14 +294,16 @@ class UnityBridge:
 
 
 def bridge_for(project: Any, settings: Any = None, *, stand_in: Optional[Any] = None,
-               runner: Optional[Runner] = None) -> UnityBridge:
+               runner: Optional[Runner] = None,
+               profile: Optional[Any] = None) -> UnityBridge:
     """A bridge for this project, or one that says why it cannot be built.
 
     A missing Editor is not an exception here: the bridge is still returned, and its first
     run reports ``unavailable`` with the reason the profile gives. That keeps the caller's
     shape the same whether or not Unity is installed.
     """
-    profile = engines.unity_profile(settings)
+    if profile is None:
+        profile = engines.unity_profile(settings)
     if stand_in is not None:
         profile = engines.EngineProfile(name="unity-stand-in", executable=sys.executable,
                                         configured_by="the stand-in")

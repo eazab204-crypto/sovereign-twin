@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from core.host import engines  # noqa: E402
 from core.unity.bridge import bridge_for  # noqa: E402
 from core.unity.provenance import VERIFIED  # noqa: E402
 
@@ -46,15 +47,19 @@ def main(argv=None) -> int:
                         help="the Editor executable; sets UNITY_PATH for this run when given")
     args = parser.parse_args(argv)
 
+    # The path is used where it is given, not written into the environment for another
+    # module to read back: a container step that exports a variable and the Python process
+    # that is supposed to see it are two different places, and only one of them is checkable
+    # from here.
+    profile = None
     if args.unity_path:
-        # Passed explicitly rather than relying on the caller's shell: a container step
-        # that exports it and a Python process that reads it are two different places,
-        # and the one that matters is the one the process can see.
-        os.environ["UNITY_PATH"] = args.unity_path
+        profile = engines.EngineProfile(name="unity", executable=args.unity_path,
+                                        configured_by="--unity-path",
+                                        headless_flags=("-batchmode", "-nographics", "-quit"))
 
     project = Path(args.project)
     stand_in = ROOT / "tools" / "unity_standin.py" if args.stand_in else None
-    bridge = bridge_for(project, stand_in=stand_in)
+    bridge = bridge_for(project, stand_in=stand_in, profile=profile)
 
     results = []
     for operation, parameters in OPERATIONS:
