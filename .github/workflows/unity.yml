@@ -23,8 +23,12 @@ on:
       - "core/host/engines.py"
       - "tools/unity_standin.py"
       - "scripts/unity_bridge_demo.py"
+      - "scripts/unity_objective.py"
       - "tests/test_phase3_unity_bridge.py"
       - "tests/test_phase3_unity_inspection.py"
+      - "tests/test_phase3_unity_roles.py"
+      - "tests/test_phase3_unity_objective.py"
+      - "tests/test_phase3_unity_repair.py"
       - "requirements.txt"
 
 concurrency:
