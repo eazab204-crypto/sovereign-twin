@@ -34,3 +34,52 @@ and he looks again. This file is the log of those cycles.
   the silhouette reader, the shape model and the measurement fix.
 - Open gap: from the medial view the hilum reads as a broad hollow in the shading, not as a
   rimmed cavity, and the pelvis is not modelled at all.
+
+## Entry 1: the doctor's opening brief
+
+- Request (his words, abridged to the requirements that changed the model): "Do NOT produce a
+  generic oval, egg-shaped object, or a simple smooth blob"; represent "superior and inferior
+  poles, anterior and posterior surfaces, medial and lateral borders, characteristic lateral
+  convexity, medial concavity and clearly defined renal hilum, appropriate kidney proportions and
+  asymmetry, anatomically plausible renal pelvis and proximal ureter, where included"; "use actual
+  editable geometry, not merely materials or shading tricks"; "separate anatomical structures into
+  editable objects when appropriate"; "multiple inspection views: anterior, posterior, medial and
+  lateral"; inspect the geometry, correct what is wrong, render again, and name the uncertainty
+  rather than fill it in.
+- Mode: **edit**, not rebuild. The kidney meshes were already built; the brief asks for a
+  modification of the existing model, and the vertex positions are the model.
+- What was touched:
+  1. `Kidney_Right` and `Kidney_Left` - an incremental displacement of the hilum. Vertices within
+     20 mm of the hilum centre were pushed laterally by up to 4.0 mm on a smoothstep falloff,
+     which deepens the hollow without moving either pole. 1297 vertices moved on the right, 1294
+     on the left; the largest actual offset was 2.97 mm and 3.13 mm, because no vertex sits at the
+     exact centre of the falloff.
+  2. Four new objects, built from `core/blender/kidney_duct.py`: `Renal_Pelvis_Right`,
+     `Renal_Pelvis_Left`, `Ureter_Right`, `Ureter_Left`. Each is a closed quad tube swept along a
+     path that starts buried inside the kidney, leaves through the hilum as a funnel, and turns
+     down and medially past the lower pole. Pelvis 354 vertices / 368 faces each, ureter 754
+     vertices / 768 faces each.
+  3. Nothing else. The camera, the lights, the world and the material are the ones that were
+     already in the scene and were not re-tuned.
+- Self-inspection before rendering (all objects, `scripts/kidney_cycle_edit.py`): zero
+  non-manifold edges, zero boundary edges, zero self-intersecting face pairs on every object. The
+  kidney surfaces are triangle meshes from marching cubes (28396 and 26580 triangles); the duct
+  objects are quad tubes with triangle caps.
+- Corrections made during the pass, each after looking at a render:
+  - The first hilum edit used a Gaussian falloff; its slope did not reach zero at the edge and the
+    render showed a crease ring round the hollow. Replaced with a smoothstep falloff.
+  - The first pelvis ended on its rim and showed its cap as a bulb; the path was moved deeper
+    inside the kidney so the cap is buried and only the funnel is seen.
+  - The first path turned out of the hilum with a kink and ran a straight rigid ureter to the
+    bottom of the frame; the path gained control points and the ureter was shortened to a
+    proximal segment.
+- Renders, all from the stored camera: `cyc1-anterior.png`, `cyc1-posterior.png`,
+  `cyc1-medial.png`, `cyc1-lateral.png`. Before: `assets/kidney_synthetic/synthetic-cycle0.blend`
+  is the scene exactly as it was handed over; the images of that state are the ones delivered with
+  the shape pass.
+- Time: about 10 minutes of work, including three self-correction rounds and the renders.
+- Still wrong, and named rather than hidden: the kidney surfaces are triangle meshes, not quad
+  topology - a quad remesh was attempted in background mode and returned without changing the
+  mesh; the hilum is a hollow in the medial surface, not a sinus with a rimmed opening; the
+  ureter is a smooth tube with no peristaltic curve; there are no calyces, no renal sinus and no
+  vessels, which the brief puts out of scope for now.
