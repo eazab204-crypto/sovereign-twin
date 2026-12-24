@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 340 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 342 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1265,12 +1265,12 @@ the owner's decisions, not this assessment's.
 
 ## The commits
 
-340 commits on this branch, this one included; the list below ends at the commit before it. Its own sha
+342 commits on this branch, this one included; the list below ends at the commit before it. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 340.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 342.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1282,6 +1282,8 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+c17527f kidney test 2: swept-tube field fitted to the source silhouette, editable scene for test 3
+802e513 numbers: refresh the report for the synthetic kidney commit
 04ea586 test 2: kidney built from an SDF with no source mesh, two LODs, renders and measurements
 0658d6d Numbers: the commit list regenerated at this tip
 23b87d1 The Unity check read a field that does not exist, and the documents now carry the new evidence
