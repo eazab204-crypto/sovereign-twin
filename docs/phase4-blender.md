@@ -608,3 +608,171 @@ became a one-metre threshold. It collapsed the vertebra from 1849 vertices to 12
 "530 non-manifold edges to 9", which looked like success and was destruction. It was caught by
 trying a second merge distance and watching the vertex count fall to 66. The conversion is fixed
 and the numbers above are from after the fix.
+
+---
+
+## The completion directive: what was added and what it measured
+
+This section covers the second directive, which asked for the outstanding Phase 4 requirements
+only. Nothing below replaces the sections above; each item says where the earlier evidence stands.
+
+### 2A. The L3 vertebra, partitioned into its own structures
+
+The plan route builds from pooled means and cannot build a lamina, because the reference reports
+no lamina dimensions. The other route the same directive allows is a real published vertebra, and
+that is `core/blender/anatomy_l3.py`: the BodyParts3D part for FMA13074 (FJ3162, CC BY-SA 2.1 JP),
+separated at landmarks measured on the bone itself.
+
+The frame is measured, not assumed. The cranio-caudal axis is the one whose two flat ends carry
+the most area - z, at 2649 mm2 against 1998 for x and 1464 for y - and the medio-lateral axis is
+the one the surface is most nearly mirror-symmetric about. The landmarks are ray crossings through
+the bone, so every plane in the partition is a real surface:
+
+```
+antero-posterior crossings    -113.331  -79.628  -62.806  -47.493 mm
+   body front wall, body back wall, lamina front, spinous tip
+medio-lateral body crossings   -17.946   16.366 mm   (at mid-height)
+medio-lateral canal crossings  -19.619  -11.064   9.821   17.692 mm
+   the two inner crossings are the canal's side walls: 20.885 mm across
+cranio-caudal crossings       975.308  1002.246 mm   (the body, 26.939 mm tall)
+```
+
+Twelve structures come out, each its own selectable object under one `L3` root: the body, two
+pedicles, two laminae, the spinous process, two transverse processes and the four articular
+processes. All 3272 of the source's faces are accounted for, and none is claimed watertight,
+because each is open where it was cut. Three annotations carry what is not geometry: the vertebral
+foramen (a void, with its measured 20.885 mm width), and the superior and inferior vertebral
+notches (gaps, recorded by position).
+
+Thirteen comparisons against Bonczar 2024, and the disagreements are kept:
+
+| what | measured | cited mean | deviation |
+| --- | --- | --- | --- |
+| vertebral body height | 26.939 mm | 26.83 +/- 1.16 | +0.4%, within one SE |
+| body depth, front to back wall | 33.702 mm | 33.17 +/- 1.07 | +1.6%, within one SE |
+| upper end-plate width | 42.35 mm | 44.82 +/- 1.62 | -5.5% |
+| lower end-plate width | 41.34 mm | 49.12 +/- 2.05 | -15.8% |
+| spinal canal width | 20.885 mm | 22.62 +/- 0.80 | -7.7% |
+| spinal canal depth | 16.822 mm | 14.69 +/- 0.93 | +14.5% |
+| pedicle width, left / right | 7.871 / 8.555 mm | 9.71 +/- 0.18 | -19% / -12% |
+| pedicle height, left / right | 16.812 / 17.260 mm | 14.52 +/- 0.17 | +16% / +19% |
+| transverse span, tip to tip | 79.044 mm | 83.59 | -5.4% |
+
+Two of thirteen agree within one standard error. That is what this source measures against that
+pooled population, and the record says so rather than smoothing it. The status is **Reference
+Compared** and stops there: no anatomist has seen the cuts, and the cut planes are this project's
+definition of where one structure ends and the next begins.
+
+Spinal ligaments are not built. The archive carries 38 ligament concepts and none of them is
+vertebral - no anterior or posterior longitudinal ligament, no ligamentum flavum, no supraspinous
+or interspinous - so there is no geometry to take and none is invented.
+
+**A defect this work found.** `parts.py` called FJ3228 the right first rib and FJ3334 the left.
+The archive's own labels settle which way its x axis points - the right femur, FMA24474 / FJ3365,
+sits at x = -91.40 mm, so +x is the patient's left - and by that the two ribs were the wrong way
+round. Both are element parts of the unsided concept FMA7597, not of the archive's separate right
+and left first-rib concepts, so the side was this project's inference and the inference was wrong.
+They are now named for the file and carry the correction.
+
+### 2B. Mesh quality: what is open by intent and what is a defect
+
+A vertebra partitioned at planes is open along every cut, and calling that a defect would be
+wrong; a long bone with a hole through its shaft is a defect. The two are separated by asking what
+the surface is:
+
+| asset | state | classification |
+| --- | --- | --- |
+| L3, disc, femur, both ribs, after repair | 0 non-manifold edges, watertight | closed by intent, and closed |
+| T6, after repair | 24 non-manifold edges | a defect left in place and reported: filling it would invent geometry the source does not have |
+| the twelve partition structures | 0 non-manifold edges, boundary edges at every cut | open by intent: the cut is the boundary |
+| the reconstructed DICOM surface | 4745 non-manifold edges | a defect in the reconstruction, reported and not repaired, because a repair would change the surface the threshold produced |
+
+### 4A. Baking
+
+`bake.maps` projects the high-detail surface onto the low-poly UVs with Cycles and reads the image
+back. The report is the pixels - min, max and mean per channel - because a bake that writes a
+blank image is the failure that looks like a success. On a sphere pair at 256 px and 4 samples:
+
+```
+NORMAL  r 0.40392-0.59608 mean 0.50107   g 0.36078-0.63922 mean 0.50158   b 0.98039-1.0 mean 0.99772
+AO      r 0.0-1.0 mean 0.47590           (the same in g and b)
+```
+
+The normal map varies around the 0.5 flat baseline, which is the detail arriving; the AO map spans
+the full range, which is occlusion arriving. Both files exist and both were read back.
+
+### 4B. Levels of detail
+
+`lod.build` makes the levels and measures each against LOD0 with Blender's own BVH tree, in both
+directions, plus the change in each axis of the bounding box. On a 2048-triangle sphere:
+
+```
+LOD1  ratio 0.5  1984 polygons  -3.1%  max deviation 0.1182 mm (to LOD0) 0.1443 mm (from LOD0)
+LOD2  ratio 0.2   ~410 polygons        max deviation 0.3128 mm (to LOD0) 0.4019 mm (from LOD0)
+bounding box change at every level: 0.0000 mm on all three axes
+```
+
+The bounding-box column is the one that matters for an anatomical asset: a reduction that keeps
+the count down and loses the transverse process shows up there before it shows up in a render.
+
+### 4C. UV and topology
+
+`uv.check` counts overlapping UV triangle pairs with a BVH overlap test in UV space, degenerate
+triangles and triangles outside the unit square, because an unwrap that reports success can still
+fold two faces on top of each other and a bake onto overlapping UVs writes one over the other. On
+the unwrapped low-poly: 224 triangles, 0 degenerate, 0 outside the unit square, 0 overlapping
+pairs, bounds 0.002-0.998 by 0.002-0.510.
+
+Automated retopology and manual curation are different things and the record keeps them apart: the
+decimation and the levels are automatic, and nothing here claims a hand-built edge flow.
+
+### 3B and 3C. Segmentation: a different method, and what it actually scored
+
+The three threshold attempts reached Dice 0.065 to 0.12 and stay in the record as negative
+results. `core/blender/atlas.py` is the method the directive lists next - multi-atlas label fusion.
+Two and then three MSD Task09 cases are registered onto spleen_2 with an affine transform and
+Mattes mutual information, their masks carried across by nearest neighbour, and the atlases vote:
+
+| atlases | Dice | IoU | Hausdorff | HD95 | mean surface distance | volume |
+| --- | --- | --- | --- | --- | --- | --- |
+| 19 and 31 | 0.430169 | 0.274022 | 50.0335 mm | 36.5406 mm | 13.1394 mm | 151264.5 mm3 |
+| 19, 31 and 10 | 0.480476 | 0.316202 | 48.0885 mm | 34.3481 mm | 12.1106 mm | 286936.8 mm3 |
+
+The expert mask is 96672 voxels, 305435.7 mm3. Seven times the threshold's Dice and still a poor
+segmentation: with three atlases the volume agrees to 6% while Dice stays at 0.48 and HD95 at
+34 mm, which says the masks overlap only partly. The atlases are landing the organ in roughly the
+right amount of space but not in the same space - a registration finding, not a fusion one, and
+the honest next step is a deformable registration rather than more atlases.
+
+Two traps are recorded in the module because they cost a run each: the library's default gradient
+tolerance (1e-4) stops the fit after six iterations with a gradient of 8.2e-05, which is a fit
+that never moved; and the resolution pyramid, at 3% sampling and 90 iterations, drifted to a
+-169 mm translation and warped a 15185-voxel mask where the same atlas gave 120720 without it.
+
+### 6. Blender on Windows
+
+`ci.yml` has a `Blender on Windows, background tests` job. `scripts/fetch_blender.py` names both
+platforms with the checksum Blender publishes beside each archive, and the job runs the same
+background test module the Linux job runs. It is green: Windows Blender 4.2.9, the same tests,
+on a windows-latest runner. Before that job, every Blender result in this project came from Linux,
+and a Linux result says nothing about the executable, the path separator or the process handling
+on Windows.
+
+### 8. The validation statuses, per asset
+
+The directive's six states are used as they are written, and no asset is given one it has not
+earned:
+
+| asset | status | why it stops there |
+| --- | --- | --- |
+| L3 partition | Reference Compared | thirteen dimensions compared to a cited meta-analysis; no anatomist has seen the cuts |
+| L3 plan (from pooled means) | Structurally checked | built from cited means and measured back; no surface to compare against |
+| the six BodyParts3D parts | Structurally checked | integrity measured; two dimensions compared where a reference exists |
+| the DICOM reconstruction | Reference Compared | compared to nothing but its own geometry: there is no expert mask for that series |
+| the spleen segmentation | Quantitatively validated, and failed | Dice, IoU, Hausdorff, HD95 and volume difference are all computed against an expert mask; the result is poor and is reported as a failure |
+| baked maps, LOD levels, UVs | Structurally checked | the pixels and the deviations are measured; nothing has judged whether they look right |
+| every asset here | Expert Reviewed: not reached | no anatomist or clinician has assessed any of this |
+| every asset here | Clinically Validated: not reached | no clinical use, no clinical review |
+
+"Quantitatively validated" is not a compliment. It says a number exists against a reference; the
+spleen's number is 0.480476 and it is a failure.

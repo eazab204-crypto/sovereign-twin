@@ -46,17 +46,23 @@ most of the rows below.
 | Resource detection | CPU, memory and GPU read; settings derived with the rule stated; a failed probe is a note, not a number |
 | Real imaging data (NIfTI) | MSD Task09 Spleen CT ingested: `512×512×90`, spacing `0.795×0.795×5.0 mm`, `RAS`, det `3.159505`; surface from the expert mask, `29182` vertices, watertight in Blender |
 | Real imaging data (DICOM) | TCIA 4D-Lung series (CC BY 3.0): 50 slices, `512×512×3.0 mm`, `RAS`, HU `−2784..3026`; threshold at −300 HU, surface at step 4 → `48610` vertices imported into Blender |
+| The L3 partitioned into its own structures | `core/blender/anatomy_l3.py` on BodyParts3D FMA13074 / FJ3162 (CC BY-SA 2.1 JP): twelve separately selectable structures under one root, all `3272` source faces accounted for, the frame measured on the mesh (cranio-caudal by end-plate area, medio-lateral by mirror symmetry), the landmarks by ray crossings, and thirteen comparisons to Bonczar 2024 with two inside one standard error |
+| Texture baking | `bake.maps` on a sphere pair, Cycles, 256 px: NORMAL `0.404-0.639` per channel around the `0.5` flat baseline, AO `0.0-1.0`, both read back from the written PNG |
+| Levels of detail | `lod.build` on a 2048-triangle sphere: LOD1 `1984` polygons, max deviation `0.1182 mm`; LOD2 max deviation `0.3128 mm`; bounding box unchanged on all three axes at every level |
+| UV overlap check | `uv.check`: `224` triangles, `0` degenerate, `0` outside the unit square, `0` overlapping pairs, bounds `0.002-0.998 × 0.002-0.510` |
+| Blender on Windows | `ci.yml` job `Blender on Windows, background tests` on a `windows-latest` runner, the same background module the Linux job runs: green |
 
 ### Partial — implemented and executed, but short of the claim
 
 | Capability | What is missing |
 |---|---|
-| **Segmentation** | the pipeline segments by a fixed HU window and scores `Dice 0.065` against the expert mask. Three classical methods were tried and all three failed for the same reason - intensity alone does not separate the spleen on this contrast phase: the global window (`0.065`), narrower windows with connected components (`0.10–0.12`, and the component is 3.9–5.5 L of soft tissue), and seeded region growing (`0.0`, the seed landed on the body wall). The reconstruction runs on the dataset's own expert mask, and the record says which is which. |
+| **Segmentation** | the best result is `Dice 0.480476` from three-atlas label fusion (`core/blender/atlas.py`: spleen_19, spleen_31 and spleen_10 registered onto spleen_2, majority vote), against `0.065493` for the fixed HU window. Seven times better and still a poor segmentation: the volume agrees to 6% while Dice stays at `0.48` and HD95 at `34.35 mm`, which is a registration finding - the atlases land the organ in roughly the right amount of space but not in the same space. The next step is a deformable registration, not more atlases. The fixed-window history: Three classical methods were tried and all three failed for the same reason - intensity alone does not separate the spleen on this contrast phase: the global window (`0.065`), narrower windows with connected components (`0.10–0.12`, and the component is 3.9–5.5 L of soft tissue), and seeded region growing (`0.0`, the seed landed on the body wall). The reconstruction runs on the dataset's own expert mask, and the record says which is which. |
 | **Anatomical reference comparison** | the L3 compares to Bonczar 2024 on the two features that measure the same thing (end-plate width −0.2%, transverse span −5.4%) and refuses to compare the rest. The femur has **no** reference comparison, and says so. |
 | **Source mesh quality** | BodyParts3D parts are not watertight (530, 3480, 66, 550, 4, 8 non-manifold edges). Repair reduces but does not eliminate this. |
 | **Visual assessment** | the measurements are real; the judgement is an agent looking at the image, which is not expert review and is labelled as such in the record. |
 | **Unity / Mehr** | exports exist and round-trip - fbx, obj, gltf, glb and stl, each written and read back with its dimensions, materials where the format has them, and STL's Z-up axis swap asserted rather than smoothed over. Nothing has been imported into a Unity project or an Mehr scene in this phase. |
-| **Windows** | the suite runs on a Windows CI runner and is green, but no Blender work has been executed on Windows: the `blender` job is Linux only. |
+| **Windows** | the Python suite and the Blender background tests both run on Windows and are green; the Blender **Editor** tests have not been run on Windows, because that job installs no virtual display there. |
+| **Unity import** | a real FBX of the sourced L3 plan is exported by Blender and imported by a real Editor in the `unity.yml` job `A real FBX, imported by a real Editor`, which checks four meshes, the structure names, the body inside `0.0430-0.0500 m` from the cited end-plate widths, and a material on each. Until that job is read green, this row stands as written: an export that round-trips through Blender is not proof of a Unity import. |
 
 ### Synthetic / limited data
 

@@ -39,20 +39,36 @@ SETTINGS = {
     "fusion": "majority vote: a voxel is inside when more than half the atlases say it is",
 }
 
-#: What the method has actually produced on MSD Task09 spleen_2, against that case's expert mask.
-#: The first configuration is the one the numbers belong to; the pyramid is recorded with its
-#: own, worse, result rather than being described as an improvement it has not been.
+#: What the method has actually produced on MSD Task09 spleen_2, against that case's expert
+#: mask. Both runs are here, including the one that was worse, because a method's record is
+#: worth more than its best number.
 MEASURED = {
     "target": "MSD Task09 spleen_2 (CC-BY-SA 4.0)",
-    "atlases": ["spleen_19", "spleen_31"],
-    "configuration": {"sampling": 0.02, "iterations": 120, "pyramid": False},
-    "metrics": {"dice": 0.430169, "iou": 0.274022, "hausdorff_mm": 50.0335,
-                "hausdorff_95_mm": 36.5406, "mean_surface_distance_mm": 13.1394,
-                "predicted_voxels": 47876, "reference_voxels": 96672,
-                "predicted_volume_mm3": 151264.5, "reference_volume_mm3": 305435.7},
-    "verdict": ("six and a half times the threshold's Dice and still a poor segmentation: the "
-                "predicted volume is half the truth, which is what a fit that has not found the "
-                "organ looks like"),
+    "two_atlases": {
+        "atlases": ["spleen_19", "spleen_31"],
+        "configuration": {"sampling": 0.02, "iterations": 120, "pyramid": False},
+        "metrics": {"dice": 0.430169, "iou": 0.274022, "hausdorff_mm": 50.0335,
+                    "hausdorff_95_mm": 36.5406, "mean_surface_distance_mm": 13.1394,
+                    "predicted_voxels": 47876, "reference_voxels": 96672,
+                    "predicted_volume_mm3": 151264.5, "reference_volume_mm3": 305435.7},
+    },
+    "three_atlases": {
+        "atlases": ["spleen_19", "spleen_31", "spleen_10"],
+        "configuration": {"sampling": 0.02, "iterations": 100, "pyramid": False,
+                          "fusion": "majority, so two of three"},
+        "metrics": {"dice": 0.480476, "iou": 0.316202, "hausdorff_mm": 48.0885,
+                    "hausdorff_95_mm": 34.3481, "mean_surface_distance_mm": 12.1106,
+                    "predicted_voxels": 90817, "reference_voxels": 96672,
+                    "predicted_volume_mm3": 286936.8, "reference_volume_mm3": 305435.7},
+        "registration_metric_values": {"spleen_19": -0.4748, "spleen_31": -0.3677,
+                                       "spleen_10": -0.5135},
+    },
+    "verdict": ("0.480476 against the threshold's 0.065493 is seven times better and still a "
+                "poor segmentation. The volumes now agree to 6% while Dice stays at 0.48 and "
+                "HD95 at 34 mm, which says the masks overlap only partly: the atlases are "
+                "landing the organ in roughly the right amount of space but not in the same "
+                "space. That is a registration finding, not a fusion one, and the honest next "
+                "step is a deformable registration or a better affine fit, not more atlases."),
     "pyramid_attempt": {"sampling": 0.03, "iterations": 90, "pyramid": True,
                         "atlas_19_voxels_in_target_grid": 15185,
                         "compared_with": 120720,
