@@ -15,6 +15,7 @@ REGISTRY: Dict[str, str] = {
     "TestTheEditor": "no Blender Editor session here",
     "TestARealScan": "no real dataset here",
     "TestARealSeries": "no DICOM series here",
+    "TestASeriesThroughThePipeline": "no DICOM series here",
     "TestTheMetricsAreTheMetrics": "numpy and scipy are needed",
     "TestRealChromium": "no real browser here",
     "TestRealChromium4C1": "no real browser here",
