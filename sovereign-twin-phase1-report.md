@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 296 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 297 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1265,12 +1265,12 @@ the owner's decisions, not this assessment's.
 
 ## The commits
 
-296 commits on this branch, this one included; the list below ends at the commit before it. Its own sha
+297 commits on this branch, this one included; the list below ends at the commit before it. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 296.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 297.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1282,6 +1282,7 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+fa0039c Fourteen specialists, and a production through ten of them
 8b1f1b3 Numbers: the commit list regenerated at this tip
 77405f0 The complete L3, from BodyParts3D
 7de9598 Numbers: the commit list regenerated at this tip
