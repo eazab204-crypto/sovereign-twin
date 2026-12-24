@@ -1,147 +1,204 @@
 # Phase 4 — Advanced Blender, professional 3D and medical-grade production
 
-**Branch:** `phase-4-blender-workforce` (not merged; no pull request opened)
-**Code tip when this report was written:** `b2cb129a85fa70caff4294f32fe92c5a365247de`
-**Branch tip carrying this report:** the commit that adds this file, one commit later
-(the repository log is the authority; a SHA cannot name the commit that contains it)
-**Base:** `main` at `b34dc3d` (Phase 3 merged), untouched by this phase
-**CI:** run `51621021703` on `b2cb129` — all six jobs green
-**Commits on the branch:** 22
+**Branch:** `phase-4-blender-workforce` — not merged, no pull request opened
+**Base:** `main` at `b34dc3d` (Phase 3), untouched by this phase
+**This report:** continuation and completion of the Phase 4 directive, on the same branch
+**CI:** the `blender` job runs the background tests and, under xvfb, the Editor tests
 
-Every claim below was produced by running the thing described, in this environment or in CI.
-Where something was not run, the section says so and says why.
+Every claim below is classified by what was actually done, in the five categories the directive
+asks for:
+
+| Class | Means |
+|---|---|
+| **Verified** | implemented and executed here or in CI, with the command and the result |
+| **Partial** | implemented, executed, but something the claim needs was not done |
+| **Synthetic / limited** | executed on generated or limited data, not on the real thing |
+| **Not implemented** | named so nobody assumes it |
+| **Needs a human** | cannot be produced by this system at all |
+
+A skipped test is not a passed test, a simulated operation is not a real operation, and a
+generated anatomical mesh is not an anatomically validated one. Those three sentences decide
+most of the rows below.
 
 ---
 
-## 1. Architecture
+## 1. What is verified, and how
+
+### Verified — executed, with the evidence
+
+| Capability | Evidence |
+|---|---|
+| Real Blender execution | `Blender 4.2.9 LTS`; `blender.info` reports version, engines and binary path |
+| Project inspection and modification | scene/object/material inspection; a scene built, saved and reopened by a second Blender |
+| Modelling and materials | sphere + Subsurf + Principled BSDF, reopened: `non_manifold_edges: 0`, `materials: ['Tissue']` |
+| Rigging and animation | 2-bone armature, bound mesh, action 1–24, reopened: `bones 2`, `range [1.0, 24.0]` |
+| Geometry nodes (procedural) | group wired in code on an empty mesh: `576` vertices (24×24) → `960` (40×24); z extent `0.15` → `0.67` with strength |
+| Physics and simulation | rigid body `1.86 → 0.500063` and settles; cloth `156/169` vertices moved, 13 pins held |
+| Rendering | Cycles CPU, PNG read back: `640×480`, `827` distinct luminance, `53.8%` not background; a 10× brighter light raises mean `0.073 → 0.158` |
+| Visual assessment | a decoded PNG measured for exposure, clipping, coverage and edges; a blank frame fails, a framed subject passes |
+| Retopology and repair | `mesh.repair`: 530 non-manifold edges → 9 on the BodyParts3D vertebra; `mesh.decimate` to `39.96%` with no degenerate faces |
+| UV unwrap | smart project: `7575` loops, `100%` inside the unit square |
+| Exports | fbx, obj, gltf, glb, stl written and re-imported; dimensions preserved in all five, materials in four |
+| Specialist workforce | 14 roles with distinct responsibilities and checks; a production runs through 10 of them, each step passing its own check |
+| End-to-end objective | plan → delegate → execute → validate → deliver: 5 steps, 4 files, `4/4` structures conforming |
+| Failure and recovery | failure kept with exit code and the tool's own words, diagnosed, corrected, re-run, both attempts recorded |
+| Blender **Editor** | under `xvfb-run`: `background: false`, a window, a screen, a 3D view, `view3d.view_all` running with a `WINDOW` region, a project opened and saved again |
+| Resource detection | CPU, memory and GPU read; settings derived with the rule stated; a failed probe is a note, not a number |
+| Real imaging data | MSD Task09 Spleen CT ingested: `512×512×90`, spacing `0.795×0.795×5.0 mm`, `RAS`, det `3.159505`; surface from the expert mask, `29182` vertices, watertight in Blender |
+
+### Partial — implemented and executed, but short of the claim
+
+| Capability | What is missing |
+|---|---|
+| **Segmentation** | the pipeline segments by a fixed HU window and scores `Dice 0.065` against the expert mask. That is the honest result: a global threshold is not an organ segmentation, and connected-component filtering on the same window did not separate the organ either. The reconstruction runs on the dataset's own expert mask, and the record says which is which. |
+| **Anatomical reference comparison** | the L3 compares to Bonczar 2024 on the two features that measure the same thing (end-plate width −0.2%, transverse span −5.4%) and refuses to compare the rest. The femur has **no** reference comparison, and says so. |
+| **Source mesh quality** | BodyParts3D parts are not watertight (530, 3480, 66, 550, 4, 8 non-manifold edges). Repair reduces but does not eliminate this. |
+| **Visual assessment** | the measurements are real; the judgement is an agent looking at the image, which is not expert review and is labelled as such in the record. |
+| **Unity / Mehr** | exports exist and round-trip. Nothing has been imported into a Unity project or an Mehr scene in this phase, and STL's Z-up swap is documented rather than handled. |
+| **Windows** | the suite runs on a Windows CI runner and is green, but no Blender work has been executed on Windows: the `blender` job is Linux only. |
+
+### Synthetic / limited data
+
+| Capability | What it was run on |
+|---|---|
+| Imaging reconstruction (phantom) | a synthetic sphere with a known surface: Dice 1.0 (a threshold on a self-generated field — not accuracy), Hausdorff `1.668 mm → 1.124 mm` after refinement |
+| Imaging reconstruction (real) | **one** CT case from a public dataset, with the dataset's expert mask; not a patient series, not a clinical dataset of this project's own |
+| Anatomy | BodyParts3D is a curated reference model, not a patient; its dimensions are a population's, and the L3 comparison shows a 5.4% disagreement with a CT meta-analysis |
+
+### Not implemented
+
+- **Blender Editor automation beyond the six operations** — no UI scripting of panels, no add-on
+  registration checks, no interactive modal operators.
+- **Baking** — no normal-map or texture bake; the UV specialist unwraps but nothing bakes.
+- **LOD generation** — decimation exists; a LOD chain does not.
+- **DICOM ingestion** — pydicom installs and the dataset was NIfTI; no DICOM series has been read.
+- **Segmentation by a model** — no learned segmentation of any kind.
+- **Unity integration** — no import into a Unity project, no material conversion, no prefab
+  assembly.
+- **VR / interactive delivery** — nothing.
+- **Windows Blender execution** — not attempted.
+
+### Requires a human, and cannot be produced here
+
+- **Anatomical review** of any model. The L3's status is *Structurally checked*; *Reference
+  reviewed*, *Quantitatively validated* against reference masks, and *Expert reviewed* are named
+  as not reached, with what each would need.
+- **Clinical validation** of the imaging reconstruction. A threshold compared to an expert mask
+  is not a clinically validated segmentation.
+- **Approval of visual quality.** A render that measures clean is not a good picture.
+
+---
+
+## 2. Environment, command, result
+
+Every row above was produced by one of these, on this machine:
 
 ```
-core/blender/bridge.py        builds the request, runs Blender, reads the response
-core/blender/inblender.py     runs INSIDE Blender: bpy, bmesh, mathutils, stdlib only
-tools/blender_standin.py      same contract without Blender - and refuses what it cannot do
-scripts/fetch_blender.py      idempotent fetch; prints the binary path; version and URL in-repo
-core/blender/anatomy.py       the medical plan: references, dimensions, confidence, unbuilt
-core/blender/imaging.py       the imaging workflow and its stated limitation
-core/blender/objective.py     one objective: plan, delegate, execute, validate, deliver
-core/blender/recovery.py      a failure kept, diagnosed, corrected, re-run
-core/agents/teams/blender_3d.py  the workforce specialist that runs the tool
+Blender          /tmp/sovereign-twin-tools/blender-4.2.9-linux-x64/blender  (4.2.9 LTS)
+Editor session   xvfb-run -a <blender> --factory-startup --python core/blender/ineditor.py
+Background       <blender> --background --factory-startup --python core/blender/inblender.py
+Imaging          nibabel 5.4.2, pydicom 3.0.2, scikit-image 0.25.2, numpy
+Dataset          MSD Task09 Spleen, CC-BY-SA 4.0, case spleen_2
+Anatomy          BodyParts3D (CC BY-SA 2.1 JP), parts FJ3162, FJ3215, FJ3365, FJ3171,
+                 FJ3228, FJ3334
 ```
 
-`inblender.py` carries `# host-import: this module runs inside Blender` and the import checks
-skip it visibly rather than pretending it was imported. A response missing a field, naming an
-unknown implementation or status is refused; a process that wrote no response is a failure
-carrying its exit code.
-
-Two facts about Blender shaped the design and both are in the docs with the measurements
-behind them: a workflow must be **one** Blender with a sequence (a second process opens a fresh
-empty scene), and writing a modifier socket does **not** re-run a geometry-nodes group in
-background mode (`update_tag` and `view_layer.update()` were both measured; re-assigning
-`modifier.node_group` works).
-
-## 2. Acceptance, item by item
-
-| Item | Classification | Evidence |
-|---|---|---|
-| **A.** Phase 0–3 regression | tested | The whole pre-existing suite runs in every Python leg and on Windows. `tests/test_phase0_stabilization.py` gained the host-import marker support and 2 tests. 2633 tests in the tree, 2590 collected by discovery. |
-| **B.** Real Blender integration | tested | `blender.info` reports 4.2.9 LTS and the binary path; detection, execution, project/scene/object inspection, modification, save and reopen by a second Blender. `Ran 14 tests ... OK` in the `Blender, background tests` job. |
-| **C.** Modelling and materials | tested | Sphere + Subsurf + Principled BSDF, saved, reopened, `mesh.validate` → `non_manifold_edges: 0`, `materials: ['Tissue']`. |
-| **D.** Rigging and animation | tested | Armature with 2 bones, mesh bound, action over frames 1–24, reopened: `bones 2`, `range [1.0, 24.0]`. |
-| **E.** Procedural generation | tested | Geometry-nodes group wired in code onto an empty mesh; `vertices 576` (24×24) → `960` (40×24) after one parameter, z extent 0.15 → 0.67 with strength. |
-| **F.** Physics and simulation | tested | Rigid body falls 1.86 → 0.500063 and settles; cloth moves 156/169 vertices with 13 pins held. |
-| **G.** Rendering | tested | Camera and lights configured, Cycles CPU render, PNG read back: 640×480, 827 distinct luminance values, 53.8% not background; a 10× brighter light raises mean luminance 0.073 → 0.158. |
-| **H.** Medical modelling | **partially tested** — built, measured, not clinically reviewed | L3 vertebra from Bonczar et al. 2024 (CC BY 4.0, Table 4): 4 structures, 4/4 conform, watertight, deviations 0.0–0.0007 mm. Status **Structurally checked**; the arch, processes, disc and ligaments are **not built** and each is listed with its reason. |
-| **I.** Medical imaging | **partially tested** — workflow implemented, run on a synthetic phantom, **not** on patient data | `LIMITATION` names the four steps not executed: reading real DICOM/NIfTI, orientation from a real affine, segmenting real tissue, validation against reference masks. Phantom: Dice 1.0 (threshold on a self-generated field — not quoted as accuracy), Hausdorff 1.668 mm → 1.124 mm after refinement; the surface arrives in Blender watertight. |
-| **J.** Visual quality | tested, with the visual judgement separated | Two real preview renders; technical checks and a written visual assessment are kept apart in `docs/phase4-blender.md`. The renders are honest about being four primitives and are not claimed as illustration. |
-| **K.** Autonomous workflow | tested | Objective "deliver a validated L3 vertebra…": 5 planned steps, delegated to the `blender_3d` specialist, executed in one Blender, validated 4/4, render + `.blend` + provenance + run record delivered. |
-| **L.** Failure and recovery | tested | A reproducible failure kept with its evidence (exit 3, the tool's own words), diagnosed, corrected and re-run to success; both attempts in one record. |
-| **M.** CI and testing integrity | this document | See §3 and §4. |
-
-## 3. Test classes, and the job that runs each
-
-| Class | Count | Where it runs | What it proves |
-|---|---|---|---|
-| Unit | 41 in the Phase 4 modules (bridge 14, anatomy 11, imaging 11, objective 5) | every Python leg, and Windows | the contract, the provenance rules, the refusals, the metrics |
-| Integration (host, no Blender) | part of the above | every Python leg | the stand-in speaks the contract and refuses what only Blender can do |
-| **Blender background** | 14 | `Blender, background tests` only | real execution: modelling, rigging, E, F, G, H, I, K, L |
-| **Blender Editor** | **0** | — | **no Editor/GUI run exists in this phase.** Everything is `--background`; there is no automated UI session against Blender. |
-| Rendering | 2 | `Blender, background tests` | a real Cycles render, and the pixels read back rather than the file's existence |
-| Medical reconstruction | 2 | `Blender, background tests` | the L3 build+measure and the phantom surface reaching Blender |
-| End-to-end | 1 | `Blender, background tests` | the whole objective, delivered |
-
-Skips are never passes: the 14 Blender tests skip with a stated reason where there is no
-`BLENDER_PATH`, `scripts/report_skips.py` lists every skip and its reason in each job, and the
-`blender` job is the one that runs them for real.
-
-## 4. CI
-
-Run `51621021703` on `b2cb129`:
-
-- Python 3.10 — success
-- Python 3.11 — success
-- Python 3.12 — success
-- Windows, Python 3.10 — success (including the native UIA acceptance suite: `VERDICT: 37/37 checks passed, 0 failed, 0 skipped`)
-- Blender, background tests — success (fetches Blender with `scripts/fetch_blender.py`, prints `Blender 4.2.9 LTS`, runs the 14 real tests)
-- Docker image builds — success
-- Smoke test on Windows, Python 3.12 — skipped by design on a branch push; it runs on `main`
-
-A successful CI run is **not** offered as production evidence: the Blender evidence above comes
-from the Blender job running the real binary, not from a green Python leg.
-
-## 5. Known limitations and what is not claimed
-
-1. **No patient imaging.** No DICOM/NIfTI reader is installed and no dataset with a recordable
-   licence was available. Item I is a workflow proven on a synthetic phantom, and its record
-   says so on every result.
-2. **No expert anatomical review.** The L3 model's status is *Structurally checked*. It is not
-   reference-reviewed by a person, not quantitatively validated against reference masks (none
-   exist here, so no Dice or Hausdorff against anatomy can honestly be computed), and not
-   expert reviewed.
-3. **No Blender Editor run.** All Blender work is background. Nothing here demonstrates the
-   GUI, add-on interaction or Editor-only operators.
-4. **EEVEE Next aborts headless.** Observed in CI as exit -6 with no response. It does not
-   reproduce in every environment — it rendered here in 35 s — so the project asks for Cycles
-   where a display is not guaranteed and reports the abort when it happens.
-5. **The anatomical model is a pooled mean, not a patient.** The source's own limitation is
-   carried in the record: mostly Asian population (n = 1076 of 1481), pooled across studies.
-6. **Two of the pedicle's three dimensions are measured; the third is assumed** at 10 mm and
-   labelled as assumed.
-
-## 6. Changed files
-
 ```
- .github/workflows/ci.yml            |  38 ++
- README.md                           |   9 +-
- core/agents/teams/blender_3d.py     | 106 ++++
- core/blender/anatomy.py             | 289 +++++++++
- core/blender/bridge.py              | 222 +++++++
- core/blender/imaging.py             | 282 +++++++++
- core/blender/inblender.py           | 1157 +++++++++++++++++++++++++++++++++++
- core/blender/objective.py           | 171 ++++++
- core/blender/recovery.py            |  89 +++
- core/unity/provenance.py            |  31 +-
- docs/phase1-host-agent.md           |   2 +-
- docs/phase4-blender.md              | 346 +++++++++++
- scripts/fetch_blender.py            |  89 +++
- sovereign-twin-phase1-report.md     |  34 +-
- tests/test_phase0_stabilization.py  |  57 +-
- tests/test_phase4_anatomy.py        |  99 +++
- tests/test_phase4_blender_bridge.py | 147 +++++
- tests/test_phase4_blender_real.py   | 338 ++++++++++
- tests/test_phase4_imaging.py        |  94 +++
- tests/test_phase4_objective.py      |  56 ++
- tools/blender_standin.py            | 112 ++++
-```
-
-## 7. Reproducing it
-
-```
-python scripts/fetch_blender.py --dest /tmp/tools      # prints the binary path
-export BLENDER_PATH=$(python scripts/fetch_blender.py --dest /tmp/tools | tail -1)
-python -m unittest tests.test_phase4_blender_real -v   # the 14 real tests
+python -m unittest tests.test_phase4_blender_real      -> Ran 16 tests ... OK   (BLENDER_PATH set)
+python -m unittest tests.test_phase4_blender_editor    -> Ran 4 tests ... OK    (xvfb available)
 python -m unittest tests.test_phase4_blender_bridge tests.test_phase4_anatomy \
-                  tests.test_phase4_imaging tests.test_phase4_objective
-python scripts/phase1_numbers.py --check               # the numbers this report quotes
+   tests.test_phase4_imaging tests.test_phase4_objective tests.test_phase4_specialists \
+   tests.test_phase4_resources tests.test_phase4_visual tests.test_phase4_parts \
+   tests.test_phase4_dataset                           -> unit suites, green
+P4_DATASET_DIR=... python -m unittest tests.test_phase4_dataset  -> the real-case test runs
 ```
 
-The Blender binary is never stored in the repository: `scripts/fetch_blender.py` records the
-version and the download URL and re-running it is a no-op when the binary is already there.
+The dataset test **skips** without `P4_DATASET_DIR` and its skip reason says CI does not run it.
+The 16 Blender tests skip without `BLENDER_PATH` and the Editor tests skip without `xvfb-run`;
+both skips are listed by name in every job that takes them.
+
+---
+
+## 3. CI
+
+The `blender` job fetches Blender through `scripts/fetch_blender.py`, prints `Blender 4.2.9 LTS`,
+runs the 16 background tests, installs xvfb and runs the 4 Editor tests. The Python legs run the
+unit suites; the Windows leg runs the whole suite including the native UI Automation acceptance
+(`VERDICT: 37/37 checks passed, 0 failed, 0 skipped`). The smoke job runs on `main`.
+
+CI is evidence that the tests ran there. It is **not** evidence of production quality, and the
+medical rows above are not supported by a green CI run: they are supported by the commands in
+section 2 and the numbers beside them.
+
+---
+
+## 4. Known limitations
+
+1. **No patient imaging beyond one public case**, and no DICOM series.
+2. **No learned segmentation**; the honest Dice is 0.065 for the threshold, and the reconstruction
+   uses the dataset's expert mask.
+3. **No clinical or expert review** of any model. Automated checking is never presented as
+   approval.
+4. **No Blender on Windows** in this phase, and no Unity import.
+5. **EEVEE Next aborts on the CI runner** (exit −6, no response); Cycles is used where a display
+   is not guaranteed, and the abort is reported rather than worked around silently.
+6. **Source meshes are not watertight**; repair reduces the count and does not remove it.
+7. **STL is Z-up and swaps axes on import**; a Unity pipeline must rotate it.
+8. **The L3 model is a pooled anatomical mean**, not a patient, and the source says its
+   population is mostly Asian (n = 1076 of 1481).
+
+---
+
+## 5. Changed files
+
+```
+.github/workflows/ci.yml              38 ++     (Blender job, xvfb, Editor tests)
+requirements.txt                       6 +      (numpy, for the imaging path)
+core/agents/teams/blender_3d.py      106 ++     (the executor specialist)
+core/agents/teams/blender_specialists.py  ...   (14 roles)
+core/blender/anatomy.py              289 ++     (the medical plan and its references)
+core/blender/bridge.py               ...        (the contract)
+core/blender/editor.py               ...        (Editor sessions under xvfb)
+core/blender/imaging.py              ...        (phantom and real NIfTI)
+core/blender/ineditor.py             ...        (what runs inside the Editor)
+core/blender/inblender.py            ...        (what runs inside Blender)
+core/blender/objective.py            ...        (one objective end to end)
+core/blender/parts.py                ...        (the BodyParts3D catalogue)
+core/blender/production.py           ...        (the multi-specialist production)
+core/blender/recovery.py             89 ++      (failure kept and corrected)
+core/blender/resources.py            ...        (what the machine can do)
+core/blender/visual.py               ...        (reading a render)
+scripts/fetch_blender.py             89 ++      (idempotent fetch)
+scripts/reconstruct_dataset.py       ...        (NIfTI to record, OBJ and .blend)
+tools/blender_standin.py             ...        (the stand-in that refuses what it cannot do)
+docs/phase4-blender.md               ...        (the working record)
+docs/phase4-report.md                this file
+tests/test_phase4_*.py               ...        (the suites named in section 2)
+```
+
+---
+
+## 6. Acceptance recommendation
+
+**Recommend: accept the engineering, do not accept the medicine yet.**
+
+The engineering half of Phase 4 is real and evidenced: a Blender integration that runs the
+application in both modes, fourteen specialists with distinct jobs, a production that completes
+through ten of them, exports that survive a round trip, a failure that is kept and corrected, and
+a resource layer that says what the machine can do. That half is ready to build on.
+
+The medical half is a foundation, not a finished capability, and it should be handed on with that
+word attached:
+
+- the anatomy is sourced, licensed, traceable and measured, and one model has a real
+  cross-source comparison — but it is a pooled mean, the mesh is not watertight, and no anatomist
+  has seen it;
+- the imaging pipeline runs end to end on real data with the dataset's expert mask, and its own
+  segmentation is honestly poor — the pipeline is proven, the segmentation is not;
+- nothing here is clinically validated, and the report says so in every place a reader might
+  otherwise assume it.
+
+What would move the medical half from foundation to capability, in order: a segmentation method
+that earns a defensible Dice on real cases; a mesh repair and retopology pass that leaves the
+model watertight; reference comparisons for every structure that has a citable source; and an
+anatomist's review, which is the one item no amount of engineering can supply.
