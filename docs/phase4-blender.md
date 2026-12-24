@@ -278,3 +278,48 @@ illustration and this document does not claim they are.
 What would fix the flatness is not a program: it is a lighting rig with falloff, a background
 and a ground plane, and a camera chosen per structure. That is work for the quality pipeline,
 not evidence that can be manufactured by another check.
+
+## One objective, through the workforce (acceptance K)
+
+`core/agents/teams/blender_3d.py` is the specialist that runs the tool - a manifest with one
+capability, `blender_execute`, and an `AgentResult` like every other agent in the workforce.
+`core/blender/objective.py` is the run: it plans, delegates, executes, validates and delivers
+one objective.
+
+> Deliver a validated L3 lumbar vertebra: geometry built from a cited reference, checked
+> against it, rendered, and handed over with its provenance and the structures it does not
+> contain.
+
+The plan is five steps, and the run refuses any other objective rather than pretending to
+answer it. Each step names the capability it needs, which is the specialist's declared one:
+
+| Step | Operations |
+|---|---|
+| build the model | `anatomy.build` |
+| check it against the reference | `anatomy.validate` |
+| light and render it | `camera.create`, two `light.create`, `render.still` |
+| check the render | `render.verify` |
+| save the file | `scene.save` |
+
+All five operations sequences go to one Blender, because that is what Blender requires: the
+first attempt delegated each step separately, and the second step failed because a new process
+opens a fresh empty scene and the model was not in it. The plan still names the steps; the
+delegation carries them in one call, and the record slices the results back to the steps they
+belong to.
+
+A real run, end to end:
+
+```
+status: delivered
+steps: build the model completed, check it against the reference completed,
+       light and render it completed, check the render completed, save the file completed
+validation: 4/4 structures conform, Structurally checked, not reached: Reference reviewed,
+            Quantitatively validated, Expert reviewed
+render: 640 x 480, 798 distinct luminance values, 53.8% of the frame not background
+blend: l3_vertebra.blend, 439884 bytes
+delivered: l3_provenance.json, l3_preview.png, l3_vertebra.blend, run_record.json
+```
+
+When there is no Blender the specialist answers `unavailable`, never `completed`, and a unit
+test holds that: a step that could not run is not a step that passed. The record also stops at
+the step that failed and says which one, so a partial run cannot be read as a finished one.

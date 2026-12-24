@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core.blender import anatomy, imaging
+from core.blender import anatomy, imaging, objective
 from core.blender.bridge import BlenderBridge
 
 BLENDER = os.environ.get("BLENDER_PATH", "")
@@ -274,6 +274,32 @@ class TestRealBlender(unittest.TestCase):
         self.assertEqual(built["faces"], len(reconstruction["faces"]))
         self.assertLess(built["validation"]["hausdorff_after_mm"], 1.5)
         self.assertTrue(built["validation"]["improved"])
+
+    def test_the_objective_runs_through_the_workforce_and_delivers(self):
+        """K. One objective: planned, delegated, executed, validated, delivered.
+
+        The run is the whole point of the phase, so the assertions are about what came out of
+        it: five steps completed, the model conforming, a render with shading in it, a .blend
+        that exists, and a record that names every file.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            record = objective.run_objective(Path(directory), blender=BLENDER)
+            self.assertEqual(record["status"], "delivered", record.get("stopped_at"))
+            self.assertEqual(len(record["steps"]), 5)
+            for step in record["steps"]:
+                self.assertEqual(step["status"], "completed", step["step"])
+                self.assertEqual(step["agent"], "blender_3d")
+            self.assertTrue(record["validation"]["all_conform"])
+            self.assertEqual(record["validation"]["validation_status"],
+                             "Structurally checked")
+            self.assertTrue(record["render"]["exists"])
+            self.assertGreater(record["render"]["distinct_luminance"], 100)
+            self.assertGreater(record["render"]["non_background_fraction"], 0.1)
+            self.assertTrue(record["blend"]["exists"])
+            self.assertGreater(record["blend"]["size"], 10000)
+            for path in record["delivered"]:
+                self.assertTrue(Path(path).is_file(), path)
+            self.assertEqual(len(record["delivered"]), 4)
 
     def test_a_broken_request_is_refused_with_the_tools_own_words(self):
         result = self.bridge.run("object.inspect", {"name": "NoSuchObject"})
