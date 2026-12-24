@@ -11,11 +11,11 @@ dependency that is missing.
 | 1 | Phase 0, 1 and 2 regression tests remain green | **verified** | CI run `51579688468` on `ac37c1f`: success. Python 3.10, 3.11, 3.12, Windows 3.10 and the Docker build all success. The Windows 3.12 smoke leg is skipped on a branch push by design and runs on `main`; that skip is not counted as a pass. |
 | 2 | Unity project inspection works on a real Unity project | **verified** | The Editor's own `project.info` in run `51578883005`: `"assets": 750`, `"build_scenes": [{"enabled": true, "path": "Assets/Scenes/Main.unity"}]`, `"unity_version": "2022.3.22f1"`. The host reader covers the same project with 40 tests. The project is the fixture, not a large third-party project. |
 | 3 | Scene and GameObject inspection produces meaningful structured results | **verified** | `scene.inspect` in the same run: 3 roots, `Main Camera [Transform, Camera, AudioListener]`, `Ground [Transform, BoxCollider]`, `Player [Transform, PlayerController, Rigidbody, CapsuleCollider]`, `Player/Model [Transform]`, each with tag, active flag and local position. |
-| 4 | The workforce can create or modify a real C# script | **implemented-but-unverified** | The write path exists (the Phase 2 write tier, and the objective flow writes project files with a digest and a diff), but no run has edited a `.cs` and then had Unity compile it. Missing dependency: a CI step that edits a script and runs Unity afterwards. |
+| 4 | The workforce can create or modify a real C# script | **verified** | Run `51583663189`, step `The same flow on a C# script, compiled by Unity`: `change inspected written to Assets/Scripts/PlayerController.cs; the compile and the test run are what prove it`, then `test verified-through-unity 2 of 2 passed`, `complete: True`. The proof is Unity compiling the edited script and passing its tests; a project that does not compile writes no results file. |
 | 5 | The workforce can perform a real Unity Editor operation | **verified** | `project.info`, `scene.inspect` and `prefab.inspect` answered by the Editor inside the GameCI image, in run `51578883005`, with `implementation: unity-editor` and `provenance: verified-through-unity`. |
 | 6 | Unity compilation is executed and its actual result captured | **verified** | The Editor compiles the project before `-runTests` runs, and the results file it writes records the outcome: `test verified-through-unity 2 of 2 passed`. A run whose scripts do not compile writes no results file, which is reported as a failure. |
-| 7 | A deliberate, reproducible Unity project defect is diagnosed and corrected | **not implemented** | Detection is verified: the objective that changes the default speed is rejected by the project's own test (`1 test(s) failed: TheDefaultSpeedIsFive`). No repair loop is written, so nothing has diagnosed and corrected a defect. |
-| 8 | The correction is revalidated successfully | **not implemented** | Depends on 7. |
+| 7 | A deliberate, reproducible Unity project defect is diagnosed and corrected | **verified** | Run `51583663189`, step `The failure is corrected and the correction revalidated`: `test failed-to-inspect 1 test(s) failed: TheDefaultSpeedIsFive`, then `repair corrected: True` and `attempt: restore speed to 5 -> inspected / verified-through-unity`. The correction restores the field the change overwrote; it never edits the test, and `repair.py` refuses any candidate that would. |
+| 8 | The correction is revalidated successfully | **verified** | Same run: after the correction, Unity's own run reports `2 of 2 passed`, and the original failure is kept in the report rather than replaced by the fix. |
 | 9 | Relevant automated tests execute and report their real results | **verified** | Unity's `-runTests` writes a results file, parsed on the host: `2 of 2 passed` for the accepted change, `1 test(s) failed: TheDefaultSpeedIsFive` for the rejected one. A missing, empty or unparseable file is a failure carrying the text it could not read. |
 | 10 | A practical end-to-end demonstration proves the integrated workflow | **verified** | Run `51578883005`, two objectives against copies of the fixture: the mass change ends `complete: True` with `prove verified-through-unity the Editor reads m_Mass as 3` and `test verified-through-unity 2 of 2 passed`; the speed change ends `complete: False` with `prove verified-through-unity the Editor reads speed as 9` and `test failed-to-inspect 1 test(s) failed: TheDefaultSpeedIsFive`, and the step reports `expected a regression and the flow reported one: True`. |
 
@@ -51,10 +51,26 @@ complete: False
 expected a regression and the flow reported one: True
 ```
 
+## The repair, from the log
+
+Run `51583663189`, job `159431739355`, step `The failure is corrected and the correction revalidated`:
+
+```
+objective: raise the default speed to 9
+  change       inspected              written; the digest and the diff below are the evidence
+  prove        verified-through-unity the Editor reads speed as 9
+  test         failed-to-inspect      1 test(s) failed: TheDefaultSpeedIsFive
+complete: False
+  blocked: test: 1 test(s) failed: TheDefaultSpeedIsFive
+repair corrected: True
+  attempt: restore speed to 5 -> inspected / verified-through-unity
+    2 of 2 passed
+the flow reported a failure and the repair corrected it: True
+```
+
 ## Known limitations
 
-- PlayMode tests, build verification, and a repair loop after a failed test are not
-  implemented. Rows 7 and 8 of the table say so rather than implying them.
+- PlayMode tests and build verification are not implemented. Nothing here claims them.
 - The fixture is one small project. Nothing here claims a large third-party project.
 - The activation is a Unity Personal seat, assigned once and cached in the workflow; a run
   that cannot activate fails with the licensing client's own words rather than skipping.
