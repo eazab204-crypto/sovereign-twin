@@ -92,17 +92,22 @@ class TestTheCommand(unittest.TestCase):
 
     def test_the_command_names_the_script_and_passes_the_two_paths_after_a_separator(self):
         bridge = BlenderBridge(executable="/usr/bin/true")
-        command = bridge.command(Path("/tmp/request.json"), Path("/tmp/response.json"))
+        request, response = Path("/tmp/request.json"), Path("/tmp/response.json")
+        command = bridge.command(request, response)
         self.assertEqual(command[1:3], ["--background", "--factory-startup"])
         self.assertIn("--python", command)
         self.assertTrue(command[command.index("--python") + 1].endswith("inblender.py"))
         separator = command.index("--")
-        self.assertEqual(command[separator + 1:], ["/tmp/request.json", "/tmp/response.json"])
+        # The paths travel as Blender's own arguments, spelled the way this platform spells
+        # them - on Windows that is a backslash, so the assertion compares the same Path
+        # objects rather than a POSIX string.
+        self.assertEqual(command[separator + 1:], [str(request), str(response)])
 
     def test_a_blend_file_is_named_before_the_script_so_blender_opens_it(self):
-        bridge = BlenderBridge(executable="/usr/bin/true", blend="/tmp/scene.blend")
+        blend = Path("/tmp/scene.blend")
+        bridge = BlenderBridge(executable="/usr/bin/true", blend=str(blend))
         command = bridge.command(Path("/tmp/r.json"), Path("/tmp/s.json"))
-        self.assertLess(command.index("/tmp/scene.blend"), command.index("--python"))
+        self.assertLess(command.index(str(blend)), command.index("--python"))
 
     def test_no_blender_is_a_refusal_that_says_how_to_get_one(self):
         with self.assertRaises(BlenderUnavailable) as caught:
