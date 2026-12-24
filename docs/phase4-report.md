@@ -42,7 +42,7 @@ most of the rows below.
 | Specialist workforce | 14 roles with distinct responsibilities and checks; a production runs through 10 of them, each step passing its own check |
 | End-to-end objective | plan → delegate → execute → validate → deliver: 5 steps, 4 files, `4/4` structures conforming |
 | Failure and recovery | failure kept with exit code and the tool's own words, diagnosed, corrected, re-run, both attempts recorded |
-| Blender **Editor** | under `xvfb-run`: `background: false`, a window, a screen, a 3D view, `view3d.view_all` running with a `WINDOW` region, a project opened and saved again |
+| Blender **Editor** | under `xvfb-run`, here **and in CI**: `background: false`, a window, a screen, a 3D view, `view3d.view_all` running with a `WINDOW` region, a project opened and saved again. CI run `51634927316`: `Ran 4 tests in 5.470s` / `OK` |
 | Resource detection | CPU, memory and GPU read; settings derived with the rule stated; a failed probe is a note, not a number |
 | Real imaging data | MSD Task09 Spleen CT ingested: `512×512×90`, spacing `0.795×0.795×5.0 mm`, `RAS`, det `3.159505`; surface from the expert mask, `29182` vertices, watertight in Blender |
 
@@ -122,7 +122,12 @@ both skips are listed by name in every job that takes them.
 ## 3. CI
 
 The `blender` job fetches Blender through `scripts/fetch_blender.py`, prints `Blender 4.2.9 LTS`,
-runs the 16 background tests, installs xvfb and runs the 4 Editor tests. The Python legs run the
+runs the background tests, installs xvfb plus a software GL (mesa DRI, `LIBGL_ALWAYS_SOFTWARE=1`,
+`GALLIUM_DRIVER=llvmpipe`) and runs the 4 Editor tests - which pass there. Run `51634927316` on
+`cbf7b88`: all six jobs green, `Ran 17 tests in 42.162s / OK (skipped=2)` for the background suite
+(the two skips need a BodyParts3D part that is not on the runner) and `Ran 4 tests in 5.470s /
+OK` for the Editor suite. The Editor evidence is therefore reproducible in CI and not only on the
+machine where it was first run. The Python legs run the
 unit suites; the Windows leg runs the whole suite including the native UI Automation acceptance
 (`VERDICT: 37/37 checks passed, 0 failed, 0 skipped`). The smoke job runs on `main`.
 
