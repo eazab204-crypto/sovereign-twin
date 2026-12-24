@@ -51,6 +51,10 @@ LAZY_OR_OPTIONAL = {"playwright", "bpy", "torch", "diffusers", "fastapi", "uvico
                     # code raises a named error rather than guessing when they are absent.
                     # They are for real DICOM and NIfTI data, which CI does not carry.
                     "nibabel", "pydicom", "skimage",
+                    # Phase 4 atlas segmentation: registered at run time only, and
+                    # the module names the missing package instead of substituting a
+                    # threshold for the method it was asked for.
+                    "SimpleITK",
                     # Phase 1: the host agent's UI Automation reader. Windows only,
                     # imported inside the function, and the Win32 control tree is
                     # what answers when it is absent.

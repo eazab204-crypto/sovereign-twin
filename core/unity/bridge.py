@@ -45,6 +45,7 @@ OPERATIONS = (
     "project.info",
     "scene.inspect",
     "prefab.inspect",
+    "model.import",
     "asset.write",
     "scene.modify",
     "compile.check",

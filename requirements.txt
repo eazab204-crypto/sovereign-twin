@@ -78,3 +78,9 @@ numpy>=1.26,<3
 # scipy is needed for the surface-distance metrics (Hausdorff, mean surface distance);
 # without it those metrics refuse with a named error rather than approximating.
 scipy>=1.11,<2
+# SimpleITK is only needed for atlas-based segmentation (core/blender/atlas.py), which
+# registers other cases onto the target before fusing their masks. It is a 50 MB wheel and
+# nothing else uses it, so it stays optional: the module raises a named error that says so
+# rather than falling back to a threshold and calling that the same method.
+#   pip install SimpleITK
+# SimpleITK>=2.3,<3
