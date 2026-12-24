@@ -57,8 +57,7 @@ and he looks again. This file is the log of those cycles.
   2. Four new objects, built from `core/blender/kidney_duct.py`: `Renal_Pelvis_Right`,
      `Renal_Pelvis_Left`, `Ureter_Right`, `Ureter_Left`. Each is a closed quad tube swept along a
      path that starts buried inside the kidney, leaves through the hilum as a funnel, and turns
-     down and medially past the lower pole. Pelvis 354 vertices / 368 faces each, ureter 754
-     vertices / 768 faces each.
+     down and medially past the lower pole. Pelvis 898 vertices / 912 faces each, ureter 994 vertices / 1008 faces each.
   3. Nothing else. The camera, the lights, the world and the material are the ones that were
      already in the scene and were not re-tuned.
 - Self-inspection before rendering (all objects, `scripts/kidney_cycle_edit.py`): zero
