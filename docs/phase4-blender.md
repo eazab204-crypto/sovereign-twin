@@ -495,3 +495,28 @@ written" and fails here.
 What the numbers cannot say is whether the picture is good, and the record says so in its own
 field: the measurements are measurements, the note is a judgement, a clean measurement is not a
 good picture, and a good picture is not a validated model.
+
+## A second demonstration, and the parts catalogue (directive 3.2)
+
+`core/blender/parts.py` records every BodyParts3D part this project has actually taken, with its
+three identifiers (FMA concept, BP representation, FJ file), the licence, and the dimensions
+measured from the imported geometry. Six parts so far, imported and measured here:
+
+```
+Femur_Right        118.240 x 466.102 x 62.662 mm   1574 vertices   non-manifold 66
+T6_Vertebra         71.457 x  59.700 x 64.028 mm   1353 vertices   non-manifold 550
+Rib_First_Right     54.654 x  60.410 x 66.003 mm   1641 vertices   non-manifold 4
+Rib_First_Left      54.653 x  60.410 x 66.009 mm   1642 vertices   non-manifold 8
+L3_Vertebra         79.044 x  42.037 x 85.839 mm   1849 vertices   non-manifold 530
+L3_IntervertebralDisc 44.726 x 17.413 x 38.275 mm  4151 vertices   non-manifold 3480
+```
+
+The femur is the second demonstration the directive asks for: a long bone with a head, a neck, a
+shaft and condyles - a different morphology from a vertebra, and a different set of structures to
+keep separate. The two first ribs are a small but real check on the pipeline: 54.654 mm and
+54.653 mm across, which is what a left-right pair should look like when the import is faithful.
+
+What this demonstration does **not** have is a reference comparison. The L3 has one because a
+meta-analysis with the right measurements exists and was read; no citable measurement reference
+for femoral length was selected in this run, so the 466 mm is reported as measured, not as
+validated. The parts record says exactly that rather than borrowing the L3's authority.
