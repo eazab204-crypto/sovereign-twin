@@ -306,8 +306,13 @@ class TestTheContainerLayer(unittest.TestCase):
         self.assertLess(command.index("unityci/editor:tag"), command.index("bash"),
                         "the image goes before the command, as it must for docker")
 
-    def test_activation_goes_through_the_image_entrypoint_not_the_editor_flags(self):
-        """The flags are what produced "No valid Unity Editor license found" twice."""
+    def test_activation_uses_the_licensing_client_not_the_editor_flags(self):
+        """The Editor's flags produced "No valid Unity Editor license found" twice.
+
+        The activation is the licensing client the Editor ships; the Editor itself only
+        ever runs with a license already in place. If someone puts -username/-password
+        back on the Editor's command line, this test is what fails.
+        """
         from core.unity import docker
         with tempfile.TemporaryDirectory() as directory:
             command = docker.activation_command("unityci/editor:tag", directory)
@@ -315,15 +320,18 @@ class TestTheContainerLayer(unittest.TestCase):
         self.assertNotIn("-username", command)
         self.assertNotIn("-password", command)
         self.assertNotIn("UNITY_BINARY", joined)
-        self.assertIn("entrypoint", command[-1])
-        for entrypoint in docker.ENTRYPOINTS:
-            self.assertIn(entrypoint, command[-1])
         self.assertLess(command.index("unityci/editor:tag"), command.index("bash"))
         self.assertIn("UNITY_EMAIL", command, "the entrypoint reads the account from the env")
         self.assertNotIn("UNITY_EMAIL=", joined,
                          "the value is never in the argv, only the name")
-        self.assertIn("find /", command[-1],
-                      "a path list alone is a false negative: search the image as well")
+        self.assertIn(docker.LICENSING_CLIENT if (docker := __import__(
+            "core.unity.docker", fromlist=["x"])) else "", command[-1])
+        self.assertIn("--activate-all", command[-1],
+                      "the client activates a Personal seat, the Editor does not")
+        self.assertIn("--include-personal", command[-1],
+                      "newer clients want it and the script probes the help text first")
+        self.assertIn(docker.ACTIVATION_MARKER, command[-1],
+                      "personal activation exits 1 on success, so the marker decides")
 
     def test_the_entitlement_is_validated_like_the_ulf(self):
         from core.unity.docker import license_state

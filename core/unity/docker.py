@@ -220,31 +220,30 @@ def already_licensed(license_dir: Any) -> bool:
     return bool(license_state(license_dir)["usable"])
 
 
-#: Where the GameCI images keep the script that activates the account. It is the entrypoint,
-#: and it is the only thing in this module that knows how to spend a seat.
-ENTRYPOINTS = ("/entrypoint.sh", "/usr/bin/entrypoint.sh", "/docker-entrypoint.sh")
+#: The licensing client the Editor ships, which is what activates a Personal seat. The
+#: Editor itself cannot: it authenticates with -username/-password, resolves entitlements,
+#: finds no activation for the machine and stops. GameCI's own activation step runs this
+#: binary, not the Editor, and that is the difference between their green job and our red
+#: ones.
+LICENSING_CLIENT = "/opt/unity/Editor/Data/Resources/Licensing/Client/Unity.Licensing.Client"
 
-#: Run the image's entrypoint with a command that does nothing, and report both what it
-#: exited with and what it left in the license directory.
-#:
-#: Unity 2022.3 does not activate from ``-username``/``-password`` on the Editor command
-#: line: it authenticates, resolves the entitlements, finds no activation for the machine
-#: and stops with "No valid Unity Editor license found". The image's entrypoint instead
-#: calls Unity's licensing API, assigns a seat and writes the entitlement - which is why
-#: the GameCI job on this same fixture works and our Editor invocation did not.
-#:
-#: The three known paths are tried first and then the filesystem is searched, because the
-#: image generation that carries the entrypoint is not the one that says so in its name: a
-#: run that printed "none of these three" cost a cycle when the script was somewhere else.
+#: The line the client prints when a seat was assigned. Personal activation exits 1 even
+#: when it succeeded - GameCI reads this line rather than the code - so this script does
+#: too, and prints both.
+ACTIVATION_MARKER = "Next license update check is after"
+
+#: Activate the account, then report what it left behind. The credential is read from the
+#: environment by the client, never written into a command line this project builds.
 ACTIVATION_SCRIPT = (
-    'E=""; '
-    'for e in ' + " ".join(ENTRYPOINTS) + '; do if [ -x "$e" ]; then E="$e"; break; fi; done; '
-    'if [ -z "$E" ]; then E=$(find / -maxdepth 4 -name "entrypoint*" -type f -perm -u+x '
-    '2>/dev/null | head -1); fi; '
-    'if [ -z "$E" ]; then echo "entrypoint: none found in this image"; ls -l /; '
-    'ls -l /usr/bin | head -30; exit 2; fi; '
-    'echo "entrypoint: $E"; "$E" /bin/true; rc=$?; echo "entrypoint-exit:$rc"; '
-    'ls -l ' + LICENSE_HOME + ' 2>&1; exit $rc'
+    'C=' + LICENSING_CLIENT + '; '
+    'if [ ! -x "$C" ]; then echo "activation: no licensing client at $C"; exit 3; fi; '
+    'F="--activate-all"; if "$C" --help 2>&1 | grep -q -- "--include-personal"; '
+    'then F="$F --include-personal"; fi; '
+    'echo "activation: $C $F"; '
+    '"$C" $F --username "$UNITY_EMAIL" --password "$UNITY_PASSWORD" > /tmp/activate.log 2>&1; '
+    'rc=$?; echo "activation-exit:$rc"; cat /tmp/activate.log; '
+    'ls -l ' + LICENSE_HOME + ' 2>&1; '
+    'if grep -q "' + ACTIVATION_MARKER + '" /tmp/activate.log; then exit 0; fi; exit 1'
 )
 
 
