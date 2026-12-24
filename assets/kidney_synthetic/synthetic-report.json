@@ -1,0 +1,58 @@
+{
+  "kidneys": {
+    "Left": {
+      "lod0": {
+        "faces": 1888,
+        "vertices": 946
+      },
+      "lod1": {
+        "faces": 472,
+        "max_deviation_mm": 4.399,
+        "mean_deviation_mm": 1.841,
+        "ratio": 0.25,
+        "vertices": 238
+      },
+      "lod2": {
+        "faces": 94,
+        "max_deviation_mm": 3.907,
+        "mean_deviation_mm": 2.157,
+        "ratio": 0.05,
+        "vertices": 49
+      },
+      "measured": null,
+      "parameters": {
+        "hilum_below_upper_pole_mm": 52.97,
+        "length_mm": 111.3,
+        "thickness_mm": 40.59,
+        "width_mm": 57.54
+      }
+    },
+    "Right": {
+      "lod0": {
+        "faces": 2592,
+        "vertices": 1298
+      },
+      "lod1": {
+        "faces": 648,
+        "max_deviation_mm": 3.667,
+        "mean_deviation_mm": 1.505,
+        "ratio": 0.25,
+        "vertices": 326
+      },
+      "lod2": {
+        "faces": 128,
+        "max_deviation_mm": 3.291,
+        "mean_deviation_mm": 1.783,
+        "ratio": 0.05,
+        "vertices": 66
+      },
+      "measured": null,
+      "parameters": {
+        "hilum_below_upper_pole_mm": 47.72,
+        "length_mm": 108.5,
+        "thickness_mm": 47.15,
+        "width_mm": 57.15
+      }
+    }
+  }
+}

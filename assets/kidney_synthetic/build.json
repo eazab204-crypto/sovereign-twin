@@ -1,0 +1,44 @@
+{
+  "Left": {
+    "hilum_parameter_z_mm": -8.936,
+    "measured": {
+      "hilum_below_upper_pole_mm": 59.74,
+      "hilum_mm": [
+        28.51,
+        -0.57,
+        -4.19
+      ],
+      "length_mm": 111.3,
+      "thickness_mm": 40.59,
+      "vertices": 946,
+      "width_mm": 57.54
+    },
+    "target": {
+      "hilum_below_upper_pole_mm": 52.97,
+      "length_mm": 111.3,
+      "thickness_mm": 40.59,
+      "width_mm": 57.54
+    }
+  },
+  "Right": {
+    "hilum_parameter_z_mm": 6.53,
+    "measured": {
+      "hilum_below_upper_pole_mm": 47.35,
+      "hilum_mm": [
+        28.06,
+        1.32,
+        7.01
+      ],
+      "length_mm": 108.5,
+      "thickness_mm": 47.15,
+      "vertices": 1298,
+      "width_mm": 57.15
+    },
+    "target": {
+      "hilum_below_upper_pole_mm": 47.72,
+      "length_mm": 108.5,
+      "thickness_mm": 47.15,
+      "width_mm": 57.15
+    }
+  }
+}
