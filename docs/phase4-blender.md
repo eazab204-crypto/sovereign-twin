@@ -520,3 +520,25 @@ What this demonstration does **not** have is a reference comparison. The L3 has 
 meta-analysis with the right measurements exists and was read; no citable measurement reference
 for femoral length was selected in this run, so the 466 mm is reported as measured, not as
 validated. The parts record says exactly that rather than borrowing the L3's authority.
+
+## DICOM, read as geometry (directive 4)
+
+`core/blender/dicom.py` reads a series with pydicom, sorts the slices along the slice normal,
+checks that they agree on size, pixel spacing and orientation, applies the rescale to Hounsfield
+units, and refuses a series that disagrees with itself. A volume built from mismatched slices is
+wrong in a way no later step can detect, so the refusal is the feature.
+
+A real series, from the TCIA **4D-Lung** collection (CC BY 3.0, stated in the LICENSE file that
+ships with the download):
+
+```
+files 2, shape [2, 512, 512], voxel spacing 0.878906 x 0.878906 x 3.0 mm
+orientation (1,0,0, 0,1,0), slice normal (0,0,1), origin (-225.0, -225.0, -73.5) mm
+modality CT, HU range -2508 .. 1293
+```
+
+Two slices is not a volume worth reconstructing, and it is not presented as one: what it proves
+is the ingestion path - pixel data, spacing, orientation, position and rescale, read from the
+files themselves. The larger series from the same collection was downloading when this run
+ended; the test takes any directory of `.dcm` files through `P4_DICOM_DIR`, and CI does not run
+it because the data is not in the repository.
