@@ -117,25 +117,31 @@ jobs:
           key: unity-library-bridge-${{ hashFiles('fixtures/unity-mini/Assets/**', 'fixtures/unity-mini/Packages/**', 'fixtures/unity-mini/ProjectSettings/**') }}
           restore-keys: unity-library-bridge-
 
-      - name: Activate the Editor, then run the bridge inside it
-        # The Editor lives in the GameCI image, so this step is a container. The script it
-        # runs is a file in the tree, not a string here: see the comment at its top for why.
-        # The account values are passed as environment variables and are never printed,
-        # never written to the tree, and never uploaded.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: The host dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Activate the Editor, then let the host drive it
+        # The host runs here, where Python and pip are; the Editor runs in the GameCI
+        # image, where Unity is. They meet at two files in a mounted directory, and the
+        # license directory is mounted into both containers so activation carries over.
+        # The account values are environment variables and are never printed or uploaded.
         env:
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         run: |
-          docker run --rm \
-            --env UNITY_EMAIL \
-            --env UNITY_PASSWORD \
-            --volume "$PWD":/project \
-            --workdir /project \
-            unityci/editor:ubuntu-2022.3.22f1-base-4.0.0 \
-            bash /project/scripts/unity_in_container.sh
+          mkdir -p "$RUNNER_TEMP/unity-license"
+          python3 scripts/unity_bridge_demo.py \
+            --project fixtures/unity-mini \
+            --docker-image unityci/editor:ubuntu-2022.3.22f1-base-4.0.0 \
+            --docker-license-dir "$RUNNER_TEMP/unity-license" \
+            --activate --require-editor
 
-      - name: If the bridge step failed, show the Editor log
+      - name: If the bridge step failed
         if: failure()
         run: |
-          echo "The bridge step failed. Its output above is the host's; Unity's own log is"
-          echo "inside the container and is not kept, because it holds the account name."
+          echo "The bridge step failed. The host's own report is above; the Editor's log"
+          echo "stays inside the container, because it can hold the account name."

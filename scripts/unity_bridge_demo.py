@@ -43,6 +43,14 @@ def main(argv=None) -> int:
                         help="fail unless a real Unity Editor answered")
     parser.add_argument("--json", action="store_true", help="print the raw results as JSON")
     parser.add_argument("--timeout", type=float, default=900.0)
+    parser.add_argument("--docker-image", default="",
+                        help="run the Editor in this container image instead of a local install")
+    parser.add_argument("--docker-license-dir", default="",
+                        help="a directory mounted as the Editor's license home, shared by "
+                             "the activation and the bridge run")
+    parser.add_argument("--activate", action="store_true",
+                        help="activate the Editor in the container first, from UNITY_EMAIL "
+                             "and UNITY_PASSWORD in the environment")
     parser.add_argument("--unity-path", default="",
                         help="the Editor executable; sets UNITY_PATH for this run when given")
     args = parser.parse_args(argv)
@@ -62,9 +70,39 @@ def main(argv=None) -> int:
     bridge = bridge_for(project, stand_in=stand_in, profile=profile)
 
     results = []
-    for operation, parameters in OPERATIONS:
-        result = bridge.run(operation, parameters=parameters, timeout_s=args.timeout)
-        results.append((operation, result))
+    if args.docker_image:
+        # The host runs here, where Python and pip are; the Editor runs in the container,
+        # where Unity is. Both see the same two files through a mount.
+        from core.unity import docker as docker_bridge
+
+        license_dir = Path(args.docker_license_dir) if args.docker_license_dir else None
+        if args.activate:
+            email = os.environ.get("UNITY_EMAIL", "")
+            password = os.environ.get("UNITY_PASSWORD", "")
+            if not email or not password:
+                print("--activate needs UNITY_EMAIL and UNITY_PASSWORD in the environment",
+                      file=sys.stderr)
+                return 2
+            activation = docker_bridge.activate(args.docker_image, project,
+                                                license_dir=license_dir, email=email,
+                                                password=password, timeout_s=args.timeout)
+            print(f"activation: {activation['status']} (exit {activation.get('exit_code')})")
+            for line in activation.get("tail", [])[-10:]:
+                if not any(word in line.lower() for word in ("password", "username", "email")):
+                    print(f"  {line}")
+            if activation["status"] != "completed":
+                print("the Editor did not activate, so nothing was executed", file=sys.stderr)
+                return 4
+        for operation, parameters in OPERATIONS:
+            result = docker_bridge.run_operation(args.docker_image, project, operation,
+                                                 parameters=parameters, license_dir=license_dir,
+                                                 timeout_s=args.timeout)
+            results.append((operation, result))
+        bridge = None
+    else:
+        for operation, parameters in OPERATIONS:
+            result = bridge.run(operation, parameters=parameters, timeout_s=args.timeout)
+            results.append((operation, result))
 
     if args.json:
         print(json.dumps([{"operation": name, "result": result.as_dict()}
@@ -74,7 +112,8 @@ def main(argv=None) -> int:
         print(f"implementation: {first.implementation}")
         print(f"unity version:  {first.unity_version or '(not reported)'}")
         print(f"provenance:     {first.provenance}")
-        print(f"command:        {' '.join(bridge.command_line())}")
+        if bridge is not None:
+            print(f"command:        {' '.join(bridge.command_line())}")
         for name, result in results:
             print(f"\n{name}: {result.status}" + (f" — {result.error}" if result.error else ""))
             operation = result.operation(name)

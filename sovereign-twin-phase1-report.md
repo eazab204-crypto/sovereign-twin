@@ -1265,12 +1265,12 @@ the owner's decisions, not this assessment's.
 
 ## The commits
 
-214 commits, then this document, which is the 215th. Its own sha
+216 commits, then this document, which is the 217th. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 215.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 217.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1282,6 +1282,8 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+6dcd0fb The report header counts the commit that carries it
+df12891 Unity bridge job: the container script is a file, not a quoted string
 ef20e21 Unity bridge job: the editor path written where it is used
 4890bab Unity: the demo uses the editor path it is given, not one it hopes to find
 98bc406 Unity bridge job: a failing activation prints its reason instead of exiting silently
