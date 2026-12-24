@@ -1059,6 +1059,99 @@ def imaging_mesh(parameters):
             "limitation": obj["limitation"],
             "validation": reconstruction.get("validation") or {}}
 
+
+def asset_import_fbx(parameters):
+    """Import an FBX and report what it holds, without guessing at what it is.
+
+    A licensed anatomical model arrives as a file, not as a paragraph: this operation brings it
+    in and lists every object with its dimensions in millimetres, so the next step can choose
+    structures by name and measure them rather than trusting a label.
+    """
+    path = parameters.get("path", "")
+    if not path or not os.path.isfile(path):
+        raise ValueError("asset.import_fbx needs a path to a file that exists: %r" % (path,))
+    before = set(bpy.data.objects.keys())
+    bpy.ops.import_scene.fbx(filepath=path)
+    added = [bpy.data.objects[name] for name in bpy.data.objects.keys() if name not in before]
+    if not added:
+        raise RuntimeError("the import added no objects: %s" % (path,))
+    rows = []
+    for obj in added:
+        rows.append({"name": obj.name, "type": obj.type,
+                     "vertices": len(obj.data.vertices) if obj.type == "MESH" else 0,
+                     "polygons": len(obj.data.polygons) if obj.type == "MESH" else 0,
+                     "dimensions_mm": [round(value / MM, 3) for value in obj.dimensions],
+                     "parent": obj.parent.name if obj.parent else None})
+    return {"path": path, "imported": len(rows), "objects": rows,
+            "units": "millimetres"}
+
+
+def anatomy_import_structures(parameters):
+    """Keep the structures the plan names, and put them under one anatomical root.
+
+    The names are matched exactly against what the source calls them - an import that silently
+    matched nothing, or matched everything, would be worse than one that reports what it found.
+    """
+    wanted = parameters.get("objects") or []
+    if not wanted:
+        raise ValueError("anatomy.import_structures needs the object names to keep")
+    root_name = parameters.get("root", "L3")
+    collection = parameters.get("collection", ANATOMY_COLLECTION)
+    scene = bpy.context.scene
+    scene.unit_settings.system = "METRIC"
+    scene.unit_settings.length_unit = "MILLIMETERS"
+    scene.unit_settings.scale_length = 1.0
+
+    root = bpy.data.objects.get(root_name)
+    if root is None:
+        root = bpy.data.objects.new(root_name, None)
+        root.empty_display_type = "PLAIN_AXES"
+        _collection(collection).objects.link(root)
+
+    kept, missing = [], []
+    for entry in wanted:
+        source = bpy.data.objects.get(entry.get("source", ""))
+        if source is None:
+            missing.append(entry.get("source", ""))
+            continue
+        source.name = entry.get("name", source.name)
+        if source.data is not None:
+            source.data.name = source.name
+        source.parent = root
+        source.matrix_parent_inverse = root.matrix_world.inverted()
+        for owner in list(source.users_collection):
+            owner.objects.unlink(source)
+        _collection(collection).objects.link(source)
+        kept.append({"name": source.name, "vertices": len(source.data.vertices),
+                     "polygons": len(source.data.polygons),
+                     "dimensions_mm": [round(value / MM, 3) for value in source.dimensions]})
+    bpy.context.view_layer.update()
+    return {"root": root.name, "kept": kept, "missing": missing,
+            "kept_count": len(kept), "missing_count": len(missing)}
+
+
+def anatomy_measure(parameters):
+    """Measure the named structures and compare each dimension with the reference's number."""
+    plan = parameters.get("plan") or {}
+    reference = {item["name"]: item for item in plan.get("structures") or []}
+    rows = []
+    for name in parameters.get("objects") or []:
+        obj = bpy.data.objects.get(name)
+        if obj is None:
+            rows.append({"object": name, "found": False})
+            continue
+        extents = _extents_mm(obj)
+        expected = {}
+        structure = reference.get(parameters.get("reference_key", {}).get(name, ""))
+        if structure:
+            for item in structure.get("dimensions") or []:
+                expected[item["name"]] = item["millimetres"]
+        rows.append({"object": name, "found": True,
+                     "integrity": _mesh_integrity(obj),
+                     "extents_mm": extents, "expected_mm": expected,
+                     "vertices": len(obj.data.vertices)})
+    return {"objects": rows, "count": len(rows)}
+
 #: Which measured extent answers which reference dimension. Anything not here is reported as
 #: not checked rather than quietly passed.
 _AXIS_FOR = {
@@ -1096,6 +1189,9 @@ OPERATIONS = {
     "anatomy.build": anatomy_build,
     "anatomy.validate": anatomy_validate,
     "imaging.mesh": imaging_mesh,
+    "asset.import_fbx": asset_import_fbx,
+    "anatomy.import_structures": anatomy_import_structures,
+    "anatomy.measure": anatomy_measure,
 }
 
 

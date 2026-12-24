@@ -55,6 +55,9 @@ OPERATIONS: Dict[str, str] = {
     "anatomy.build": "build the anatomical structures a sourced plan names",
     "anatomy.validate": "measure them against the numbers they were built from",
     "imaging.mesh": "bring a reconstructed surface into Blender with its provenance",
+    "asset.import_fbx": "import an FBX and report what it holds",
+    "anatomy.import_structures": "keep named structures under one anatomical root",
+    "anatomy.measure": "measure named structures against the reference's numbers",
 }
 
 #: What a response must carry to be read at all.
