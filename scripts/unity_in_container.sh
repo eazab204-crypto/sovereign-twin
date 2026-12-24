@@ -42,7 +42,14 @@ else
 fi
 
 echo "== the host driving the editor =="
+# The image has Python but no pip and none of this project's dependencies, and the tree's
+# core package imports them at import time. ensurepip is what a bare interpreter has.
+python3 -m ensurepip --upgrade >/dev/null 2>&1 || true
 python3 -m pip install --quiet -r requirements.txt
 python3 scripts/unity_bridge_demo.py --project "$PROJECT" \
   --unity-path "$UNITY" --require-editor
-echo "bridge exit: $?"
+code=$?
+echo "bridge exit: $code"
+# The step's result is the demonstration's result. An echo after it made this job green
+# once while the bridge had failed, which is the one outcome this phase must never produce.
+exit "$code"
