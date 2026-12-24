@@ -178,6 +178,37 @@ jobs:
             --docker-image unityci/editor:ubuntu-2022.3.22f1-linux-il2cpp-3 \
             --docker-license-dir "$RUNNER_TEMP/unity-license"
 
+      - name: The same flow on a C# script, compiled by Unity
+        # Row 4 of the acceptance table: the workforce edits a script and Unity compiles it.
+        # The proof is the test run - a project that does not compile cannot run its tests -
+        # so this step passes only when Unity's own run comes back green.
+        run: |
+          rm -rf "$RUNNER_TEMP/script-project"
+          cp -r fixtures/unity-mini "$RUNNER_TEMP/script-project"
+          python3 scripts/unity_objective.py \
+            --project "$RUNNER_TEMP/script-project" \
+            --field PlayerController.speed --value 5 \
+            --script Assets/Scripts/PlayerController.cs \
+            --find 'public float speed = 5f;' \
+            --replace $'public float speed = 5f;\n\n        public float MaxSpeed => speed * 2f;' \
+            --statement "give the controller a derived max speed" \
+            --docker-image unityci/editor:ubuntu-2022.3.22f1-linux-il2cpp-3 \
+            --docker-license-dir "$RUNNER_TEMP/unity-license"
+
+      - name: The failure is corrected and the correction revalidated
+        # Rows 7 and 8: the speed change is rejected by the project's own test, the workforce
+        # corrects the cause rather than the test, and Unity's run has to come back green for
+        # the step to pass. The original failure stays in the report.
+        run: |
+          rm -rf "$RUNNER_TEMP/repair-project"
+          cp -r fixtures/unity-mini "$RUNNER_TEMP/repair-project"
+          python3 scripts/unity_objective.py \
+            --project "$RUNNER_TEMP/repair-project" \
+            --field PlayerController.speed --value 9 \
+            --statement "raise the default speed to 9" --repair \
+            --docker-image unityci/editor:ubuntu-2022.3.22f1-linux-il2cpp-3 \
+            --docker-license-dir "$RUNNER_TEMP/unity-license"
+
       - name: If the bridge step failed
         if: failure()
         run: |

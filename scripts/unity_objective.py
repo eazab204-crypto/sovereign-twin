@@ -27,10 +27,15 @@ def main(argv=None) -> int:
     parser.add_argument("--field", required=True, help="Component.field, as serialized")
     parser.add_argument("--value", required=True)
     parser.add_argument("--statement", default="", help="what the objective is for")
+    parser.add_argument("--script", default="", help="a C# file to change instead of a field")
+    parser.add_argument("--find", default="", help="the text the script edit replaces")
+    parser.add_argument("--replace", default="", help="what it becomes")
     parser.add_argument("--docker-image", default="")
     parser.add_argument("--docker-license-dir", default="")
     parser.add_argument("--timeout", type=float, default=1800.0)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--repair", action="store_true",
+                        help="when the project's tests reject the change, correct it and re-run")
     parser.add_argument("--expect", choices=("complete", "regression"), default="complete",
                         help="what the flow should prove: a finished change, or a change the "
                              "project's own tests catch")
@@ -55,10 +60,30 @@ def main(argv=None) -> int:
             return docker_bridge.run_tests(args.docker_image, Path(args.project),
                                            license_dir=license_dir, timeout_s=args.timeout)
 
-    report = flow.run(project, objective, roles=__import__("core.unity.workforce",
+    script_edit = None
+    if args.script:
+        script_edit = flow.ScriptEdit(args.script, args.find, args.replace)
+    report = flow.run(project, objective, script_edit=script_edit, roles=__import__("core.unity.workforce",
                                                            fromlist=["examine_all"]).examine_all,
                       editor=editor, test_runner=test_runner)
     payload = report.as_dict()
+    if args.repair:
+        # The failure is the input to the repair, and the repair is what the report is for.
+        from core.unity import repair as repair_module
+        from core.unity.provenance import failed as failure
+        test_fact = (report.step("test") or {}).get("provenance")
+        edits, _ = flow.plan(project, objective)
+        candidates = [(f"restore {edit.field} to {edit.before}",
+                       repair_module.revert_edit(project, edit)) for edit in edits]
+        if test_fact != "failed-to-inspect" or not candidates:
+            print("nothing to repair: the tests did not reject this change")
+            payload["repair"] = {"corrected": False, "reason": "no failure to repair"}
+        else:
+            outcome = repair_module.repair(
+                original_failure=failure(report.step("test")["detail"]),
+                candidates=candidates, test_runner=test_runner,
+                paths=[edit.path for edit in edits])
+            payload["repair"] = outcome.as_dict()
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
@@ -75,6 +100,18 @@ def main(argv=None) -> int:
         print(f"complete: {payload['complete']}")
         for blocker in payload["blockers"]:
             print(f"  blocked: {blocker}")
+        if "repair" in payload:
+            repair_payload = payload["repair"]
+            print(f"repair corrected: {repair_payload.get('corrected')}")
+            for attempt in repair_payload.get("attempts", []):
+                run = attempt.get("run") or {}
+                print(f"  attempt: {attempt['description']} -> "
+                      f"{attempt['change']['provenance']} / {run.get('provenance')}")
+                print(f"    {run.get('detail')}")
+    if args.repair:
+        repaired = (payload.get("repair") or {}).get("corrected")
+        print(f"the flow reported a failure and the repair corrected it: {repaired}")
+        return 0 if repaired else 8
     if args.expect == "regression":
         # The interesting half of the demonstration: a change that the project's own tests
         # reject must be reported as rejected, not smoothed over. The step passes when the

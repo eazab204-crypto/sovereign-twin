@@ -25,6 +25,20 @@ from core.unity.provenance import (FAILED, INFERRED, VERIFIED, Fact, failed, inf
 
 
 @dataclass(frozen=True)
+class ScriptEdit:
+    """A change to a C# file, anchored on text that has to appear exactly once.
+
+    An edit that cannot say where it lands is not applied: a `find` that appears twice would
+    change a line the objective never mentioned, and a `find` that appears nowhere would
+    write nothing and call it done.
+    """
+
+    path: str
+    find: str
+    replace: str
+
+
+@dataclass(frozen=True)
 class Objective:
     """A change stated as what it is for, and the field it lands in."""
 
@@ -73,9 +87,16 @@ class Report:
         written = self.step("change")
         proven = self.step("prove")
         tested = self.step("test")
-        return bool(written and written["provenance"] != FAILED
-                    and proven and proven["provenance"] == VERIFIED
-                    and tested and tested["provenance"] == VERIFIED)
+        if not (written and written["provenance"] != FAILED):
+            return False
+        if not (tested and tested["provenance"] == VERIFIED):
+            return False
+        # A field change needs the Editor to read the new value back. A script change has no
+        # field to read: the compile behind the test run is the proof, and it is the same
+        # run that proves the tests.
+        scripted = (proven is not None and proven["provenance"] == INFERRED
+                    and "script change" in str(proven["detail"]))
+        return bool(scripted or (proven and proven["provenance"] == VERIFIED))
 
     def blockers(self) -> List[str]:
         return [f"{entry['step']}: {entry['detail']}" for entry in self.steps
@@ -150,6 +171,25 @@ def apply(project: Any, edits: Sequence[Edit]) -> Tuple[List[Edit], Fact, str]:
                                          "evidence"), "\n".join(diffs)
 
 
+def edit_script(project: Any, edit: ScriptEdit) -> Tuple[Fact, str]:
+    """Apply a script edit, or refuse with the reason. Never a silent no-op."""
+    path = Path(project.root) / edit.path
+    if not path.is_file():
+        return failed(f"there is no {edit.path} in this project"), ""
+    original = path.read_text(encoding="utf-8")
+    occurrences = original.count(edit.find)
+    if occurrences != 1:
+        return (failed(f"{edit.path} contains the anchor {occurrences} times, and an edit that "
+                       f"cannot say where it lands is not applied"), "")
+    updated = original.replace(edit.find, edit.replace, 1)
+    path.write_text(updated, encoding="utf-8")
+    diff = "\n".join(difflib.unified_diff(original.splitlines(), updated.splitlines(),
+                                           fromfile=edit.path, tofile=edit.path, lineterm=""))
+    return inspected({"path": edit.path, "find": edit.find, "replace": edit.replace},
+                     detail=f"written to {edit.path}; the compile and the test run are what "
+                            "prove it"), diff
+
+
 def verify_in_editor(project: Any, objective: Objective, editor: Callable[..., Any],
                      operation: str, parameters: Mapping[str, Any]) -> Fact:
     """Ask the Editor what the field says now, and compare it with what was written."""
@@ -175,8 +215,9 @@ def verify_in_editor(project: Any, objective: Objective, editor: Callable[..., A
 
 
 def run(project: Any, objective: Objective, *, roles: Optional[Callable[..., Any]] = None,
-        editor: Optional[Callable[..., Any]] = None, test_runner: Optional[Callable[..., Any]] = None
-        ) -> Report:
+        editor: Optional[Callable[..., Any]] = None,
+        test_runner: Optional[Callable[..., Any]] = None,
+        script_edit: Optional[ScriptEdit] = None) -> Report:
     """The whole flow. Every absent capability becomes a named blocker, never a skip."""
     report = Report(objective)
 
@@ -187,6 +228,35 @@ def run(project: Any, objective: Objective, *, roles: Optional[Callable[..., Any
         report.record("roles", inspected({key: value.as_dict() for key, value in reports.items()},
                                          detail=f"{len(reports)} specialist roles examined the "
                                                 "project"))
+
+    if script_edit is not None:
+        # A script change is a different shape of objective: there is no serialized field to
+        # read back, so the proof is the compile and the test run, and both come from Unity.
+        script_fact, script_diff = edit_script(project, script_edit)
+        report.record("change", script_fact, diff=script_diff)
+        if script_fact.provenance == FAILED:
+            return report
+        report.record("prove", inferred({"proven": False},
+                                        detail="a script change is proven by Unity compiling "
+                                               "it and running its tests, not by reading a "
+                                               "serialized field back"))
+        if test_runner is None:
+            report.record("test", inferred({"ran": False},
+                                           detail="no test runner, so the script change has "
+                                                  "not been compiled by Unity; the missing "
+                                                  "dependency is a licensed Editor"))
+        else:
+            outcome = test_runner()
+            run_result = outcome.get("run") if isinstance(outcome, Mapping) else None
+            receipt = outcome.get("receipt") if isinstance(outcome, Mapping) else None
+            fact = (run_result.fact() if run_result is not None
+                    else failed("the test runner returned nothing to read"))
+            extra: Dict[str, Any] = {}
+            if isinstance(receipt, Mapping):
+                extra["exit_code"] = receipt.get("exit_code")
+                extra["log"] = (receipt.get("stdout_diagnostic") or [])[:20]
+            report.record("test", fact, **extra)
+        return report
 
     edits, plan_fact = plan(project, objective)
     report.record("plan", plan_fact, edits=[edit.as_dict() for edit in edits])
