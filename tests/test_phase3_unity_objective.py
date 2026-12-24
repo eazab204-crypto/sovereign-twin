@@ -93,6 +93,41 @@ class TestTheFlow(unittest.TestCase):
         self.assertEqual(report.step("test")["provenance"], "verified-through-unity")
 
 
+class TestTheRepairObjective(unittest.TestCase):
+    """The repair has to work off the plan's own record, not a fresh look at the tree."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.root = Path(self.tmp) / "project"
+        shutil.copytree(FIXTURE, self.root)
+        self.project = inspect_project(self.root)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_the_change_is_still_in_the_plan_after_it_has_been_written(self):
+        class Failing:
+            ok = False
+            reason = "1 test(s) failed: TheDefaultSpeedIsFive"
+
+            def fact(self, detail=""):
+                from core.unity.provenance import failed
+                return failed(self.reason, value={"failed": 1})
+
+        report = flow.run(self.project, OBJECTIVE,
+                          editor=lambda operation, parameters: FakeResult(
+                              {"objects": [{"name": "Player", "components": [
+                                  {"type": "PlayerController", "properties": {"speed": "9"}}]}]}),
+                          test_runner=lambda: {"run": Failing()})
+        planned = report.step("plan")["value"]
+        self.assertTrue(planned, "the plan keeps the edit it made, so a repair can undo it")
+        self.assertEqual(planned[0]["before"], "5")
+        self.assertEqual(planned[0]["after"], "9")
+        # A fresh plan would find nothing, which is why the repair reads this record.
+        again, _ = flow.plan(self.project, OBJECTIVE)
+        self.assertEqual(again, [], "nothing differs any more, so re-planning cannot help")
+
+
 class TestTheRegressionObjective(unittest.TestCase):
     """The half of the demonstration that matters: a change the tests reject."""
 

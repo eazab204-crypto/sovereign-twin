@@ -72,7 +72,11 @@ def main(argv=None) -> int:
         from core.unity import repair as repair_module
         from core.unity.provenance import failed as failure
         test_fact = (report.step("test") or {}).get("provenance")
-        edits, _ = flow.plan(project, objective)
+        # The plan step's own record is where the edits are: re-planning now would find
+        # nothing, because the change has already been written and nothing differs any more.
+        planned = [flow.Edit(entry["path"], entry["field"], entry["before"], entry["after"])
+                   for entry in ((report.step("plan") or {}).get("value") or [])]
+        edits = planned
         candidates = [(f"restore {edit.field} to {edit.before}",
                        repair_module.revert_edit(project, edit)) for edit in edits]
         if test_fact != "failed-to-inspect" or not candidates:
@@ -99,7 +103,7 @@ def main(argv=None) -> int:
                         print(f"    {line}")
         print(f"complete: {payload['complete']}")
         for blocker in payload["blockers"]:
-            print(f"  blocked: {blocker}")
+            print(f"  {'blocked' if not payload['complete'] else 'unverified'}: {blocker}")
         if "repair" in payload:
             repair_payload = payload["repair"]
             print(f"repair corrected: {repair_payload.get('corrected')}")
