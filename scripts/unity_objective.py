@@ -62,6 +62,9 @@ def main(argv=None) -> int:
         print(f"objective: {objective.statement}")
         for step in payload["steps"]:
             print(f"  {step['step']:12} {step['provenance']:22} {step['detail']}")
+            if step["step"] == "test":
+                for line in step.get("log") or []:
+                    print(f"    editor| {line}")
             if step["step"] == "change":
                 for line in (step.get("diff") or "").splitlines():
                     if line.startswith(("+", "-")) and not line.startswith(("+++", "---")):

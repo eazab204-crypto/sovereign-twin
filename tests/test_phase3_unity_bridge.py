@@ -399,6 +399,8 @@ class TestTheContainerLayer(unittest.TestCase):
         self.assertIn("-runTests", command)
         self.assertIn("EditMode", command)
         self.assertIn("/bridge/results.xml", command)
+        self.assertNotIn("-quit", command,
+                         "Unity quits when the run ends; -quit ends it before the tests")
         self.assertFalse(outcome["run"].ok, "no results file is not a pass")
         self.assertIn("no results file", outcome["run"].reason)
 

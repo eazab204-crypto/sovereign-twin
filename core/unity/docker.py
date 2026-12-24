@@ -328,7 +328,9 @@ def run_tests(image: str, project: Any, *, license_dir: Any = None,
         results = Path(bridge_dir) / "results.xml"
         command = _base_command(image, Path(project), Path(bridge_dir),
                                 Path(license_dir) if license_dir is not None else None, {})
-        command += [UNITY_BINARY, "-batchmode", "-quit", "-nographics",
+        # No -quit here: Unity quits by itself when the run finishes, and -quit ends the
+        # Editor before the tests do, which is how the first attempt wrote no results file.
+        command += [UNITY_BINARY, "-batchmode", "-nographics",
                     "-projectPath", PROJECT_MOUNT, "-runTests", "-testPlatform", platform,
                     "-testResults", f"{BRIDGE_MOUNT}/results.xml", "-logFile", "-"]
         receipt = _run(command, timeout_s)

@@ -255,6 +255,7 @@ namespace Mini.Editor
                 {
                     { "type", component.GetType().Name },
                     { "class_id", 0 },
+                    { "properties", SerializedFields(component) },
                 });
             }
             var position = transform.localPosition;
@@ -275,6 +276,54 @@ namespace Mini.Editor
             {
                 Collect(child, path, objects);
             }
+        }
+
+        /// <summary>
+        /// The serialized fields of one component, as the Editor itself reads them.
+        ///
+        /// Without this a hierarchy says which component is on an object but not what it is
+        /// configured with, so a change to a field cannot be confirmed by the Editor - the
+        /// demonstration could write a value and had nothing to check it against. Read
+        /// through SerializedObject rather than reflection, because that is the view Unity
+        /// serializes and the one a prefab override changes.
+        /// </summary>
+        private static Dictionary<string, object> SerializedFields(Component component)
+        {
+            var fields = new Dictionary<string, object>();
+            SerializedObject serialized;
+            try
+            {
+                serialized = new SerializedObject(component);
+            }
+            catch (Exception)
+            {
+                return fields;
+            }
+            var property = serialized.GetIterator();
+            var enterChildren = true;
+            while (property.NextVisible(enterChildren))
+            {
+                enterChildren = false;
+                switch (property.propertyType)
+                {
+                    case SerializedPropertyType.Float:
+                        fields[property.name] = property.floatValue;
+                        break;
+                    case SerializedPropertyType.Integer:
+                        fields[property.name] = property.intValue;
+                        break;
+                    case SerializedPropertyType.Boolean:
+                        fields[property.name] = property.boolValue;
+                        break;
+                    case SerializedPropertyType.String:
+                        fields[property.name] = property.stringValue;
+                        break;
+                    case SerializedPropertyType.Enum:
+                        fields[property.name] = property.intValue;
+                        break;
+                }
+            }
+            return fields;
         }
 
         // --------------------------------------------------------------- responses

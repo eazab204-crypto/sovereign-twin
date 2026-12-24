@@ -212,7 +212,12 @@ def run(project: Any, objective: Objective, *, roles: Optional[Callable[..., Any
     else:
         outcome = test_runner()
         run_result = outcome.get("run") if isinstance(outcome, Mapping) else None
+        receipt = outcome.get("receipt") if isinstance(outcome, Mapping) else None
         fact = (run_result.fact() if run_result is not None
                 else failed("the test runner returned nothing to read"))
-        report.record("test", fact)
+        extra: Dict[str, Any] = {}
+        if isinstance(receipt, Mapping):
+            extra["exit_code"] = receipt.get("exit_code")
+            extra["log"] = (receipt.get("stdout_diagnostic") or [])[:20]
+        report.record("test", fact, **extra)
     return report
