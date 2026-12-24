@@ -83,10 +83,14 @@ def main() -> int:
         parameters={"path": arguments.asset_path},
         license_dir=Path(arguments.docker_license_dir) if arguments.docker_license_dir else None,
         timeout_s=900.0)
-    if result.status != "ok":
+    if result.status != "ok" or not result.operations:
         print("the Editor did not read the model: %s" % (result.error,), file=sys.stderr)
         return 2
-    reported = result.result
+    operation = result.operations[0]
+    if not operation.ok:
+        print("the Editor refused the import: %s" % (operation.error,), file=sys.stderr)
+        return 2
+    reported = operation.result
     print(json.dumps({key: reported[key] for key in
                       ("asset_path", "name", "transform_count", "mesh_count",
                        "renderer_count", "size_m", "importer")}, indent=2))
