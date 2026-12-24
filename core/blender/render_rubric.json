@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "purpose": "What makes a render of an anatomical asset acceptable, written so a person can read it and a program can check it. Every criterion that can be measured by code says how; the one that cannot says so instead of pretending.",
+  "criteria": [
+    {
+      "id": "material_colour",
+      "question": "Is the surface the colour it is supposed to be, and not white plaster?",
+      "measure": "render.analyze.near_target_fraction_of_subject",
+      "pass_when": "near_target_fraction_of_subject >= 0.25",
+      "failure": "Fewer than a quarter of the subject's own pixels are within 0.12 of the material's target colour: the surface is not the colour it is meant to be. White plaster is the usual cause.",
+      "remedy": "reduce_lighting"
+    },
+    {
+      "id": "no_clipping",
+      "question": "Are any pixels blown out to white?",
+      "measure": "render.analyze.clipped_fraction",
+      "pass_when": "clipped_fraction <= 0.002",
+      "failure": "More than 0.2% of sampled pixels are at or above 0.99 luminance: the highlights are clipped and detail is lost.",
+      "remedy": "reduce_lighting"
+    },
+    {
+      "id": "subject_coverage",
+      "question": "Does the subject fill a sensible part of the frame - neither tiny nor cropped?",
+      "measure": "camera.frame_object.frame_height_fraction and the object's coverage of the frame",
+      "pass_when": "0.45 <= coverage <= 0.92",
+      "failure": "The subject covers less than 45% or more than 92% of the frame height, so it is either lost in the frame or running off it.",
+      "remedy": "reframe_camera"
+    },
+    {
+      "id": "no_stray_geometry",
+      "question": "Is there anything in the render that is not the model?",
+      "measure": "render.analyze.background_fraction and the scene's mesh object count",
+      "pass_when": "mesh_objects == 1 and background_fraction >= 0.30",
+      "failure": "The scene holds more than one mesh object, or the background is not a clean field (fewer than 30% of sampled pixels sit at the corner luminance): stray geometry is in frame.",
+      "remedy": "remove_stray_objects"
+    },
+    {
+      "id": "smooth_surface",
+      "question": "Are the edges smooth rather than faceted?",
+      "measure": "mesh.subdivide polygon count, shade.smooth route, and the polygon count of the source",
+      "pass_when": "the source has fewer than 20000 polygons and has been subdivided at least once, with smooth shading applied",
+      "failure": "The surface is faceted: the source is low-poly and no subdivision or smooth shading has been applied.",
+      "remedy": "subdivide_and_smooth"
+    },
+    {
+      "id": "anatomy_readable",
+      "question": "From the required angle, can a person read the anatomy the render is meant to show?",
+      "measure": "not machine-checkable here",
+      "pass_when": "a vision model, or a person, looking at the image can name the structure and its orientation",
+      "failure": "The anatomy cannot be read from this angle.",
+      "remedy": "change_view",
+      "note": "This one is left to a vision model on purpose. Nothing in this repository measures whether a kidney looks like a kidney, and claiming otherwise would be the exact failure this rubric exists to prevent."
+    }
+  ]
+}

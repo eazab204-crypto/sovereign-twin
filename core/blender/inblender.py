@@ -352,6 +352,259 @@ def object_transform(parameters):
     return {"objects": rows, "applied": bool(parameters.get("apply"))}
 
 
+def material_cleanup(parameters):
+    """One material on every face, and the imported file's own materials gone.
+
+    An imported OBJ arrives with whatever its exporter wrote - `mtl1` and its friends - and those
+    override whatever is assigned afterwards on the faces that kept them. This removes them and
+    puts a single named material on every polygon of every named object, then reports both counts.
+    """
+    keep = parameters.get("keep") or []
+    targets = parameters.get("objects") or [o.name for o in bpy.data.objects if o.type == "MESH"]
+    assigned = 0
+    for name in targets:
+        obj = bpy.data.objects.get(name)
+        if obj is None:
+            raise KeyError("there is no object %r" % (name,))
+        material = bpy.data.materials.get(parameters.get("material", "")) \
+            if parameters.get("material") else None
+        if material is None:
+            raise KeyError("material.cleanup needs a material that exists: %r"
+                           % (parameters.get("material"),))
+        obj.data.materials.clear()
+        obj.data.materials.append(material)
+        for polygon in obj.data.polygons:
+            polygon.material_index = 0
+            assigned += 1
+    removed = []
+    for material in list(bpy.data.materials):
+        if material.name in keep:
+            continue
+        if material.users == 0:
+            removed.append(material.name)
+            bpy.data.materials.remove(material)
+    return {"objects": targets, "faces_assigned": assigned,
+            "materials_removed": removed, "materials_left": [m.name for m in bpy.data.materials]}
+
+
+def shade_smooth(parameters):
+    """Smooth shading with an angle above which edges stay sharp.
+
+    Blender 4.1 removed the mesh's own auto-smooth flag and replaced it with the operator that
+    writes sharp edges from an angle, so both routes are tried and the answer says which one ran.
+    """
+    angle = float(parameters.get("angle_degrees", 60.0))
+    targets = parameters.get("objects") or [o.name for o in bpy.data.objects if o.type == "MESH"]
+    rows = []
+    for name in targets:
+        obj = bpy.data.objects.get(name)
+        if obj is None:
+            raise KeyError("there is no object %r" % (name,))
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.object.select_all(action="DESELECT")
+        obj.select_set(True)
+        route = "mesh.use_auto_smooth"
+        if hasattr(obj.data, "use_auto_smooth"):
+            obj.data.use_auto_smooth = True
+            obj.data.auto_smooth_angle = math.radians(angle)
+            bpy.ops.object.shade_smooth()
+        else:
+            bpy.ops.object.shade_smooth()
+            try:
+                bpy.ops.object.shade_smooth_by_angle(angle=math.radians(angle))
+                route = "object.shade_smooth_by_angle"
+            except (AttributeError, RuntimeError):
+                route = "object.shade_smooth only (no angle operator in this build)"
+        rows.append({"object": obj.name, "angle_degrees": angle, "route": route,
+                     "smooth_faces": sum(1 for p in obj.data.polygons if p.use_smooth)})
+    return {"objects": rows}
+
+
+def mesh_subdivide(parameters):
+    """Catmull-Clark subdivision, applied, with the polygon count before and after."""
+    levels = int(parameters.get("levels", 1))
+    if levels < 0 or levels > 3:
+        raise ValueError("mesh.subdivide takes levels 0 to 3, not %r" % (levels,))
+    targets = parameters.get("objects") or [o.name for o in bpy.data.objects if o.type == "MESH"]
+    rows = []
+    for name in targets:
+        obj = bpy.data.objects.get(name)
+        if obj is None:
+            raise KeyError("there is no object %r" % (name,))
+        before = {"vertices": len(obj.data.vertices), "polygons": len(obj.data.polygons)}
+        if levels:
+            bpy.context.view_layer.objects.active = obj
+            bpy.ops.object.select_all(action="DESELECT")
+            obj.select_set(True)
+            modifier = obj.modifiers.new("Subdivision", "SUBSURF")
+            modifier.subdivision_type = "CATMULL_CLARK"
+            modifier.levels = levels
+            modifier.render_levels = levels
+            bpy.ops.object.modifier_apply(modifier=modifier.name)
+        rows.append({"object": obj.name, "levels": levels, "before": before,
+                     "after": {"vertices": len(obj.data.vertices),
+                               "polygons": len(obj.data.polygons)}})
+    return {"objects": rows}
+
+
+def camera_frame_object(parameters):
+    """Place a camera so a named object fills a fraction of the frame, and centre it there.
+
+    The distance is solved from the object's own bounding box and the camera's field of view, not
+    guessed: the box's diagonal is projected through the lens at a trial distance and the distance
+    is bisected until the projected height matches the fraction asked for.
+    """
+    camera = bpy.data.objects.get(parameters.get("camera", "")) if parameters.get("camera") else \
+        bpy.context.scene.camera
+    if camera is None:
+        raise ValueError("camera.frame_object needs a camera")
+    name = parameters.get("object", "")
+    obj = bpy.data.objects.get(name)
+    if obj is None:
+        raise KeyError("there is no object %r" % (name,))
+    fraction = float(parameters.get("fill", 0.75))
+    angle_degrees = float(parameters.get("angle_degrees", 0.0))
+    elevation = float(parameters.get("elevation", 0.0))
+    scene = bpy.context.scene
+    corners = [obj.matrix_world @ mathutils.Vector(corner) for corner in obj.bound_box]
+    centre = sum(corners, mathutils.Vector()) / len(corners)
+    from bpy_extras.object_utils import world_to_camera_view
+    aspect = scene.render.resolution_y / scene.render.resolution_x
+
+    def place(distance):
+        camera.location = centre + mathutils.Vector((
+            distance * math.sin(angle_degrees), -distance * math.cos(angle_degrees),
+            distance * elevation))
+        camera.rotation_euler = (centre - camera.location).to_track_quat("-Z", "Y").to_euler()
+        bpy.context.view_layer.update()
+
+    def projected_height(distance):
+        place(distance)
+        values = [world_to_camera_view(scene, camera, corner).y for corner in corners]
+        return max(values) - min(values)
+
+    low, high = 0.02, 20.0
+    for _ in range(40):
+        middle = (low + high) / 2.0
+        if projected_height(middle) < fraction:
+            high = middle
+        else:
+            low = middle
+    distance = low
+    place(distance)
+    values_x = [world_to_camera_view(scene, camera, corner).x for corner in corners]
+    values_y = [world_to_camera_view(scene, camera, corner).y for corner in corners]
+    return {"camera": camera.name, "object": obj.name, "distance_m": round(distance, 4),
+            "frame_height_fraction": round(max(values_y) - min(values_y), 4),
+            "centre_offset": [round((max(values_x) + min(values_x)) / 2.0 - 0.5, 4),
+                              round((max(values_y) + min(values_y)) / 2.0 - 0.5, 4)],
+            "lens_mm": camera.data.lens, "aspect": round(aspect, 4)}
+
+
+def render_analyze(parameters):
+    """Measure a rendered image: is the material's colour there, is it blown, is it grey.
+
+    Every pixel of a 1280x720 frame is 3.7 million floats, so the image is sampled on a grid -
+    the stride is reported with the answer, and the numbers are over the sampled pixels only.
+    """
+    path = parameters.get("path", "")
+    if not path or not os.path.isfile(path):
+        raise ValueError("render.analyze needs a path to a file that exists: %r" % (path,))
+    target = parameters.get("target_color", [0.72, 0.32, 0.28])
+    tolerance = float(parameters.get("tolerance", 0.12))
+    stride = max(1, int(parameters.get("stride", 4)))
+    image = bpy.data.images.load(path, check_existing=False)
+    try:
+        width, height = image.size
+        pixels = list(image.pixels)
+    finally:
+        bpy.data.images.remove(image)
+    def _to_srgb(value):
+        value = max(0.0, min(1.0, float(value)))
+        return 12.92 * value if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055
+
+    encoded = [_to_srgb(channel) for channel in target]
+    near = 0
+    near_encoded = 0
+    clipped = 0
+    dark = 0
+    total = 0
+    luminance_total = 0.0
+    luminance_squares = 0.0
+    saturation_total = 0.0
+    colours = set()
+    for y in range(0, height, stride):
+        for x in range(0, width, stride):
+            index = 4 * (y * width + x)
+            r, g, b = pixels[index], pixels[index + 1], pixels[index + 2]
+            total += 1
+            luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            luminance_total += luminance
+            luminance_squares += luminance * luminance
+            if luminance >= 0.99:
+                clipped += 1
+            if luminance <= 0.02:
+                dark += 1
+            highest = max(r, g, b)
+            lowest = min(r, g, b)
+            saturation_total += 0.0 if highest <= 0.0 else (highest - lowest) / highest
+            # The image's pixels may arrive linearised or as stored. Both readings are tested and
+            # both are reported, because guessing which one this Blender build did is how a
+            # correct render gets called white plaster.
+            if (abs(r - target[0]) <= tolerance and abs(g - target[1]) <= tolerance
+                    and abs(b - target[2]) <= tolerance):
+                near += 1
+            if (abs(r - encoded[0]) <= tolerance and abs(g - encoded[1]) <= tolerance
+                    and abs(b - encoded[2]) <= tolerance):
+                near_encoded += 1
+            # And the honest comparison: the pixel encoded the same way the target is.
+            sr, sg, sb = _to_srgb(r), _to_srgb(g), _to_srgb(b)
+            if (abs(sr - encoded[0]) <= tolerance and abs(sg - encoded[1]) <= tolerance
+                    and abs(sb - encoded[2]) <= tolerance):
+                near_encoded += 1
+            colours.add((round(r, 2), round(g, 2), round(b, 2)))
+    mean = luminance_total / total
+    variance = max(0.0, luminance_squares / total - mean * mean)
+    # The four corners, as a tenth of the frame each: a clean field is what a stray object breaks.
+    corner_patch = max(1, min(width, height) // 10)
+    corner_values = []
+    for corner_x, corner_y in ((0, 0), (width - corner_patch, 0), (0, height - corner_patch),
+                               (width - corner_patch, height - corner_patch)):
+        for y in range(corner_y, corner_y + corner_patch, stride):
+            for x in range(corner_x, corner_x + corner_patch, stride):
+                index = 4 * (y * width + x)
+                corner_values.append(0.2126 * pixels[index] + 0.7152 * pixels[index + 1]
+                                     + 0.0722 * pixels[index + 2])
+    corner_mean = sum(corner_values) / len(corner_values) if corner_values else 0.0
+    background = 0
+    subject = 0
+    for y in range(0, height, stride):
+        for x in range(0, width, stride):
+            index = 4 * (y * width + x)
+            luminance = 0.2126 * pixels[index] + 0.7152 * pixels[index + 1] + 0.0722 * pixels[index + 2]
+            if abs(luminance - corner_mean) <= 0.04:
+                background += 1
+            else:
+                subject += 1
+    return {"path": os.path.abspath(path), "width": width, "height": height,
+            "corner_luminance": round(corner_mean, 4),
+            "background_fraction": round(background / total, 4),
+            "subject_pixels": subject,
+            "near_target_fraction_of_subject": round(
+                (max(near, near_encoded) / subject) if subject else 0.0, 4),
+            "sampled_pixels": total, "stride": stride,
+            "target_color": [float(c) for c in target], "tolerance": tolerance,
+            "near_target_fraction": round(max(near, near_encoded) / total, 4),
+            "near_target_fraction_linear": round(near / total, 4),
+            "near_target_fraction_srgb": round(near_encoded / total, 4),
+            "clipped_fraction": round(clipped / total, 4),
+            "near_black_fraction": round(dark / total, 4),
+            "mean_luminance": round(mean, 4),
+            "std_luminance": round(math.sqrt(variance), 4),
+            "mean_saturation": round(saturation_total / total, 4),
+            "distinct_colours": len(colours)}
+
+
 def world_setup(parameters):
     """A world with the colour and strength asked for, and nothing else."""
     world = bpy.data.worlds.get(parameters.get("name", "World")) or bpy.data.worlds.new(
@@ -1837,6 +2090,11 @@ OPERATIONS = {
     "object.transform": object_transform,
     "world.setup": world_setup,
     "mesh.inspect": mesh_inspect,
+    "material.cleanup": material_cleanup,
+    "shade.smooth": shade_smooth,
+    "mesh.subdivide": mesh_subdivide,
+    "camera.frame_object": camera_frame_object,
+    "render.analyze": render_analyze,
 }
 
 

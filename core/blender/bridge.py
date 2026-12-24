@@ -73,6 +73,11 @@ OPERATIONS: Dict[str, str] = {
     "object.transform": "scale, rotate and place named objects",
     "world.setup": "a world with the colour and strength asked for",
     "mesh.inspect": "bounds, vertex and triangle counts, and materials, for named objects",
+    "material.cleanup": "one material on every face, and the imported file's materials gone",
+    "shade.smooth": "smooth shading with an angle above which edges stay sharp",
+    "mesh.subdivide": "Catmull-Clark subdivision, applied, with counts before and after",
+    "camera.frame_object": "solve the camera distance that fills the frame, and centre the subject",
+    "render.analyze": "measure a render: colour match, clipping, saturation, spread, colours",
 }
 
 #: What a response must carry to be read at all.
