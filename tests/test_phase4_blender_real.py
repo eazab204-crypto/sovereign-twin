@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core.blender import anatomy, imaging, objective, recovery
+from core.blender import anatomy, imaging, objective, production, recovery
 from core.blender.bridge import BlenderBridge
 
 BLENDER = os.environ.get("BLENDER_PATH", "")
@@ -327,6 +327,23 @@ class TestRealBlender(unittest.TestCase):
             self.assertEqual(second["status"], "ok")
             self.assertEqual(second["exit_code"], 0)
             self.assertEqual(record["result"]["path"], target)
+
+    def test_the_production_runs_through_ten_specialists_and_completes(self):
+        """The multi-specialist workflow: a plan, ten specialists, one delivered asset."""
+        with tempfile.TemporaryDirectory() as directory:
+            render = str(Path(directory) / "production.png")
+            record = production.run("deliver a production-ready asset", blender=BLENDER,
+                                    render_path=render)
+            self.assertEqual(record["status"], "completed", record.get("stopped_at"))
+            specialists = [step["step"]["specialist"] for step in record["steps"]]
+            self.assertEqual(specialists, ["director", "modelling", "materials", "sculpting",
+                                           "retopology", "uv", "rigging", "animation", "qa",
+                                           "render"])
+            for step in record["steps"]:
+                self.assertEqual(step["status"], "completed", step["step"]["specialist"])
+                self.assertTrue(step["agent"].startswith("blender_"))
+            self.assertTrue(Path(render).is_file())
+            self.assertGreater(Path(render).stat().st_size, 10000)
 
     def test_a_broken_request_is_refused_with_the_tools_own_words(self):
         result = self.bridge.run("object.inspect", {"name": "NoSuchObject"})

@@ -59,6 +59,9 @@ OPERATIONS: Dict[str, str] = {
     "anatomy.import_structures": "keep named structures under one anatomical root",
     "anatomy.measure": "measure named structures against the reference's numbers",
     "asset.import_obj": "import an OBJ part and report what it holds",
+    "uv.unwrap": "unwrap a mesh's UVs and report what the unwrap produced",
+    "mesh.decimate": "reduce a mesh's triangles and report what it cost",
+    "mesh.repair": "fill holes and fix normals, before and after",
 }
 
 #: What a response must carry to be read at all.

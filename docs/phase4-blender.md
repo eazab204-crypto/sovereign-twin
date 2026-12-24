@@ -418,3 +418,33 @@ surface model are different measurements of different populations. The body heig
 The source meshes are **not watertight** (530 and 3480 non-manifold edges). That is a QA finding
 for the retopology and validation specialist, not something to hide: a complete anatomical shape
 and a clean mesh are two different claims.
+
+## Fourteen specialists, and a production that runs through ten of them
+
+`core/agents/teams/blender_specialists.py` holds the roster. Each specialist declares a
+responsibility, the operations it runs, and a check that decides whether its own work is done -
+and the checks differ because the responsibilities do. A materials specialist that returned the
+same shape as the rigging specialist would be a label; a unit test refuses a roster where two
+roles share a responsibility, a capability, or an operation sequence, and refuses any role whose
+check passes on an empty result.
+
+`core/blender/production.py` is the workflow: the director plans, ten specialists work in one
+Blender, and each step's evidence is kept with the specialist that produced it.
+
+```
+1 director    completed  plan only
+2 modelling   completed  mesh + subdivision
+3 materials   completed  Principled BSDF present
+4 sculpting   completed  a smoothing modifier on the surface
+5 retopology  completed  decimated, no degenerate faces
+6 uv          completed  UV islands inside the unit square
+7 rigging     completed  armature bound to the mesh
+8 animation   completed  an action with curves
+9 qa          completed  manifold, no loose vertices, no degenerate faces
+10 render     completed  a frame with shading in it
+```
+
+The roster also includes the four specialists this production does not use - anatomy, imaging,
+geometry nodes and physics - each with its own operations and check, exercised by the tests
+rather than by this one run. Saying so is the point: a fourteen-role roster is not fourteen
+roles of evidence.

@@ -1087,6 +1087,91 @@ def asset_import_fbx(parameters):
 
 
 
+
+def uv_unwrap(parameters):
+    """Unwrap a mesh's UVs and report what the unwrap actually produced."""
+    name = parameters.get("name", "")
+    obj = bpy.data.objects.get(name)
+    if obj is None or obj.type != "MESH":
+        raise KeyError("there is no mesh named %r" % (name,))
+    bpy.context.view_layer.objects.active = obj
+    for other in bpy.context.selected_objects:
+        other.select_set(False)
+    obj.select_set(True)
+    if not obj.data.uv_layers:
+        obj.data.uv_layers.new(name="UVMap")
+    method = parameters.get("method", "SMART_PROJECT")
+    if method == "SMART_PROJECT":
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.uv.smart_project(angle_limit=float(parameters.get("angle_limit", 66.0)),
+                                 island_margin=float(parameters.get("island_margin", 0.02)))
+        bpy.ops.object.mode_set(mode="OBJECT")
+    else:
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.uv.unwrap(method=method,
+                          margin=float(parameters.get("island_margin", 0.02)))
+        bpy.ops.object.mode_set(mode="OBJECT")
+    layer = obj.data.uv_layers.active
+    coordinates = [0.0] * (len(layer.data) * 2)
+    layer.data.foreach_get("uv", coordinates)
+    us = coordinates[0::2]
+    vs = coordinates[1::2]
+    inside = sum(1 for u, v in zip(us, vs) if 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0)
+    return {"object": obj.name, "method": method, "layers": [l.name for l in obj.data.uv_layers],
+            "loops": len(layer.data), "inside_unit_square": inside,
+            "fraction_inside": round(inside / max(1, len(layer.data)), 4),
+            "u_range": [round(min(us), 4), round(max(us), 4)] if us else [0, 0],
+            "v_range": [round(min(vs), 4), round(max(vs), 4)] if vs else [0, 0]}
+
+
+def mesh_decimate(parameters):
+    """Reduce a mesh's triangles and report what the reduction cost."""
+    name = parameters.get("name", "")
+    obj = bpy.data.objects.get(name)
+    if obj is None or obj.type != "MESH":
+        raise KeyError("there is no mesh named %r" % (name,))
+    ratio = float(parameters.get("ratio", 0.5))
+    if not 0.0 < ratio <= 1.0:
+        raise ValueError("ratio must be in (0, 1], not %r" % (ratio,))
+    before = {"vertices": len(obj.data.vertices), "polygons": len(obj.data.polygons)}
+    modifier = obj.modifiers.new(name="Decimate", type="DECIMATE")
+    modifier.ratio = ratio
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.modifier_apply(modifier=modifier.name)
+    after = {"vertices": len(obj.data.vertices), "polygons": len(obj.data.polygons)}
+    return {"object": obj.name, "ratio": ratio, "before": before, "after": after,
+            "kept_fraction": round(after["polygons"] / max(1, before["polygons"]), 4)}
+
+
+def mesh_repair(parameters):
+    """Fill holes and fix normals, then report what the mesh looks like now.
+
+    A published anatomical part is often not watertight. This is the repair step, and it
+    reports the count before and after rather than declaring the mesh clean.
+    """
+    name = parameters.get("name", "")
+    obj = bpy.data.objects.get(name)
+    if obj is None or obj.type != "MESH":
+        raise KeyError("there is no mesh named %r" % (name,))
+    before = _mesh_integrity(obj)
+    bpy.context.view_layer.objects.active = obj
+    for other in bpy.context.selected_objects:
+        other.select_set(False)
+    obj.select_set(True)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.mesh.remove_doubles(threshold=float(parameters.get("merge_mm", 0.001)) / MM)
+    bpy.ops.mesh.normals_make_consistent(inside=False)
+    if parameters.get("fill_holes", True):
+        bpy.ops.mesh.fill_holes(sides=int(parameters.get("max_hole_edges", 8)))
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.context.view_layer.update()
+    after = _mesh_integrity(obj)
+    return {"object": obj.name, "before": before, "after": after,
+            "fixed": before["non_manifold_edges"] - after["non_manifold_edges"]}
+
 def asset_import_obj(parameters):
     """Import an OBJ part and report what it holds, in millimetres."""
     path = parameters.get("path", "")
@@ -1227,6 +1312,9 @@ OPERATIONS = {
     "anatomy.import_structures": anatomy_import_structures,
     "anatomy.measure": anatomy_measure,
     "asset.import_obj": asset_import_obj,
+    "uv.unwrap": uv_unwrap,
+    "mesh.decimate": mesh_decimate,
+    "mesh.repair": mesh_repair,
 }
 
 
