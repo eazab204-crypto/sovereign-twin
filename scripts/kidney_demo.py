@@ -97,9 +97,15 @@ def measure(path: Path) -> dict:
 def geometry(parts: Path) -> dict:
     """The four parts as Blender vertices and faces, in metres, moved to the origin."""
     out = {}
-    for name, part in PARTS.items():
-        vertices, faces = load_obj(str(parts / (part["fj"] + ".obj")))
-        centre = (vertices.min(axis=0) + vertices.max(axis=0)) / 2.0
+    # One centre for the whole unit, not one per part: the kidneys and the ureters are placed
+    # relative to each other in the source's frame, and centring each part separately stacked
+    # them on top of each other. The first renders showed one kidney with both ureters through
+    # it, which is what that bug looks like.
+    loaded = {name: load_obj(str(parts / (part["fj"] + ".obj")))
+              for name, part in PARTS.items()}
+    every = np.concatenate([vertices for vertices, _ in loaded.values()])
+    centre = (every.min(axis=0) + every.max(axis=0)) / 2.0
+    for name, (vertices, faces) in loaded.items():
         moved = (vertices - centre) * 0.001
         out[name] = {"vertices": [[round(float(v), 6) for v in point] for point in moved],
                      "faces": [[int(i) for i in face] for face in faces],

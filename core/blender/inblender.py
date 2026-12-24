@@ -235,6 +235,12 @@ def scene_studio(parameters):
             bsdf.inputs["Roughness"].default_value = 0.65
         backdrop.data.materials.append(material)
 
+    if parameters.get("even"):
+        # The anatomical rig: a large key front-left, a big fill, a soft top light and no rim.
+        # Its job is that a reader can see the form, not that the frame is dramatic.
+        for existing in [item for item in bpy.data.objects
+                         if item.name in ("Studio_Key", "Studio_Fill", "Studio_Rim")]:
+            bpy.data.objects.remove(existing, do_unlink=True)
     lights = []
     for name, kind, location, energy, size in (
             ("Studio_Key", "AREA", (0.28, -0.30, 0.30), float(parameters.get("key", 45.0)),
@@ -243,6 +249,8 @@ def scene_studio(parameters):
              float(parameters.get("fill_size", 0.35))),
             ("Studio_Rim", "AREA", (0.02, 0.34, 0.22), float(parameters.get("rim", 30.0)),
              float(parameters.get("rim_size", 0.18)))):
+        if parameters.get("even") and name == "Studio_Rim":
+            continue
         existing = bpy.data.objects.get(name)
         if existing is not None:
             bpy.data.objects.remove(existing, do_unlink=True)
@@ -1319,6 +1327,28 @@ def mesh_decimate(parameters):
             "kept_fraction": round(after["polygons"] / max(1, before["polygons"]), 4)}
 
 
+def mesh_shade_smooth(parameters):
+    """Smooth shading on the whole mesh, and what the normals look like afterwards.
+
+    An imported OBJ arrives flat-shaded: every polygon has its own normal, so a surface with 1497
+    vertices renders as facets at any focal length a product shot uses. Smooth shading is a
+    rendering decision, not a change to the geometry, and the vertex count is unchanged.
+    """
+    name = parameters.get("name", "")
+    obj = bpy.data.objects.get(name)
+    if obj is None or obj.type != "MESH":
+        raise KeyError("there is no mesh named %r" % (name,))
+    mesh = obj.data
+    for polygon in mesh.polygons:
+        polygon.use_smooth = True
+    mesh.update()
+    return {"object": obj.name, "polygons_smoothed": len(mesh.polygons),
+            "vertices": len(mesh.vertices),
+            "autosmooth": bool(getattr(mesh, "use_auto_smooth", False)),
+            "note": ("smooth shading changes normals, not geometry: the vertex and polygon "
+                     "counts are the same as before")}
+
+
 def mesh_duplicate(parameters):
     """Copy a mesh object under a new name, so a dense original can survive its own reduction."""
     name = parameters.get("name", "")
@@ -1795,6 +1825,7 @@ OPERATIONS = {
     "scene.studio": scene_studio,
     "bake.maps": bake_maps,
     "mesh.duplicate": mesh_duplicate,
+    "mesh.shade_smooth": mesh_shade_smooth,
     "lod.build": lod_build,
     "mesh.decimate": mesh_decimate,
     "mesh.repair": mesh_repair,

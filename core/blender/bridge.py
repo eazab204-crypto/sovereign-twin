@@ -65,6 +65,7 @@ OPERATIONS: Dict[str, str] = {
     "scene.studio": "a backdrop, three lights, Cycles, denoise and AgX rather than a grey void",
     "bake.maps": "bake normal, AO and colour from a high mesh onto a low one",
     "mesh.duplicate": "copy a mesh under a new name, keeping the original",
+    "mesh.shade_smooth": "smooth shading on the whole mesh, and what changed",
     "lod.build": "build LOD levels and measure the shape each level cost",
     "mesh.decimate": "reduce a mesh's triangles and report what it cost",
     "mesh.repair": "fill holes and fix normals, before and after",
