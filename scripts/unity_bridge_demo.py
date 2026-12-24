@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Drive a Unity project through the bridge, end to end, and print what came back.
+
+This is the demonstration the phase is judged on, in the smallest honest form: the host
+writes a request, Unity's own ``-executeMethod`` entry point runs inside the Editor, the
+Editor writes a response, and the host prints what it found with the provenance of every
+fact. It works the same way against the stand-in, and ``--require-editor`` is how a CI job
+refuses to accept the stand-in's word as evidence about a real Editor.
+
+Exit codes: 0 when every operation answered ok; 3 when no Editor is available; 4 when an
+operation failed or was unsupported; 5 when only the stand-in answered and
+``--require-editor`` was asked for.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from core.unity.bridge import bridge_for  # noqa: E402
+from core.unity.provenance import VERIFIED  # noqa: E402
+
+OPERATIONS = (
+    ("project.info", {}),
+    ("scene.inspect", {"scene": "Assets/Scenes/Main.unity"}),
+    ("prefab.inspect", {"prefab": "Assets/Prefabs/Player.prefab"}),
+)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--project", default="fixtures/unity-mini")
+    parser.add_argument("--stand-in", action="store_true",
+                        help="use the stand-in instead of a real Editor")
+    parser.add_argument("--require-editor", action="store_true",
+                        help="fail unless a real Unity Editor answered")
+    parser.add_argument("--json", action="store_true", help="print the raw results as JSON")
+    parser.add_argument("--timeout", type=float, default=900.0)
+    args = parser.parse_args(argv)
+
+    project = Path(args.project)
+    stand_in = ROOT / "tools" / "unity_standin.py" if args.stand_in else None
+    bridge = bridge_for(project, stand_in=stand_in)
+
+    results = []
+    for operation, parameters in OPERATIONS:
+        result = bridge.run(operation, parameters=parameters, timeout_s=args.timeout)
+        results.append((operation, result))
+
+    if args.json:
+        print(json.dumps([{"operation": name, "result": result.as_dict()}
+                          for name, result in results], indent=2))
+    else:
+        first = results[0][1]
+        print(f"implementation: {first.implementation}")
+        print(f"unity version:  {first.unity_version or '(not reported)'}")
+        print(f"provenance:     {first.provenance}")
+        print(f"command:        {' '.join(bridge.command_line())}")
+        for name, result in results:
+            print(f"\n{name}: {result.status}" + (f" — {result.error}" if result.error else ""))
+            operation = result.operation(name)
+            if operation is None or not operation.ok:
+                continue
+            payload = operation.result
+            if name == "project.info":
+                print(f"  {payload.get('assets', '?')} assets, "
+                      f"{len(payload.get('build_scenes', []))} build scene(s)")
+            elif name == "scene.inspect":
+                print(f"  {payload.get('path', '')}")
+                for line in payload.get("hierarchy", []):
+                    print(f"    {line}")
+            elif name == "prefab.inspect":
+                print(f"  {payload.get('path', '')}")
+                for line in payload.get("hierarchy", []):
+                    print(f"    {line}")
+                for override in payload.get("overrides", []):
+                    print(f"    override {override.get('property_path')} = {override.get('value')}")
+
+    statuses = {name: result.status for name, result in results}
+    if all(status == "unavailable" for status in statuses.values()):
+        print("\nno Unity Editor is available here, so nothing was executed", file=sys.stderr)
+        return 3
+    if args.require_editor and results[0][1].provenance != VERIFIED:
+        print(f"\n--require-editor was asked for and the provenance is "
+              f"{results[0][1].provenance}: only the stand-in answered", file=sys.stderr)
+        return 5
+    if any(status != "ok" for status in statuses.values()):
+        print(f"\nnot every operation answered ok: {statuses}", file=sys.stderr)
+        return 4
+    print("\nevery operation answered ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

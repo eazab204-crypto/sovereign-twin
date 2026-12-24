@@ -1,0 +1,146 @@
+name: Unity
+
+# The real Editor, on a real machine, for the fixture project in this tree.
+#
+# Two jobs, both about the same question: does anything here actually work inside Unity?
+# `editmode` runs the fixture's EditMode tests through GameCI's own runner, which is the
+# supported way to get a licensed Editor on a hosted runner. `bridge` runs this project's
+# own host code against a real Editor through -executeMethod, so the contract in
+# core/unity/bridge.py is exercised against Unity and not only against the stand-in.
+#
+# Both need UNITY_EMAIL and UNITY_PASSWORD as repository secrets, and both say so plainly
+# when they are missing rather than skipping quietly: a skipped leg reads as a pass to
+# someone who does not know what it was supposed to do.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main", "phase-3-unity-workforce"]
+    paths:
+      - ".github/workflows/unity.yml"
+      - "fixtures/unity-mini/**"
+      - "core/unity/**"
+      - "core/host/engines.py"
+      - "tools/unity_standin.py"
+      - "scripts/unity_bridge_demo.py"
+      - "tests/test_phase3_unity_bridge.py"
+      - "tests/test_phase3_unity_inspection.py"
+      - "requirements.txt"
+
+concurrency:
+  group: unity-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    # One job decides whether the two secrets exist, so both real jobs say the same thing
+    # when they do not, and neither of them prints a value.
+    name: The two secrets Unity needs
+    runs-on: ubuntu-latest
+    outputs:
+      present: ${{ steps.check.outputs.present }}
+    steps:
+      - name: Check UNITY_EMAIL and UNITY_PASSWORD exist
+        id: check
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          missing=""
+          if [ -z "${UNITY_EMAIL}" ]; then missing="${missing} UNITY_EMAIL"; fi
+          if [ -z "${UNITY_PASSWORD}" ]; then missing="${missing} UNITY_PASSWORD"; fi
+          if [ -n "${missing}" ]; then
+            echo "::error::Unity cannot be activated without these repository secrets:${missing}. Add each one at Settings > Secrets and variables > Actions > New repository secret, with exactly that name, then run this workflow again. Until they exist, every claim about real Editor execution in Phase 3 is unverified."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "UNITY_EMAIL and UNITY_PASSWORD are present. Their values are never printed."
+          echo "present=true" >> "$GITHUB_OUTPUT"
+
+  editmode:
+    name: EditMode tests in the fixture
+    needs: secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+
+      - name: Cache the Unity Library
+        uses: actions/cache@v4
+        with:
+          path: fixtures/unity-mini/Library
+          key: unity-library-${{ hashFiles('fixtures/unity-mini/Assets/**', 'fixtures/unity-mini/Packages/**', 'fixtures/unity-mini/ProjectSettings/**') }}
+          restore-keys: unity-library-
+
+      - name: Run the EditMode tests
+        uses: game-ci/unity-test-runner@v4.4.1
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: fixtures/unity-mini
+          unityVersion: 2022.3.22f1
+          testMode: editmode
+          artifactsPath: unity-test-results
+          githubToken: ${{ secrets.GITHUB_TOKEN }}
+          checkName: EditMode
+
+      - name: Keep the test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unity-editmode-results
+          path: unity-test-results
+          if-no-files-found: warn
+
+  bridge:
+    name: The bridge, driven by this project's own code
+    needs: secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache the Unity Library
+        uses: actions/cache@v4
+        with:
+          path: fixtures/unity-mini/Library
+          key: unity-library-bridge-${{ hashFiles('fixtures/unity-mini/Assets/**', 'fixtures/unity-mini/Packages/**', 'fixtures/unity-mini/ProjectSettings/**') }}
+          restore-keys: unity-library-bridge-
+
+      - name: Activate the Editor, then run the bridge inside it
+        # The Editor lives in the GameCI image, so this step is a container: activate once
+        # with the two secrets, then run this repository's host code, which builds the
+        # request, calls -executeMethod and reads the response. The activation log goes to
+        # a file inside the container and is never uploaded; GitHub masks the values in any
+        # line that reaches this log.
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          docker run --rm \
+            --env UNITY_EMAIL \
+            --env UNITY_PASSWORD \
+            --volume "$PWD":/project \
+            --workdir /project \
+            unityci/editor:ubuntu-2022.3.22f1-base-4.0.0 \
+            bash -lc '
+              set -euo pipefail
+              export UNITY_PATH=/opt/unity/Editor/Unity
+              echo "editor: $($UNITY_PATH -version 2>/dev/null || echo unknown)"
+              "$UNITY_PATH" -batchmode -quit -nographics \
+                -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" \
+                -projectPath fixtures/unity-mini -logFile /tmp/activation.log
+              echo "activation exit: $?"
+              tail -n 20 /tmp/activation.log || true
+              python3 -m pip install --quiet -r requirements.txt
+              python3 scripts/unity_bridge_demo.py --project fixtures/unity-mini --require-editor
+            '
+
+      - name: If the bridge step failed, show the Editor log
+        if: failure()
+        run: |
+          echo "The bridge step failed. Its output above is the host's; Unity's own log is"
+          echo "inside the container and is not kept, because it holds the account name."

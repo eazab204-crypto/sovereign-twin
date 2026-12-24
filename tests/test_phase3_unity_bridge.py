@@ -231,5 +231,34 @@ class TestTheStandInIsConfiguredAsOne(unittest.TestCase):
         self.assertIn("no evidence at all about the project", body["notice"])
 
 
+class TestTheDemonstrationScript(unittest.TestCase):
+    """The demo is what a report quotes, so its exit codes are part of the contract."""
+
+    def run_demo(self, *arguments: str):
+        return subprocess.run([sys.executable, str(ROOT / "scripts" / "unity_bridge_demo.py"),
+                               *arguments], capture_output=True, text=True, timeout=120)
+
+    def test_the_stand_in_run_succeeds_and_prints_the_hierarchy(self):
+        completed = self.run_demo("--stand-in")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("Main Camera [Camera, AudioListener]", completed.stdout)
+        self.assertIn("Player [PlayerController, Rigidbody, CapsuleCollider]", completed.stdout)
+        self.assertIn("provenance:     inferred", completed.stdout)
+
+    def test_require_editor_refuses_a_stand_in_answer(self):
+        completed = self.run_demo("--stand-in", "--require-editor")
+        self.assertEqual(completed.returncode, 5, completed.stdout)
+        self.assertIn("only the stand-in answered", completed.stderr)
+
+    def test_with_no_editor_configured_it_says_so_instead_of_claiming_anything(self):
+        with tempfile.TemporaryDirectory() as workspace:
+            env = {key: value for key, value in os.environ.items()
+                   if key not in ("UNITY_PATH", "HOST_UNITY_PATH")}
+            completed = subprocess.run([sys.executable, str(ROOT / "scripts" / "unity_bridge_demo.py")],
+                                       capture_output=True, text=True, timeout=120, env=env)
+        self.assertEqual(completed.returncode, 3, completed.stdout + completed.stderr)
+        self.assertIn("no Unity Editor is available here", completed.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
