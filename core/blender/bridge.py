@@ -54,6 +54,7 @@ OPERATIONS: Dict[str, str] = {
     "render.verify": "read a rendered PNG back and say what is in it",
     "anatomy.build": "build the anatomical structures a sourced plan names",
     "anatomy.validate": "measure them against the numbers they were built from",
+    "imaging.mesh": "bring a reconstructed surface into Blender with its provenance",
 }
 
 #: What a response must carry to be read at all.

@@ -1018,6 +1018,47 @@ def anatomy_validate(parameters):
                         "anatomical validation and never expert approval")}
 
 
+
+def imaging_mesh(parameters):
+    """Bring a reconstructed surface into Blender, with its provenance on the object.
+
+    The mesh arrives as points and faces because the reconstruction ran on the host: a
+    surface extracted from a voxel mask is data, and Blender's job is to hold it as a real
+    object that can be inspected, refined further and exported. The source and the limitation
+    are written onto the object, so a .blend opened later still says what it was made from.
+    """
+    reconstruction = parameters.get("reconstruction") or {}
+    points = reconstruction.get("vertices") or []
+    faces = reconstruction.get("faces") or []
+    if not points or not faces:
+        raise ValueError("imaging.mesh needs a reconstruction with vertices and faces")
+    name = parameters.get("name", "Reconstruction")
+    if bpy.data.objects.get(name) is not None:
+        raise KeyError("an object named %r already exists" % (name,))
+
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata([tuple(float(value) for value in point) for point in points], [], faces)
+    mesh.update()
+    obj = bpy.data.objects.new(name, mesh)
+    _collection(parameters.get("collection") or "Imaging").objects.link(obj)
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(mesh)
+    bm.free()
+    mesh.update()
+
+    obj["source"] = str(reconstruction.get("source", ""))
+    limitation = reconstruction.get("limitation") or {}
+    obj["limitation"] = str(limitation.get("statement", ""))
+    obj["patient_data"] = bool(limitation.get("patient_data", False))
+    bpy.context.view_layer.objects.active = obj
+    bpy.context.view_layer.update()
+    return {"object": obj.name, "vertices": len(mesh.vertices), "faces": len(mesh.polygons),
+            "source": obj["source"], "patient_data": obj["patient_data"],
+            "limitation": obj["limitation"],
+            "validation": reconstruction.get("validation") or {}}
+
 #: Which measured extent answers which reference dimension. Anything not here is reported as
 #: not checked rather than quietly passed.
 _AXIS_FOR = {
@@ -1054,6 +1095,7 @@ OPERATIONS = {
     "render.verify": render_verify,
     "anatomy.build": anatomy_build,
     "anatomy.validate": anatomy_validate,
+    "imaging.mesh": imaging_mesh,
 }
 
 

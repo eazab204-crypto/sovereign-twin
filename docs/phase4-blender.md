@@ -206,3 +206,45 @@ no reference mask there is no honest Dice coefficient or Hausdorff distance to c
 "Expert reviewed" is not claimed because no anatomist has seen it. The record also carries the
 source's own limitation - the pooled population is mostly Asian (n = 1076 of 1481), which the
 authors say may bias the values, and a pooled mean is not one patient's anatomy.
+
+## Imaging reconstruction, and where it stops (acceptance I)
+
+`core/blender/imaging.py` runs the workflow the brief lists - spatial metadata, segmentation,
+surface extraction, mesh refinement, Blender integration, validation - and `imaging.mesh`
+brings the result into Blender as an object that carries its provenance.
+
+What it was run on, said first because it is the part that matters: **a synthetic phantom, not
+a patient.** No DICOM or NIfTI reader is installed in this environment, and no imaging dataset
+with a licence this project could record was available. The brief allows for that and asks for
+the exact limitation rather than a claimed reconstruction, so `LIMITATION` travels with every
+result and names the four steps that were not executed: reading real DICOM or NIfTI, correcting
+orientation from a real affine, segmenting real tissue, and validating against reference masks.
+
+The phantom is a sphere of radius 12 mm with a denser core of radius 6 mm, so its true surface
+is known by construction rather than estimated. Through the pipeline:
+
+```
+metadata: 40 x 40 x 40 voxels, spacing 1.0 mm, orientation determinant 1.0
+segmentation: 7208 voxels selected, Dice against ground truth 1.0
+surface: 2690 vertices, 2688 faces; Hausdorff to the true sphere 1.668 mm
+refinement: 3 Laplacian iterations; Hausdorff 1.124 mm
+```
+
+The Dice of 1.0 is not a result worth quoting as accuracy: the segmentation is a threshold on a
+field this code generated, so it is the easiest possible version of the problem, and the record
+says so. The number that carries information is the geometric one - the block surface sits
+1.668 mm from the true sphere at its worst point, and smoothing pulls that to 1.124 mm.
+
+In Blender the reconstructed surface is a real object, and the mesh checks agree:
+
+```
+imaging.mesh: Reconstruction, 2690 vertices, 2688 faces, patient_data False
+mesh.validate: non_manifold_edges 0, loose_vertices 0, degenerate_faces 0
+```
+
+The object carries `source`, `limitation` and `patient_data` as properties, so a `.blend`
+opened later still says what it was made from and what it is not.
+
+The refusals that make the workflow usable on real data are tested too: a volume with no voxel
+spacing, a left-handed orientation (determinant below zero, which mirrors the anatomy) and a
+grid that disagrees with its own data are each rejected with the field named.

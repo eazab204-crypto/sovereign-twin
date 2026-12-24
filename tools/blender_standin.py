@@ -63,7 +63,7 @@ def answer(operation, parameters):
                 "engine": "BLENDER_EEVEE_NEXT", "resolution": [64, 64]}
     if operation in ("nodes.procedural", "nodes.set", "nodes.inspect",
                      "simulation.rigid_body", "simulation.cloth", "render.verify",
-                     "anatomy.build", "anatomy.validate"):
+                     "anatomy.build", "anatomy.validate", "imaging.mesh"):
         # A stand-in that invented a vertex count or a trajectory would be worse than no
         # answer: those numbers are the whole evidence for procedural generation, simulation
         # and rendering. It refuses, and the refusal is what a test asserts.

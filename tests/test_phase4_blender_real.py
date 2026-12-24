@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core.blender import anatomy
+from core.blender import anatomy, imaging
 from core.blender.bridge import BlenderBridge
 
 BLENDER = os.environ.get("BLENDER_PATH", "")
@@ -242,6 +242,38 @@ class TestRealBlender(unittest.TestCase):
         result = self.bridge.run("anatomy.build", {"plan": plan})
         self.assertEqual(result.status, "failed")
         self.assertIn("no reference", result.error)
+
+    def test_the_reconstructed_surface_reaches_blender_as_a_sound_mesh(self):
+        """I. Imaging: the extracted surface arrives as a real object, and Blender agrees.
+
+        The reconstruction ran on the host from a synthetic phantom, because no patient
+        dataset with a recordable licence was available here. What this test proves is the
+        integration step and the geometry: a watertight manifold of the phantom's size, with
+        the source and the limitation written onto the object itself.
+        """
+        reconstruction = imaging.reconstruct()
+        result = self.bridge.run_many([
+            ("imaging.mesh", {"reconstruction": {
+                "vertices": reconstruction["vertices"], "faces": reconstruction["faces"],
+                "source": reconstruction["source"], "limitation": reconstruction["limitation"],
+                "validation": reconstruction["validation"]}}),
+            ("mesh.validate", {"name": "Reconstruction"}),
+            ("object.inspect", {"name": "Reconstruction"}),
+        ], empty_scene=True)
+        self.assertEqual(result.status, "ok", result.error)
+        built = result.steps[0]["result"]
+        checked = result.steps[1]["result"]
+        self.assertFalse(built["patient_data"])
+        self.assertIn("synthetic phantom", built["source"])
+        self.assertEqual(checked["non_manifold_edges"], 0)
+        self.assertEqual(checked["loose_vertices"], 0)
+        self.assertEqual(checked["degenerate_faces"], 0)
+        # The object Blender holds is the surface the host extracted, vertex for vertex, and
+        # the deviation from the phantom's true radius is the one the host measured.
+        self.assertEqual(built["vertices"], len(reconstruction["vertices"]))
+        self.assertEqual(built["faces"], len(reconstruction["faces"]))
+        self.assertLess(built["validation"]["hausdorff_after_mm"], 1.5)
+        self.assertTrue(built["validation"]["improved"])
 
     def test_a_broken_request_is_refused_with_the_tools_own_words(self):
         result = self.bridge.run("object.inspect", {"name": "NoSuchObject"})
