@@ -38,6 +38,12 @@ OPERATIONS: Dict[str, str] = {
     "scene.save": "write the file, and say where and how big",
     "scene.open": "open a file, and say what is in it",
     "render.still": "render one frame to a path, and say what was written",
+    "mesh.create": "build a mesh from a primitive, with the parameters asked for",
+    "modifier.add": "add a modifier and the settings it was given",
+    "material.create": "make a Principled BSDF material and optionally assign it",
+    "armature.create": "build a bone chain",
+    "object.bind": "bind a mesh to an armature with an Armature modifier",
+    "action.create": "keyframe a property and report the action that now exists",
 }
 
 #: What a response must carry to be read at all.
@@ -153,16 +159,30 @@ class BlenderBridge:
 
     def run(self, operation: str, parameters: Optional[Mapping[str, Any]] = None,
             timeout_s: Optional[float] = None) -> BridgeResult:
-        if operation not in OPERATIONS:
-            raise BridgeError(f"unknown operation {operation!r}; this bridge answers "
-                              f"{sorted(OPERATIONS)}")
+        return self.run_many([(operation, parameters)], timeout_s=timeout_s)
+
+    def run_many(self, steps, timeout_s: Optional[float] = None,
+                 empty_scene: bool = False) -> BridgeResult:
+        """Run a sequence of operations in one Blender, in order.
+
+        A workflow is a sequence because the alternative is a fresh empty scene per step:
+        an object made by one call would not exist for the next.
+        """
+        steps = [(name, dict(params or {})) for name, params in steps]
+        for name, _ in steps:
+            if name not in OPERATIONS:
+                raise BridgeError(f"unknown operation {name!r}; this bridge answers "
+                                  f"{sorted(OPERATIONS)}")
+        operation = steps[0][0] if steps else ""
         timeout = self.timeout_s if timeout_s is None else timeout_s
         with tempfile.TemporaryDirectory() as directory:
             request_path = Path(directory) / "request.json"
             response_path = Path(directory) / "response.json"
-            request_path.write_text(json.dumps({"operation": operation,
-                                                "parameters": dict(parameters or {})},
-                                               indent=2), encoding="utf-8")
+            request_path.write_text(json.dumps(
+                {"empty_scene": bool(empty_scene),
+                 "operations": [{"operation": name, "parameters": params}
+                                for name, params in steps]},
+                indent=2), encoding="utf-8")
             command = self.command(request_path, response_path)
             completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
             receipt = {

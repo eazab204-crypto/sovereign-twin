@@ -51,6 +51,28 @@ class TestTheContract(unittest.TestCase):
         self.assertIn("Nothing", result.error)
 
 
+class TestASequence(unittest.TestCase):
+    def test_a_sequence_runs_in_one_blender_and_reports_each_step(self):
+        bridge = BlenderBridge(stand_in=STAND_IN)
+        result = bridge.run_many([("mesh.create", {"primitive": "sphere"}),
+                                  ("scene.inspect", {})])
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.implementation, "stand-in")
+
+    def test_an_unknown_step_in_a_sequence_is_refused_before_anything_runs(self):
+        bridge = BlenderBridge(stand_in=STAND_IN)
+        with self.assertRaises(BridgeError) as caught:
+            bridge.run_many([("mesh.create", {}), ("scene.destroy", {})])
+        self.assertIn("scene.destroy", str(caught.exception))
+
+    def test_a_failing_step_stops_the_sequence(self):
+        bridge = BlenderBridge(stand_in=STAND_IN)
+        result = bridge.run_many([("object.inspect", {"name": "Nothing"}),
+                                  ("scene.save", {"path": "/tmp/x.blend"})])
+        self.assertEqual(result.status, "failed")
+        self.assertIn("Nothing", result.error)
+
+
 class TestTheCommand(unittest.TestCase):
     def test_the_command_names_the_script_and_passes_the_two_paths_after_a_separator(self):
         bridge = BlenderBridge(executable="/usr/bin/true")

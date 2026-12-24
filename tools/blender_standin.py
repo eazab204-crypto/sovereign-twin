@@ -54,10 +54,24 @@ def answer(operation, parameters):
         return {"path": parameters.get("path", ""), "size": 0}
     if operation == "scene.open":
         return {"path": parameters.get("path", ""), "objects": 1}
+    if operation in ("mesh.create", "modifier.add", "material.create", "armature.create",
+                     "object.bind", "action.create"):
+        return {"object": parameters.get("name") or parameters.get("object") or "Cube",
+                "primitive": parameters.get("primitive", "cube"), "stand_in": True}
     if operation == "render.still":
         return {"path": parameters.get("path", ""), "exists": False, "size": 0,
                 "engine": "BLENDER_EEVEE_NEXT", "resolution": [64, 64]}
     raise KeyError("unknown operation %r" % (operation,))
+
+
+def _step(operation, parameters):
+    entry = {"operation": operation, "status": "ok", "result": {}, "error": ""}
+    try:
+        entry["result"] = answer(operation, parameters or {})
+    except Exception as failure:
+        entry["status"] = "failed"
+        entry["error"] = "%s: %s" % (type(failure).__name__, failure)
+    return entry
 
 
 def main(argv):
@@ -65,18 +79,25 @@ def main(argv):
     request_path, response_path = arguments[0], arguments[1]
     with open(request_path, "r", encoding="utf-8") as handle:
         request = json.load(handle)
-    operation = request.get("operation", "")
-    response = {"operation": operation, "implementation": "stand-in",
-                "blender_version": "stand-in", "status": "ok", "result": {}, "error": ""}
-    try:
-        response["result"] = answer(operation, request.get("parameters") or {})
-    except Exception as failure:
-        response["status"] = "failed"
-        response["error"] = "%s: %s" % (type(failure).__name__, failure)
+    steps = request.get("operations") or [{"operation": request.get("operation", ""),
+                                           "parameters": request.get("parameters") or {}}]
+    entries = []
+    for step in steps:
+        entry = _step(step.get("operation", ""), step.get("parameters"))
+        entries.append(entry)
+        print("sovereign-twin blender stand-in: %s -> %s"
+              % (entry["operation"], entry["status"]))
+        if entry["status"] != "ok":
+            break
+    status = "ok" if entries and all(entry["status"] == "ok" for entry in entries) else "failed"
+    response = {"operation": steps[0].get("operation", ""), "implementation": "stand-in",
+                "blender_version": "stand-in", "status": status, "operations": entries,
+                "result": entries[-1]["result"] if entries else {},
+                "error": next((entry["error"] for entry in entries
+                               if entry["status"] != "ok"), "")}
     with open(response_path, "w", encoding="utf-8") as handle:
         json.dump(response, handle, indent=2, sort_keys=True)
-    print("sovereign-twin blender stand-in: %s -> %s" % (operation, response["status"]))
-    return 0 if response["status"] == "ok" else 3
+    return 0 if status == "ok" else 3
 
 
 if __name__ == "__main__":

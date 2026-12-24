@@ -206,6 +206,160 @@ def render_still(parameters):
             "resolution": [scene.render.resolution_x, scene.render.resolution_y]}
 
 
+def mesh_create(parameters):
+    """Build a mesh from a primitive, with the parameters the caller actually asked for."""
+    kind = parameters.get("primitive", "cube")
+    location = tuple(parameters.get("location", (0, 0, 0)))
+    builders = {
+        "cube": lambda: bpy.ops.mesh.primitive_cube_add(location=location),
+        "sphere": lambda: bpy.ops.mesh.primitive_uv_sphere_add(
+            segments=int(parameters.get("segments", 32)),
+            ring_count=int(parameters.get("rings", 16)),
+            radius=float(parameters.get("radius", 1.0)), location=location),
+        "cylinder": lambda: bpy.ops.mesh.primitive_cylinder_add(
+            vertices=int(parameters.get("vertices", 32)),
+            radius=float(parameters.get("radius", 1.0)),
+            depth=float(parameters.get("depth", 2.0)), location=location),
+        "cone": lambda: bpy.ops.mesh.primitive_cone_add(
+            vertices=int(parameters.get("vertices", 32)),
+            radius1=float(parameters.get("radius1", 1.0)),
+            radius2=float(parameters.get("radius2", 0.0)),
+            depth=float(parameters.get("depth", 2.0)), location=location),
+        "torus": lambda: bpy.ops.mesh.primitive_torus_add(
+            major_radius=float(parameters.get("major_radius", 1.0)),
+            minor_radius=float(parameters.get("minor_radius", 0.25)),
+            major_segments=int(parameters.get("major_segments", 48)),
+            minor_segments=int(parameters.get("minor_segments", 12)), location=location),
+    }
+    if kind not in builders:
+        raise ValueError("unknown primitive %r; this bridge builds %s"
+                         % (kind, sorted(builders)))
+    builders[kind]()
+    obj = bpy.context.active_object
+    if parameters.get("name"):
+        obj.name = parameters["name"]
+        if obj.data is not None:
+            obj.data.name = parameters["name"]
+    if parameters.get("scale"):
+        obj.scale = tuple(parameters["scale"])
+    if parameters.get("smooth"):
+        bpy.ops.object.shade_smooth()
+    return {"object": obj.name, "primitive": kind,
+            "vertices": len(obj.data.vertices), "polygons": len(obj.data.polygons)}
+
+
+def modifier_add(parameters):
+    name = parameters.get("name", "")
+    kind = parameters.get("modifier", "")
+    obj = bpy.data.objects.get(name)
+    if obj is None:
+        raise KeyError("there is no object named %r" % (name,))
+    settings = dict(parameters.get("settings") or {})
+    modifier = obj.modifiers.new(name=kind or "Modifier", type=kind)
+    applied = {}
+    for key, value in settings.items():
+        if hasattr(modifier, key):
+            setattr(modifier, key, value)
+            applied[key] = getattr(modifier, key)
+        else:
+            raise AttributeError("%s has no setting %r" % (kind, key))
+    return {"object": name, "modifier": modifier.name, "type": modifier.type,
+            "settings": applied,
+            "modifiers": [item.type for item in obj.modifiers]}
+
+
+def material_create(parameters):
+    name = parameters.get("name", "Material")
+    material = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    material.use_nodes = True
+    bsdf = material.node_tree.nodes.get("Principled BSDF")
+    if bsdf is None:
+        raise RuntimeError("%s has no Principled BSDF node" % (name,))
+    for key, value in (parameters.get("inputs") or {}).items():
+        socket = bsdf.inputs.get(key)
+        if socket is None:
+            raise KeyError("the Principled BSDF has no input %r" % (key,))
+        socket.default_value = tuple(value) if isinstance(value, list) else value
+    if parameters.get("object"):
+        obj = bpy.data.objects.get(parameters["object"])
+        if obj is None:
+            raise KeyError("there is no object named %r" % (parameters["object"],))
+        obj.data.materials.append(material)
+    return {"material": material.name, "use_nodes": material.use_nodes,
+            "nodes": [node.bl_idname for node in material.node_tree.nodes],
+            "assigned_to": parameters.get("object")}
+
+
+def armature_create(parameters):
+    """A bone chain, because a rig that is one bone is not a rig."""
+    name = parameters.get("name", "Armature")
+    bones = parameters.get("bones") or []
+    if not bones:
+        raise ValueError("armature.create needs at least one bone")
+    armature = bpy.data.armatures.new(name)
+    obj = bpy.data.objects.new(name, armature)
+    bpy.context.collection.objects.link(obj)
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.mode_set(mode="EDIT")
+    created = []
+    parent = None
+    for entry in bones:
+        bone = armature.edit_bones.new(entry.get("name", "Bone"))
+        bone.head = tuple(entry.get("head", (0, 0, 0)))
+        bone.tail = tuple(entry.get("tail", (0, 0, 1)))
+        if parent is not None and entry.get("connected", True):
+            bone.parent = parent
+            bone.use_connect = True
+        parent = bone
+        created.append(bone.name)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    return {"armature": obj.name, "bones": created}
+
+
+def object_bind(parameters):
+    """Bind a mesh to an armature with an Armature modifier, which is what rigs a mesh."""
+    mesh_name = parameters.get("object", "")
+    armature_name = parameters.get("armature", "")
+    mesh = bpy.data.objects.get(mesh_name)
+    armature = bpy.data.objects.get(armature_name)
+    if mesh is None:
+        raise KeyError("there is no object named %r" % (mesh_name,))
+    if armature is None or armature.type != "ARMATURE":
+        raise KeyError("there is no armature named %r" % (armature_name,))
+    modifier = mesh.modifiers.new(name="Armature", type="ARMATURE")
+    modifier.object = armature
+    mesh.parent = armature
+    return {"object": mesh.name, "armature": armature.name,
+            "modifiers": [item.type for item in mesh.modifiers]}
+
+
+def action_create(parameters):
+    """Keyframe an object's property, then report the action that now exists."""
+    name = parameters.get("object", "")
+    obj = bpy.data.objects.get(name)
+    if obj is None:
+        raise KeyError("there is no object named %r" % (name,))
+    path = parameters.get("property", "location")
+    keys = parameters.get("keys") or []
+    if not keys:
+        raise ValueError("action.create needs keys: [{frame, value}, ...]")
+    obj.animation_data_create()
+    for entry in keys:
+        frame = int(entry["frame"])
+        value = entry["value"]
+        current = list(getattr(obj, path))
+        if isinstance(value, (int, float)):
+            setattr(obj, path, [value, current[1], current[2]] if len(current) == 3 else value)
+        else:
+            setattr(obj, path, tuple(value))
+        obj.keyframe_insert(data_path=path, frame=frame)
+    action = obj.animation_data.action
+    return {"object": obj.name, "action": action.name,
+            "fcurves": len(action.fcurves),
+            "range": [round(value, 3) for value in action.frame_range],
+            "paths": sorted({curve.data_path for curve in action.fcurves})}
+
+
 OPERATIONS = {
     "blender.info": blender_info,
     "project.inspect": project_inspect,
@@ -216,31 +370,66 @@ OPERATIONS = {
     "scene.save": scene_save,
     "scene.open": scene_open,
     "render.still": render_still,
+    "mesh.create": mesh_create,
+    "modifier.add": modifier_add,
+    "material.create": material_create,
+    "armature.create": armature_create,
+    "object.bind": object_bind,
+    "action.create": action_create,
 }
 
 
-def run(request_path, response_path):
-    with open(request_path, "r", encoding="utf-8") as handle:
-        request = json.load(handle)
-    operation = request.get("operation", "")
-    parameters = request.get("parameters") or {}
-    response = {"operation": operation, "implementation": "blender",
-                "blender_version": _version(), "status": "ok", "result": {},
-                "error": ""}
+def _answer(operation, parameters):
+    """One operation, with the exception's own words if it fails."""
+    entry = {"operation": operation, "status": "ok", "result": {}, "error": ""}
     handler = OPERATIONS.get(operation)
     try:
         if handler is None:
             raise KeyError("unknown operation %r; this bridge answers %s"
                            % (operation, sorted(OPERATIONS)))
-        response["result"] = handler(parameters)
-    except Exception as failure:  # the Editor's own words, not a summary
-        response["status"] = "failed"
-        response["error"] = "%s: %s" % (type(failure).__name__, failure)
-        response["traceback"] = traceback.format_exc()[-4000:]
+        entry["result"] = handler(parameters or {})
+    except Exception as failure:
+        entry["status"] = "failed"
+        entry["error"] = "%s: %s" % (type(failure).__name__, failure)
+        entry["traceback"] = traceback.format_exc()[-4000:]
+    return entry
+
+
+def run(request_path, response_path):
+    """A request carries a sequence of operations, run in order in this one Blender.
+
+    One Blender per operation would make every operation a fresh, empty scene - an object
+    created by one call would not exist for the next - so a workflow is a sequence, and the
+    response carries one entry per step with the ones that failed named.
+    """
+    with open(request_path, "r", encoding="utf-8") as handle:
+        request = json.load(handle)
+    if request.get("empty_scene"):
+        # A model built in Blender's default scene ships with its Cube, Light and Camera.
+        # The caller says whether it wants an empty file to build in.
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+    steps = request.get("operations")
+    if not steps:
+        steps = [{"operation": request.get("operation", ""),
+                  "parameters": request.get("parameters") or {}}]
+    entries = []
+    for step in steps:
+        entry = _answer(step.get("operation", ""), step.get("parameters"))
+        entries.append(entry)
+        print("sovereign-twin blender bridge: %s -> %s"
+              % (entry["operation"], entry["status"]))
+        if entry["status"] != "ok":
+            break  # a later step that depends on this one would fail for the wrong reason
+    status = "ok" if entries and all(entry["status"] == "ok" for entry in entries) else "failed"
+    response = {"operation": steps[0].get("operation", ""), "implementation": "blender",
+                "blender_version": _version(), "status": status,
+                "operations": entries,
+                "result": entries[-1]["result"] if entries else {},
+                "error": next((entry["error"] for entry in entries
+                               if entry["status"] != "ok"), "")}
     with open(response_path, "w", encoding="utf-8") as handle:
         json.dump(response, handle, indent=2, sort_keys=True)
-    print("sovereign-twin blender bridge: %s -> %s" % (operation, response["status"]))
-    return 0 if response["status"] == "ok" else 3
+    return 0 if status == "ok" else 3
 
 
 if __name__ == "__main__":
