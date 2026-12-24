@@ -186,12 +186,19 @@ def write_report(data) -> int:
     start = text.index("```\nthis commit")
     end = text.index("```", start + 3) + 3
     text = text[:start] + block + text[end:]
-    commits = len(listing)
+    # The number printed is the branch's real count at the commit that will carry this
+    # document, which is one more than the count before that commit. Writing the count
+    # before it is what left the report one short, every time.
+    commits = len(listing) + 1
+    text = re.sub(r"(?:[A-Z][a-z-]+|\d+) commits on this branch, this one included",
+                  f"{commits} commits on this branch, this one included", text, count=1)
     text = re.sub(r"(?:[A-Z][a-z-]+|\d+) commits, then this document, which is the "
                   r"(?:[a-z-]+|\d+(?:st|nd|rd|th)),?\.",
-                  f"{commits} commits, then this document, which is the "
-                  f"{ordinal(commits + 1)}.", text, count=1)
-    text = re.sub(r"on this branch gets \d+\.", f"on this branch gets {commits + 1}.", text)
+                  f"{commits} commits on this branch, this one included; the list below "
+                  "ends at the commit before it.", text, count=1)
+    text = re.sub(r"on this branch gets \d+\.", f"on this branch gets {commits}.", text)
+    text = re.sub(r"(?:[A-Z][a-z-]+|\d+) commits on top of the Phase 0 tip",
+                  f"{commits} commits on top of the Phase 0 tip", text, count=1)
     report.write_text(text, encoding="utf-8")
     print(f"wrote {commits} commits and the list into the report")
     return 0
@@ -315,8 +322,9 @@ def _expected_for(noun: str, data: dict, line: str, value: int, files_named: lis
         total = data["commits"]
         if total is None:
             return None
-        # The documentation commit cannot count itself, so N and N-1 are both honest.
-        return None if value in (total, total - 1) else total
+        # The number printed is the count at the commit that carries the document, so a
+        # report waiting to be committed is one ahead of the tree it sits on.
+        return total + (1 if _report_is_dirty() else 0)
     if files_named:
         if len(files_named) == 1 and value == data["per_module"][files_named[0]]:
             return None
@@ -380,44 +388,33 @@ def check(report_text=None, document_text=None, readme_text=None,
                              report):
         if data["commits"] is None:
             break
-        if int(stated) not in (data["commits"], data["commits"] + 1):
-            problems.append(f"report: 'gets {stated}' commits, but git says "
-                            f"{data['commits']} (or {data['commits'] + 1} once this "
-                            "commit lands)")
+        expected = data["commits"] + (1 if _report_is_dirty() else 0)
+        if int(stated) != expected:
+            problems.append(f"report: 'gets {stated}' commits, but the real count at the "
+                            f"commit that carries this document is {expected}")
 
     # The report states how many commits precede the one that carries it, twice: in the
     # header and in the sentence above the generated list. Those two must agree with no
     # git at all, because a shallow CI checkout cannot count the branch and a check that
     # goes quiet there is a defect this branch already had once.
-    sentence = re.search(r"(\d+) commits, then this document, which is the (\d+)"
-                         r"(?:st|nd|rd|th)", report)
+    sentence = re.search(r"(\d+) commits on this branch, this one included", report)
+    expected_count = None
+    if data["commits"] is not None:
+        # A report waiting to be committed counts the commit that will carry it; a
+        # committed report counts itself, which is the tip.
+        expected_count = data["commits"] + (1 if _report_is_dirty() else 0)
     if sentence is None:
-        problems.append("report: no 'N commits, then this document, which is the Mth' "
-                        "sentence")
+        problems.append("report: no 'N commits on this branch, this one included' sentence")
     else:
         document_position = int(sentence.group(1))
-        if int(sentence.group(2)) != document_position + 1:
-            problems.append(f"report: '{document_position} commits, then this document, "
-                            f"which is the {sentence.group(2)}...' does not add up")
+        if expected_count is not None and document_position != expected_count:
+            problems.append(f"report: says {document_position} commits on this branch but "
+                            f"the real count at the commit that carries it is "
+                            f"{expected_count}")
         for stated in re.findall(r"(\d+) commits", report[:report.index("## A.")]):
             if int(stated) != document_position:
                 problems.append(f"report header: '{stated} commits' but the list's own "
-                                f"sentence says {document_position} commits precede this "
-                                "document")
-        if data["commits"] is not None and document_position not in (
-                data["commits"], data["commits"] - 1):
-            problems.append(f"report: '{document_position} commits, then this document' "
-                            f"but git says {data['commits']} commits on the branch, one of "
-                            "which is this document")
-        elif data["commits"] is not None and document_position == data["commits"] \
-                and not _report_is_dirty():
-            # A count equal to the branch's own is only right while the document is
-            # waiting to be committed. On a clean tree it is one short of the tip, and
-            # that is the state two numbers commits in a row used to leave behind.
-            problems.append(f"report: the committed report counts {document_position} "
-                            f"commits but the tip is the "
-                            f"{ordinal(data['commits'] + 1)}, so one commit is missing "
-                            "from the count and the list")
+                                f"sentence says {document_position} commits on this branch")
 
     # The committed list cannot contain the commit that carries it, so the branch's log
     # is compared without its tip. `commit_list()` includes the tip because that is what

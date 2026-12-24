@@ -101,13 +101,14 @@ class TestTheDocumentsAgreeWithTheCode(unittest.TestCase):
                    "56 commits")
 
         with self.subTest(mutation="commit count spelled in words"):
-            refuse(re.sub(r"\d+ commits, then this document",
-                          "Seventy-one commits, then this document", report, count=1),
+            refuse(re.sub(r"\d+ commits on this branch, this one included",
+                          "Seventy-one commits on this branch, this one included",
+                          report, count=1),
                    "count in words")
 
-        with self.subTest(mutation="an ordinal that does not follow the count"):
-            refuse(re.sub(r"which is the \d+(?:st|nd|rd|th)", "which is the 9th", report,
-                          count=1), "does not add up")
+        with self.subTest(mutation="a 'gets N' line that disagrees with the count"):
+            refuse(re.sub(r"on this branch gets \d+\.", "on this branch gets 5.", report,
+                          count=1), "real count at the commit that carries")
 
         with self.subTest(mutation="header count in a checkout that cannot see the branch"):
             # CI checks out shallow, so the header is compared with the list's own
@@ -122,15 +123,14 @@ class TestTheDocumentsAgreeWithTheCode(unittest.TestCase):
             finally:
                 numbers.commits, numbers.commit_list = real_commits, real_list
             self.assertEqual(code, 1, "a shallow checkout accepted a wrong header count")
-            self.assertIn("precede this document", output)
+            self.assertIn("but the list's own sentence says", output)
 
         with self.subTest(mutation="commit count that disagrees with git"):
             if numbers.numbers()["commits"] is None:
                 self.skipTest("this checkout cannot count the branch's commits")
-            refuse(re.sub(
-                r"\d+ commits, then this document, which is the \d+(?:st|nd|rd|th)",
-                "5 commits, then this document, which is the 6th", report, count=1),
-                "but git says")
+            refuse(re.sub(r"\d+ commits on this branch, this one included",
+                          "5 commits on this branch, this one included", report, count=1),
+                   "but the real count at the commit that carries it is")
 
         with self.subTest(mutation="a commit list that is not the branch log"):
             listing = numbers.commit_list()
@@ -170,7 +170,7 @@ class TestTheDocumentsAgreeWithTheCode(unittest.TestCase):
             numbers.print = original
         output = "\n".join(problems)
         self.assertEqual(code, 1, "a report two commits behind the branch was accepted")
-        self.assertIn("but git says", output)
+        self.assertIn("real count at the commit that carries it is", output)
 
         # And the list: the artifact that actually shipped stopped one sha short of the
         # branch, which the list comparison is what catches.
