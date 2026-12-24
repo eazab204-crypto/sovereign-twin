@@ -36,7 +36,7 @@ most of the rows below.
 | Physics and simulation | rigid body `1.86 → 0.500063` and settles; cloth `156/169` vertices moved, 13 pins held |
 | Rendering | Cycles CPU, PNG read back: `640×480`, `827` distinct luminance, `53.8%` not background; a 10× brighter light raises mean `0.073 → 0.158` |
 | Visual assessment | a decoded PNG measured for exposure, clipping, coverage and edges; a blank frame fails, a framed subject passes |
-| Retopology and repair | `mesh.repair`: 530 non-manifold edges → 9 on the BodyParts3D vertebra; `mesh.decimate` to `39.96%` with no degenerate faces |
+| Retopology and repair | `mesh.repair` on the published parts: L3 vertebra `530 → 0`, disc `3480 → 0`, femur `66 → 0`, both ribs `→ 0`, T6 `550 → 24` and reported as still not watertight; the vertebra's bounding box is identical before and after to the millimetre. `mesh.decimate` to `39.96%` with no degenerate faces |
 | UV unwrap | smart project: `7575` loops, `100%` inside the unit square |
 | Exports | fbx, obj, gltf, glb, stl written and re-imported; dimensions preserved in all five, materials in four |
 | Specialist workforce | 14 roles with distinct responsibilities and checks; a production runs through 10 of them, each step passing its own check |
@@ -44,17 +44,18 @@ most of the rows below.
 | Failure and recovery | failure kept with exit code and the tool's own words, diagnosed, corrected, re-run, both attempts recorded |
 | Blender **Editor** | under `xvfb-run`, here **and in CI**: `background: false`, a window, a screen, a 3D view, `view3d.view_all` running with a `WINDOW` region, a project opened and saved again. CI run `51634927316`: `Ran 4 tests in 5.470s` / `OK` |
 | Resource detection | CPU, memory and GPU read; settings derived with the rule stated; a failed probe is a note, not a number |
-| Real imaging data | MSD Task09 Spleen CT ingested: `512×512×90`, spacing `0.795×0.795×5.0 mm`, `RAS`, det `3.159505`; surface from the expert mask, `29182` vertices, watertight in Blender |
+| Real imaging data (NIfTI) | MSD Task09 Spleen CT ingested: `512×512×90`, spacing `0.795×0.795×5.0 mm`, `RAS`, det `3.159505`; surface from the expert mask, `29182` vertices, watertight in Blender |
+| Real imaging data (DICOM) | TCIA 4D-Lung series (CC BY 3.0): 50 slices, `512×512×3.0 mm`, `RAS`, HU `−2784..3026`; threshold at −300 HU, surface at step 4 → `48610` vertices imported into Blender |
 
 ### Partial — implemented and executed, but short of the claim
 
 | Capability | What is missing |
 |---|---|
-| **Segmentation** | the pipeline segments by a fixed HU window and scores `Dice 0.065` against the expert mask. That is the honest result: a global threshold is not an organ segmentation, and connected-component filtering on the same window did not separate the organ either. The reconstruction runs on the dataset's own expert mask, and the record says which is which. |
+| **Segmentation** | the pipeline segments by a fixed HU window and scores `Dice 0.065` against the expert mask. Three classical methods were tried and all three failed for the same reason - intensity alone does not separate the spleen on this contrast phase: the global window (`0.065`), narrower windows with connected components (`0.10–0.12`, and the component is 3.9–5.5 L of soft tissue), and seeded region growing (`0.0`, the seed landed on the body wall). The reconstruction runs on the dataset's own expert mask, and the record says which is which. |
 | **Anatomical reference comparison** | the L3 compares to Bonczar 2024 on the two features that measure the same thing (end-plate width −0.2%, transverse span −5.4%) and refuses to compare the rest. The femur has **no** reference comparison, and says so. |
 | **Source mesh quality** | BodyParts3D parts are not watertight (530, 3480, 66, 550, 4, 8 non-manifold edges). Repair reduces but does not eliminate this. |
 | **Visual assessment** | the measurements are real; the judgement is an agent looking at the image, which is not expert review and is labelled as such in the record. |
-| **Unity / Mehr** | exports exist and round-trip. Nothing has been imported into a Unity project or an Mehr scene in this phase, and STL's Z-up swap is documented rather than handled. |
+| **Unity / Mehr** | exports exist and round-trip - fbx, obj, gltf, glb and stl, each written and read back with its dimensions, materials where the format has them, and STL's Z-up axis swap asserted rather than smoothed over. Nothing has been imported into a Unity project or an Mehr scene in this phase. |
 | **Windows** | the suite runs on a Windows CI runner and is green, but no Blender work has been executed on Windows: the `blender` job is Linux only. |
 
 ### Synthetic / limited data
@@ -71,7 +72,6 @@ most of the rows below.
   registration checks, no interactive modal operators.
 - **Baking** — no normal-map or texture bake; the UV specialist unwraps but nothing bakes.
 - **LOD generation** — decimation exists; a LOD chain does not.
-- **DICOM ingestion** — pydicom installs and the dataset was NIfTI; no DICOM series has been read.
 - **Segmentation by a model** — no learned segmentation of any kind.
 - **Unity integration** — no import into a Unity project, no material conversion, no prefab
   assembly.
@@ -104,7 +104,8 @@ Anatomy          BodyParts3D (CC BY-SA 2.1 JP), parts FJ3162, FJ3215, FJ3365, FJ
 ```
 
 ```
-python -m unittest tests.test_phase4_blender_real      -> Ran 16 tests ... OK   (BLENDER_PATH set)
+python -m unittest tests.test_phase4_blender_real      -> Ran 17 tests ... OK   (BLENDER_PATH set;
+                                                          2 skip without a BodyParts3D part)
 python -m unittest tests.test_phase4_blender_editor    -> Ran 4 tests ... OK    (xvfb available)
 python -m unittest tests.test_phase4_blender_bridge tests.test_phase4_anatomy \
    tests.test_phase4_imaging tests.test_phase4_objective tests.test_phase4_specialists \
@@ -113,7 +114,7 @@ python -m unittest tests.test_phase4_blender_bridge tests.test_phase4_anatomy \
 P4_DATASET_DIR=... python -m unittest tests.test_phase4_dataset  -> the real-case test runs
 ```
 
-The dataset test **skips** without `P4_DATASET_DIR` and its skip reason says CI does not run it.
+The dataset and DICOM tests **skip** without `P4_DATASET_DIR` / `P4_DICOM_DIR` and their skip reasons say CI does not run them. Every conditional skip is registered in `scripts/skip_registry.py` with the words its reason must contain, and `report_skips.py` fails on a skip that is not registered.
 The 16 Blender tests skip without `BLENDER_PATH` and the Editor tests skip without `xvfb-run`;
 both skips are listed by name in every job that takes them.
 
