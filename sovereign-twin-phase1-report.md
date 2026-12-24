@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 227 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 229 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1265,12 +1265,12 @@ the owner's decisions, not this assessment's.
 
 ## The commits
 
-227 commits, then this document, which is the 228th. Its own sha
+229 commits, then this document, which is the 230th. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 228.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 230.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1282,7 +1282,9 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
-e2ab8d4 Numbers: 2548 tests, 225 commits, 32 in the bridge module
+bc1de10 Numbers: 2548 tests, 227 commits, 35 in the bridge module
+7d5a00f Activation is the image's entrypoint, because the Editor cannot do it
+e2ab8d4 Numbers: 2545 tests, 225 commits, 32 in the bridge module
 8cac8e1 The reason is not at the end of the log
 f01bc0e The container layer now answers the question instead of the hypothesis
 b5ddc9c Unity: activate once and reuse the license
