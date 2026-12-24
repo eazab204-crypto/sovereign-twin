@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 254 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 255 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1265,12 +1265,12 @@ the owner's decisions, not this assessment's.
 
 ## The commits
 
-254 commits, then this document, which is the 255th. Its own sha
+255 commits, then this document, which is the 256th. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 255.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 256.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1282,6 +1282,7 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+931d3df How it is built and how to run it
 c9c299d Rows 4, 7 and 8 are verified, with the run that proves each
 a6502b3 Numbers: 251 commits, and the commit list regenerated
 894cd4f A change to the objective script did not run the Unity workflow
