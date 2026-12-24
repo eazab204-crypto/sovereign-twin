@@ -74,6 +74,22 @@ class TestASequence(unittest.TestCase):
 
 
 class TestTheCommand(unittest.TestCase):
+    """The command line, built without needing a Blender on this machine.
+
+    `find_blender` is patched to return what it is given: these tests are about the shape of
+    the command, and a path that exists on POSIX and not on Windows is how the first version
+    of them failed on the Windows leg.
+    """
+
+    def setUp(self):
+        from core.blender import bridge as bridge_module
+        self.module = bridge_module
+        self.original = bridge_module.find_blender
+        bridge_module.find_blender = lambda explicit="": explicit or "/usr/bin/true"
+
+    def tearDown(self):
+        self.module.find_blender = self.original
+
     def test_the_command_names_the_script_and_passes_the_two_paths_after_a_separator(self):
         bridge = BlenderBridge(executable="/usr/bin/true")
         command = bridge.command(Path("/tmp/request.json"), Path("/tmp/response.json"))
