@@ -76,9 +76,19 @@ def main(argv=None) -> int:
         from core.unity import docker as docker_bridge
 
         license_dir = Path(args.docker_license_dir) if args.docker_license_dir else None
-        if args.activate and license_dir is not None and docker_bridge.already_licensed(license_dir):
-            print(f"activation: not needed, {docker_bridge.LICENSE_FILE} is already in the "
-                  "mounted directory")
+
+        # What the container actually has, before it is asked to do anything. A run that
+        # fails here never reached Unity, which is a different problem from a refusal.
+        found = docker_bridge.probe(args.docker_image, project, timeout_s=args.timeout)
+        print(f"probe: {found['status']} (exit {found.get('exit_code')})")
+        for stream in ("stdout_tail", "stderr_tail"):
+            for line in found.get(stream, []):
+                print(f"  {stream[:-5]}| {line}")
+
+        state = docker_bridge.license_state(license_dir)
+        print(f"license: {'usable' if state['usable'] else 'not usable'} - {state['reason']}")
+        if args.activate and state["usable"]:
+            print("activation: not needed, the cached license is usable")
         elif args.activate:
             email = os.environ.get("UNITY_EMAIL", "")
             password = os.environ.get("UNITY_PASSWORD", "")
@@ -90,13 +100,14 @@ def main(argv=None) -> int:
                                                 license_dir=license_dir, email=email,
                                                 password=password, timeout_s=args.timeout)
             print(f"activation: {activation['status']} (exit {activation.get('exit_code')})")
+            print(f"  argv: {' '.join(activation.get('argv', []))}")
             shown = 0
-            for line in activation.get("tail", [])[-10:]:
-                if not any(word in line.lower() for word in ("password", "username", "email")):
-                    print(f"  {line}")
+            for stream in ("stdout_tail", "stderr_tail"):
+                for line in activation.get(stream, [])[-12:]:
+                    print(f"  {stream[:-5]}| {line}")
                     shown += 1
             if not shown:
-                print("  (the Editor printed nothing that can be shown)")
+                print("  (the container printed nothing at all)")
             if activation["status"] != "completed":
                 print("the Editor did not activate, so nothing was executed", file=sys.stderr)
                 return 4
@@ -127,9 +138,11 @@ def main(argv=None) -> int:
             if operation is None or not operation.ok:
                 # The container's own last lines are the only place the Editor says why it
                 # refused, and a failed run that prints nothing costs another cycle.
-                for line in (result.receipt.get("tail") or [])[-8:]:
-                    if not any(word in line.lower() for word in ("password", "username", "email")):
-                        print(f"  {line}")
+                receipt = result.receipt or {}
+                print(f"  exit: {receipt.get('exit_code')}")
+                for stream in ("stdout_tail", "stderr_tail"):
+                    for line in (receipt.get(stream) or [])[-8:]:
+                        print(f"  {stream[:-5]}| {line}")
                 continue
             payload = operation.result
             if name == "project.info":

@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from core.unity.bridge import (DEFAULT_METHOD, BridgeRequest, BridgeResult,
                                parse_response)
@@ -68,16 +68,65 @@ def _base_command(image: str, project: Path, bridge_dir: Path,
     return command
 
 
+#: Anything after one of these on a command line is a secret and never printed.
+_SECRET_FLAGS = ("-password", "-serial")
+
+#: Environment names whose value is a credential. The name is kept, the value is not.
+_SECRET_ENV = ("UNITY_PASSWORD", "UNITY_EMAIL")
+
+
+def redact(command: Sequence[str]) -> List[str]:
+    """The command with every value that could be a credential replaced.
+
+    ``--env`` is handled by name rather than wholesale: the rest of the environment this
+    module passes is the two file paths of the contract, and hiding those would make the
+    printed command useless for the question it exists to answer.
+    """
+    out: List[str] = []
+    hide_next = False
+    for item in command:
+        if hide_next:
+            out.append("***")
+            hide_next = False
+            continue
+        if item in _SECRET_FLAGS:
+            out.append(item)
+            hide_next = True
+            continue
+        if item.startswith("-") and "=" in item:
+            name = item.split("=", 1)[0]
+            if name in _SECRET_ENV:
+                out.append(f"{name}=***")
+                continue
+        if "=" in item and item.split("=", 1)[0] in _SECRET_ENV:
+            name = item.split("=", 1)[0]
+            out.append(f"{name}=***")
+            continue
+        out.append(item)
+    return out
+
+
 def _run(command: List[str], timeout_s: float) -> Dict[str, Any]:
+    """Run docker, keeping its stdout and stderr apart and its exit code as it was.
+
+    Merging the two loses the one distinction that matters when a container dies before
+    Unity starts: docker writes to stderr, Unity writes to stdout, and a run that shows
+    only docker's pull lines never reached the Editor.
+    """
     try:
         completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout_s)
     except FileNotFoundError as exc:  # docker is not installed
         raise DockerUnavailable(f"docker is not available: {exc}") from exc
     except subprocess.TimeoutExpired:
-        return {"status": "hung", "exit_code": None, "tail": [], "command": command}
-    tail = [line for line in (completed.stdout + completed.stderr).splitlines() if line][-40:]
-    return {"status": "completed" if completed.returncode == 0 else "failed",
-            "exit_code": completed.returncode, "tail": tail, "command": command}
+        return {"status": "hung", "exit_code": None, "stdout_tail": [], "stderr_tail": [],
+                "argv": redact(command)}
+    return {
+        "status": "completed" if completed.returncode == 0 else "failed",
+        "exit_code": completed.returncode,
+        "stdout_tail": [line for line in completed.stdout.splitlines() if line][-40:],
+        "stderr_tail": [line for line in completed.stderr.splitlines() if line][-40:],
+        "argv": redact(command),
+    }
 
 
 #: The file Unity writes when an activation succeeds. If it is already in the mounted
@@ -86,8 +135,38 @@ def _run(command: List[str], timeout_s: float) -> Dict[str, Any]:
 LICENSE_FILE = "Unity_lic.ulf"
 
 
+#: A license file smaller than this is a fragment, not a license.
+MIN_LICENSE_BYTES = 1024
+
+
+def license_state(license_dir: Any) -> Dict[str, Any]:
+    """Whether the cached license is usable, and why not when it is not.
+
+    A container that exited 1 can leave a partial file behind, and a partial file would
+    make every later run skip activation and fail somewhere else - the worst kind of
+    caching bug, because the evidence for it is one run further away.
+    """
+    if not license_dir:
+        return {"usable": False, "reason": "no license directory was given", "bytes": 0}
+    path = Path(license_dir) / LICENSE_FILE
+    if not path.is_file():
+        return {"usable": False, "reason": f"there is no {LICENSE_FILE}", "bytes": 0}
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        return {"usable": False, "reason": f"it could not be read: {exc}", "bytes": 0}
+    text = data.decode("utf-8", errors="replace")
+    if len(data) < MIN_LICENSE_BYTES:
+        return {"usable": False, "bytes": len(data),
+                "reason": f"it is {len(data)} bytes, which is a fragment rather than a license"}
+    if "<?xml" not in text[:200] or "<License" not in text:
+        return {"usable": False, "bytes": len(data),
+                "reason": "it does not look like Unity's license file"}
+    return {"usable": True, "reason": "a license file from an earlier run", "bytes": len(data)}
+
+
 def already_licensed(license_dir: Any) -> bool:
-    return bool(license_dir) and (Path(license_dir) / LICENSE_FILE).is_file()
+    return bool(license_state(license_dir)["usable"])
 
 
 def activate(image: str, project: Any, *, license_dir: Any, email: str, password: str,
@@ -103,6 +182,22 @@ def activate(image: str, project: Any, *, license_dir: Any, email: str, password
     # The command line holds the account; it is dropped before the receipt travels.
     receipt.pop("command", None)
     return receipt
+
+
+def probe(image: str, project: Any, *, timeout_s: float = 300.0) -> Dict[str, Any]:
+    """Ask the container what it has, before asking it to do anything.
+
+    One container, one question: is the Editor binary at the path this module will pass to
+    it, and what does it say its version is? A run that fails here never reached Unity, and
+    that is a different problem from a licensing refusal.
+    """
+    command = ["docker", "run", "--rm", "--user", "0",
+               "--volume", f"{Path(project).resolve()}:{PROJECT_MOUNT}",
+               "--workdir", PROJECT_MOUNT, image,
+               "bash", "-lc",
+               f"ls -l {UNITY_BINARY}; {UNITY_BINARY} -version 2>&1 | head -5; "
+               f"echo probe-exit:$?"]
+    return _run(command, timeout_s)
 
 
 def run_operation(image: str, project: Any, operation: str, *,

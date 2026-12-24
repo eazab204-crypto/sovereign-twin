@@ -231,6 +231,40 @@ class TestTheStandInIsConfiguredAsOne(unittest.TestCase):
         self.assertIn("no evidence at all about the project", body["notice"])
 
 
+class TestTheContainerLayer(unittest.TestCase):
+    """The parts of the docker path that can be checked without docker."""
+
+    def test_a_credential_on_the_command_line_is_redacted(self):
+        from core.unity.docker import redact
+        command = ["docker", "run", "--env", "UNITY_PASSWORD=hunter2",
+                   "/opt/unity/Editor/Unity", "-password", "hunter2", "-quit"]
+        shown = redact(command)
+        self.assertNotIn("hunter2", " ".join(shown))
+        self.assertIn("UNITY_PASSWORD=***", shown)
+        self.assertEqual(shown[-2:], ["***", "-quit"])
+
+    def test_a_cached_license_is_checked_before_it_is_trusted(self):
+        from core.unity.docker import LICENSE_FILE, license_state
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertFalse(license_state(directory)["usable"], "no file is not a license")
+            fragment = Path(directory) / LICENSE_FILE
+            fragment.write_text("<License>half", encoding="utf-8")
+            state = license_state(directory)
+            self.assertFalse(state["usable"])
+            self.assertIn("fragment", state["reason"])
+            real = Path(directory) / LICENSE_FILE
+            real.write_text('<?xml version="1.0"?>\n<License><Serial>1</Serial>'
+                            + "<!-- padding -->" + "x" * 2000 + "</License>", encoding="utf-8")
+            self.assertTrue(license_state(directory)["usable"])
+
+    def test_a_machine_without_docker_says_so_rather_than_failing_obscurely(self):
+        from core.unity import docker
+        if docker.docker_available():
+            self.skipTest("docker is installed here, so the refusal cannot be exercised")
+        with self.assertRaises(docker.DockerUnavailable):
+            docker.run_operation("some/image", FIXTURE, "project.info")
+
+
 class TestTheDemonstrationScript(unittest.TestCase):
     """The demo is what a report quotes, so its exit codes are part of the contract."""
 
