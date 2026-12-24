@@ -537,8 +537,23 @@ orientation (1,0,0, 0,1,0), slice normal (0,0,1), origin (-225.0, -225.0, -73.5)
 modality CT, HU range -2508 .. 1293
 ```
 
-Two slices is not a volume worth reconstructing, and it is not presented as one: what it proves
-is the ingestion path - pixel data, spacing, orientation, position and rescale, read from the
+The full series from the same collection was then read end to end - 50 slices:
+
+```
+files 50, shape [50, 512, 512], voxel spacing 0.878906 x 0.878906 x 3.0 mm
+orientation (1,0,0, 0,1,0), slice normal (0,0,1), origin (-225.0, -225.0, -73.5) mm
+modality CT, HU range -2784 .. 3026
+threshold at -300 HU: 2 770 188 voxels (21.1% of the volume)
+surface at step 4: 48 610 vertices, 94 518 faces -> a mesh in Blender, non-manifold 4745
+```
+
+The non-manifold count is what a marching-cubes surface clipped by the volume boundary looks
+like, and it is reported rather than repaired away silently. The step size is a level-of-detail
+choice: at step 1 the same surface is millions of vertices, which is more than a preview needs
+and more than this machine holds. There is no reference mask for this series, so there are no
+Dice or Hausdorff numbers - and none are invented.
+
+The earlier two-slice series is kept in the record as what it was: a test of the ingestion path - pixel data, spacing, orientation, position and rescale, read from the
 files themselves. The larger series from the same collection was downloading when this run
 ended; the test takes any directory of `.dcm` files through `P4_DICOM_DIR`, and CI does not run
 it because the data is not in the repository.

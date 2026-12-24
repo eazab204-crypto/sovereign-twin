@@ -416,15 +416,18 @@ def surface_distances(prediction, reference, spacing_mm) -> Dict[str, float]:
             "mean_surface_distance_mm": round(float(distances.mean()), 4)}
 
 
-def surface_from_mask(mask, spacing_mm, affine=None) -> Dict[str, object]:
+def surface_from_mask(mask, spacing_mm, affine=None, step_size: int = 1) -> Dict[str, object]:
     """Marching cubes over the mask, then into millimetres through the volume's affine."""
     numpy = _require("numpy", "extracting a surface")
     measure = _require("skimage.measure", "extracting a surface")
     volume = numpy.asarray(mask, dtype=numpy.float32)
     if volume.sum() == 0:
         raise ValueError("the mask is empty: there is no surface to extract")
-    vertices, faces, _normals, _values = measure.marching_cubes(volume, level=0.5,
-                                                                spacing=spacing_mm)
+    # step_size trades detail for size: 1 is the full grid, and anything larger samples the
+    # volume more coarsely. A whole-body surface at step 1 is millions of vertices, which is
+    # more than a preview needs and more than this machine will hold.
+    vertices, faces, _normals, _values = measure.marching_cubes(
+        volume, level=0.5, spacing=spacing_mm, step_size=max(1, int(step_size)))
     if affine is not None:
         matrix = numpy.asarray(affine, dtype=float)
         points = numpy.c_[vertices, numpy.ones(len(vertices))]
