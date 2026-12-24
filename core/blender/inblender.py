@@ -19,6 +19,7 @@ import bpy
 import bmesh
 import math
 import mathutils
+import mathutils.bvhtree
 
 
 def _version():
@@ -1230,6 +1231,220 @@ def mesh_decimate(parameters):
             "kept_fraction": round(after["polygons"] / max(1, before["polygons"]), 4)}
 
 
+def mesh_duplicate(parameters):
+    """Copy a mesh object under a new name, so a dense original can survive its own reduction."""
+    name = parameters.get("name", "")
+    source = bpy.data.objects.get(name)
+    if source is None or source.type != "MESH":
+        raise KeyError("there is no mesh named %r" % (name,))
+    copy_name = parameters.get("as") or ("%s_Copy" % name)
+    if bpy.data.objects.get(copy_name) is not None:
+        raise KeyError("an object named %r already exists" % (copy_name,))
+    copy = source.copy()
+    copy.data = source.data.copy()
+    copy.name = copy_name
+    bpy.context.scene.collection.objects.link(copy)
+    return {"source": source.name, "copy": copy.name,
+            "vertices": len(copy.data.vertices), "polygons": len(copy.data.polygons)}
+
+
+def bake_maps(parameters):
+    """Bake the high-detail surface onto the low-detail one, and say what landed in the image.
+
+    A bake is not a render: it projects the high-poly surface onto the low-poly UVs and writes
+    the result into an image the low-poly carries. The report here is the image's own pixels -
+    mean and spread per channel - because a bake that wrote a blank image is the failure that
+    looks like a success, and a file on disk proves nothing about what is in it.
+    """
+    source_name = parameters.get("source", "")
+    target_name = parameters.get("target", "")
+    source = bpy.data.objects.get(source_name)
+    target = bpy.data.objects.get(target_name)
+    if source is None or source.type != "MESH":
+        raise KeyError("there is no mesh named %r to bake from" % (source_name,))
+    if target is None or target.type != "MESH":
+        raise KeyError("there is no mesh named %r to bake onto" % (target_name,))
+    if not target.data.uv_layers:
+        raise ValueError("the target %r has no UV map: a bake needs somewhere to write"
+                         % (target_name,))
+    size = int(parameters.get("size", 512))
+    samples = int(parameters.get("samples", 8))
+    out_dir = parameters.get("out_dir", "/tmp/p4_bake")
+    os.makedirs(out_dir, exist_ok=True)
+    wanted = parameters.get("maps") or ["NORMAL", "AO", "DIFFUSE"]
+
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.samples = samples
+    scene.cycles.device = "CPU"
+    if not target.data.materials:
+        target.data.materials.append(bpy.data.materials.new("Bake_Target"))
+    material = target.data.materials[0]
+    material.use_nodes = True
+    nodes = material.node_tree.nodes
+    results = []
+    for kind in wanted:
+        image = bpy.data.images.new("bake_%s" % kind.lower(), width=size, height=size,
+                                    alpha=False)
+        node = nodes.new("ShaderNodeTexImage")
+        node.image = image
+        nodes.active = node
+        for other in list(nodes):
+            other.select = (other is node)
+        if kind == "DIFFUSE":
+            scene.render.bake.use_pass_direct = False
+            scene.render.bake.use_pass_indirect = False
+            scene.render.bake.use_pass_color = True
+        for obj in bpy.context.selected_objects:
+            obj.select_set(False)
+        source.select_set(True)
+        target.select_set(True)
+        bpy.context.view_layer.objects.active = target
+        bpy.ops.object.bake(type=kind, use_selected_to_active=True,
+                            cage_extrusion=float(parameters.get("cage_extrusion", 0.004)),
+                            margin=int(parameters.get("margin", 8)))
+        path = os.path.join(out_dir, "%s_%s.png" % (target_name, kind.lower()))
+        image.filepath_raw = path
+        image.file_format = "PNG"
+        image.save()
+        pixels = list(image.pixels)
+        channels = [pixels[index::4] for index in range(3)]
+        stats = []
+        for values in channels:
+            stats.append({"min": round(min(values), 5), "max": round(max(values), 5),
+                          "mean": round(sum(values) / max(1, len(values)), 5)})
+        results.append({"map": kind, "path": path, "size": [size, size],
+                        "bytes": os.path.getsize(path) if os.path.isfile(path) else 0,
+                        "channels": stats,
+                        "varies": any(round(item["max"] - item["min"], 5) > 0.01
+                                      for item in stats)})
+        nodes.remove(node)
+        bpy.data.images.remove(image)
+    return {"source": source.name, "target": target.name, "samples": samples,
+            "maps": results, "all_vary": all(item["varies"] for item in results)}
+
+
+def lod_build(parameters):
+    """Build levels of detail and measure what each level cost in shape, not only in faces.
+
+    A reduction that keeps the polygon count down and loses the transverse process is a bad
+    trade in an anatomical asset, so every level is measured against LOD0: the surface-to-surface
+    distance in both directions (the same idea as a Hausdorff distance, computed with Blender's
+    own BVH tree), and the change in each axis of the bounding box, which is the silhouette.
+    """
+    name = parameters.get("name", "")
+    source = bpy.data.objects.get(name)
+    if source is None or source.type != "MESH":
+        raise KeyError("there is no mesh named %r" % (name,))
+    levels = parameters.get("levels") or [1.0, 0.5, 0.2]
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    base_tree = mathutils.bvhtree.BVHTree.FromObject(source, depsgraph)
+    base_extent = [round(value, 6) for value in source.dimensions]
+    base_polygons = len(source.data.polygons)
+
+    built = []
+    for index, ratio in enumerate(levels):
+        if index == 0:
+            # The original stays the original: a later step that names it must still find it.
+            level = source
+        else:
+            level = source.copy()
+            level.data = source.data.copy()
+            level.name = "%s_LOD%d" % (name, index)
+            bpy.context.scene.collection.objects.link(level)
+            modifier = level.modifiers.new(name="Decimate", type="DECIMATE")
+            modifier.ratio = float(ratio)
+            bpy.context.view_layer.objects.active = level
+            for obj in bpy.context.selected_objects:
+                obj.select_set(False)
+            level.select_set(True)
+            bpy.ops.object.modifier_apply(modifier=modifier.name)
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        tree = mathutils.bvhtree.BVHTree.FromObject(level, depsgraph)
+        worst_out = 0.0
+        total_out = 0.0
+        for vertex in level.data.vertices:
+            hit = base_tree.find_nearest(vertex.co)
+            if hit and hit[3] is not None:
+                distance = hit[3]
+                worst_out = max(worst_out, distance)
+                total_out += distance
+        worst_back = 0.0
+        total_back = 0.0
+        for vertex in source.data.vertices:
+            hit = tree.find_nearest(vertex.co)
+            if hit and hit[3] is not None:
+                worst_back = max(worst_back, hit[3])
+                total_back += hit[3]
+        extent = [round(value, 6) for value in level.dimensions]
+        built.append({
+            "level": level.name if index else "%s (LOD0)" % name, "ratio": float(ratio),
+            "polygons": len(level.data.polygons), "vertices": len(level.data.vertices),
+            "reduction": round(1.0 - len(level.data.polygons) / max(1, base_polygons), 4),
+            "deviation_mm": {
+                "max_from_lod0": round(worst_out * 1000.0, 4),
+                "mean_from_lod0": round(1000.0 * total_out / max(1, len(level.data.vertices)), 4),
+                "max_to_lod0": round(worst_back * 1000.0, 4),
+                "mean_to_lod0": round(1000.0 * total_back / max(1, len(source.data.vertices)), 4),
+            },
+            "extent_change_mm": [round((extent[axis] - base_extent[axis]) * 1000.0, 4)
+                                 for axis in range(3)],
+        })
+    return {"source": name, "base_polygons": base_polygons, "levels": built}
+
+
+def uv_check(parameters):
+    """What the UV map is: how many islands' worth of overlap, and what is degenerate.
+
+    An unwrap that reports success can still fold two faces on top of each other, and a bake
+    onto overlapping UVs writes one of them over the other. This counts the overlaps with
+    Blender's own BVH overlap test in UV space rather than trusting the unwrap.
+    """
+    name = parameters.get("name", "")
+    obj = bpy.data.objects.get(name)
+    if obj is None or obj.type != "MESH":
+        raise KeyError("there is no mesh named %r" % (name,))
+    if not obj.data.uv_layers:
+        raise ValueError("the mesh %r has no UV map" % (name,))
+    layer = obj.data.uv_layers.active
+    mesh = obj.data
+    mesh.calc_loop_triangles()
+    triangles = []
+    degenerate = 0
+    outside = 0
+    for polygon in mesh.polygons:
+        loops = list(polygon.loop_indices)
+        for index in range(1, len(loops) - 1):
+            coords = []
+            for loop in (loops[0], loops[index], loops[index + 1]):
+                uv = layer.data[loop].uv
+                coords.append((uv[0], uv[1], 0.0))
+            area = abs((coords[1][0] - coords[0][0]) * (coords[2][1] - coords[0][1])
+                       - (coords[2][0] - coords[0][0]) * (coords[1][1] - coords[0][1])) / 2.0
+            if area < 1e-9:
+                degenerate += 1
+            if any(value < -1e-6 or value > 1.0 + 1e-6 for point in coords for value in point[:2]):
+                outside += 1
+            triangles.append(coords)
+    tree = mathutils.bvhtree.BVHTree.FromPolygons(
+        [point for triangle in triangles for point in triangle],
+        [tuple(range(index * 3, index * 3 + 3)) for index in range(len(triangles))],
+        all_triangles=True)
+    overlaps = tree.overlap(tree)
+    # Every triangle reports itself, and each pair is reported twice.
+    touching = set()
+    for a, b in overlaps:
+        if a != b:
+            touching.add((min(a, b), max(a, b)))
+    return {"object": obj.name, "uv_layers": [item.name for item in obj.data.uv_layers],
+            "triangles": len(triangles), "degenerate_triangles": degenerate,
+            "outside_unit_square": outside, "overlapping_pairs": len(touching),
+            "uv_bounds": [round(min(point[0] for triangle in triangles for point in triangle), 4),
+                          round(max(point[0] for triangle in triangles for point in triangle), 4),
+                          round(min(point[1] for triangle in triangles for point in triangle), 4),
+                          round(max(point[1] for triangle in triangles for point in triangle), 4)]}
+
+
 def mesh_repair(parameters):
     """Fill holes and fix normals, then report what the mesh looks like now.
 
@@ -1488,6 +1703,10 @@ OPERATIONS = {
     "anatomy.measure": anatomy_measure,
     "asset.import_obj": asset_import_obj,
     "uv.unwrap": uv_unwrap,
+    "uv.check": uv_check,
+    "bake.maps": bake_maps,
+    "mesh.duplicate": mesh_duplicate,
+    "lod.build": lod_build,
     "mesh.decimate": mesh_decimate,
     "mesh.repair": mesh_repair,
     "asset.export": asset_export,

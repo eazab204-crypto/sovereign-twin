@@ -51,9 +51,14 @@ def _director_verify(result):
 
 def _modelling_steps(inputs):
     name = inputs.get("name", "Model")
-    return [("mesh.create", {"primitive": inputs.get("primitive", "sphere"), "name": name}),
+    # The dense original is kept as <name>_High: a bake needs a high-detail surface to take
+    # the detail from, and a workflow that reduces its only copy has nothing left to bake from.
+    return [("mesh.create", {"primitive": inputs.get("primitive", "sphere"), "name": name,
+                             "segments": int(inputs.get("segments", 96)),
+                             "rings": int(inputs.get("rings", 48))}),
             ("modifier.add", {"name": name, "modifier": "SUBSURF",
-                              "settings": {"levels": int(inputs.get("subdivision", 1))}})]
+                              "settings": {"levels": int(inputs.get("subdivision", 1))}}),
+            ("mesh.duplicate", {"name": name, "as": "%s_High" % name})]
 
 
 def _modelling_verify(result):
@@ -124,26 +129,69 @@ def _materials_verify(result):
 def _retopo_steps(inputs):
     name = inputs.get("name", "Model")
     return [("mesh.decimate", {"name": name, "ratio": float(inputs.get("ratio", 0.5))}),
-            ("mesh.validate", {"name": name})]
+            ("mesh.validate", {"name": name}),
+            ("lod.build", {"name": name,
+                           "levels": inputs.get("levels") or [1.0, 0.5, 0.2]})]
 
 
 def _retopo_verify(result):
     decimated = result[0].get("result") or {}
     kept = float(decimated.get("kept_fraction") or 1.0)
+    levels = (result[2].get("result") or {}).get("levels") or []
     ok = kept < 1.0 and (result[1].get("result") or {}).get("degenerate_faces", 1) == 0
-    return ok, [] if ok else ["the decimation kept everything or left degenerate faces"]
+    notes = []
+    if not ok:
+        notes.append("the decimation kept everything or left degenerate faces")
+    if len(levels) < 2:
+        notes.append("no levels of detail were produced")
+    for level in levels[1:]:
+        if level.get("reduction", 0) <= 0:
+            notes.append("level %s reduced nothing" % (level.get("level"),))
+        # The brief is explicit that a reduction must not cost the anatomy: a level whose
+        # bounding box moves by more than a millimetre has lost the silhouette.
+        if max(abs(value) for value in level.get("extent_change_mm") or [0.0]) > 1.0:
+            notes.append("level %s moved the bounding box by more than a millimetre"
+                         % (level.get("level"),))
+    return (ok and len(levels) >= 2), notes
 
 
 def _uv_steps(inputs):
     name = inputs.get("name", "Model")
-    return [("uv.unwrap", {"name": name}),
-            ("mesh.validate", {"name": name})]
+    steps = [("uv.unwrap", {"name": name}),
+             ("uv.check", {"name": name}),
+             ("mesh.validate", {"name": name})]
+    # Baking is this specialist's other half: the high-detail surface is projected onto the
+    # low-poly UVs, and the maps are read back rather than assumed.
+    if inputs.get("bake", True):
+        steps.append(("bake.maps", {
+            "source": "%s_High" % name, "target": name,
+            "size": int(inputs.get("bake_size", 512)),
+            "samples": int(inputs.get("bake_samples", 8)),
+            "maps": inputs.get("bake_maps") or ["NORMAL", "AO", "DIFFUSE"],
+            "out_dir": inputs.get("bake_dir", "/tmp/p4_production/bake")}))
+    return steps
 
 
 def _uv_verify(result):
     unwrapped = result[0].get("result") or {}
+    checked = result[1].get("result") or {}
+    notes = []
     ok = unwrapped.get("loops", 0) > 0 and unwrapped.get("fraction_inside", 0) > 0.9
-    return bool(ok), [] if ok else ["the UVs are not inside the unit square"]
+    if not ok:
+        notes.append("the UVs are not inside the unit square")
+    if checked.get("overlapping_pairs"):
+        notes.append("%d UV triangle pairs overlap, so a bake would write one over the other"
+                     % (checked["overlapping_pairs"],))
+    if checked.get("degenerate_triangles"):
+        notes.append("%d UV triangles have no area" % (checked["degenerate_triangles"],))
+    if len(result) > 3:
+        baked = result[3].get("result") or {}
+        if not baked.get("all_vary"):
+            blank = [item["map"] for item in baked.get("maps") or [] if not item.get("varies")]
+            notes.append("these maps baked to a flat image: %r" % (blank,))
+        if not baked.get("maps"):
+            notes.append("no map was baked")
+    return ok and not notes, notes
 
 
 def _rigging_steps(inputs):
