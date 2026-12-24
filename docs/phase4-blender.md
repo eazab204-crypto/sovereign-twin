@@ -448,3 +448,24 @@ The roster also includes the four specialists this production does not use - ana
 geometry nodes and physics - each with its own operations and check, exercised by the tests
 rather than by this one run. Saying so is the point: a fourteen-role roster is not fourteen
 roles of evidence.
+
+## Getting the asset out: five formats, read back in (directive 9)
+
+`asset.export` writes fbx, obj, gltf, glb or stl; `asset.import_any` reads each back, which is
+the only honest proof that an export worked. The L3 vertebra from BodyParts3D, exported from a
+session and imported into a fresh one:
+
+```
+fbx   202604 bytes  -> 79.044 x 85.839 x 42.037 mm, materials ['mtl1']
+obj   285738 bytes  -> 79.044 x 85.839 x 42.037 mm, materials ['mtl1']
+gltf    1767 bytes  -> 79.044 x 85.839 x 42.037 mm, materials ['mtl1']
+glb   137452 bytes  -> 79.044 x 85.839 x 42.037 mm, materials ['mtl1']
+stl   163684 bytes  -> 79.044 x 42.037 x 85.839 mm, materials [] (none in the format)
+```
+
+Two of those results are facts about the formats rather than about this code, and both are
+asserted in the test rather than smoothed over. **STL is Z-up by convention** and its importer
+rotates Y and Z, so the same mesh comes back with the last two axes swapped - a Unity pipeline
+needs that rotation applied, and a test that hid it would let a wrongly-oriented asset through.
+**STL carries no materials at all.** The glTF export is small because `GLTF_SEPARATE` writes the
+geometry to a sibling `.bin`, which is also the format's behaviour, not a missing mesh.

@@ -62,6 +62,8 @@ OPERATIONS: Dict[str, str] = {
     "uv.unwrap": "unwrap a mesh's UVs and report what the unwrap produced",
     "mesh.decimate": "reduce a mesh's triangles and report what it cost",
     "mesh.repair": "fill holes and fix normals, before and after",
+    "asset.export": "write the chosen objects to fbx, obj, gltf, glb or stl",
+    "asset.import_any": "read one of those formats back, to check the round trip",
 }
 
 #: What a response must carry to be read at all.

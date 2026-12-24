@@ -1172,6 +1172,91 @@ def mesh_repair(parameters):
     return {"object": obj.name, "before": before, "after": after,
             "fixed": before["non_manifold_edges"] - after["non_manifold_edges"]}
 
+
+def asset_export(parameters):
+    """Export the selected objects to a format, and say exactly what was written.
+
+    Each exporter has its own ideas about scale and up-axis, so the answer reports the settings
+    that were used rather than letting a reader assume them. The file is checked for existence
+    and size here; whether it survived the round trip is a separate question, answered by
+    re-importing it.
+    """
+    fmt = str(parameters.get("format", "fbx")).lower()
+    path = parameters.get("path", "")
+    if not path:
+        raise ValueError("asset.export needs a path")
+    names = parameters.get("objects") or []
+    chosen = []
+    for name in names:
+        obj = bpy.data.objects.get(name)
+        if obj is None:
+            raise KeyError("there is no object named %r to export" % (name,))
+        chosen.append(obj)
+    for obj in bpy.context.selected_objects:
+        obj.select_set(False)
+    for obj in chosen:
+        obj.select_set(True)
+    if not chosen:
+        raise ValueError("asset.export needs at least one object to export")
+    bpy.context.view_layer.objects.active = chosen[0]
+
+    settings = {}
+    if fmt == "fbx":
+        settings = {"global_scale": float(parameters.get("scale", 1.0)),
+                    "apply_scale_options": "FBX_SCALE_ALL", "axis_forward": "-Z",
+                    "axis_up": "Y", "use_selection": True, "object_types": {"MESH", "EMPTY",
+                                                                           "ARMATURE"}}
+        bpy.ops.export_scene.fbx(filepath=path, **settings)
+    elif fmt == "obj":
+        settings = {"export_selected_objects": True, "global_scale": float(parameters.get("scale", 1.0)),
+                    "forward_axis": "NEGATIVE_Z", "up_axis": "Y", "export_materials": True}
+        bpy.ops.wm.obj_export(filepath=path, **settings)
+    elif fmt in ("gltf", "glb"):
+        settings = {"export_format": "GLB" if fmt == "glb" else "GLTF_SEPARATE",
+                    "use_selection": True, "export_yup": True,
+                    "export_apply": bool(parameters.get("apply_modifiers", True))}
+        bpy.ops.export_scene.gltf(filepath=path, **settings)
+    elif fmt == "stl":
+        settings = {"export_selected_objects": True, "global_scale": float(parameters.get("scale", 1.0))}
+        bpy.ops.wm.stl_export(filepath=path, **settings)
+    else:
+        raise ValueError("unknown export format %r; this bridge writes fbx, obj, gltf, glb, stl"
+                         % (fmt,))
+    return {"format": fmt, "path": path, "exists": os.path.isfile(path),
+            "size": os.path.getsize(path) if os.path.isfile(path) else 0,
+            "objects": [obj.name for obj in chosen], "settings": {k: str(v) for k, v in settings.items()}}
+
+
+def asset_import_any(parameters):
+    """Import a file in any format this bridge writes, so an export can be checked by reading it."""
+    path = parameters.get("path", "")
+    fmt = str(parameters.get("format", "")).lower()
+    if not path or not os.path.isfile(path):
+        raise ValueError("asset.import_any needs a path to a file that exists: %r" % (path,))
+    before = set(bpy.data.objects.keys())
+    if fmt == "fbx":
+        bpy.ops.import_scene.fbx(filepath=path)
+    elif fmt == "obj":
+        bpy.ops.wm.obj_import(filepath=path)
+    elif fmt in ("gltf", "glb"):
+        bpy.ops.import_scene.gltf(filepath=path)
+    elif fmt == "stl":
+        bpy.ops.wm.stl_import(filepath=path)
+    else:
+        raise ValueError("unknown import format %r" % (fmt,))
+    added = [bpy.data.objects[name] for name in bpy.data.objects.keys() if name not in before]
+    rows = []
+    for obj in added:
+        if obj.type == "MESH":
+            rows.append({"name": obj.name, "vertices": len(obj.data.vertices),
+                         "polygons": len(obj.data.polygons),
+                         "dimensions_mm": [round(value / MM, 3) for value in obj.dimensions],
+                         "materials": [slot.material.name if slot.material else None
+                                       for slot in obj.material_slots]})
+        else:
+            rows.append({"name": obj.name, "type": obj.type})
+    return {"path": path, "format": fmt, "imported": len(rows), "objects": rows}
+
 def asset_import_obj(parameters):
     """Import an OBJ part and report what it holds, in millimetres."""
     path = parameters.get("path", "")
@@ -1315,6 +1400,8 @@ OPERATIONS = {
     "uv.unwrap": uv_unwrap,
     "mesh.decimate": mesh_decimate,
     "mesh.repair": mesh_repair,
+    "asset.export": asset_export,
+    "asset.import_any": asset_import_any,
 }
 
 

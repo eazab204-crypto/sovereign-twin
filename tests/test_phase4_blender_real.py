@@ -345,6 +345,43 @@ class TestRealBlender(unittest.TestCase):
             self.assertTrue(Path(render).is_file())
             self.assertGreater(Path(render).stat().st_size, 10000)
 
+    def test_every_export_format_round_trips_with_its_scale_and_materials(self):
+        """Unity and Mehr need the asset out; the only proof is reading it back in."""
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path("/tmp/bp3d/FJ3162.obj")
+            if not source.is_file():
+                self.skipTest("the BodyParts3D part is not on this machine")
+            for fmt, suffix in (("fbx", "fbx"), ("obj", "obj"), ("glb", "glb"), ("stl", "stl")):
+                path = str(Path(directory) / ("asset." + suffix))
+                built = self.bridge.run_many([
+                    ("asset.import_obj", {"path": str(source), "name": "L3_Vertebra",
+                                          "scale": 0.001}),
+                    ("asset.export", {"format": fmt, "path": path,
+                                      "objects": ["L3_Vertebra"]}),
+                ], empty_scene=True)
+                self.assertEqual(built.status, "ok", (fmt, built.error))
+                written = built.steps[1]["result"]
+                self.assertTrue(written["exists"], fmt)
+                self.assertGreater(written["size"], 1000, fmt)
+
+                back = self.bridge.run("asset.import_any", {"path": path, "format": fmt})
+                self.assertEqual(back.status, "ok", (fmt, back.error))
+                row = back.result["objects"][0]
+                measured = [round(value, 2) for value in row["dimensions_mm"]]
+                if fmt == "stl":
+                    # STL is Z-up by convention and its importer rotates Y and Z, so the same
+                    # mesh comes back with the last two axes swapped. The sizes must match and
+                    # the swap is asserted rather than smoothed over: a Unity pipeline needs
+                    # the rotation, and a test that hid it would let a wrong-orientation asset
+                    # through.
+                    self.assertEqual(sorted(measured), sorted([79.04, 85.84, 42.04]), fmt)
+                    self.assertEqual(measured, [79.04, 42.04, 85.84], fmt)
+                    # STL carries no materials at all - that is the format, not a defect.
+                    self.assertEqual(row["materials"], [], fmt)
+                else:
+                    self.assertEqual(measured, [79.04, 85.84, 42.04], fmt)
+                    self.assertEqual(row["materials"], ["mtl1"], fmt)
+
     def test_a_broken_request_is_refused_with_the_tools_own_words(self):
         result = self.bridge.run("object.inspect", {"name": "NoSuchObject"})
         self.assertEqual(result.status, "failed")
