@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 245 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 247 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1265,12 +1265,12 @@ the owner's decisions, not this assessment's.
 
 ## The commits
 
-245 commits, then this document, which is the 246th. Its own sha
+247 commits, then this document, which is the 248th. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 246.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 248.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1282,9 +1282,11 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+ac37c1f Numbers: 2570 tests, 245 commits, and the flow's own count in the README
+7ce055b Two objectives: one that lands, and one the tests catch
 919f91a Numbers: 243 commits
 5d1b733 The objective step ran and named its own two gaps
-d87c674 Numbers: 2570 tests, 241 commits, and the two new modules in the README's own count sentence
+d87c674 Numbers: 2569 tests, 241 commits, and the two new modules in the README's own count sentence
 477dc6b One objective, from the request to a proven change
 c1088fd Numbers: 2561 tests, 239 commits, and the roles module listed in the README
 32b7dad Eight roles that do work, not eight names
