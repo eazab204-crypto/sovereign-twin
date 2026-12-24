@@ -1,0 +1,82 @@
+"""The Blender bridge: the contract, the stand-in, and what may not be claimed."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from core.blender.bridge import (BlenderBridge, BlenderUnavailable, BridgeError,
+                                 OPERATIONS, find_blender, parse_response)
+
+ROOT = Path(__file__).resolve().parent.parent
+STAND_IN = ROOT / "tools" / "blender_standin.py"
+
+
+class TestTheContract(unittest.TestCase):
+    def test_every_operation_is_answered_by_the_stand_in_and_says_it_is_one(self):
+        bridge = BlenderBridge(stand_in=STAND_IN)
+        for operation in OPERATIONS:
+            result = bridge.run(operation, {"name": "Cube", "path": "/tmp/x.blend"})
+            self.assertEqual(result.implementation, "stand-in", operation)
+            # A stand-in may answer or fail; what it may never do is claim a verification.
+            expected = "inferred" if result.ok else "failed-to-inspect"
+            self.assertEqual(result.provenance, expected, operation)
+
+    def test_a_response_missing_a_field_is_refused(self):
+        with self.assertRaises(BridgeError) as caught:
+            parse_response({"operation": "blender.info", "implementation": "blender"})
+        self.assertIn("missing", str(caught.exception))
+
+    def test_an_unknown_implementation_or_status_is_refused(self):
+        good = {"operation": "blender.info", "implementation": "blender", "status": "ok",
+                "result": {}, "error": ""}
+        with self.assertRaises(BridgeError):
+            parse_response(dict(good, implementation="something-else"))
+        with self.assertRaises(BridgeError):
+            parse_response(dict(good, status="maybe"))
+
+    def test_a_real_answer_is_verified_and_a_stand_in_is_not(self):
+        payload = {"operation": "blender.info", "implementation": "blender",
+                   "status": "ok", "result": {"version": "4.2.9"}, "error": ""}
+        real = parse_response(payload)
+        self.assertEqual(real.provenance, "verified-through-blender")
+        self.assertTrue(real.fact().verified_by_a_tool)
+        fake = parse_response(dict(payload, implementation="stand-in"))
+        self.assertEqual(fake.provenance, "inferred")
+
+    def test_a_failed_operation_carries_the_tools_own_words(self):
+        bridge = BlenderBridge(stand_in=STAND_IN)
+        result = bridge.run("object.inspect", {"name": "Nothing"})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("KeyError", result.error)
+        self.assertIn("Nothing", result.error)
+
+
+class TestTheCommand(unittest.TestCase):
+    def test_the_command_names_the_script_and_passes_the_two_paths_after_a_separator(self):
+        bridge = BlenderBridge(executable="/usr/bin/true")
+        command = bridge.command(Path("/tmp/request.json"), Path("/tmp/response.json"))
+        self.assertEqual(command[1:3], ["--background", "--factory-startup"])
+        self.assertIn("--python", command)
+        self.assertTrue(command[command.index("--python") + 1].endswith("inblender.py"))
+        separator = command.index("--")
+        self.assertEqual(command[separator + 1:], ["/tmp/request.json", "/tmp/response.json"])
+
+    def test_a_blend_file_is_named_before_the_script_so_blender_opens_it(self):
+        bridge = BlenderBridge(executable="/usr/bin/true", blend="/tmp/scene.blend")
+        command = bridge.command(Path("/tmp/r.json"), Path("/tmp/s.json"))
+        self.assertLess(command.index("/tmp/scene.blend"), command.index("--python"))
+
+    def test_no_blender_is_a_refusal_that_says_how_to_get_one(self):
+        with self.assertRaises(BlenderUnavailable) as caught:
+            find_blender("/nonexistent/blender")
+        self.assertIn("fetch_blender.py", str(caught.exception))
+
+    def test_an_unknown_operation_is_refused_before_anything_runs(self):
+        bridge = BlenderBridge(stand_in=STAND_IN)
+        with self.assertRaises(BridgeError) as caught:
+            bridge.run("scene.delete_everything")
+        self.assertIn("scene.delete_everything", str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

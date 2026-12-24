@@ -25,7 +25,19 @@ INFERRED = "inferred"
 #: A running Editor said so. Only a bridge response produces this.
 VERIFIED = "verified-through-unity"
 
+#: A running tool other than Unity said so - ``verified-through-blender`` and, in time,
+#: whatever else drives its own process. The tool is named because a receipt that said
+#: "verified" without saying by what would be worse than no receipt: the whole point of the
+#: fourth state is that something executable answered.
+VERIFIED_PREFIX = "verified-through-"
+
 PROVENANCES: Tuple[str, ...] = (INSPECTED, FAILED, INFERRED, VERIFIED)
+
+
+def is_provenance(name: str) -> bool:
+    """True for the four states, and for a verification that names its tool."""
+    return name in PROVENANCES or (name.startswith(VERIFIED_PREFIX)
+                                   and len(name) > len(VERIFIED_PREFIX))
 
 #: The three a static inspection can produce. Anything here claiming VERIFIED is a lie.
 STATIC: Tuple[str, ...] = (INSPECTED, FAILED, INFERRED)
@@ -40,14 +52,20 @@ class Fact:
     detail: str = ""
 
     def __post_init__(self) -> None:
-        if self.provenance not in PROVENANCES:
+        if not is_provenance(self.provenance):
             raise ValueError(f"unknown provenance {self.provenance!r}; "
-                             f"one of {', '.join(PROVENANCES)}")
+                             f"one of {', '.join(PROVENANCES)} or "
+                             f"{VERIFIED_PREFIX}<tool>")
 
     @property
     def known(self) -> bool:
         """True when the value is a fact about the project rather than a failure."""
-        return self.provenance in (INSPECTED, INFERRED, VERIFIED)
+        return (self.provenance in (INSPECTED, INFERRED, VERIFIED)
+                or self.provenance.startswith(VERIFIED_PREFIX))
+
+    @property
+    def verified_by_a_tool(self) -> bool:
+        return self.provenance.startswith(VERIFIED_PREFIX)
 
     @property
     def failed(self) -> bool:
@@ -75,6 +93,13 @@ def failed(detail: str, value: Any = None) -> Fact:
 def verified(value: Any, detail: str = "") -> Fact:
     """Only a bridge response may call this. Nothing in the static reader does."""
     return Fact(value=value, provenance=VERIFIED, detail=detail)
+
+
+def verified_by(tool: str, value: Any, detail: str = "") -> Fact:
+    """A fact a named tool answered. The tool's name is part of the claim."""
+    if not tool:
+        raise ValueError("a verification must name the tool that produced it")
+    return Fact(value=value, provenance=f"{VERIFIED_PREFIX}{tool}", detail=detail)
 
 
 def verified_in(facts: Iterable[Fact]) -> bool:
