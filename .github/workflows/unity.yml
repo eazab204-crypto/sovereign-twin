@@ -134,7 +134,9 @@ jobs:
             --workdir /project \
             unityci/editor:ubuntu-2022.3.22f1-base-4.0.0 \
             bash -lc '
-              set -euo pipefail
+              # No `set -e`: a failing activation must print its own reason and let the
+              # demonstration run and report, rather than taking the shell down silently.
+              set -uo pipefail
               export UNITY_PATH=/opt/unity/Editor/Unity
               echo "editor: $($UNITY_PATH -version 2>/dev/null || echo unknown)"
               "$UNITY_PATH" -batchmode -quit -nographics \
