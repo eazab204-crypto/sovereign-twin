@@ -15,7 +15,7 @@ name: Unity
 on:
   workflow_dispatch:
   push:
-    branches: ["main", "phase-3-unity-workforce"]
+    branches: ["main", "phase-3-unity-workforce", "phase-4-blender-workforce"]
     paths:
       - ".github/workflows/unity.yml"
       - "fixtures/unity-mini/**"
@@ -24,6 +24,8 @@ on:
       - "tools/unity_standin.py"
       - "scripts/unity_bridge_demo.py"
       - "scripts/unity_objective.py"
+      - "scripts/unity_model_import.py"
+      - "core/blender/**"
       - "tests/test_phase3_unity_bridge.py"
       - "tests/test_phase3_unity_inspection.py"
       - "tests/test_phase3_unity_roles.py"
@@ -105,6 +107,56 @@ jobs:
           name: unity-editmode-results
           path: unity-test-results
           if-no-files-found: warn
+
+  model-import:
+    name: A real FBX, imported by a real Editor
+    needs: secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: The host dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: The Blender that writes the FBX
+        run: |
+          python scripts/fetch_blender.py --dest "$RUNNER_TEMP/tools" | tail -1 > /tmp/blender-path
+          echo "BLENDER_PATH=$(tail -1 /tmp/blender-path)" >> "$GITHUB_ENV"
+          "$BLENDER_PATH" --version | head -1
+
+      - name: Keep the license between runs
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/unity-license
+          key: unity-license-2022.3.22f1
+
+      - name: Activate the Editor, so it can import the model
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/unity-license"
+          python3 scripts/unity_bridge_demo.py \
+            --project fixtures/unity-mini \
+            --docker-image unityci/editor:ubuntu-2022.3.22f1-linux-il2cpp-3 \
+            --docker-license-dir "$RUNNER_TEMP/unity-license" \
+            --activate --require-editor
+
+      - name: Export the sourced model and have the Editor import it
+        # Item 5 of the completion directive. An export that writes a file proves the exporter
+        # ran; the Editor's own report is what proves the file arrived at the size it was
+        # authored at, with the structures still separate and the materials still on them.
+        run: |
+          python3 scripts/unity_model_import.py \
+            --project fixtures/unity-mini \
+            --work "$RUNNER_TEMP/model-import" \
+            --docker-image unityci/editor:ubuntu-2022.3.22f1-linux-il2cpp-3 \
+            --docker-license-dir "$RUNNER_TEMP/unity-license"
 
   bridge:
     name: The bridge, driven by this project's own code

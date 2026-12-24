@@ -96,6 +96,12 @@ namespace Mini.Editor
                         operations.Add(Ok(operation, PrefabInspect(parameters)));
                         status = "ok";
                         break;
+                    case "model.import":
+                        // The question an export cannot answer: does the Editor itself read
+                        // this file, at this size, with this hierarchy and these materials?
+                        operations.Add(Ok(operation, ModelImport(parameters)));
+                        status = "ok";
+                        break;
                     case "compile.check":
                     case "test.run":
                     case "build.run":
@@ -327,6 +333,117 @@ namespace Mini.Editor
         }
 
         // --------------------------------------------------------------- responses
+        private static Dictionary<string, object> ModelImport(Dictionary<string, object> parameters)
+        {
+            var requested = parameters != null && parameters.ContainsKey("path")
+                ? Convert.ToString(parameters["path"], CultureInfo.InvariantCulture)
+                : "";
+            if (string.IsNullOrEmpty(requested))
+            {
+                throw new ArgumentException("model.import needs a path inside the project");
+            }
+            AssetDatabase.Refresh();
+            var importer = AssetImporter.GetAtPath(requested) as ModelImporter;
+            if (importer == null)
+            {
+                throw new FileNotFoundException("nothing imported at " + requested
+                    + ": the file has to be under Assets/ before the Editor can read it");
+            }
+            var model = AssetDatabase.LoadAssetAtPath<GameObject>(requested);
+            if (model == null)
+            {
+                throw new FileNotFoundException("no model at " + requested);
+            }
+            var instance = (GameObject)UnityEngine.Object.Instantiate(model);
+            var renderers = instance.GetComponentsInChildren<Renderer>(true);
+            var filters = instance.GetComponentsInChildren<MeshFilter>(true);
+            var transforms = instance.GetComponentsInChildren<Transform>(true);
+
+            var min = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+            var max = new Vector3(float.MinValue, float.MinValue, float.MinValue);
+            foreach (var renderer in renderers)
+            {
+                min = Vector3.Min(min, renderer.bounds.min);
+                max = Vector3.Max(max, renderer.bounds.max);
+            }
+
+            var structures = new List<object>();
+            foreach (var child in transforms)
+            {
+                var record = new Dictionary<string, object>
+                {
+                    { "name", child.name },
+                    { "depth", Depth(instance.transform, child) },
+                };
+                var filter = child.GetComponent<MeshFilter>();
+                var renderer = child.GetComponent<Renderer>();
+                if (filter != null && filter.sharedMesh != null)
+                {
+                    var mesh = filter.sharedMesh;
+                    record["vertices"] = mesh.vertexCount;
+                    record["submeshes"] = mesh.subMeshCount;
+                    record["local_size_m"] = new List<object>
+                    {
+                        mesh.bounds.size.x, mesh.bounds.size.y, mesh.bounds.size.z,
+                    };
+                    record["lossy_scale"] = new List<object>
+                    {
+                        child.lossyScale.x, child.lossyScale.y, child.lossyScale.z,
+                    };
+                    if (renderer != null)
+                    {
+                        record["world_size_m"] = new List<object>
+                        {
+                            renderer.bounds.size.x, renderer.bounds.size.y, renderer.bounds.size.z,
+                        };
+                        var materials = new List<object>();
+                        foreach (var material in renderer.sharedMaterials)
+                        {
+                            materials.Add(material != null ? material.name : "");
+                        }
+                        record["materials"] = materials;
+                    }
+                }
+                structures.Add(record);
+            }
+
+            var result = new Dictionary<string, object>
+            {
+                { "asset_path", requested },
+                { "name", instance.name },
+                { "transform_count", transforms.Length },
+                { "mesh_count", filters.Length },
+                { "renderer_count", renderers.Length },
+                { "size_m", renderers.Length == 0 ? (object)null : new List<object>
+                    { max.x - min.x, max.y - min.y, max.z - min.z } },
+                { "min_m", renderers.Length == 0 ? (object)null
+                    : new List<object> { min.x, min.y, min.z } },
+                { "max_m", renderers.Length == 0 ? (object)null
+                    : new List<object> { max.x, max.y, max.z } },
+                { "importer", new Dictionary<string, object>
+                    {
+                        { "global_scale", importer.globalScale },
+                        { "use_file_scale", importer.useFileScale },
+                        { "bake_axis_conversion", importer.bakeAxisConversion },
+                    } },
+                { "structures", structures },
+            };
+            UnityEngine.Object.DestroyImmediate(instance);
+            return result;
+        }
+
+        private static int Depth(Transform root, Transform child)
+        {
+            var depth = 0;
+            var walk = child;
+            while (walk != null && walk != root)
+            {
+                depth += 1;
+                walk = walk.parent;
+            }
+            return depth;
+        }
+
         private static Dictionary<string, object> Ok(string operation, Dictionary<string, object> result)
         {
             return new Dictionary<string, object>
