@@ -62,6 +62,7 @@ OPERATIONS: Dict[str, str] = {
     "asset.import_obj": "import an OBJ part and report what it holds",
     "uv.unwrap": "unwrap a mesh's UVs and report what the unwrap produced",
     "uv.check": "count overlapping, degenerate and out-of-range UV triangles",
+    "scene.studio": "a backdrop, three lights, Cycles, denoise and AgX rather than a grey void",
     "bake.maps": "bake normal, AO and colour from a high mesh onto a low one",
     "mesh.duplicate": "copy a mesh under a new name, keeping the original",
     "lod.build": "build LOD levels and measure the shape each level cost",

@@ -190,6 +190,83 @@ def scene_open(parameters):
     return {"path": bpy.data.filepath, "objects": len(bpy.context.scene.objects)}
 
 
+def scene_studio(parameters):
+    """A studio rather than a viewport: backdrop, three lights, Cycles, denoise, AgX.
+
+    The default Blender world is a grey void with one sun. That is fine for checking geometry and
+    useless for judging craft, so this sets up what a product shot needs and reports every value
+    it set, because "cinematic" is a set of decisions and a reader should be able to see them.
+    """
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = int(parameters.get("samples", 128))
+    scene.cycles.use_denoising = True
+    scene.cycles.max_bounces = int(parameters.get("bounces", 8))
+    # AgX rather than the default Standard: the default clips a bright specular highlight to
+    # white and takes the surface with it.
+    scene.view_settings.view_transform = str(parameters.get("view_transform", "AgX"))
+    scene.view_settings.look = str(parameters.get("look", "AgX - Medium High Contrast"))
+
+    world = bpy.data.worlds.get("Studio_World") or bpy.data.worlds.new("Studio_World")
+    world.use_nodes = True
+    background = world.node_tree.nodes.get("Background")
+    if background is not None:
+        grey = float(parameters.get("world_grey", 0.045))
+        background.inputs["Color"].default_value = (grey, grey, grey, 1.0)
+        background.inputs["Strength"].default_value = float(parameters.get("world_strength", 1.0))
+    scene.world = world
+
+    backdrop = bpy.data.objects.get("Studio_Backdrop")
+    if backdrop is None:
+        size = float(parameters.get("backdrop_size", 2.0))
+        mesh = bpy.data.meshes.new("Studio_Backdrop")
+        mesh.from_pydata([(-size, size * 0.6, -size * 0.35), (size, size * 0.6, -size * 0.35),
+                          (size, size * 0.6, size), (-size, size * 0.6, size)], [],
+                         [(0, 1, 2, 3)])
+        mesh.update()
+        backdrop = bpy.data.objects.new("Studio_Backdrop", mesh)
+        _collection("Studio").objects.link(backdrop)
+        material = bpy.data.materials.new("Studio_Backdrop_Mat")
+        material.use_nodes = True
+        bsdf = material.node_tree.nodes.get("Principled BSDF")
+        if bsdf is not None:
+            bsdf.inputs["Base Color"].default_value = (0.16, 0.16, 0.17, 1.0)
+            bsdf.inputs["Roughness"].default_value = 0.65
+        backdrop.data.materials.append(material)
+
+    lights = []
+    for name, kind, location, energy, size in (
+            ("Studio_Key", "AREA", (0.28, -0.30, 0.30), float(parameters.get("key", 45.0)),
+             float(parameters.get("key_size", 0.22))),
+            ("Studio_Fill", "AREA", (-0.34, -0.22, 0.02), float(parameters.get("fill", 9.0)),
+             float(parameters.get("fill_size", 0.35))),
+            ("Studio_Rim", "AREA", (0.02, 0.34, 0.22), float(parameters.get("rim", 30.0)),
+             float(parameters.get("rim_size", 0.18)))):
+        existing = bpy.data.objects.get(name)
+        if existing is not None:
+            bpy.data.objects.remove(existing, do_unlink=True)
+        data = bpy.data.lights.new(name, type=kind)
+        data.energy = energy
+        if hasattr(data, "size"):
+            data.size = size
+        light = bpy.data.objects.new(name, data)
+        light.location = location
+        _collection("Studio").objects.link(light)
+        direction = mathutils.Vector((0.0, 0.0, 0.0)) - light.location
+        light.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+        lights.append({"light": name, "type": kind, "energy": energy, "size": size})
+
+    return {"engine": scene.render.engine, "samples": scene.cycles.samples,
+            "denoising": bool(scene.cycles.use_denoising),
+            "view_transform": scene.view_settings.view_transform,
+            "look": scene.view_settings.look,
+            "world_grey": float(parameters.get("world_grey", 0.045)),
+            "backdrop": backdrop.name, "lights": lights,
+            "note": ("Cycles on the CPU: this machine has no GPU the renderer can use, so the "
+                     "sample count is a time budget as much as a quality one")}
+
+
 def render_still(parameters):
     scene = bpy.context.scene
     path = parameters.get("path", "")
@@ -380,6 +457,17 @@ def camera_create(parameters):
         target = mathutils.Vector(tuple(parameters["look_at"]))
         direction = target - camera.location
         camera.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+    if parameters.get("fstop"):
+        # Depth of field, because a long lens at f/2.8 is what makes an organ read as a subject
+        # rather than a specimen. The focus point is an object, not a distance, so moving the
+        # camera cannot leave the shot focused on nothing.
+        camera.data.dof.use_dof = True
+        camera.data.dof.aperture_fstop = float(parameters["fstop"])
+        focus = bpy.data.objects.get(str(parameters.get("focus_object", "")))
+        if focus is not None:
+            camera.data.dof.focus_object = focus
+        elif parameters.get("focus_distance"):
+            camera.data.dof.focus_distance = float(parameters["focus_distance"])
     if parameters.get("make_active", True):
         bpy.context.scene.camera = camera
     return {"camera": camera.name, "lens": camera.data.lens,
@@ -1704,6 +1792,7 @@ OPERATIONS = {
     "asset.import_obj": asset_import_obj,
     "uv.unwrap": uv_unwrap,
     "uv.check": uv_check,
+    "scene.studio": scene_studio,
     "bake.maps": bake_maps,
     "mesh.duplicate": mesh_duplicate,
     "lod.build": lod_build,
