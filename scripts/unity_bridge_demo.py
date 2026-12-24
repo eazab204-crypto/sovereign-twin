@@ -87,9 +87,13 @@ def main(argv=None) -> int:
                                                 license_dir=license_dir, email=email,
                                                 password=password, timeout_s=args.timeout)
             print(f"activation: {activation['status']} (exit {activation.get('exit_code')})")
+            shown = 0
             for line in activation.get("tail", [])[-10:]:
                 if not any(word in line.lower() for word in ("password", "username", "email")):
                     print(f"  {line}")
+                    shown += 1
+            if not shown:
+                print("  (the Editor printed nothing that can be shown)")
             if activation["status"] != "completed":
                 print("the Editor did not activate, so nothing was executed", file=sys.stderr)
                 return 4

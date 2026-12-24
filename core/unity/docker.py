@@ -31,8 +31,10 @@ from core.unity.provenance import failed
 PROJECT_MOUNT = "/project"
 BRIDGE_MOUNT = "/bridge"
 
-#: Where the Editor keeps its license inside the GameCI images.
-LICENSE_HOME = "/home/ubuntu/.local/share/unity3d/Unity"
+#: Where the Editor keeps its license inside the GameCI images, as root - which is
+#: how the image itself runs Unity, and the only user that can write the mounted
+#: directory the runner creates.
+LICENSE_HOME = "/root/.local/share/unity3d/Unity"
 
 #: The Editor binary inside the GameCI images.
 UNITY_BINARY = "/opt/unity/Editor/Unity"
@@ -50,6 +52,7 @@ def _base_command(image: str, project: Path, bridge_dir: Path,
                   license_dir: Optional[Path], env: Mapping[str, str]) -> List[str]:
     command = [
         "docker", "run", "--rm",
+        "--user", "0",
         "--volume", f"{project.resolve()}:{PROJECT_MOUNT}",
         "--volume", f"{bridge_dir.resolve()}:{BRIDGE_MOUNT}",
         "--workdir", PROJECT_MOUNT,
