@@ -469,3 +469,29 @@ rotates Y and Z, so the same mesh comes back with the last two axes swapped - a 
 needs that rotation applied, and a test that hid it would let a wrongly-oriented asset through.
 **STL carries no materials at all.** The glTF export is small because `GLTF_SEPARATE` writes the
 geometry to a sibling `.bin`, which is also the format's behaviour, not a missing mesh.
+
+## Looking at the render (directive 7)
+
+`core/blender/visual.py` reads a PNG with zlib and struct - no imaging library - and reports what
+the image can tell you about itself: exposure percentiles, standard deviation, how much of the
+frame is clipped at each end, how much is subject, and how many pixels sit on an edge. `assess`
+turns those numbers into named issues against stated limits (more than 2% of the frame at full
+white is "highlights are clipped"; a standard deviation under 0.08 is "flat"), and `record` keeps
+the measurements, the issues, and a viewer's note in one object with the separation written into
+it.
+
+The L3 superior view, measured:
+
+```
+640 x 480, mean luminance 0.5039, standard deviation 0.4678
+clipped high 0.0, subject 53.8% of the frame, edge pixels 1.59%
+issues: none
+```
+
+And a deliberately blank frame, from the tests, fails on two counts: it is flat and there is
+almost nothing in the frame. That is the point of the class - a blank render passes "a PNG was
+written" and fails here.
+
+What the numbers cannot say is whether the picture is good, and the record says so in its own
+field: the measurements are measurements, the note is a judgement, a clean measurement is not a
+good picture, and a good picture is not a validated model.
