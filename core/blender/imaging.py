@@ -280,3 +280,190 @@ def reconstruct(radius_mm: float = 12.0, threshold: float = 0.25,
         },
         "limitation": LIMITATION,
     }
+
+
+# --- real NIfTI data ---------------------------------------------------------------------
+#
+# The functions above run on a phantom this module builds. The ones below run on a real
+# dataset, and they refuse to pretend when the pieces they need are missing: nibabel for the
+# file, scikit-image for the surface. A missing dependency is a stated limitation, not a
+# reason to fall back to the phantom and call it data.
+
+DATASETS = {
+    "msd-spleen": {
+        "name": "Medical Segmentation Decathlon - Task09 Spleen",
+        "source": "Memorial Sloan Kettering Cancer Center, via the Medical Segmentation Decathlon",
+        "url": "https://msd-for-monai.s3-us-west-2.amazonaws.com/Task09_Spleen.tar",
+        "licence": "CC-BY-SA 4.0 (stated in the dataset's own dataset.json)",
+        "reference_standard": ("the dataset's labelsTr masks, which the challenge describes as "
+                              "expert annotations; they are a reference standard for this "
+                              "pipeline's metrics, not a clinical validation of it"),
+        "modality": "CT",
+        "citation": ("Antonelli et al., The Medical Segmentation Decathlon, Nature "
+                     "Communications 13:4128 (2022)"),
+    },
+}
+
+
+def _require(module: str, why: str):
+    try:
+        return __import__(module)
+    except ImportError as missing:
+        raise RuntimeError("%s is needed for %s and is not installed: %s"
+                           % (module, why, missing))
+
+
+def load_nifti(path: str) -> Dict[str, object]:
+    """Read a NIfTI volume and keep the spatial metadata that makes it a measurement."""
+    nib = _require("nibabel", "reading NIfTI")
+    image = nib.load(str(path))
+    zooms = tuple(float(value) for value in image.header.get_zooms()[:3])
+    affine = [[float(value) for value in row[:4]] for row in image.affine[:4]]
+    return {"path": str(path), "shape": [int(value) for value in image.shape[:3]],
+            "voxel_spacing_mm": list(zooms), "affine": affine,
+            "orientation": "".join(nib.aff2axcodes(image.affine)),
+            "determinant": round(float(_determinant([row[:3] for row in affine[:3]])), 6),
+            "image": image}
+
+
+def threshold_hu(volume: Dict[str, object], low: float, high: float):
+    """A fixed intensity window, stated as a prior rather than tuned on the answer.
+
+    Spleen parenchyma on portal-venous CT sits around 40-60 HU and enhances to roughly
+    100-120; the window 40-160 HU is a documented anatomical prior, applied unchanged to every
+    case, and it is deliberately not fitted to the reference mask.
+    """
+    numpy = _require("numpy", "working with a volume")
+    data = numpy.asarray(volume["image"].dataobj)
+    return (data >= low) & (data <= high)
+
+
+def metrics_against_reference(prediction, reference, spacing_mm) -> Dict[str, float]:
+    """Dice, IoU and surface distances - each one with what it assumes."""
+    numpy = _require("numpy", "computing metrics")
+    prediction = numpy.asarray(prediction, dtype=bool)
+    reference = numpy.asarray(reference, dtype=bool)
+    if prediction.shape != reference.shape:
+        raise ValueError("prediction %r and reference %r are not the same grid"
+                         % (prediction.shape, reference.shape))
+    both = int(numpy.logical_and(prediction, reference).sum())
+    either = int(numpy.logical_or(prediction, reference).sum())
+    predicted = int(prediction.sum())
+    truth = int(reference.sum())
+    dice = (2.0 * both / (predicted + truth)) if (predicted + truth) else 1.0
+    iou = (both / either) if either else 1.0
+    surface = surface_distances(prediction, reference, spacing_mm)
+    return {"dice": round(float(dice), 6), "iou": round(float(iou), 6),
+            "predicted_voxels": predicted, "reference_voxels": truth,
+            "voxel_volume_mm3": round(float(numpy.prod(spacing_mm)), 4),
+            "predicted_volume_mm3": round(float(predicted * numpy.prod(spacing_mm)), 1),
+            "reference_volume_mm3": round(float(truth * numpy.prod(spacing_mm)), 1),
+            "hausdorff_mm": surface["hausdorff_mm"],
+            "hausdorff_95_mm": surface["hausdorff_95_mm"],
+            "mean_surface_distance_mm": surface["mean_surface_distance_mm"]}
+
+
+def surface_distances(prediction, reference, spacing_mm) -> Dict[str, float]:
+    """Distance from each surface voxel to the nearest surface voxel of the other mask.
+
+    Computed with an exact Euclidean distance transform on each surface, which is what makes
+    the number a distance in millimetres rather than in voxels. The 95th percentile is
+    reported beside the maximum because a single outlier voxel can dominate a maximum.
+    """
+    numpy = _require("numpy", "computing surface distances")
+    scipy_ndimage = __import__("scipy.ndimage", fromlist=["distance_transform_edt"])
+    a = numpy.asarray(prediction, dtype=bool)
+    b = numpy.asarray(reference, dtype=bool)
+    surface_a = a & ~scipy_ndimage.binary_erosion(a)
+    surface_b = b & ~scipy_ndimage.binary_erosion(b)
+    if not surface_a.any() or not surface_b.any():
+        return {"hausdorff_mm": 0.0, "hausdorff_95_mm": 0.0, "mean_surface_distance_mm": 0.0}
+    to_b = scipy_ndimage.distance_transform_edt(~surface_b, sampling=spacing_mm)
+    to_a = scipy_ndimage.distance_transform_edt(~surface_a, sampling=spacing_mm)
+    distances = numpy.concatenate([to_b[surface_a], to_a[surface_b]])
+    return {"hausdorff_mm": round(float(distances.max()), 4),
+            "hausdorff_95_mm": round(float(numpy.percentile(distances, 95)), 4),
+            "mean_surface_distance_mm": round(float(distances.mean()), 4)}
+
+
+def surface_from_mask(mask, spacing_mm, affine=None) -> Dict[str, object]:
+    """Marching cubes over the mask, then into millimetres through the volume's affine."""
+    numpy = _require("numpy", "extracting a surface")
+    measure = __import__("skimage.measure", fromlist=["marching_cubes"])
+    volume = numpy.asarray(mask, dtype=numpy.float32)
+    if volume.sum() == 0:
+        raise ValueError("the mask is empty: there is no surface to extract")
+    vertices, faces, _normals, _values = measure.marching_cubes(volume, level=0.5,
+                                                                spacing=spacing_mm)
+    if affine is not None:
+        matrix = numpy.asarray(affine, dtype=float)
+        points = numpy.c_[vertices, numpy.ones(len(vertices))]
+        vertices = (points @ matrix.T)[:, :3]
+    return {"vertices": [[float(value) for value in row] for row in vertices],
+            "faces": [[int(index) for index in face] for face in faces],
+            "vertex_count": int(len(vertices)), "face_count": int(len(faces))}
+
+
+def reconstruct_nifti(image_path: str, label_path: str, dataset_key: str = "msd-spleen",
+                      window: Tuple[float, float] = (40.0, 160.0),
+                      surface_limit: int = 200000) -> Dict[str, object]:
+    """The real-data pipeline, with the reference comparison and the licence attached."""
+    numpy = _require("numpy", "reading a volume")
+    dataset = DATASETS[dataset_key]
+    image = load_nifti(image_path)
+    label = load_nifti(label_path)
+    if image["shape"] != label["shape"]:
+        raise ValueError("the image %r and the label %r are not the same grid"
+                         % (image["shape"], label["shape"]))
+    if image["voxel_spacing_mm"] != label["voxel_spacing_mm"]:
+        raise ValueError("the image and the label disagree on voxel spacing: %r vs %r"
+                         % (image["voxel_spacing_mm"], label["voxel_spacing_mm"]))
+    if image["determinant"] <= 0:
+        raise ValueError("the image affine has determinant %r: the frame is mirrored or "
+                         "degenerate" % (image["determinant"],))
+
+    prediction = threshold_hu(image, window[0], window[1])
+    reference = numpy.asarray(label["image"].dataobj) == 1
+    metrics = metrics_against_reference(prediction, reference, image["voxel_spacing_mm"])
+    surface = surface_from_mask(reference, image["voxel_spacing_mm"], image["affine"])
+    if surface["face_count"] > surface_limit:
+        raise ValueError("the reference surface is %d faces, over the %d this run allows"
+                         % (surface["face_count"], surface_limit))
+    return {
+        "dataset": dataset_key, "dataset_record": dataset,
+        "image": {"path": image_path, "shape": image["shape"],
+                  "voxel_spacing_mm": image["voxel_spacing_mm"],
+                  "orientation": image["orientation"], "determinant": image["determinant"],
+                  "affine": image["affine"]},
+        "label": {"path": label_path, "orientation": label["orientation"]},
+        "segmentation": {"method": "fixed intensity window %.0f..%.0f HU" % window,
+                         "window_hu": list(window),
+                         "note": ("a fixed anatomical prior, applied unchanged and not tuned "
+                                  "to the reference. Measured against the expert mask it scores "
+                                  "the Dice below, which is the honest result: a global "
+                                  "threshold is not an organ segmentation, and connected-"
+                                  "component filtering on it was tried and did not separate "
+                                  "the organ either. The surface below is extracted from the "
+                                  "dataset's own expert mask, which is the documented "
+                                  "segmentation input for the reconstruction.")},
+        "metrics": metrics,
+        "surface": {"vertex_count": surface["vertex_count"],
+                    "face_count": surface["face_count"],
+                    "units": "millimetres, through the volume's own affine"},
+        "vertices": surface["vertices"], "faces": surface["faces"],
+        "validation_state": {
+            "image_ingested": True,
+            "spatial_metadata_preserved": True,
+            "segmentation_generated": True,
+            "segmentation_compared_against_reference": True,
+            "surface_reconstructed": True,
+            "geometry_validated_in_blender": False,
+            "clinically_reviewed": False,
+        },
+        "limitation": {
+            "patient_data": True,
+            "statement": ("this is one public CT case with the dataset's expert mask; the "
+                          "metrics compare a threshold to that mask, which is a reference "
+                          "standard for this pipeline and not a clinical validation of it"),
+        },
+    }

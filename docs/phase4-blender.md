@@ -344,3 +344,35 @@ attempt 2: ok, exit 0, objects 1
 
 A failure that matches nothing known is reported as `failed-undiagnosed` with the evidence
 attached rather than guessed at, which is the same rule the medical work follows.
+
+## A real scan, reconstructed (directive item 4)
+
+`core/blender/imaging.py` now reads NIfTI with nibabel, keeps the affine and voxel spacing,
+compares a segmentation against a reference mask with Dice, IoU, Hausdorff and mean surface
+distance, and extracts a surface with marching cubes into millimetres through the volume's own
+affine. `scripts/reconstruct_dataset.py` runs it and writes the record, an OBJ and - with
+`--blend` - a .blend.
+
+The dataset is **Medical Segmentation Decathlon Task09 Spleen** (Memorial Sloan Kettering
+Cancer Center; CC-BY-SA 4.0 as stated in the dataset's own `dataset.json`; Antonelli et al.,
+Nature Communications 13:4128, 2022). One case, `spleen_2`:
+
+```
+shape 512 x 512 x 90, voxel spacing 0.795 x 0.795 x 5.0 mm, orientation RAS, det 3.159505
+reference mask 96672 voxels = 305435.7 mm3 (305 cm3, inside the normal adult spleen range)
+threshold 40..160 HU: Dice 0.065493, IoU 0.033855, Hausdorff 449.5 mm, HD95 348.3 mm
+surface from the expert mask: 29182 vertices, 58360 faces, in millimetres
+in Blender: non_manifold_edges 0, loose_vertices 0, degenerate_faces 0
+```
+
+Two things in that block are worth reading carefully. The threshold's Dice of 0.065 is not a
+failure of the metric, it is the answer: a global intensity window is not an organ
+segmentation. Connected-component filtering on the same window was tried and did not separate
+the organ either - the window merges with surrounding soft tissue - so the reconstruction runs
+on the dataset's **own expert mask**, which is the documented segmentation input, and the
+record says which is which. The surface that reaches Blender is the expert mask's, and its
+volume and dimensions are physical because the affine came with the file.
+
+`tests/test_phase4_dataset.py` runs this case only where `P4_DATASET_DIR` points at it. **CI
+does not run it** - the dataset is 1 GB and is not in the repository - so a green CI run is not
+evidence that a real scan was reconstructed, and the skip reason says exactly that.
