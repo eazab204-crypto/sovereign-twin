@@ -121,13 +121,8 @@ def projected_height_at(distance_value):
     smallest = 1.0
     for step in range(8):
         place_at(distance_value, 2.0 * math.pi * step / 8.0)
-        lows = []
-        highs = []
-        for corner in corners:
-            projected = world_to_camera_view(scene, cam, corner)
-            lows.append(projected.y)
-            highs.append(projected.y)
-        span = max(highs) - min(lows)
+        values = [world_to_camera_view(scene, cam, corner).y for corner in corners]
+        span = max(values) - min(values)
         smallest = min(smallest, span)
     return smallest
 
@@ -167,11 +162,13 @@ target_height = float(os.environ.get("KR_FILL", "0.75"))
 low, high = 0.05, 20.0
 for _ in range(26):
     middle = (low + high) / 2.0
+    # A smaller distance fills more of the frame, so the bisection has to move the bound the
+    # other way round: too small a projected height means too far away.
     if projected_height_at(middle) < target_height:
-        low = middle
-    else:
         high = middle
-distance = high
+    else:
+        low = middle
+distance = low
 fit_margin = worst_margin_at(distance)
 fit_height = projected_height_at(distance)
 

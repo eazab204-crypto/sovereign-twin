@@ -19,8 +19,8 @@ for name in parts:
     material.use_nodes = True
     bsdf = material.node_tree.nodes.get("Principled BSDF")
     if bsdf is not None:
-        bsdf.inputs["Base Color"].default_value = (0.30, 0.30, 0.31, 1.0)
-        bsdf.inputs["Roughness"].default_value = 0.55
+        bsdf.inputs["Base Color"].default_value = (0.02, 0.02, 0.025, 1.0)
+        bsdf.inputs["Roughness"].default_value = 0.75
     new.data.materials.clear()
     new.data.materials.append(material)
     for polygon in new.data.polygons:
@@ -40,7 +40,7 @@ scene.render.resolution_x, scene.render.resolution_y = 1280, 720
 scene.render.image_settings.file_format = "PNG"
 world = bpy.data.worlds.new("Raw_World"); world.use_nodes = True
 bg = world.node_tree.nodes.get("Background")
-bg.inputs["Color"].default_value = (0.85, 0.85, 0.85, 1.0)
+bg.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
 bg.inputs["Strength"].default_value = 1.4
 scene.world = world
 cam_data = bpy.data.cameras.new("RawCam"); cam = bpy.data.objects.new("RawCam", cam_data)
