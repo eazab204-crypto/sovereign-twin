@@ -139,11 +139,53 @@ class TestTheDocumentsAgreeWithTheCode(unittest.TestCase):
             self.assertGreater(len(listing), 1)
             head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
                                   capture_output=True, text=True).stdout.strip()
-            self.assertNotIn(head, [line.split(" ")[0] for line in listing],
-                             "the generated list must not contain the commit that adds it")
+            self.assertEqual(listing[0].split(" ")[0], head,
+                             "a write lists the commit it is written on: the commit that "
+                             "carries the document does not exist yet")
             dropped = listing[0].split(" ")[0]
             refuse(report.replace(dropped + " ", "0000000 ", 1),
                    "commit list is not the branch's log")
+
+    def test_a_second_numbers_commit_on_top_is_caught(self):
+        """The case that broke: two numbers commits in a row left the count one short.
+
+        The first write produced a list that stopped at the commit it was written on, the
+        second numbers commit landed on top, and the report kept a count and a list that
+        were both one commit behind the branch. The check has to say so on a clean tree
+        rather than accept a count that only looks right while the file is dirty.
+        """
+        numbers = _numbers_module()
+        real = numbers.commits()
+        if real is None:
+            self.skipTest("this checkout cannot count the branch's commits")
+        report = (ROOT / "sovereign-twin-phase1-report.md").read_text(encoding="utf-8")
+        problems = []
+        original = print
+        numbers.print = problems.append
+        try:
+            # Two numbers commits on top of the one that carried this report: the count
+            # in the document now names a commit two behind the tip.
+            code = numbers.check(report_text=report, commit_count=real + 2)
+        finally:
+            numbers.print = original
+        output = "\n".join(problems)
+        self.assertEqual(code, 1, "a report two commits behind the branch was accepted")
+        self.assertIn("but git says", output)
+
+        # And the list: the artifact that actually shipped stopped one sha short of the
+        # branch, which the list comparison is what catches.
+        listing = numbers.commits_before_tip()
+        if listing:
+            shortest = re.sub(r"^" + re.escape(listing[-1].split(" ")[0]) + r" .*\n", "",
+                              report, count=1, flags=re.M)
+            problems = []
+            numbers.print = problems.append
+            try:
+                code = numbers.check(report_text=shortest)
+            finally:
+                numbers.print = original
+            self.assertEqual(code, 1, "a list one sha short of the branch was accepted")
+            self.assertIn("commit list is not the branch's log", "\n".join(problems))
 
     def test_the_script_counts_what_it_claims(self):
         numbers = _numbers_module()

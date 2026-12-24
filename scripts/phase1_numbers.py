@@ -131,14 +131,28 @@ def commits():
 
 
 def commit_list():
-    """Every commit on the branch except the one that carries the document.
+    """Every commit on the branch, up to and including ``HEAD``.
 
-    The report cannot contain the sha of the commit that adds it - the sha does not
-    exist until the file is committed - so the list is taken to ``HEAD^``. Comparing
-    against ``HEAD`` made the check fail on every full clone at the tip, and pass in
-    CI only because a shallow checkout returns nothing; that is the wrong way round
-    for a drift check.
+    The commit that carries the document does not exist while the document is being
+    written, so it cannot be in the list - but ``HEAD`` is not that commit, it is the
+    commit the carrier will sit on. Stopping at ``HEAD^`` assumed the carrier was
+    already at ``HEAD``, which is only true when nothing else lands on top: two numbers
+    commits in a row left the list one sha short of the branch and the check failed on
+    a report that had just been regenerated. After the carrier is committed the list is
+    exactly ``BASE..HEAD^``, which is what the check compares against.
     """
+    try:
+        result = subprocess.run(["git", "log", "--pretty=%h %s", f"{BASE}..HEAD"],
+                                cwd=ROOT, capture_output=True, text=True)
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    return [line for line in result.stdout.splitlines() if line.strip()]
+
+
+def commits_before_tip():
+    """Every commit on the branch except the tip - what a committed list must equal."""
     try:
         result = subprocess.run(["git", "log", "--pretty=%h %s", f"{BASE}..HEAD^"],
                                 cwd=ROOT, capture_output=True, text=True)
@@ -241,6 +255,17 @@ def _quoted_run_lines(text: str) -> tuple:
     return quoted, problems
 
 
+def _report_is_dirty() -> bool:
+    """True when the report has changes that are not committed yet."""
+    try:
+        result = subprocess.run(["git", "diff", "--quiet", "HEAD", "--",
+                                 "sovereign-twin-phase1-report.md"],
+                                cwd=ROOT, capture_output=True, text=True)
+    except OSError:
+        return False
+    return result.returncode == 1
+
+
 def _without_commit_list(text: str) -> str:
     """The document with git's generated commit list removed.
 
@@ -301,13 +326,19 @@ def _expected_for(noun: str, data: dict, line: str, value: int, files_named: lis
     return total
 
 
-def check(report_text=None, document_text=None, readme_text=None) -> int:
+def check(report_text=None, document_text=None, readme_text=None,
+          commit_count=None) -> int:
     """Do the documents agree with the code and with git?
 
     The texts are arguments so a test can hand in a mutated copy and watch the check
     catch it; `--check` passes none and reads the files.
     """
     data = numbers()
+    if commit_count is not None:
+        # A test can hand in the count it wants the check to believe, so the case that
+        # broke - two numbers commits in a row - can be exercised without making two
+        # commits in a row.
+        data["commits"] = commit_count
     problems = []
     document_position = None      # the commit count the report says precedes itself
     report = report_text if report_text is not None else (
@@ -378,8 +409,22 @@ def check(report_text=None, document_text=None, readme_text=None) -> int:
             problems.append(f"report: '{document_position} commits, then this document' "
                             f"but git says {data['commits']} commits on the branch, one of "
                             "which is this document")
+        elif data["commits"] is not None and document_position == data["commits"] \
+                and not _report_is_dirty():
+            # A count equal to the branch's own is only right while the document is
+            # waiting to be committed. On a clean tree it is one short of the tip, and
+            # that is the state two numbers commits in a row used to leave behind.
+            problems.append(f"report: the committed report counts {document_position} "
+                            f"commits but the tip is the "
+                            f"{ordinal(data['commits'] + 1)}, so one commit is missing "
+                            "from the count and the list")
 
-    listing = commit_list()
+    # The committed list cannot contain the commit that carries it, so the branch's log
+    # is compared without its tip. `commit_list()` includes the tip because that is what
+    # a write has to produce: the carrier does not exist yet.
+    # A report waiting to be committed lists the commit it was written on; a committed
+    # report lists the branch without the commit that carries it.
+    listing = commit_list() if _report_is_dirty() else commits_before_tip()
     if listing:
         block_start = report.find("```\nthis commit")
         if block_start == -1:
