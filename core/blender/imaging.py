@@ -306,11 +306,41 @@ DATASETS = {
 
 
 def _require(module: str, why: str):
-    try:
-        return __import__(module)
-    except ImportError as missing:
-        raise RuntimeError("%s is needed for %s and is not installed: %s"
-                           % (module, why, missing))
+    """Import one of the imaging dependencies by name, or say plainly that it is missing.
+
+    The import is explicit per module rather than computed, because a computed import name is
+    exactly what the input-boundary test refuses - and it is right to: a module resolved from a
+    string is a module nobody can see at the call site.
+    """
+    if module == "numpy":
+        try:
+            import numpy
+        except ImportError as missing:
+            raise RuntimeError("numpy is needed for %s and is not installed: %s"
+                               % (why, missing))
+        return numpy
+    if module == "nibabel":
+        try:
+            import nibabel
+        except ImportError as missing:
+            raise RuntimeError("nibabel is needed for %s and is not installed: %s"
+                               % (why, missing))
+        return nibabel
+    if module == "scipy.ndimage":
+        try:
+            import scipy.ndimage as ndimage
+        except ImportError as missing:
+            raise RuntimeError("scipy is needed for %s and is not installed: %s"
+                               % (why, missing))
+        return ndimage
+    if module == "skimage.measure":
+        try:
+            from skimage import measure
+        except ImportError as missing:
+            raise RuntimeError("scikit-image is needed for %s and is not installed: %s"
+                               % (why, missing))
+        return measure
+    raise RuntimeError("%s is not a dependency this module knows how to import" % (module,))
 
 
 def load_nifti(path: str) -> Dict[str, object]:
@@ -371,7 +401,7 @@ def surface_distances(prediction, reference, spacing_mm) -> Dict[str, float]:
     reported beside the maximum because a single outlier voxel can dominate a maximum.
     """
     numpy = _require("numpy", "computing surface distances")
-    scipy_ndimage = __import__("scipy.ndimage", fromlist=["distance_transform_edt"])
+    scipy_ndimage = _require("scipy.ndimage", "computing surface distances")
     a = numpy.asarray(prediction, dtype=bool)
     b = numpy.asarray(reference, dtype=bool)
     surface_a = a & ~scipy_ndimage.binary_erosion(a)
@@ -389,7 +419,7 @@ def surface_distances(prediction, reference, spacing_mm) -> Dict[str, float]:
 def surface_from_mask(mask, spacing_mm, affine=None) -> Dict[str, object]:
     """Marching cubes over the mask, then into millimetres through the volume's affine."""
     numpy = _require("numpy", "extracting a surface")
-    measure = __import__("skimage.measure", fromlist=["marching_cubes"])
+    measure = _require("skimage.measure", "extracting a surface")
     volume = numpy.asarray(mask, dtype=numpy.float32)
     if volume.sum() == 0:
         raise ValueError("the mask is empty: there is no surface to extract")

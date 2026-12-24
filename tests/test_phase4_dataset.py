@@ -13,6 +13,7 @@ from pathlib import Path
 from core.blender import imaging
 
 NUMPY = importlib.util.find_spec("numpy") is not None
+SCIPY = importlib.util.find_spec("scipy") is not None
 
 DATASET = os.environ.get("P4_DATASET_DIR", "")
 REASON = ("no real dataset here: set P4_DATASET_DIR to a directory holding "
@@ -30,12 +31,15 @@ class TestTheDatasetRecordSaysWhatItIs(unittest.TestCase):
         self.assertIn("reference standard", record["reference_standard"])
 
     def test_a_missing_reader_is_a_stated_limitation_not_a_fallback(self):
+        # The dependencies are imported explicitly, one per name, so an unknown name is
+        # refused by name rather than resolved from a string.
         with self.assertRaises(RuntimeError) as caught:
             imaging._require("a_module_that_is_not_installed", "reading a scan")
-        self.assertIn("not installed", str(caught.exception))
+        self.assertIn("not a dependency this module knows how to import",
+                      str(caught.exception))
 
 
-@unittest.skipUnless(NUMPY, "numpy is not installed here, so the metric arithmetic cannot run")
+@unittest.skipUnless(NUMPY and SCIPY, "numpy and scipy are needed for the metric arithmetic")
 class TestTheMetricsAreTheMetrics(unittest.TestCase):
     def test_dice_and_iou_of_identical_masks(self):
         a = [[[1, 1], [0, 0]], [[0, 0], [0, 0]]]

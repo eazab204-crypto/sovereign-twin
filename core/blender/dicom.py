@@ -10,11 +10,22 @@ from typing import Dict, List, Optional
 
 
 def _require(module: str, why: str):
-    try:
-        return __import__(module)
-    except ImportError as missing:
-        raise RuntimeError("%s is needed for %s and is not installed: %s"
-                           % (module, why, missing))
+    """One explicit import per dependency, so the call site shows what is being imported."""
+    if module == "numpy":
+        try:
+            import numpy
+        except ImportError as missing:
+            raise RuntimeError("numpy is needed for %s and is not installed: %s"
+                               % (why, missing))
+        return numpy
+    if module == "pydicom":
+        try:
+            import pydicom
+        except ImportError as missing:
+            raise RuntimeError("pydicom is needed for %s and is not installed: %s"
+                               % (why, missing))
+        return pydicom
+    raise RuntimeError("%s is not a dependency this module knows how to import" % (module,))
 
 
 def read_series(directory: str, pattern: str = ".dcm") -> Dict[str, object]:

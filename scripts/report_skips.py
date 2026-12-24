@@ -10,6 +10,9 @@ import sys
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from skip_registry import check  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -26,7 +29,16 @@ def main() -> int:
     for test, trace in result.errors:
         print(f"ERROR {test.id()} :: {trace.strip().splitlines()[-1][:200]}")
     print(f"failures: {len(result.failures)} errors: {len(result.errors)}")
-    return 1 if result.failures or result.errors else 0
+
+    # A skip is honest only if it is expected: an unregistered one means a test quietly
+    # stopped running somewhere nobody agreed to.
+    unregistered = check(result.skipped)
+    for line in unregistered:
+        print(f"UNREGISTERED {line}")
+    if unregistered:
+        print(f"unregistered skips: {len(unregistered)}")
+
+    return 1 if (result.failures or result.errors or unregistered) else 0
 
 
 if __name__ == "__main__":
