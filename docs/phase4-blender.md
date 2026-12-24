@@ -248,3 +248,33 @@ opened later still says what it was made from and what it is not.
 The refusals that make the workflow usable on real data are tested too: a volume with no voxel
 spacing, a left-handed orientation (determinant below zero, which mirrors the anatomy) and a
 grid that disagrees with its own data are each rejected with the field named.
+
+## Preview renders, and the difference between a check and a look (acceptance J)
+
+`render.verify` answers questions a program can answer: the image is 640 x 480, it has 307200
+pixels, 827 distinct luminance values, 53.8% of the frame is not background, and the brightest
+pixel is 0.96. Those are technical facts. They do not say whether the picture is any good, and
+the two are reported separately below because conflating them is how a render of nothing passes
+a "rendering works" test.
+
+The L3 model was rendered from two cameras - a three-quarter view and a superior view - at
+640 x 480, Cycles on the CPU, 96 samples, three area lights, the model's own materials:
+
+| View | Pixels | Distinct luminance | Not background | Mean | Max |
+|---|---|---|---|---|---|
+| three-quarter | 640 x 480 | 807 | 43.8% | 0.346 | 0.868 |
+| superior | 640 x 480 | 827 | 53.8% | 0.504 | 0.961 |
+
+**Visual assessment, by looking at the images rather than at those numbers.** The superior view
+is the one that reads: the vertebral body's ellipse at the top, the canal's ellipse below it,
+and the two pedicles flanking them, which is the arrangement the plan describes. The
+three-quarter view is legible as four solids but communicates less, because the canal sits in
+front of the body from that angle and the eye reads it as a separate cylinder rather than as
+part of a vertebra. Both are washed out: the key light is close and large, so the shading is
+flat and there is no contact shadow to separate the pedicles from the body. The geometry is
+four primitives, and the renders say so honestly - they are not a professional anatomical
+illustration and this document does not claim they are.
+
+What would fix the flatness is not a program: it is a lighting rig with falloff, a background
+and a ground plane, and a camera chosen per structure. That is work for the quality pipeline,
+not evidence that can be manufactured by another check.
