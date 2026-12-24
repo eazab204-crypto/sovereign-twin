@@ -86,7 +86,12 @@ class TestRealBlender(unittest.TestCase):
                 ("mesh.create", {"primitive": "sphere", "name": "Ball"}),
                 ("camera.create", {"location": [0, -5, 0], "rotation": [1.57, 0, 0]}),
                 ("light.create", {"type": "AREA", "location": [3, -3, 4], "energy": 500}),
-                ("render.still", {"path": path, "resolution": [64, 48]}),
+                # Cycles on the CPU, not EEVEE: EEVEE Next needs a GPU or a GL context, and
+                # on a headless runner it aborts the process (exit -6, no response at all).
+                # The bridge reports that honestly; the test asks for the engine that works
+                # there.
+                ("render.still", {"path": path, "resolution": [64, 48],
+                                  "engine": "CYCLES", "samples": 4}),
             ], empty_scene=True)
             self.assertEqual(result.status, "ok", result.error)
             written = result.result

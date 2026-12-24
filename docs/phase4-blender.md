@@ -72,3 +72,12 @@ reopened: ok verified-through-blender file: /tmp/p4_scene.blend counts: {'object
 objects: [('Structure_A', 'MESH', 266), ('Area', 'LIGHT', None), ('Camera', 'CAMERA', None)]
 validate: ok {'vertices': 266, 'faces': 288, 'non_manifold_edges': 0, 'loose_vertices': 0, 'triangles': 528, 'has_uv': True, 'materials': ['Tissue']}
 ```
+
+## Rendering: which engine, and where
+
+EEVEE Next needs a GPU or a GL context. On a headless runner it does not fail politely: the
+process aborts (exit -6) and writes no response at all, which the bridge reports as "the
+process wrote no response file; it ended with -6" rather than inventing a result. Cycles on
+the CPU renders headless without a display, so the render test asks for it explicitly with a
+low sample count. A machine with a GPU can ask for EEVEE and get it; the engine is a parameter
+of `render.still`, not a decision baked into the bridge.
