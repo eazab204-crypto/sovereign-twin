@@ -107,7 +107,9 @@ class TestTheCommand(unittest.TestCase):
         blend = Path("/tmp/scene.blend")
         bridge = BlenderBridge(executable="/usr/bin/true", blend=str(blend))
         command = bridge.command(Path("/tmp/r.json"), Path("/tmp/s.json"))
-        self.assertLess(command.index(str(blend)), command.index("--python"))
+        # The bridge resolves the blend so Blender opens the file the caller meant, and the
+        # resolved spelling is the platform's: on Windows the drive root comes with it.
+        self.assertLess(command.index(str(blend.resolve())), command.index("--python"))
 
     def test_no_blender_is_a_refusal_that_says_how_to_get_one(self):
         with self.assertRaises(BlenderUnavailable) as caught:
