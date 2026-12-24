@@ -104,6 +104,21 @@ jobs:
         # and a real PNG out of the renderer.
         run: python -m unittest tests.test_phase4_blender_real -v
 
+      - name: Install xvfb for the Editor tests
+        # The Editor tests start the application, not --background, so they need a display.
+        # Without xvfb they skip with that reason; with it they run for real, and the
+        # difference between the two classes stays visible in the log.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+
+      - name: Blender Editor tests
+        # A window, a screen, a 3D view, an operator that needs one, and a project saved in
+        # background mode opened and saved again from the Editor.
+        run: |
+          xvfb-run -a "$BLENDER_PATH" --version | head -1
+          python -m unittest tests.test_phase4_blender_editor -v
+
   windows:
     # A real Windows runner: the timeout path calls APIs that do not exist there,
     # and only this job can prove the fix on the platform it was written for.
