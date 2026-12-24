@@ -382,6 +382,31 @@ class TestRealBlender(unittest.TestCase):
                     self.assertEqual(measured, [79.04, 85.84, 42.04], fmt)
                     self.assertEqual(row["materials"], ["mtl1"], fmt)
 
+    def test_a_published_part_can_be_made_watertight_without_changing_its_size(self):
+        """QA on a real source mesh: repair it, and prove the dimensions did not move."""
+        source = Path("/tmp/bp3d/FJ3162.obj")
+        if not source.is_file():
+            self.skipTest("the BodyParts3D part is not on this machine")
+        result = self.bridge.run_many([
+            ("asset.import_obj", {"path": str(source), "name": "L3_Vertebra", "scale": 0.001}),
+            ("anatomy.measure", {"objects": ["L3_Vertebra"]}),
+            ("mesh.repair", {"name": "L3_Vertebra"}),
+            ("anatomy.measure", {"objects": ["L3_Vertebra"]}),
+            ("mesh.validate", {"name": "L3_Vertebra"}),
+        ], empty_scene=True)
+        self.assertEqual(result.status, "ok", result.error)
+        repaired = result.steps[2]["result"]
+        before = result.steps[1]["result"]["objects"][0]["extents_mm"]
+        after = result.steps[3]["result"]["objects"][0]["extents_mm"]
+        self.assertEqual(repaired["after"]["non_manifold_edges"], 0)
+        self.assertTrue(repaired["after"]["watertight"])
+        for axis in ("x", "y", "z"):
+            self.assertAlmostEqual(after[axis], before[axis], places=3,
+                                   msg="repair changed the %s dimension" % (axis,))
+        checked = result.steps[4]["result"]
+        self.assertEqual(checked["degenerate_faces"], 0)
+        self.assertEqual(checked["loose_vertices"], 0)
+
     def test_a_broken_request_is_refused_with_the_tools_own_words(self):
         result = self.bridge.run("object.inspect", {"name": "NoSuchObject"})
         self.assertEqual(result.status, "failed")

@@ -1162,10 +1162,14 @@ def mesh_repair(parameters):
     obj.select_set(True)
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.mesh.remove_doubles(threshold=float(parameters.get("merge_mm", 0.001)) / MM)
+    # merge_mm is millimetres and the scene is metres, so the threshold multiplies by MM.
+    # The first version divided by it, which turned 0.001 mm into a one-metre threshold and
+    # collapsed the vertebra to a few hundred vertices while reporting a lower non-manifold
+    # count - a repair that "worked" by destroying the mesh. Caught by trying a second value.
+    bpy.ops.mesh.remove_doubles(threshold=float(parameters.get("merge_mm", 0.05)) * MM)
     bpy.ops.mesh.normals_make_consistent(inside=False)
     if parameters.get("fill_holes", True):
-        bpy.ops.mesh.fill_holes(sides=int(parameters.get("max_hole_edges", 8)))
+        bpy.ops.mesh.fill_holes(sides=int(parameters.get("max_hole_edges", 64)))
     bpy.ops.object.mode_set(mode="OBJECT")
     bpy.context.view_layer.update()
     after = _mesh_integrity(obj)

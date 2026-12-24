@@ -565,3 +565,31 @@ What the pipeline therefore claims is what it can support: **image ingestion ver
 segmentation generated and compared against a reference standard (and poor), surface
 reconstructed from the expert mask, geometry validated in Blender, clinical review not
 performed.** Those are five different states, and the record keeps them apart.
+
+## Making the published parts watertight (directive 6)
+
+The BodyParts3D parts arrive as surfaces with holes and duplicate vertices. `mesh.repair` merges
+coincident vertices, makes the normals consistent and fills holes up to a stated size, and it
+reports the integrity before and after rather than declaring the mesh clean. On all six parts,
+with the merge at 0.05 mm and holes up to 64 edges:
+
+```
+L3_Vertebra   530 ->   0 non-manifold edges, 1849 -> 1636 vertices, watertight
+L3_Disc      3480 ->   0 non-manifold edges, 4151 -> 1717 vertices, watertight
+Femur          66 ->   0 non-manifold edges, 1574 -> 1553 vertices, watertight
+T6            550 ->  24 non-manifold edges, 1353 -> 1187 vertices, still not watertight
+Rib_Right       4 ->   0 non-manifold edges, 1641 -> 1640 vertices, watertight
+Rib_Left        8 ->   0 non-manifold edges, 1642 -> 1641 vertices, watertight
+```
+
+The vertebra's bounding box is identical before and after - 79.044 x 42.037 x 85.839 mm, to the
+millimetre - so the repair closed the mesh without moving it, and a test asserts exactly that.
+T6 stays at 24 non-manifold edges and is reported as not watertight rather than forced: filling
+whatever is left there would be inventing geometry the source does not have.
+
+**A defect this work found.** The first version of `mesh.repair` converted its merge distance
+the wrong way round - dividing by 0.001 instead of multiplying - so a request for 0.001 mm
+became a one-metre threshold. It collapsed the vertebra from 1849 vertices to 1262 and reported
+"530 non-manifold edges to 9", which looked like success and was destruction. It was caught by
+trying a second merge distance and watching the vertex count fall to 66. The conversion is fixed
+and the numbers above are from after the fix.
