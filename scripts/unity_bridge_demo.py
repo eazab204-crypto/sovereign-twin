@@ -122,6 +122,11 @@ def main(argv=None) -> int:
             print(f"\n{name}: {result.status}" + (f" — {result.error}" if result.error else ""))
             operation = result.operation(name)
             if operation is None or not operation.ok:
+                # The container's own last lines are the only place the Editor says why it
+                # refused, and a failed run that prints nothing costs another cycle.
+                for line in (result.receipt.get("tail") or [])[-8:]:
+                    if not any(word in line.lower() for word in ("password", "username", "email")):
+                        print(f"  {line}")
                 continue
             payload = operation.result
             if name == "project.info":
