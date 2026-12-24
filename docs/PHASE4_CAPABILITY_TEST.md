@@ -83,3 +83,19 @@ were used or validated, and nothing here says how a real kidney deforms.
    the collision and stability measurements.
 2. Render the 300-frame sequence (about 43 minutes at 960x540 / 16 samples) and encode the MP4.
 3. Re-open the saved project and verify playback end to end.
+
+## Defect found in the first rendered clip (recorded, not yet fixed)
+
+A 150-frame clip was rendered (every second frame of the 300, 480x270, 8 samples) and encoded to
+`kidney_phase4_test.mp4`: 480x270, 12 fps, 150 frames, 12.5 s. Measured frame by frame afterwards,
+**69 of the 150 frames are blank** (standard deviation under 0.02), from frame 49 to frame 289 of
+the timeline. The clip is not deliverable as evidence in this state.
+
+Cause, from the scene: the rig's turn is keyed as a rotation of the Root bone about the world
+origin, and the part bones sit at their objects' centres - up to 28 mm off that origin. A 360-degree
+turn therefore swings the kidney on a 28 mm radius about a point the camera is not aimed at, and for
+most of the turn it leaves the frame. The fix is to give the Root bone its head at the assembly's
+centroid, or to rotate a parent empty at the centroid instead; that is a rig change, not a re-render.
+
+Nothing else about the rig is affected: bone parenting, the ureter chains, the fade and the camera
+keys are all as described above, and the stills at frames 1 and 240 are valid.
