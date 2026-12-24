@@ -96,9 +96,10 @@ def main(argv=None) -> int:
                 print("--activate needs UNITY_EMAIL and UNITY_PASSWORD in the environment",
                       file=sys.stderr)
                 return 2
-            activation = docker_bridge.activate(args.docker_image, project,
-                                                license_dir=license_dir, email=email,
-                                                password=password, timeout_s=args.timeout)
+            # The image's entrypoint does the activation; the Editor cannot do it from its
+            # own command line in 2022.3, which is what two red runs established.
+            activation = docker_bridge.activate(args.docker_image, license_dir=license_dir,
+                                                timeout_s=args.timeout)
             hide = (email, password)
             print(f"activation: {activation['status']} (exit {activation.get('exit_code')})")
             print(f"  argv: {docker_bridge.redact_text(' '.join(activation.get('argv', [])), hide)}")
@@ -125,6 +126,9 @@ def main(argv=None) -> int:
                     for line in (forensic.get("stdout_tail") or [])[-60:]:
                         print(f"  log | {docker_bridge.redact_text(line, hide)}")
                 return 4
+            after = docker_bridge.license_state(license_dir)
+            print(f"license after activation: {'usable' if after['usable'] else 'not usable'}"
+                  f" - {after['reason']}")
         for operation, parameters in OPERATIONS:
             result = docker_bridge.run_operation(args.docker_image, project, operation,
                                                  parameters=parameters, license_dir=license_dir,

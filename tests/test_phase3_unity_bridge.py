@@ -306,6 +306,60 @@ class TestTheContainerLayer(unittest.TestCase):
         self.assertLess(command.index("unityci/editor:tag"), command.index("bash"),
                         "the image goes before the command, as it must for docker")
 
+    def test_activation_goes_through_the_image_entrypoint_not_the_editor_flags(self):
+        """The flags are what produced "No valid Unity Editor license found" twice."""
+        from core.unity import docker
+        with tempfile.TemporaryDirectory() as directory:
+            command = docker.activation_command("unityci/editor:tag", directory)
+        joined = " ".join(command)
+        self.assertNotIn("-username", command)
+        self.assertNotIn("-password", command)
+        self.assertNotIn("UNITY_BINARY", joined)
+        self.assertIn("entrypoint", command[-1])
+        for entrypoint in docker.ENTRYPOINTS:
+            self.assertIn(entrypoint, command[-1])
+        self.assertLess(command.index("unityci/editor:tag"), command.index("bash"))
+        self.assertIn("UNITY_EMAIL", command, "the entrypoint reads the account from the env")
+        self.assertNotIn("UNITY_EMAIL=", joined,
+                         "the value is never in the argv, only the name")
+
+    def test_the_entitlement_is_validated_like_the_ulf(self):
+        from core.unity.docker import license_state
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "UnityEntitlementLicense.xml"
+            path.write_text("<?xml version=\"1.0\"?><EntitlementLicense>", encoding="utf-8")
+            state = license_state(directory)
+            self.assertFalse(state["usable"], "a truncated entitlement is not a license")
+            self.assertIn("UnityEntitlementLicense.xml", state["reason"])
+            path.write_text('<?xml version="1.0"?>\n<EntitlementLicense><Seat>1</Seat>'
+                            + "x" * 2000 + "</EntitlementLicense>", encoding="utf-8")
+            state = license_state(directory)
+            self.assertTrue(state["usable"])
+            self.assertEqual(state["file"], "UnityEntitlementLicense.xml")
+
+    def test_docker_and_unity_output_never_share_a_key(self):
+        """A container that dies before Unity starts must not look like a Unity failure."""
+        from core.unity import docker
+
+        class Completed:
+            returncode = 1
+            stdout = "Initialize engine version: 2022.3.22f1\nNo valid Unity Editor license"
+            stderr = "Status: Downloaded newer image for unityci/editor:tag"
+
+        original = docker.subprocess.run
+        docker.subprocess.run = lambda *a, **k: Completed()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                receipt = docker.probe("unityci/editor:tag", directory)
+        finally:
+            docker.subprocess.run = original
+        self.assertEqual(receipt["exit_code"], 1, "the real exit code, not an echo's")
+        self.assertEqual(receipt["stdout_diagnostic"], ["No valid Unity Editor license"])
+        self.assertEqual(receipt["stderr_tail"], ["Status: Downloaded newer image for "
+                                                  "unityci/editor:tag"])
+        self.assertNotIn("Downloaded", " ".join(receipt["stdout_tail"]),
+                         "docker's chatter never lands in Unity's stream")
+
     def test_a_machine_without_docker_says_so_rather_than_failing_obscurely(self):
         from core.unity import docker
         if docker.docker_available():

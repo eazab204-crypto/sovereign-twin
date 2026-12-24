@@ -17,6 +17,7 @@ builds.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -168,9 +169,12 @@ def _run(command: List[str], timeout_s: float) -> Dict[str, Any]:
     }
 
 
-#: The file Unity writes when an activation succeeds. If it is already in the mounted
-#: directory there is nothing to activate: activating again spends a seat for nothing and
-#: fails outright when the account has none to give.
+#: What an activation leaves behind. The entitlement file is what Unity 2022.3 actually
+#: needs - it is written by the image's own activation, not by the Editor - and the .ulf is
+#: the older form a serial activation produces. Either one means the seat is already spent.
+LICENSE_FILES = ("UnityEntitlementLicense.xml", "Unity_lic.ulf")
+
+#: The older name, kept because the report and the tests talk about the .ulf by name.
 LICENSE_FILE = "Unity_lic.ulf"
 
 
@@ -187,40 +191,77 @@ def license_state(license_dir: Any) -> Dict[str, Any]:
     """
     if not license_dir:
         return {"usable": False, "reason": "no license directory was given", "bytes": 0}
-    path = Path(license_dir) / LICENSE_FILE
-    if not path.is_file():
-        return {"usable": False, "reason": f"there is no {LICENSE_FILE}", "bytes": 0}
-    try:
-        data = path.read_bytes()
-    except OSError as exc:
-        return {"usable": False, "reason": f"it could not be read: {exc}", "bytes": 0}
-    text = data.decode("utf-8", errors="replace")
-    if len(data) < MIN_LICENSE_BYTES:
-        return {"usable": False, "bytes": len(data),
-                "reason": f"it is {len(data)} bytes, which is a fragment rather than a license"}
-    if "<?xml" not in text[:200] or "<License" not in text:
-        return {"usable": False, "bytes": len(data),
-                "reason": "it does not look like Unity's license file"}
-    return {"usable": True, "reason": "a license file from an earlier run", "bytes": len(data)}
+    present = [name for name in LICENSE_FILES if (Path(license_dir) / name).is_file()]
+    if not present:
+        return {"usable": False, "bytes": 0,
+                "reason": f"there is neither {LICENSE_FILES[0]} nor {LICENSE_FILES[1]}"}
+    reasons = []
+    for name in present:
+        path = Path(license_dir) / name
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            reasons.append(f"{name} could not be read: {exc}")
+            continue
+        text = data.decode("utf-8", errors="replace")
+        if len(data) < MIN_LICENSE_BYTES:
+            reasons.append(f"{name} is {len(data)} bytes, which is a fragment rather than "
+                           "a license")
+            continue
+        if "<?xml" not in text[:200] or "<" not in text[200:]:
+            reasons.append(f"{name} does not parse as the XML file Unity writes")
+            continue
+        return {"usable": True, "bytes": len(data), "file": name,
+                "reason": f"a {name} from an earlier run"}
+    return {"usable": False, "bytes": 0, "reason": "; ".join(reasons)}
 
 
 def already_licensed(license_dir: Any) -> bool:
     return bool(license_state(license_dir)["usable"])
 
 
-def activate(image: str, project: Any, *, license_dir: Any, email: str, password: str,
-             timeout_s: float = 900.0) -> Dict[str, Any]:
-    """Activate the Editor once, into ``license_dir``. The account is never printed."""
-    with tempfile.TemporaryDirectory() as bridge_dir:
-        command = _base_command(image, Path(project), Path(bridge_dir), Path(license_dir),
-                                {"UNITY_EMAIL": email, "UNITY_PASSWORD": password})
-        command += [UNITY_BINARY, "-batchmode", "-quit", "-nographics",
-                    "-username", email, "-password", password,
-                    "-projectPath", PROJECT_MOUNT, "-logFile", "-"]
-        receipt = _run(command, timeout_s)
-    # The command line holds the account; it is dropped before the receipt travels.
-    receipt.pop("command", None)
-    return receipt
+#: Where the GameCI images keep the script that activates the account. It is the entrypoint,
+#: and it is the only thing in this module that knows how to spend a seat.
+ENTRYPOINTS = ("/entrypoint.sh", "/usr/bin/entrypoint.sh", "/docker-entrypoint.sh")
+
+#: Run the image's entrypoint with a command that does nothing, and report both what it
+#: exited with and what it left in the license directory.
+#:
+#: Unity 2022.3 does not activate from ``-username``/``-password`` on the Editor command
+#: line: it authenticates, resolves the entitlements, finds no activation for the machine
+#: and stops with "No valid Unity Editor license found". The image's entrypoint instead
+#: calls Unity's licensing API, assigns a seat and writes the entitlement - which is why
+#: the GameCI job on this same fixture works and our Editor invocation did not.
+ACTIVATION_SCRIPT = (
+    'for e in ' + " ".join(ENTRYPOINTS) + '; do if [ -x "$e" ]; then '
+    'echo "entrypoint: $e"; "$e" /bin/true; rc=$?; '
+    'echo "entrypoint-exit:$rc"; ls -l ' + LICENSE_HOME + ' 2>&1; exit $rc; fi; done; '
+    'echo "entrypoint: none of ' + " ".join(ENTRYPOINTS) + ' is in this image"; exit 2'
+)
+
+
+def activation_command(image: str, license_dir: Any) -> List[str]:
+    """The container that activates the account, built so it can be inspected in a test.
+
+    The credentials are passed by name, not by value: docker takes them from the
+    environment of the process that starts the container, so neither the password nor the
+    account is ever part of an argv this project builds.
+    """
+    return ["docker", "run", "--rm", "--user", "0",
+            "--env", "HOME=/root",
+            "--env", "UNITY_EMAIL", "--env", "UNITY_PASSWORD",
+            "--volume", f"{Path(license_dir).resolve()}:{LICENSE_HOME}",
+            image, "bash", "-lc", ACTIVATION_SCRIPT]
+
+
+def activate(image: str, *, license_dir: Any, timeout_s: float = 900.0) -> Dict[str, Any]:
+    """Activate once, into ``license_dir``, through the image's own entrypoint."""
+    missing = [name for name in ("UNITY_EMAIL", "UNITY_PASSWORD") if not os.environ.get(name)]
+    if missing:
+        return {"status": "refused", "exit_code": None, "argv": [],
+                "stdout_diagnostic": [], "stderr_diagnostic": [],
+                "reason": f"activation needs {', '.join(missing)} in the environment"}
+    return _run(activation_command(image, license_dir), timeout_s)
 
 
 #: Where the licensing client keeps its own account of the refusal. The Editor's log says
