@@ -17,6 +17,7 @@ builds.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -106,6 +107,39 @@ def redact(command: Sequence[str]) -> List[str]:
     return out
 
 
+#: The lines of a batchmode log that answer "why". The tail of a Unity log is allocator
+#: noise - the first attempt printed memory-profiler counters and nothing about the
+#: license - so the interesting lines are selected by what they say, not by where they are.
+_DIAGNOSTIC = re.compile(
+    r"(?i)(licens|entitle|activat|serial|seat|machine|refus|denied|unauthor|forbidden|"
+    r"invalid|exception|fatal|abort|no valid|not found|failed|error)")
+
+
+def diagnostic(lines: Sequence[str], limit: int = 40) -> List[str]:
+    """The lines worth reading, in the order the Editor wrote them."""
+    picked: List[str] = []
+    for line in lines:
+        if not _DIAGNOSTIC.search(line) or line in picked:
+            continue
+        picked.append(line)
+        if len(picked) >= limit:
+            break
+    return picked
+
+
+def redact_text(text: str, secrets: Sequence[str]) -> str:
+    """The same text with any credential in it replaced.
+
+    GitHub masks a secret it recognises, but this output is also read on a terminal by
+    whoever runs the demo, and an account name in a log is a credential's other half.
+    """
+    out = text
+    for value in secrets:
+        if value and len(value) >= 3:
+            out = out.replace(value, "***")
+    return out
+
+
 def _run(command: List[str], timeout_s: float) -> Dict[str, Any]:
     """Run docker, keeping its stdout and stderr apart and its exit code as it was.
 
@@ -120,11 +154,16 @@ def _run(command: List[str], timeout_s: float) -> Dict[str, Any]:
     except subprocess.TimeoutExpired:
         return {"status": "hung", "exit_code": None, "stdout_tail": [], "stderr_tail": [],
                 "argv": redact(command)}
+    stdout = [line for line in completed.stdout.splitlines() if line]
+    stderr = [line for line in completed.stderr.splitlines() if line]
     return {
         "status": "completed" if completed.returncode == 0 else "failed",
         "exit_code": completed.returncode,
-        "stdout_tail": [line for line in completed.stdout.splitlines() if line][-40:],
-        "stderr_tail": [line for line in completed.stderr.splitlines() if line][-40:],
+        "stdout_head": stdout[:8],
+        "stdout_diagnostic": diagnostic(stdout),
+        "stderr_diagnostic": diagnostic(stderr),
+        "stdout_tail": stdout[-40:],
+        "stderr_tail": stderr[-40:],
         "argv": redact(command),
     }
 
@@ -182,6 +221,27 @@ def activate(image: str, project: Any, *, license_dir: Any, email: str, password
     # The command line holds the account; it is dropped before the receipt travels.
     receipt.pop("command", None)
     return receipt
+
+
+#: Where the licensing client keeps its own account of the refusal. The Editor's log says
+#: the license was not accepted; this one says why, and it is inside the container's home.
+_FORENSIC_SCRIPT = (
+    "ls -lR /root/.local/share/unity3d /root/.config/unity3d 2>&1 | head -40; "
+    'for f in $(find /root/.config /root/.local/share -iname "*licens*" -type f 2>/dev/null'
+    ' | head -5); do echo "== $f"; tail -n 60 "$f"; done'
+)
+
+
+def license_forensics(image: str, *, license_dir: Any, timeout_s: float = 300.0) -> Dict[str, Any]:
+    """Ask the container what its licensing client wrote when it refused.
+
+    A refusal without this log is a guess about seats. With it, the answer is in the file:
+    the account's entitlement, the activation count, or the endpoint it could not reach.
+    """
+    command = ["docker", "run", "--rm", "--user", "0",
+               "--volume", f"{Path(license_dir).resolve()}:{LICENSE_HOME}", image,
+               "bash", "-lc", _FORENSIC_SCRIPT]
+    return _run(command, timeout_s)
 
 
 def probe(image: str, project: Any, *, timeout_s: float = 300.0) -> Dict[str, Any]:

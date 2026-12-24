@@ -99,17 +99,31 @@ def main(argv=None) -> int:
             activation = docker_bridge.activate(args.docker_image, project,
                                                 license_dir=license_dir, email=email,
                                                 password=password, timeout_s=args.timeout)
+            hide = (email, password)
             print(f"activation: {activation['status']} (exit {activation.get('exit_code')})")
-            print(f"  argv: {' '.join(activation.get('argv', []))}")
+            print(f"  argv: {docker_bridge.redact_text(' '.join(activation.get('argv', [])), hide)}")
             shown = 0
-            for stream in ("stdout_tail", "stderr_tail"):
-                for line in activation.get(stream, [])[-12:]:
-                    print(f"  {stream[:-5]}| {line}")
+            for line in activation.get("stdout_head", []):
+                print(f"  out | {docker_bridge.redact_text(line, hide)}")
+                shown += 1
+            for stream in ("stdout_diagnostic", "stderr_diagnostic"):
+                for line in activation.get(stream, []):
+                    print(f"  {stream[:6]}| {docker_bridge.redact_text(line, hide)}")
                     shown += 1
             if not shown:
                 print("  (the container printed nothing at all)")
             if activation["status"] != "completed":
+                # The Editor's own log says it was not licensed; the licensing client's log
+                # says why. Without it the reason is a guess, and a guess costs a run.
                 print("the Editor did not activate, so nothing was executed", file=sys.stderr)
+                if license_dir is not None:
+                    forensic = docker_bridge.license_forensics(args.docker_image,
+                                                               license_dir=license_dir,
+                                                               timeout_s=args.timeout)
+                    print(f"licensing client: {forensic['status']} "
+                          f"(exit {forensic.get('exit_code')})")
+                    for line in (forensic.get("stdout_tail") or [])[-60:]:
+                        print(f"  log | {docker_bridge.redact_text(line, hide)}")
                 return 4
         for operation, parameters in OPERATIONS:
             result = docker_bridge.run_operation(args.docker_image, project, operation,
@@ -140,8 +154,11 @@ def main(argv=None) -> int:
                 # refused, and a failed run that prints nothing costs another cycle.
                 receipt = result.receipt or {}
                 print(f"  exit: {receipt.get('exit_code')}")
+                for stream in ("stdout_diagnostic", "stderr_diagnostic"):
+                    for line in (receipt.get(stream) or [])[:20]:
+                        print(f"  {stream[:6]}| {line}")
                 for stream in ("stdout_tail", "stderr_tail"):
-                    for line in (receipt.get(stream) or [])[-8:]:
+                    for line in (receipt.get(stream) or [])[-4:]:
                         print(f"  {stream[:-5]}| {line}")
                 continue
             payload = operation.result

@@ -257,6 +257,55 @@ class TestTheContainerLayer(unittest.TestCase):
                             + "<!-- padding -->" + "x" * 2000 + "</License>", encoding="utf-8")
             self.assertTrue(license_state(directory)["usable"])
 
+    def test_the_reason_is_found_where_it_is_not_the_tail(self):
+        """A real batchmode log ends in allocator counters; the reason is in the middle."""
+        from core.unity.docker import diagnostic
+        log = ["Initialize engine version: 2022.3.22f1",
+               "[Licensing::Module] Trying to connect to existing licensing client channel",
+               "[Licensing::Client] Error: Code 401 while processing request",
+               "Unable to acquire a license for the Editor: the account is not entitled",
+               "[ALLOC_TEMP_AssetGarbageCollectorHelper] x 3",
+               "  Initial Block Size 64.0 KB",
+               "##utp:{\"type\":\"MemoryLeaks\",\"processId\":1}"]
+        picked = diagnostic(log)
+        self.assertIn("Unable to acquire a license for the Editor: the account is not entitled",
+                      picked)
+        self.assertIn("[Licensing::Client] Error: Code 401 while processing request", picked)
+        self.assertFalse([line for line in picked if "ALLOC_TEMP" in line],
+                         "allocator counters are not a reason")
+        self.assertEqual(diagnostic(log), picked, "the selection is stable")
+
+    def test_a_credential_in_printed_text_is_replaced(self):
+        from core.unity.docker import redact_text
+        shown = redact_text("unity -username someone@example.com failed: wrong password",
+                            ("someone@example.com", "wrong password"))
+        self.assertNotIn("someone@example.com", shown)
+        self.assertNotIn("wrong password", shown)
+        self.assertIn("unity -username *** failed: ***", shown)
+
+    def test_the_forensic_container_mounts_the_license_and_names_no_credential(self):
+        from core.unity import docker
+        seen = {}
+
+        def fake_run(command, timeout_s):
+            seen["command"] = command
+            return {"status": "completed", "exit_code": 0, "argv": command}
+
+        original = docker._run
+        docker._run = fake_run
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                docker.license_forensics("unityci/editor:tag", license_dir=directory)
+        finally:
+            docker._run = original
+        command = seen["command"]
+        self.assertIn(f"{Path(directory).resolve()}:{docker.LICENSE_HOME}", command,
+                      "the client log is only reachable through the mounted license home")
+        self.assertIn("licens", command[-1].lower())
+        self.assertNotIn("UNITY_PASSWORD", " ".join(command))
+        self.assertLess(command.index("unityci/editor:tag"), command.index("bash"),
+                        "the image goes before the command, as it must for docker")
+
     def test_a_machine_without_docker_says_so_rather_than_failing_obscurely(self):
         from core.unity import docker
         if docker.docker_available():
