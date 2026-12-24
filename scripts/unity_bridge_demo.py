@@ -166,17 +166,27 @@ def main(argv=None) -> int:
                         print(f"  {stream[:-5]}| {line}")
                 continue
             payload = operation.result
+            # The response the Editor wrote, verbatim: this is the evidence, not a
+            # summary of it. The host's own reading of it comes after.
+            print(f"  response: {json.dumps(payload, sort_keys=True)}")
             if name == "project.info":
                 print(f"  {payload.get('assets', '?')} assets, "
-                      f"{len(payload.get('build_scenes', []))} build scene(s)")
-            elif name == "scene.inspect":
-                print(f"  {payload.get('path', '')}")
+                      f"{len(payload.get('build_scenes', []))} build scene(s): "
+                      f"{payload.get('build_scenes', [])}")
+            elif name in ("scene.inspect", "prefab.inspect"):
+                roots = payload.get("root_count")
+                print(f"  {payload.get('path', '')}"
+                      + (f", {roots} root(s)" if roots is not None else ""))
+                # The Editor reports objects with component dictionaries; the stand-in
+                # reports the same thing as text lines. Both are printed as they are.
                 for line in payload.get("hierarchy", []):
                     print(f"    {line}")
-            elif name == "prefab.inspect":
-                print(f"  {payload.get('path', '')}")
-                for line in payload.get("hierarchy", []):
-                    print(f"    {line}")
+                for item in payload.get("objects", []):
+                    types = ", ".join(component if isinstance(component, str)
+                                      else component.get("type", "?")
+                                      for component in item.get("components", []))
+                    where = item.get("path") or item.get("name") or "?"
+                    print(f"    {where} [{types}]")
                 for override in payload.get("overrides", []):
                     print(f"    override {override.get('property_path')} = {override.get('value')}")
 
