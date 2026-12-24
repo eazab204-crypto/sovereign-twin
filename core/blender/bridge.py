@@ -46,6 +46,12 @@ OPERATIONS: Dict[str, str] = {
     "action.create": "keyframe a property and report the action that now exists",
     "camera.create": "place a camera and make it the scene's camera",
     "light.create": "place a light with the energy and size asked for",
+    "nodes.procedural": "wire a geometry-nodes group and hang it on an empty object",
+    "nodes.set": "change one exposed parameter and report the evaluated mesh",
+    "nodes.inspect": "what a node group is: its nodes, links and exposed parameters",
+    "simulation.rigid_body": "solve a rigid body onto a floor and record the frames",
+    "simulation.cloth": "solve a pinned cloth and measure how far its vertices moved",
+    "render.verify": "read a rendered PNG back and say what is in it",
 }
 
 #: What a response must carry to be read at all.
@@ -70,6 +76,10 @@ class BridgeResult:
     result: Dict[str, Any] = field(default_factory=dict)
     error: str = ""
     receipt: Dict[str, Any] = field(default_factory=dict)
+    #: One entry per operation in the sequence, in order, each with its own status and
+    #: result. A sequence whose middle step is what proved something needs these: `result`
+    #: is only ever the last one.
+    steps: List[Dict[str, Any]] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -96,7 +106,7 @@ class BridgeResult:
         return {"status": self.status, "implementation": self.implementation,
                 "blender_version": self.blender_version, "result": self.result,
                 "error": self.error, "provenance": self.provenance,
-                "receipt": self.receipt}
+                "receipt": self.receipt, "steps": self.steps}
 
 
 def find_blender(explicit: str = "") -> str:
@@ -131,7 +141,8 @@ def parse_response(payload: Any, receipt: Optional[Mapping[str, Any]] = None) ->
                         blender_version=str(payload.get("blender_version", "")),
                         result=dict(payload.get("result") or {}),
                         error=str(payload.get("error") or ""),
-                        receipt=dict(receipt or {}))
+                        receipt=dict(receipt or {}),
+                        steps=[dict(step) for step in (payload.get("operations") or [])])
 
 
 @dataclass

@@ -393,6 +393,319 @@ def light_create(parameters):
     return {"light": light.name, "type": light.data.type, "energy": light.data.energy}
 
 
+
+def nodes_procedural(parameters):
+    """A geometry-nodes group, wired here, whose parameters stay live on the modifier.
+
+    Nothing is baked: the mesh the object holds is empty and every vertex comes out of the
+    node group, so changing a parameter and re-reading the evaluated mesh is a real test of
+    the workflow rather than a comparison of two meshes built by this function.
+    """
+    object_name = parameters.get("object", "Procedural_Surface")
+    group_name = parameters.get("group", "ST_Procedural")
+    vertices_x = int(parameters.get("vertices_x", 24))
+    vertices_y = int(parameters.get("vertices_y", 24))
+    size = float(parameters.get("size", 2.0))
+    strength = float(parameters.get("strength", 0.25))
+    noise_scale = float(parameters.get("noise_scale", 1.5))
+
+    if bpy.data.objects.get(object_name) is not None:
+        raise KeyError("an object named %r already exists" % (object_name,))
+    mesh = bpy.data.meshes.new(object_name)
+    obj = bpy.data.objects.new(object_name, mesh)
+    bpy.context.collection.objects.link(obj)
+    bpy.context.view_layer.objects.active = obj
+
+    group = bpy.data.node_groups.new(group_name, "GeometryNodeTree")
+    group.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    group.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    group.interface.new_socket("Vertices X", in_out="INPUT", socket_type="NodeSocketInt")
+    group.interface.new_socket("Vertices Y", in_out="INPUT", socket_type="NodeSocketInt")
+    group.interface.new_socket("Size", in_out="INPUT", socket_type="NodeSocketFloat")
+    group.interface.new_socket("Strength", in_out="INPUT", socket_type="NodeSocketFloat")
+    group.interface.new_socket("Noise Scale", in_out="INPUT", socket_type="NodeSocketFloat")
+
+    nodes, links = group.nodes, group.links
+    into = nodes.new("NodeGroupInput")
+    into.location = (-900, 0)
+    out = nodes.new("NodeGroupOutput")
+    out.location = (500, 0)
+    grid = nodes.new("GeometryNodeMeshGrid")
+    grid.location = (-650, 100)
+    position = nodes.new("GeometryNodeInputPosition")
+    position.location = (-650, -150)
+    noise = nodes.new("ShaderNodeTexNoise")
+    noise.location = (-450, -150)
+    normal = nodes.new("GeometryNodeInputNormal")
+    normal.location = (-450, -350)
+    strength_node = nodes.new("ShaderNodeMath")
+    strength_node.operation = "MULTIPLY"
+    strength_node.location = (-250, -350)
+    displace = nodes.new("ShaderNodeVectorMath")
+    displace.operation = "SCALE"
+    displace.location = (-50, -250)
+    set_position = nodes.new("GeometryNodeSetPosition")
+    set_position.location = (250, 0)
+
+    links.new(into.outputs["Vertices X"], grid.inputs["Vertices X"])
+    links.new(into.outputs["Vertices Y"], grid.inputs["Vertices Y"])
+    links.new(into.outputs["Size"], grid.inputs["Size X"])
+    links.new(into.outputs["Size"], grid.inputs["Size Y"])
+    links.new(position.outputs["Position"], noise.inputs["Vector"])
+    links.new(into.outputs["Noise Scale"], noise.inputs["Scale"])
+    links.new(noise.outputs["Fac"], strength_node.inputs[0])
+    links.new(into.outputs["Strength"], strength_node.inputs[1])
+    links.new(normal.outputs["Normal"], displace.inputs[0])
+    links.new(strength_node.outputs["Value"], displace.inputs["Scale"])
+    links.new(grid.outputs["Mesh"], set_position.inputs["Geometry"])
+    links.new(displace.outputs["Vector"], set_position.inputs["Offset"])
+    links.new(set_position.outputs["Geometry"], out.inputs["Geometry"])
+
+    modifier = obj.modifiers.new(name=group_name, type="NODES")
+    modifier.node_group = group
+    modifier["Socket_2"] = vertices_x
+    modifier["Socket_3"] = vertices_y
+    modifier["Socket_4"] = size
+    modifier["Socket_5"] = strength
+    modifier["Socket_6"] = noise_scale
+    # The sockets are addressed by name too, so a caller who moves them keeps working.
+    for identifier, value in (("Vertices X", vertices_x), ("Vertices Y", vertices_y),
+                              ("Size", size), ("Strength", strength),
+                              ("Noise Scale", noise_scale)):
+        for item in group.interface.items_tree:
+            if getattr(item, "in_out", "") == "INPUT" and item.name == identifier:
+                modifier[item.identifier] = value
+
+    return {"object": obj.name, "group": group.name,
+            "modifier": modifier.name,
+            "nodes": [node.bl_idname for node in nodes],
+            "links": len(links),
+            "inputs": {item.name: item.identifier
+                       for item in group.interface.items_tree
+                       if getattr(item, "in_out", "") == "INPUT" and item.name},
+            "settings": {key: modifier[key] for key in modifier.keys()
+                         if key.startswith("Socket_")}}
+
+
+def nodes_set(parameters):
+    """Change one exposed parameter of the group and say what the evaluated mesh became.
+
+    This is the half that makes the workflow testable: the same object, the same group, one
+    number changed, and the geometry read back from Blender's own depsgraph.
+    """
+    object_name = parameters.get("object", "Procedural_Surface")
+    obj = bpy.data.objects.get(object_name)
+    if obj is None:
+        raise KeyError("there is no object named %r" % (object_name,))
+    modifier = next((item for item in obj.modifiers if item.type == "NODES"), None)
+    if modifier is None or modifier.node_group is None:
+        raise RuntimeError("%s carries no geometry-nodes modifier" % (object_name,))
+    group = modifier.node_group
+    changed = {}
+    for name, value in (parameters.get("set") or {}).items():
+        identifier = None
+        for item in group.interface.items_tree:
+            if getattr(item, "in_out", "") == "INPUT" and item.name == name:
+                identifier = item.identifier
+                break
+        if identifier is None:
+            raise KeyError("the group has no input named %r" % (name,))
+        modifier[identifier] = value
+        changed[name] = modifier[identifier]
+    # Writing a modifier socket does not make the depsgraph re-run the group, and in
+    # background mode nothing else does either: the evaluated mesh comes back stale and the
+    # parameter reads as having done nothing. Re-assigning the group rebuilds the modifier's
+    # input cache, which is the one thing measured to work here (see docs/phase4-blender.md).
+    modifier.node_group = modifier.node_group
+    obj.update_tag(refresh={"OBJECT"})
+    bpy.context.view_layer.update()
+    return dict(_evaluated_mesh(obj), changed=changed)
+
+
+def nodes_inspect(parameters):
+    """What the group actually is: its nodes, its links and its exposed parameters."""
+    name = parameters.get("group", "")
+    group = bpy.data.node_groups.get(name)
+    if group is None:
+        raise KeyError("there is no node group named %r" % (name,))
+    obj = bpy.data.objects.get(parameters.get("object", ""))
+    modifier = None
+    if obj is not None:
+        modifier = next((item for item in obj.modifiers if item.type == "NODES"), None)
+    return {"group": group.name, "bl_idname": group.bl_idname,
+            "nodes": [{"name": node.name, "type": node.bl_idname}
+                      for node in group.nodes],
+            "links": [{"from": link.from_node.name, "socket": link.from_socket.name,
+                       "to": link.to_node.name, "into": link.to_socket.name}
+                      for link in group.links],
+            "inputs": [{"name": item.name, "identifier": item.identifier,
+                        "default": getattr(item, "default_value", None)}
+                       for item in group.interface.items_tree
+                       if getattr(item, "in_out", "") == "INPUT" and item.name],
+            "object": obj.name if obj is not None else "",
+            "modifier": modifier.name if modifier is not None else "",
+            "settings": ({key: modifier[key] for key in modifier.keys()
+                          if key.startswith("Socket_")} if modifier is not None else {})}
+
+
+def _evaluated_mesh(obj):
+    """The mesh Blender evaluates for this object now, not the one stored on it."""
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    evaluated = obj.evaluated_get(depsgraph)
+    mesh = evaluated.to_mesh()
+    try:
+        xs = [vertex.co.x for vertex in mesh.vertices]
+        ys = [vertex.co.y for vertex in mesh.vertices]
+        zs = [vertex.co.z for vertex in mesh.vertices]
+        return {"vertices": len(mesh.vertices), "polygons": len(mesh.polygons),
+                "bounds": {"x": [round(min(xs), 6), round(max(xs), 6)] if xs else [0, 0],
+                           "y": [round(min(ys), 6), round(max(ys), 6)] if ys else [0, 0],
+                           "z": [round(min(zs), 6), round(max(zs), 6)] if zs else [0, 0]},
+                "finite": all(value == value and abs(value) != float("inf")
+                              for value in xs + ys + zs)}
+    finally:
+        evaluated.to_mesh_clear()
+
+
+def simulation_rigid_body(parameters):
+    """A real rigid-body solve: a floor, a falling body, frames stepped, the motion recorded.
+
+    The body is not moved by this function. Its positions are read after Blender has stepped
+    the simulation, which is the difference between running a simulation and describing one.
+    """
+    scene = bpy.context.scene
+    frames = int(parameters.get("frames", 40))
+    drop = float(parameters.get("drop", 2.0))
+    floor_name = parameters.get("floor", "Sim_Floor")
+    body_name = parameters.get("body", "Sim_Body")
+    body_size = float(parameters.get("size", 1.0))
+    sample_every = max(1, int(parameters.get("sample_every", 4)))
+
+    bpy.ops.mesh.primitive_plane_add(size=float(parameters.get("floor_size", 6.0)),
+                                     location=(0, 0, 0))
+    floor = bpy.context.active_object
+    floor.name = floor_name
+    bpy.ops.rigidbody.object_add(type="PASSIVE")
+    bpy.ops.mesh.primitive_cube_add(size=body_size, location=(0, 0, drop))
+    body = bpy.context.active_object
+    body.name = body_name
+    bpy.ops.rigidbody.object_add(type="ACTIVE")
+    if body.rigid_body is not None:
+        body.rigid_body.mass = float(parameters.get("mass", 1.0))
+        body.rigid_body.friction = float(parameters.get("friction", 0.5))
+
+    world = scene.rigidbody_world
+    if world is None:
+        raise RuntimeError("the scene has no rigid-body world after the objects were added")
+    world.point_cache.frame_start = scene.frame_start
+    world.point_cache.frame_end = scene.frame_start + frames
+
+    samples = []
+    previous = None
+    for frame in range(scene.frame_start, scene.frame_start + frames + 1):
+        scene.frame_set(frame)
+        bpy.context.view_layer.update()
+        z = float(body.matrix_world.translation.z)
+        if previous is not None and z == z and abs(z - previous) < 1e-9:
+            pass
+        if frame % sample_every == 0 or frame == scene.frame_start + frames:
+            samples.append([frame, round(z, 6)])
+        previous = z
+
+    final_z = samples[-1][1]
+    first_z = samples[0][1]
+    settled = len(samples) >= 2 and abs(samples[-1][1] - samples[-2][1]) < 0.01
+    return {"floor": floor.name, "body": body.name,
+            "frames": [scene.frame_start, scene.frame_start + frames],
+            "samples": samples,
+            "start_z": first_z, "final_z": final_z,
+            "fell": final_z < first_z - 1e-3,
+            "settled": bool(settled),
+            "finite": all(value == value and abs(value) != float("inf")
+                          for _, value in samples),
+            "cache": {"start": world.point_cache.frame_start,
+                      "end": world.point_cache.frame_end}}
+
+
+def simulation_cloth(parameters):
+    """A cloth solve over a pinned grid: the vertices move, and the move is measured."""
+    scene = bpy.context.scene
+    frames = int(parameters.get("frames", 30))
+    name = parameters.get("name", "Sim_Cloth")
+    grid = int(parameters.get("grid", 12))
+    size = float(parameters.get("size", 2.0))
+
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=grid, y_subdivisions=grid, size=size,
+                                    location=(0, 0, float(parameters.get("height", 2.0))))
+    cloth = bpy.context.active_object
+    cloth.name = name
+    group = cloth.vertex_groups.new(name="pinned")
+    top = [vertex.index for vertex in cloth.data.vertices
+           if vertex.co.y > (size / 2.0) - 1e-4]
+    group.add(top, 1.0, "REPLACE")
+    modifier = cloth.modifiers.new(name="Cloth", type="CLOTH")
+    modifier.settings.vertex_group_mass = "pinned"
+    modifier.settings.quality = int(parameters.get("quality", 5))
+
+    rest = [tuple(vertex.co) for vertex in cloth.data.vertices]
+    scene.frame_start, scene.frame_end = 1, frames
+    for frame in range(1, frames + 1):
+        scene.frame_set(frame)
+        bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    evaluated = cloth.evaluated_get(depsgraph)
+    mesh = evaluated.to_mesh()
+    try:
+        moved = [max(abs(vertex.co.x - rest[index][0]), abs(vertex.co.y - rest[index][1]),
+                     abs(vertex.co.z - rest[index][2]))
+                 for index, vertex in enumerate(mesh.vertices)]
+        lowest = min(vertex.co.z for vertex in mesh.vertices)
+        moved_count = sum(1 for value in moved if value > 1e-3)
+        pinned_moved = max((moved[index] for index in top), default=0.0)
+        return {"object": cloth.name, "frames": [1, frames],
+                "vertices": len(mesh.vertices), "pinned": len(top),
+                "moved_vertices": moved_count,
+                "max_displacement": round(max(moved), 6),
+                "lowest_z": round(lowest, 6),
+                "pinned_displacement": round(pinned_moved, 6),
+                "pins_held": pinned_moved < 1e-3,
+                "finite": all(value == value and abs(value) != float("inf")
+                              for value in moved)}
+    finally:
+        evaluated.to_mesh_clear()
+
+
+def render_verify(parameters):
+    """Read the written PNG back through Blender and say what is actually in it."""
+    path = parameters.get("path", "")
+    if not path or not os.path.isfile(path):
+        raise ValueError("render.verify needs a path to a file that exists: %r" % (path,))
+    image = bpy.data.images.load(path, check_existing=False)
+    try:
+        width, height = image.size
+        pixels = list(image.pixels)
+    finally:
+        bpy.data.images.remove(image)
+    channels = 4
+    luminance = []
+    for index in range(0, len(pixels), channels):
+        red, green, blue = pixels[index], pixels[index + 1], pixels[index + 2]
+        luminance.append(0.2126 * red + 0.7152 * green + 0.0722 * blue)
+    if not luminance:
+        raise ValueError("%s decoded to no pixels" % (path,))
+    corner = luminance[0]
+    distinct = len({round(value, 3) for value in luminance})
+    lit = sum(1 for value in luminance if abs(value - corner) > 0.02)
+    mean = sum(luminance) / len(luminance)
+    return {"path": path, "width": width, "height": height, "pixels": len(luminance),
+            "mean_luminance": round(mean, 6),
+            "min_luminance": round(min(luminance), 6),
+            "max_luminance": round(max(luminance), 6),
+            "distinct_luminance": distinct,
+            "corner_luminance": round(corner, 6),
+            "non_background_fraction": round(lit / len(luminance), 6),
+            "size": os.path.getsize(path)}
+
 OPERATIONS = {
     "blender.info": blender_info,
     "project.inspect": project_inspect,
@@ -411,6 +724,12 @@ OPERATIONS = {
     "action.create": action_create,
     "camera.create": camera_create,
     "light.create": light_create,
+    "nodes.procedural": nodes_procedural,
+    "nodes.set": nodes_set,
+    "nodes.inspect": nodes_inspect,
+    "simulation.rigid_body": simulation_rigid_body,
+    "simulation.cloth": simulation_cloth,
+    "render.verify": render_verify,
 }
 
 

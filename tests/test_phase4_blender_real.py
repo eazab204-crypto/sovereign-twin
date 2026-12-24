@@ -100,6 +100,101 @@ class TestRealBlender(unittest.TestCase):
             with open(path, "rb") as handle:
                 self.assertEqual(handle.read(8), b"\x89PNG\r\n\x1a\n")
 
+    def test_geometry_nodes_build_geometry_and_answer_to_their_parameters(self):
+        """E. Procedural generation: a real node group, and a parameter that changes it.
+
+        The object starts with an empty mesh, so every vertex in the answer came out of the
+        node group. One number is then changed and the evaluated mesh is read again: a count
+        that moved and a height that moved is what makes this a procedural workflow rather
+        than a mesh this function built itself.
+        """
+        built = self.bridge.run_many([
+            ("nodes.procedural", {"object": "Proc_Surface", "group": "ST_Procedural",
+                                  "vertices_x": 24, "vertices_y": 24, "size": 2.0,
+                                  "strength": 0.2, "noise_scale": 1.5}),
+            ("nodes.set", {"object": "Proc_Surface", "set": {"Strength": 0.9}}),
+            ("nodes.set", {"object": "Proc_Surface", "set": {"Vertices X": 40}}),
+            ("nodes.inspect", {"group": "ST_Procedural", "object": "Proc_Surface"}),
+        ], empty_scene=True)
+        self.assertEqual(built.status, "ok", built.error)
+        created, taller, denser, inspected = built.steps
+        self.assertEqual(created["result"]["links"], 13, "the group is wired, not empty")
+        self.assertEqual(taller["result"]["vertices"], 576, "24 x 24 from the grid node")
+        self.assertEqual(denser["result"]["vertices"], 960, "40 x 24 after the parameter")
+        self.assertGreater(taller["result"]["bounds"]["z"][1], 0.5,
+                           "a strength of 0.9 must lift the surface further than 0.2 did")
+        self.assertTrue(taller["result"]["finite"])
+        self.assertEqual(inspected["result"]["bl_idname"], "GeometryNodeTree")
+        self.assertIn("GeometryNodeSetPosition",
+                      [node["type"] for node in inspected["result"]["nodes"]])
+
+    def test_a_rigid_body_falls_onto_a_floor_and_settles(self):
+        """F. Physics: a solved simulation, read frame by frame after Blender stepped it."""
+        result = self.bridge.run("simulation.rigid_body",
+                                 {"frames": 40, "drop": 2.0, "sample_every": 5})
+        self.assertEqual(result.status, "ok", result.error)
+        body = result.result
+        self.assertTrue(body["fell"], body["samples"])
+        self.assertTrue(body["settled"], body["samples"])
+        self.assertAlmostEqual(body["final_z"], 0.5, places=1,
+                               msg="a unit cube resting on a floor at z=0 sits at z=0.5")
+        self.assertTrue(body["finite"])
+        zs = [z for _, z in body["samples"]]
+        self.assertEqual(max(zs), zs[0], "the highest point of the fall is where it started")
+        # A rigid body settles onto the floor with a millimetre of overshoot and no bounce:
+        # the frame before it comes to rest can sit a fraction below the resting height, so
+        # the check is that nothing rose meaningfully, not that every step strictly fell.
+        rises = [later - earlier for earlier, later in zip(zs, zs[1:]) if later > earlier]
+        self.assertTrue(all(rise < 0.05 for rise in rises), f"it bounced: {rises}")
+
+    def test_cloth_moves_where_it_is_free_and_holds_where_it_is_pinned(self):
+        """F, second solver: the pins hold and the free cloth moves."""
+        result = self.bridge.run("simulation.cloth", {"frames": 30, "grid": 12})
+        self.assertEqual(result.status, "ok", result.error)
+        cloth = result.result
+        self.assertTrue(cloth["pins_held"], cloth["pinned_displacement"])
+        self.assertGreater(cloth["moved_vertices"], cloth["pinned"])
+        self.assertGreater(cloth["max_displacement"], 0.1, "cloth that never moved is not a solve")
+        self.assertTrue(cloth["finite"])
+
+    def test_the_render_is_inspected_and_the_light_that_lit_it_matters(self):
+        """G. Rendering: lighting and camera configured, rendered, and the pixels read back.
+
+        Two renders of the same scene with one light changed: a brighter light must raise the
+        mean luminance. That is the difference between "a PNG appeared" and "the lighting is
+        doing something".
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            dim = str(Path(directory) / "dim.png")
+            bright = str(Path(directory) / "bright.png")
+            result = self.bridge.run_many([
+                ("mesh.create", {"primitive": "sphere", "name": "Ball", "radius": 1.0}),
+                ("material.create", {"name": "Skin", "object": "Ball",
+                                     "inputs": {"Base Color": [0.8, 0.6, 0.5, 1.0]}}),
+                ("camera.create", {"location": [0, -6, 1], "lens": 50}),
+                ("light.create", {"type": "AREA", "energy": 200, "size": 5,
+                                  "location": [3, -3, 4]}),
+                ("render.still", {"path": dim, "engine": "CYCLES",
+                                  "resolution": [160, 120], "samples": 16}),
+                ("render.verify", {"path": dim}),
+                ("light.create", {"type": "AREA", "energy": 2000, "size": 5,
+                                  "location": [-3, -3, 4]}),
+                ("render.still", {"path": bright, "engine": "CYCLES",
+                                  "resolution": [160, 120], "samples": 16}),
+                ("render.verify", {"path": bright}),
+            ], empty_scene=True)
+            self.assertEqual(result.status, "ok", result.error)
+            dim_read = result.steps[5]["result"]
+            bright_read = result.steps[8]["result"]
+            self.assertEqual([dim_read["width"], dim_read["height"]], [160, 120])
+            self.assertEqual(dim_read["pixels"], 160 * 120)
+            self.assertGreater(dim_read["non_background_fraction"], 0.05,
+                               "an image that is only background is not a render of a sphere")
+            self.assertGreater(dim_read["distinct_luminance"], 20,
+                               "a flat image has no shading in it")
+            self.assertGreater(bright_read["mean_luminance"], dim_read["mean_luminance"],
+                               "ten times the light did not brighten the frame")
+
     def test_a_broken_request_is_refused_with_the_tools_own_words(self):
         result = self.bridge.run("object.inspect", {"name": "NoSuchObject"})
         self.assertEqual(result.status, "failed")

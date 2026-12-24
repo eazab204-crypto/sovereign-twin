@@ -116,6 +116,26 @@ class TestTheCommand(unittest.TestCase):
             find_blender("/nonexistent/blender")
         self.assertIn("fetch_blender.py", str(caught.exception))
 
+    def test_the_procedural_and_simulation_operations_are_on_the_contract(self):
+        """The host refuses an operation it does not know, so the map is the contract."""
+        for name in ("nodes.procedural", "nodes.set", "nodes.inspect",
+                     "simulation.rigid_body", "simulation.cloth", "render.verify"):
+            self.assertIn(name, OPERATIONS)
+
+    def test_the_stand_in_refuses_what_only_blender_can_do(self):
+        """A stand-in that guessed at a vertex count would make a false green possible.
+
+        These are the operations whose numbers are the evidence for E, F and G. With no
+        Blender present they must fail loudly, and the message must say why.
+        """
+        bridge = BlenderBridge(stand_in=STAND_IN)
+        for name in ("nodes.procedural", "simulation.rigid_body", "simulation.cloth",
+                     "render.verify"):
+            result = bridge.run(name, {"object": "Anything", "path": "/tmp/never.png"})
+            self.assertEqual(result.status, "failed", name)
+            self.assertIn("needs a real Blender", result.error, name)
+            self.assertNotEqual(result.provenance, "verified-through-blender", name)
+
     def test_an_unknown_operation_is_refused_before_anything_runs(self):
         bridge = BlenderBridge(stand_in=STAND_IN)
         with self.assertRaises(BridgeError) as caught:

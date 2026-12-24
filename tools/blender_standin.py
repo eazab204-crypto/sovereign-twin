@@ -61,6 +61,13 @@ def answer(operation, parameters):
     if operation == "render.still":
         return {"path": parameters.get("path", ""), "exists": False, "size": 0,
                 "engine": "BLENDER_EEVEE_NEXT", "resolution": [64, 64]}
+    if operation in ("nodes.procedural", "nodes.set", "nodes.inspect",
+                     "simulation.rigid_body", "simulation.cloth", "render.verify"):
+        # A stand-in that invented a vertex count or a trajectory would be worse than no
+        # answer: those numbers are the whole evidence for procedural generation, simulation
+        # and rendering. It refuses, and the refusal is what a test asserts.
+        raise RuntimeError("%s needs a real Blender; this stand-in cannot produce it and "
+                           "will not guess at one" % (operation,))
     raise KeyError("unknown operation %r" % (operation,))
 
 

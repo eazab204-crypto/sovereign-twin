@@ -42,6 +42,12 @@ standard library, because Blender's bundled Python has no packages. It answers:
 | `scene.save` | write the file; where and how big |
 | `scene.open` | open a file; what is in it |
 | `render.still` | render one frame; what was written |
+| `nodes.procedural` | wire a geometry-nodes group onto an empty object; its nodes and exposed inputs |
+| `nodes.set` | change one exposed parameter; the evaluated mesh, read from the depsgraph |
+| `nodes.inspect` | the group's nodes, links and exposed parameters |
+| `simulation.rigid_body` | a floor, a falling body, frames stepped, the trajectory sampled |
+| `simulation.cloth` | a pinned cloth solve; how far the free vertices moved and whether the pins held |
+| `render.verify` | a written PNG read back through Blender: size, luminance, coverage |
 
 A response that is missing a field, names an unknown implementation or an unknown status is
 refused rather than read, and a process that wrote no response at all is reported as a failure
@@ -81,3 +87,72 @@ process wrote no response file; it ended with -6" rather than inventing a result
 the CPU renders headless without a display, so the render test asks for it explicitly with a
 low sample count. A machine with a GPU can ask for EEVEE and get it; the engine is a parameter
 of `render.still`, not a decision baked into the bridge.
+
+## Procedural generation, simulation and rendering (acceptance E, F, G)
+
+Three things the brief asks for that a mesh-building function cannot fake, so each is
+answered by Blender and by nothing else. The stand-in refuses all six operations below with
+"needs a real Blender" - a stand-in that guessed at a vertex count or a trajectory would be
+the false green this phase must not produce, and a unit test asserts the refusal.
+
+### E. Procedural generation
+
+`nodes.procedural` creates an object with an **empty** mesh and hangs a geometry-nodes group on
+it: Grid -> Set Position, with the offset driven by a Noise Texture along the surface normals.
+Nothing is baked, so every vertex in an answer came out of the group. `nodes.set` changes one
+exposed parameter and reads the evaluated mesh back from the depsgraph:
+
+```
+E procedural: status ok links 13 nodes 9
+E  set {'Strength': 0.8999999761581421} -> vertices 576 z [0.283812, 0.671312]
+E  set {'Vertices X': 40} -> vertices 960 z [0.284649, 0.669478]
+```
+
+576 = 24 x 24 from the grid node; 960 = 40 x 24 after one parameter changed; the strength of
+0.9 lifts the surface to z 0.67 where 0.2 held it at 0.15. The tests assert those numbers, so
+a group that stopped responding to its inputs would fail rather than pass quietly.
+
+One Blender fact worth recording: writing `modifier["Socket_5"] = value` does **not** make the
+depsgraph re-run the group in background mode. `update_tag` and `view_layer.update()` were
+both measured and neither refreshed it; re-assigning `modifier.node_group = modifier.node_group`
+does. Without that the evaluated mesh comes back stale and a changed parameter reads as having
+done nothing - which is exactly the wrong answer to report.
+
+### F. Physics and simulation
+
+`simulation.rigid_body` adds a passive floor and an active cube, steps 40 frames and reads the
+body's world position after Blender has stepped the solve. Nothing in the function moves the
+body:
+
+```
+F rigid_body: status ok fell True settled True
+F  samples [[5, 1.860652], [10, 1.306076], [15, 0.499897], [20, 0.500063]] ... final_z 0.500063
+```
+
+The cube starts at 2.0 and comes to rest at 0.500063, which is where a unit cube sits on a
+floor at z=0. `simulation.cloth` pins one edge of a 12 x 12 grid and measures the result:
+
+```
+F cloth: status ok moved 156 / 169 pins_held True max_displacement 2.571275
+```
+
+156 of 169 vertices moved, the 13 pinned ones did not, and the deepest point is 2.57 from
+rest. The tests assert both: a solve where nothing moved, or where the pins moved, fails.
+
+### G. Rendering
+
+Lighting and camera are configured by `camera.create` and `light.create`, the frame is rendered
+by `render.still`, and `render.verify` reads the PNG back through Blender and reports what is
+actually in it - width, height, mean and range of luminance, how many distinct luminance values
+appear, and how much of the frame is not background:
+
+```
+G render: status ok engine CYCLES
+G  verify 160x120 pixels 19200 mean 0.0727 distinct 452 lit 0.202
+G  verify 160x120 pixels 19200 mean 0.1576 distinct 694 lit 0.227
+```
+
+The two frames are the same scene with one light changed from 200 W to 2000 W, and the mean
+luminance rises with it. A PNG existing proves a file was written; a brighter light raising the
+mean proves the lighting reached the render. A blank or single-colour image would fail on
+`distinct_luminance` and on `non_background_fraction`.
