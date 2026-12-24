@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 214 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 217 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1265,12 +1265,12 @@ the owner's decisions, not this assessment's.
 
 ## The commits
 
-216 commits, then this document, which is the 217th. Its own sha
+217 commits, then this document, which is the 218th. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 217.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 218.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1282,6 +1282,7 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+1dfb7f8 The bridge job was green while the bridge had failed: the exit code was the echo's
 6dcd0fb The report header counts the commit that carries it
 df12891 Unity bridge job: the container script is a file, not a quoted string
 ef20e21 Unity bridge job: the editor path written where it is used
