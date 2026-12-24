@@ -749,12 +749,43 @@ tolerance (1e-4) stops the fit after six iterations with a gradient of 8.2e-05, 
 that never moved; and the resolution pyramid, at 3% sampling and 90 iterations, drifted to a
 -169 mm translation and warped a 15185-voxel mask where the same atlas gave 120720 without it.
 
+### 5. Unity: a real FBX, imported by a real Editor
+
+`unity.yml` job `A real FBX, imported by a real Editor`, on 23b87d1, green. The job builds the
+sourced L3 plan in Blender, exports it as FBX, puts it under `Assets/Models/` in a copy of the
+fixture project, and asks the Editor to import it through the bridge's new `model.import`
+operation. The Editor's own report:
+
+```
+exported .../L3_Sourced.fbx (19436 bytes), 4 structures
+{
+  "asset_path": "Assets/Models/L3_Sourced.fbx",
+  "name": "L3_Sourced(Clone)",
+  "transform_count": 5,
+  "mesh_count": 4,
+  "renderer_count": 4,
+  "size_m": [0.04912000149488449, 0.026830000802874565, 0.05245000123977661],
+  "importer": { "global_scale": 1, "use_file_scale": true, "bake_axis_conversion": false }
+}
+PASSED: the Editor imported the model, found 4 meshes, 5 transforms, and measured the body inside
+the cited range
+```
+
+Two of those numbers are the check that matters: 0.026830 m is 26.83 mm, the anterior body height
+Bonczar 2024 reports, and 0.049120 m is 49.12 mm, the lower end-plate width it reports. The model
+was authored in metres from those means and Unity measured it back at those millimetres, with the
+importer's global scale at 1 and no axis conversion baked in. Four meshes and five transforms mean
+the four structures arrived separately under one root, which is what an anatomical asset needs.
+
+What this still does not prove: that the hierarchy is usable in a scene, that the materials
+survive as anything but names, or anything at all about Mehr. It proves the import.
+
 ### 6. Blender on Windows
 
 `ci.yml` has a `Blender on Windows, background tests` job. `scripts/fetch_blender.py` names both
 platforms with the checksum Blender publishes beside each archive, and the job runs the same
-background test module the Linux job runs. It is green: Windows Blender 4.2.9, the same tests,
-on a windows-latest runner. Before that job, every Blender result in this project came from Linux,
+background test module the Linux job runs. It is green on 23b87d1: Windows Blender 4.2.9, the same background module, on a windows-latest
+runner. Before that job, every Blender result in this project came from Linux,
 and a Linux result says nothing about the executable, the path separator or the process handling
 on Windows.
 

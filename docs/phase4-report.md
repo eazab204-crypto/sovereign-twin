@@ -62,7 +62,7 @@ most of the rows below.
 | **Visual assessment** | the measurements are real; the judgement is an agent looking at the image, which is not expert review and is labelled as such in the record. |
 | **Unity / Mehr** | exports exist and round-trip - fbx, obj, gltf, glb and stl, each written and read back with its dimensions, materials where the format has them, and STL's Z-up axis swap asserted rather than smoothed over. Nothing has been imported into a Unity project or an Mehr scene in this phase. |
 | **Windows** | the Python suite and the Blender background tests both run on Windows and are green; the Blender **Editor** tests have not been run on Windows, because that job installs no virtual display there. |
-| **Unity import** | a real FBX of the sourced L3 plan is exported by Blender and imported by a real Editor in the `unity.yml` job `A real FBX, imported by a real Editor`, which checks four meshes, the structure names, the body inside `0.0430-0.0500 m` from the cited end-plate widths, and a material on each. Until that job is read green, this row stands as written: an export that round-trips through Blender is not proof of a Unity import. |
+| **Unity import** | verified: `unity.yml` job `A real FBX, imported by a real Editor` is green on 23b87d1. The Editor reported `mesh_count: 4`, `transform_count: 5`, `renderer_count: 4`, `size_m: [0.049120, 0.026830, 0.052450]` and importer `global_scale: 1`, `use_file_scale: true`, `bake_axis_conversion: false`. Two of those are the cited means measured back: 26.83 mm body height and 49.12 mm lower end-plate width. What it does not prove: that the hierarchy is usable in a scene, that the materials survive as more than names, or anything about Mehr. |
 
 ### Synthetic / limited data
 
@@ -214,3 +214,52 @@ What would move the medical half from foundation to capability, in order: a segm
 that earns a defensible Dice on real cases; a mesh repair and retopology pass that leaves the
 model watertight; reference comparisons for every structure that has a citable source; and an
 anatomist's review, which is the one item no amount of engineering can supply.
+
+---
+
+## 7. The completion directive: what changed in this recommendation
+
+The completion directive asked for a decision in its own terms. On the evidence in this document,
+at tip 23b87d1:
+
+**PARTIALLY ACCEPTED.** Substantial functionality exists and most of the mandatory technical
+requirements are now satisfied with evidence; two are not, and neither can be closed by more
+engineering of the kind this phase did.
+
+The five-way classification, applied to the directive's own list:
+
+| Directive item | Classification | Where the evidence is |
+| --- | --- | --- |
+| 2A. A substantially complete L3 with separately identifiable structures | Verified | twelve structures from a published vertebra, all 3272 faces accounted for, thirteen comparisons, one root, each object selectable; `core/blender/anatomy_l3.py`, 9 tests |
+| 2B. Mesh quality, with open-by-intent separated from defect | Verified as an analysis | the table in `docs/phase4-blender.md`; T6's 24 non-manifold edges stay and are reported |
+| 3A. DICOM and NIfTI ingestion with the metadata treated as geometry | Verified | 50-slice TCIA series and the MSD spleen case, both ingested and refused when they disagree with themselves |
+| 3B. Segmentation improvement | **Partial** | atlas fusion reached Dice 0.480476 from 0.065493; still a failure, and the finding is that registration, not fusion, is the limit |
+| 3C. Quantitative validation with physical spacing | Verified | Dice, IoU, Hausdorff, HD95, mean surface distance and volume difference against the expert mask |
+| 3D. Real data end to end | Verified | ingestion to surface to Blender mesh to a saved project |
+| 4A. Texture baking | Verified | normal and AO maps baked and read back, pixel statistics in the record |
+| 4B. LOD with measured reduction and deviation | Verified | LOD1 and LOD2 with max deviation and bounding-box change per level |
+| 4C. Retopology and UV, with overlap checks | Verified | `uv.check`: 0 overlapping, 0 degenerate, 0 outside the unit square |
+| 5. Unity import | Verified | the Editor's own report on 23b87d1: 4 meshes, 5 transforms, 26.83 mm and 49.12 mm measured back |
+| 6. Windows Blender | Verified | `Blender on Windows, background tests` green on 23b87d1 |
+| 7. The specialist workforce, together | Verified | a production through ten specialists, each step's own check, a failed step preserved and reported |
+| 8. Separate quality dimensions and explicit statuses | Verified | the status table in `docs/phase4-blender.md`; no asset is given a status it has not earned |
+| 9. Reproducible evidence for every claim | Verified, with the skips named | `docs/phase4-blender.md`, the CI run ids, and the skip registry |
+| 10. Scope control | Verified | nothing merged, nothing opened against main, Phase 5 not started |
+
+The split the directive asked for:
+
+- **Implemented**: everything in the table above.
+- **Executed and verified**: everything marked Verified, on this tip or in the run named beside it.
+- **Validated against a reference**: the L3 partition (thirteen dimensions against a cited
+  meta-analysis) and the spleen segmentation (against an expert mask, with a poor result). The
+  six BodyParts3D parts have integrity evidence and almost no reference comparison.
+- **Requires qualified human review**: every anatomical asset. No anatomist has seen the L3
+  partition, the cuts it is made of, or any of the six published parts. No clinician has seen
+  anything here. This is the one gap that cannot be closed from inside the project.
+- **Not tested in this environment**: the Blender Editor tests on Windows (that job installs no
+  virtual display); Mehr, which does not exist yet and was explicitly out of scope; any use of
+  these assets in a real surgical or educational setting.
+
+**What would move this to ACCEPTED**: one segmentation method that earns a defensible Dice on
+real cases, and an anatomist's review of the partition. The first is engineering and the second is
+not, which is why the recommendation stops where it does.
