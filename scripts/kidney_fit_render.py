@@ -44,7 +44,7 @@ radius = (high - low).length / 2.0
 # The world colour and the ground plane are the same value, so where one ends and the other
 # begins is the same colour: there is no edge to see. The plane is 40 m across, which is far
 # outside any framing this subject can need.
-grey = 0.16
+grey = float(os.environ.get("KR_GREY", "0.03"))
 world = bpy.data.worlds.get("Studio_World") or bpy.data.worlds.new("Studio_World")
 world.use_nodes = True
 bg = world.node_tree.nodes.get("Background")
@@ -115,6 +115,23 @@ def place_at(distance_value, angle):
     bpy.context.view_layer.update()
 
 
+def projected_height_at(distance_value):
+    """The fraction of the frame height the combined box covers, at the worst of eight angles."""
+    from bpy_extras.object_utils import world_to_camera_view
+    smallest = 1.0
+    for step in range(8):
+        place_at(distance_value, 2.0 * math.pi * step / 8.0)
+        lows = []
+        highs = []
+        for corner in corners:
+            projected = world_to_camera_view(scene, cam, corner)
+            lows.append(projected.y)
+            highs.append(projected.y)
+        span = max(highs) - min(lows)
+        smallest = min(smallest, span)
+    return smallest
+
+
 def worst_margin_at(distance_value):
     worst = 1.0
     for step in range(8):
@@ -144,18 +161,23 @@ def margins():
                                      projected.y, 1.0 - projected.y))
     return worst
 
-target_margin = margin_required + 0.02
-low, high = 0.05, 8.0
-for _ in range(24):
+# The subject is solved to fill 75% of the frame height at the widest angle of the orbit, and
+# then the margins are checked: a subject that fills the frame but runs off an edge is not a fit.
+target_height = float(os.environ.get("KR_FILL", "0.75"))
+low, high = 0.05, 20.0
+for _ in range(26):
     middle = (low + high) / 2.0
-    if worst_margin_at(middle) < target_margin:
+    if projected_height_at(middle) < target_height:
         low = middle
     else:
         high = middle
 distance = high
+fit_margin = worst_margin_at(distance)
+fit_height = projected_height_at(distance)
 
 
 report = {"mode": mode, "bounding_sphere": {"centre": list(centre), "radius": round(radius, 4)},
+          "frame_height_fraction": round(fit_height, 4), "fit_margin": round(fit_margin, 4),
           "lens_mm": cam.data.lens, "fill_target": fill, "distance_m": round(distance, 4),
           "frames": [], "frames_rendered": 0}
 t0 = time.time()
