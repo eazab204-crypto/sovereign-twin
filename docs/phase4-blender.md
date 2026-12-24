@@ -323,3 +323,24 @@ delivered: l3_provenance.json, l3_preview.png, l3_vertebra.blend, run_record.jso
 When there is no Blender the specialist answers `unavailable`, never `completed`, and a unit
 test holds that: a step that could not run is not a step that passed. The record also stops at
 the step that failed and says which one, so a partial run cannot be read as a finished one.
+
+## A failure that is kept (acceptance L)
+
+`core/blender/recovery.py` runs an operation, keeps the failure exactly as it came back - exit
+code, the tool's own words, the request that produced it - diagnoses it against failures this
+project has actually seen, applies a correction and re-runs. The first attempt stays in the
+record beside the second; a run that quietly retried until something worked would hide the
+defect instead of proving it was understood.
+
+A real run, opening a file that does not exist and then making it:
+
+```
+status: recovered
+attempt 1: failed, exit 3, "FileNotFoundError: there is no .blend at .../made.blend"
+diagnosis: the operation refused, and the response says why
+prepared:  saved .../made.blend (ok)
+attempt 2: ok, exit 0, objects 1
+```
+
+A failure that matches nothing known is reported as `failed-undiagnosed` with the evidence
+attached rather than guessed at, which is the same rule the medical work follows.

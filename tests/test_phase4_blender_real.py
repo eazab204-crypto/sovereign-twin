@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core.blender import anatomy, imaging, objective
+from core.blender import anatomy, imaging, objective, recovery
 from core.blender.bridge import BlenderBridge
 
 BLENDER = os.environ.get("BLENDER_PATH", "")
@@ -300,6 +300,33 @@ class TestRealBlender(unittest.TestCase):
             for path in record["delivered"]:
                 self.assertTrue(Path(path).is_file(), path)
             self.assertEqual(len(record["delivered"]), 4)
+
+    def test_a_failure_is_kept_diagnosed_corrected_and_re_run(self):
+        """L. A reproducible failure, with its evidence kept, then corrected and re-run."""
+        with tempfile.TemporaryDirectory() as directory:
+            target = str(Path(directory) / "made.blend")
+
+            def prepare():
+                made = self.bridge.run_many([
+                    ("mesh.create", {"primitive": "sphere", "name": "Ball"}),
+                    ("scene.save", {"path": target}),
+                ], empty_scene=True)
+                return "saved %s (%s)" % (target, made.status)
+
+            record = recovery.run_with_recovery(self.bridge, "scene.open",
+                                                {"path": target}, prepare=prepare)
+            self.assertEqual(record["status"], "recovered")
+            first, second = record["attempts"]
+            # The original failure is kept exactly as it came back: exit code, the tool's
+            # own words, and the request that produced it.
+            self.assertEqual(first["status"], "failed")
+            self.assertEqual(first["exit_code"], 3)
+            self.assertIn("there is no .blend at", first["error"])
+            self.assertEqual(record["parameters"], {"path": target})
+            self.assertTrue(record["diagnosis"]["diagnosed"])
+            self.assertEqual(second["status"], "ok")
+            self.assertEqual(second["exit_code"], 0)
+            self.assertEqual(record["result"]["path"], target)
 
     def test_a_broken_request_is_refused_with_the_tools_own_words(self):
         result = self.bridge.run("object.inspect", {"name": "NoSuchObject"})
