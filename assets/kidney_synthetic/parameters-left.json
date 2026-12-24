@@ -1,0 +1,15 @@
+{
+  "length_mm": 111.3,
+  "width_mm": 57.54,
+  "thickness_mm": 40.59,
+  "hilum_below_upper_pole_mm": 52.97,
+  "hilum_z_mm": 5.0,
+  "bend": 0.2,
+  "hilum_depth": 0.85,
+  "hilum_length_fraction": 0.45,
+  "taper": 0.12,
+  "pole_power": 2.0,
+  "pole_shape": 0.45,
+  "resolution_mm": 1.2,
+  "fitted_to": "BodyParts3D Anatomography screenshot cloud-browser-20261224-204657"
+}

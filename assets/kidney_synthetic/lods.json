@@ -1,0 +1,40 @@
+{
+  "Left": {
+    "lod1": {
+      "max_deviation_mm": 0.919,
+      "mean_deviation_mm": 0.328,
+      "polygons": 6644,
+      "vertices": 3324
+    },
+    "lod2": {
+      "max_deviation_mm": 0.911,
+      "mean_deviation_mm": 0.489,
+      "polygons": 1328,
+      "vertices": 666
+    }
+  },
+  "Right": {
+    "lod1": {
+      "max_deviation_mm": 0.909,
+      "mean_deviation_mm": 0.323,
+      "polygons": 7098,
+      "vertices": 3551
+    },
+    "lod2": {
+      "max_deviation_mm": 0.895,
+      "mean_deviation_mm": 0.476,
+      "polygons": 1418,
+      "vertices": 711
+    }
+  },
+  "lod0": {
+    "Left": {
+      "polygons": 26580,
+      "vertices": 13292
+    },
+    "Right": {
+      "polygons": 28396,
+      "vertices": 14200
+    }
+  }
+}

@@ -1,0 +1,112 @@
+{
+  "camera": {
+    "distance_m": 0.4533,
+    "frame_height_fraction": 0.75,
+    "lens_mm": 60.0,
+    "location": [
+      -0.32,
+      -0.3205,
+      0.0549
+    ],
+    "note": "solved once and stored; later renders use this transform unchanged",
+    "rotation_euler": [
+      1.4514,
+      0.0,
+      -0.7854
+    ]
+  },
+  "objects": {
+    "Left": {
+      "location": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "modifiers": [],
+      "parameters": {
+        "bend": 0.2,
+        "fitted_to": "BodyParts3D Anatomography screenshot cloud-browser-20261224-204657",
+        "hilum_below_upper_pole_mm": 52.97,
+        "hilum_depth": 0.85,
+        "hilum_length_fraction": 0.45,
+        "hilum_z_mm": 5.0,
+        "length_mm": 111.3,
+        "pole_power": 2.0,
+        "pole_shape": 0.45,
+        "resolution_mm": 1.2,
+        "taper": 0.12,
+        "thickness_mm": 40.59,
+        "width_mm": 57.54
+      },
+      "polygons": 26580,
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "vertices": 13292
+    },
+    "Right": {
+      "location": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "modifiers": [],
+      "parameters": {
+        "bend": 0.2,
+        "fitted_to": "BodyParts3D Anatomography screenshot cloud-browser-20261224-204657",
+        "hilum_below_upper_pole_mm": 47.72,
+        "hilum_depth": 0.85,
+        "hilum_length_fraction": 0.45,
+        "hilum_z_mm": 5.0,
+        "length_mm": 108.5,
+        "pole_power": 2.0,
+        "pole_shape": 0.45,
+        "resolution_mm": 1.2,
+        "taper": 0.12,
+        "thickness_mm": 47.15,
+        "width_mm": 57.15
+      },
+      "polygons": 28396,
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "vertices": 14200
+    }
+  },
+  "parameters": {
+    "Left": {
+      "bend": 0.2,
+      "fitted_to": "BodyParts3D Anatomography screenshot cloud-browser-20261224-204657",
+      "hilum_below_upper_pole_mm": 52.97,
+      "hilum_depth": 0.85,
+      "hilum_length_fraction": 0.45,
+      "hilum_z_mm": 5.0,
+      "length_mm": 111.3,
+      "pole_power": 2.0,
+      "pole_shape": 0.45,
+      "resolution_mm": 1.2,
+      "taper": 0.12,
+      "thickness_mm": 40.59,
+      "width_mm": 57.54
+    },
+    "Right": {
+      "bend": 0.2,
+      "fitted_to": "BodyParts3D Anatomography screenshot cloud-browser-20261224-204657",
+      "hilum_below_upper_pole_mm": 47.72,
+      "hilum_depth": 0.85,
+      "hilum_length_fraction": 0.45,
+      "hilum_z_mm": 5.0,
+      "length_mm": 108.5,
+      "pole_power": 2.0,
+      "pole_shape": 0.45,
+      "resolution_mm": 1.2,
+      "taper": 0.12,
+      "thickness_mm": 47.15,
+      "width_mm": 57.15
+    }
+  }
+}
