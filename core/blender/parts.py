@@ -58,12 +58,18 @@ PARTS: Dict[str, Part] = {part.key: part for part in [
     Part("t6", "sixth thoracic vertebra", "FMA9945", "BP8303", "FJ3171",
          "a second vertebra, from a different region of the column",
          {"x": 71.457, "y": 59.700, "z": 64.028}, None),
-    Part("rib_first_right", "first rib (right)", "FMA7597", "BP8342", "FJ3228",
-         "a curved flat bone, imported to show the workflow is not limited to vertebrae",
+    Part("rib_first_1", "first rib, one of the pair (FJ3228)", "FMA7597", "BP8342", "FJ3228",
+         "a curved flat bone, imported to show the workflow is not limited to vertebrae; "
+         "by the handedness recorded in anatomy_l3 (plus x is the patient's left, established "
+         "from the archive's own right femur) this one sits on the LEFT",
          {"x": 54.654, "y": 60.410, "z": 66.003}, None),
-    Part("rib_first_left", "first rib (left)", "FMA7597", "BP8342", "FJ3334",
-         "the left first rib: 0.001 mm from the right one in width, which is what a "
-         "left-right pair should look like",
+    Part("rib_first_2", "first rib, the other of the pair (FJ3334)", "FMA7597", "BP8342",
+         "FJ3334",
+         "0.001 mm from its partner in width, which is what a left-right pair should look "
+         "like; on the RIGHT by the same handedness check. An earlier record here called "
+         "these two right and left the other way round: they are element parts of the "
+         "unsided concept FMA7597, not of the archive's separate right and left first-rib "
+         "concepts, so the side was this project's inference and the inference was wrong",
          {"x": 54.653, "y": 60.410, "z": 66.009}, None),
 ]}
 

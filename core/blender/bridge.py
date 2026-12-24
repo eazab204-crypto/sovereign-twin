@@ -53,6 +53,7 @@ OPERATIONS: Dict[str, str] = {
     "simulation.cloth": "solve a pinned cloth and measure how far its vertices moved",
     "render.verify": "read a rendered PNG back and say what is in it",
     "anatomy.build": "build the anatomical structures a sourced plan names",
+    "anatomy.partition": "build a real vertebra's own structures as separate objects",
     "anatomy.validate": "measure them against the numbers they were built from",
     "imaging.mesh": "bring a reconstructed surface into Blender with its provenance",
     "asset.import_fbx": "import an FBX and report what it holds",

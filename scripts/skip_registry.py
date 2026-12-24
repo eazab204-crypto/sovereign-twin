@@ -16,6 +16,8 @@ REGISTRY: Dict[str, str] = {
     "TestARealScan": "no real dataset here",
     "TestARealSeries": "no DICOM series here",
     "TestASeriesThroughThePipeline": "no DICOM series here",
+    "TestThePartitionOfARealVertebra": "no BodyParts3D here",
+    "TestThePartitionInBlender": "no BodyParts3D here",
     "TestTheMetricsAreTheMetrics": "numpy and scipy are needed",
     "TestRealChromium": "no real browser here",
     "TestRealChromium4C1": "no real browser here",

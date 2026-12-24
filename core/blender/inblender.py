@@ -373,6 +373,12 @@ def camera_create(parameters):
         camera.name = parameters["name"]
     if parameters.get("lens"):
         camera.data.lens = float(parameters["lens"])
+    if parameters.get("look_at"):
+        # Aim at a point rather than at a rotation: a rotation in radians is unreadable in a
+        # record and easy to get wrong, and the camera's own -Z axis is the way it looks.
+        target = mathutils.Vector(tuple(parameters["look_at"]))
+        direction = target - camera.location
+        camera.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
     if parameters.get("make_active", True):
         bpy.context.scene.camera = camera
     return {"camera": camera.name, "lens": camera.data.lens,
@@ -956,6 +962,85 @@ def _measure_mm(obj, dimension):
     raise KeyError("no measurement is defined for dimension %r" % (dimension,))
 
 
+def anatomy_partition(parameters):
+    """Build a partitioned real vertebra: one object per anatomical structure, one root.
+
+    The partition itself ran on the host, because it is geometry and measurement rather than
+    anything Blender does. What Blender adds is the thing the brief asks for and a file cannot
+    give: each structure is its own object, selectable and editable on its own, under one
+    anatomical root, with the source, the licence and the cut rule written onto it.
+    """
+    structures = parameters.get("structures") or {}
+    if not structures:
+        raise ValueError("anatomy.partition needs at least one structure to build")
+    record = parameters.get("record") or {}
+    source = record.get("source") or {}
+    root_name = parameters.get("root", "L3")
+    collection_name = parameters.get("collection") or ANATOMY_COLLECTION
+
+    scene = bpy.context.scene
+    scene.unit_settings.system = "METRIC"
+    scene.unit_settings.length_unit = "MILLIMETERS"
+    scene.unit_settings.scale_length = 1.0
+
+    root = bpy.data.objects.get(root_name)
+    if root is None:
+        root = bpy.data.objects.new(root_name, None)
+        root.empty_display_type = "PLAIN_AXES"
+        _collection(collection_name).objects.link(root)
+
+    built = []
+    for name, part in structures.items():
+        points = part.get("vertices") or []
+        faces = part.get("faces") or []
+        if not points or not faces:
+            continue
+        if bpy.data.objects.get(name) is not None:
+            raise KeyError("an object named %r already exists" % (name,))
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata([tuple(float(value) for value in point) for point in points], [], faces)
+        mesh.update()
+        obj = bpy.data.objects.new(name, mesh)
+        _collection(collection_name).objects.link(obj)
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        bm.to_mesh(mesh)
+        bm.free()
+        mesh.update()
+        obj.parent = root
+        obj.matrix_parent_inverse = root.matrix_world.inverted()
+        obj["anatomy"] = str(record.get("part", {}).get("name", "L3"))
+        obj["fma"] = str(record.get("part", {}).get("fma", ""))
+        obj["source"] = str(source.get("name", ""))
+        obj["licence"] = str(source.get("licence", ""))
+        obj["cut_rule"] = str(part.get("rule", ""))
+        obj["validation_status"] = str((record.get("validation") or {}).get("status", ""))
+        built.append({"name": obj.name, "vertices": len(mesh.vertices),
+                      "polygons": len(mesh.polygons), "parent": root.name})
+
+    annotations = []
+    for item in record.get("annotations") or []:
+        name = item.get("name")
+        if not name or bpy.data.objects.get(name) is not None:
+            continue
+        empty = bpy.data.objects.new(name, None)
+        empty.empty_display_type = "SPHERE"
+        empty.empty_display_size = 0.004
+        _collection(collection_name).objects.link(empty)
+        empty.parent = root
+        empty.matrix_parent_inverse = root.matrix_world.inverted()
+        empty["kind"] = str(item.get("kind", ""))
+        empty["why"] = str(item.get("why", ""))
+        for key in ("measured_width_mm", "cited_mean_width_mm"):
+            if item.get(key) is not None:
+                empty[key] = float(item[key])
+        annotations.append({"name": empty.name, "kind": item.get("kind")})
+    bpy.context.view_layer.update()
+    return {"root": root.name, "count": len(built), "structures": built,
+            "annotations": annotations, "collection": collection_name}
+
+
 def anatomy_validate(parameters):
     """Measure the built geometry against the numbers it was built from, and say so plainly.
 
@@ -1395,6 +1480,7 @@ OPERATIONS = {
     "simulation.cloth": simulation_cloth,
     "render.verify": render_verify,
     "anatomy.build": anatomy_build,
+    "anatomy.partition": anatomy_partition,
     "anatomy.validate": anatomy_validate,
     "imaging.mesh": imaging_mesh,
     "asset.import_fbx": asset_import_fbx,
