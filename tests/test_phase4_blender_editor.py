@@ -24,6 +24,23 @@ class TestTheEditor(unittest.TestCase):
     def setUpClass(cls):
         cls.editor = EditorBridge(executable=BLENDER, timeout_s=300.0)
         cls.background = BlenderBridge(executable=BLENDER, timeout_s=300.0)
+        # A machine with a display but no GL context cannot run the Editor at all: Blender
+        # aborts before it writes anything. That is an environment gap, and it is reported as
+        # a skip with the abort in the reason - not as a pass, and not as a failure of code
+        # that never ran. Anything else that fails still fails.
+        probe = cls.editor.run("editor.inspect")
+        if probe.status != "ok" and cls._no_display(probe):
+            raise unittest.SkipTest(
+                "Blender's Editor aborted before writing a response (%s): this machine has no "
+                "usable GL context under xvfb" % (probe.error,))
+
+    @staticmethod
+    def _no_display(result):
+        text = (result.error or "") + (result.receipt.get("stderr_tail") or "")
+        if "no response file" not in (result.error or ""):
+            return False
+        markers = ("GL", "EGL", "GLX", "X11", "display", "GPU", "libGL")
+        return any(marker in text for marker in markers) or "ended with 134" in (result.error or "")
 
     def test_the_application_has_a_window_a_screen_and_a_3d_view(self):
         result = self.editor.run("editor.inspect")

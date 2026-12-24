@@ -69,6 +69,8 @@ class EditorBridge:
     def __init__(self, executable: str = "", timeout_s: float = 300.0) -> None:
         self.executable = executable
         self.timeout_s = timeout_s
+        #: The last session's stderr, so a caller can tell "no GL here" from "the code broke".
+        self.last_stderr = ""
 
     def command(self, request_path: Path, response_path: Path) -> List[str]:
         blender = find_blender(self.executable)
@@ -96,6 +98,7 @@ class EditorBridge:
             receipt = {"command": command, "exit_code": completed.returncode,
                        "stdout_tail": completed.stdout[-2000:],
                        "stderr_tail": completed.stderr[-2000:]}
+            self.last_stderr = completed.stderr[-2000:]
             if not response_path.is_file():
                 return EditorResult(
                     status="failed", implementation="blender-editor",
