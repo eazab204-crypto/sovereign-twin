@@ -82,3 +82,30 @@ and he looks again. This file is the log of those cycles.
   mesh; the hilum is a hollow in the medial surface, not a sinus with a rimmed opening; the
   ureter is a smooth tube with no peristaltic curve; there are no calyces, no renal sinus and no
   vessels, which the brief puts out of scope for now.
+
+## Entry 2: the sinus, the collecting system and the topology
+
+- Request (his words): "The current hilum is still a depression rather than a convincing renal
+  sinus"; "Create a spatially coherent renal sinus cavity extending inward from the medial hilum";
+  "Ensure that the renal pelvis and calyceal structures occupy the sinus rather than appearing as
+  disconnected objects placed over its opening"; "Introduce ... Major renal calyces. Minor renal
+  calyces. Renal papillae where appropriate"; "The collecting system must have a branching
+  arrangement rather than a collection of arbitrary tubes"; "Improve the mesh topology toward clean
+  quad-based geometry where technically appropriate"; "Do not force every surface into quads if
+  doing so would compromise anatomical geometry. Clearly document any remaining triangular regions
+  and why they are retained."
+- Mode: **edit**. The kidney meshes were cut, not rebuilt. The shape field was not re-run.
+- Objects touched: `Kidney_Right` and `Kidney_Left` (a cavity subtracted with an exact boolean),
+  four new objects `Collecting_System_Right/Left` and `Topology_Right/Left`, a second material on
+  the kidney meshes for the sinus faces. Nothing else; the camera, lights, world and the existing
+  pelvis and ureter objects were left alone.
+- Self-corrections during the pass: the first calyx tree put its minor branches outside the kidney
+  (major calyces reached 0.55 of the half-length and their tips went past the poles); the majors
+  were brought in to 0.40 and the minor branches shortened. The first cutaway render used a boolean
+  with a whole-space cutter and removed the kidney entirely; replaced with a bisect. The second
+  cutaway render was invisible because the copy inherited the original's hidden state; fixed.
+- Topology: QuadriFlow attempted three ways and refused each time with its own warning; the
+  triangles are retained and the reason is recorded in `docs/KIDNEY_ITERATION2.md`.
+- Validation: zero non-manifold edges, zero boundary edges, zero self-intersecting face pairs on
+  every mesh object; the collecting system sits inside the kidney's poles with margin.
+- Time: about 8 minutes of work, including the geometry, four render passes and the corrections.
