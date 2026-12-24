@@ -137,16 +137,29 @@ def _from_settings(settings: Any, key: str) -> str:
 
 
 def unity_profile(settings: Any) -> EngineProfile:
-    """Unity, from ``HOST_UNITY_PATH`` (or the settings attribute of that name).
+    """Unity, from ``UNITY_PATH`` - one fact, one spelling, with the old name as an alias.
 
     The editor is a per-machine install - ``C:\\Program Files\\Unity\\Hub\\Editor\\<version>
     \\Editor\\Unity.exe`` on Windows, ``/Applications/Unity/Hub/Editor/<version>/Unity.app/
     Contents/MacOS/Unity`` on a Mac - so there is no path this module could guess that
     would be right on two machines. An unset path is refused with the setting named.
+
+    ``UNITY_PATH`` is the name the settings object already carries, and it is the one to
+    use. ``HOST_UNITY_PATH`` still works, in settings or in the environment, because the
+    two spellings shipped and a caller that used the older one should not break; the
+    profile says which one supplied the path, so a refusal names the right variable.
     """
-    path = _from_settings(settings, "host_unity_path") or os.environ.get("HOST_UNITY_PATH", "")
-    return EngineProfile(name="unity", executable=str(path).strip(),
-                         configured_by="HOST_UNITY_PATH",
+    for key, name in (("unity_path", "UNITY_PATH"), ("host_unity_path", "HOST_UNITY_PATH")):
+        value = _from_settings(settings, key).strip()
+        if value:
+            return EngineProfile(name="unity", executable=value, configured_by=name,
+                                 headless_flags=("-batchmode", "-nographics", "-quit"))
+    for name in ("UNITY_PATH", "HOST_UNITY_PATH"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return EngineProfile(name="unity", executable=value, configured_by=name,
+                                 headless_flags=("-batchmode", "-nographics", "-quit"))
+    return EngineProfile(name="unity", executable="", configured_by="UNITY_PATH",
                          headless_flags=("-batchmode", "-nographics", "-quit"))
 
 

@@ -58,8 +58,37 @@ class TestAProfileComesFromConfigurationAndRefusesWhenMissing(unittest.TestCase)
         self.assertFalse(profile.available)
         with self.assertRaises(HostUnavailable) as caught:
             engines.require(profile)
-        self.assertIn("HOST_UNITY_PATH", str(caught.exception))
+        self.assertIn("UNITY_PATH", str(caught.exception))
         self.assertIn("unity", str(caught.exception))
+
+    def test_unity_path_is_the_name_and_host_unity_path_still_works(self):
+        self.assertEqual(engines.unity_profile(Settings(unity_path="/opt/Unity")).configured_by,
+                         "UNITY_PATH")
+        self.assertEqual(engines.unity_profile(Settings(host_unity_path="/opt/Unity")).configured_by,
+                         "HOST_UNITY_PATH")
+        self.assertEqual(engines.unity_profile(Settings(unity_path="/opt/Unity",
+                                                        host_unity_path="/old/Unity")).executable,
+                         "/opt/Unity", "the current name wins when both are set")
+
+    def test_the_environment_is_read_when_the_settings_say_nothing(self):
+        os.environ.pop("UNITY_PATH", None)
+        os.environ.pop("HOST_UNITY_PATH", None)
+        self.addCleanup(os.environ.pop, "UNITY_PATH", None)
+        self.addCleanup(os.environ.pop, "HOST_UNITY_PATH", None)
+        os.environ["UNITY_PATH"] = "/env/Unity"
+        profile = engines.unity_profile(Settings())
+        self.assertEqual(profile.executable, "/env/Unity")
+        self.assertEqual(profile.configured_by, "UNITY_PATH")
+
+    def test_an_unconfigured_editor_names_unity_path_so_the_refusal_is_actionable(self):
+        os.environ.pop("UNITY_PATH", None)
+        os.environ.pop("HOST_UNITY_PATH", None)
+        profile = engines.unity_profile(Settings())
+        self.assertEqual(profile.executable, "")
+        self.assertEqual(profile.configured_by, "UNITY_PATH")
+        with self.assertRaises(HostUnavailable) as caught:
+            engines.require(profile)
+        self.assertIn("UNITY_PATH", str(caught.exception))
 
     def test_a_configured_path_that_is_not_there_is_refused_as_such(self):
         profile = engines.unity_profile(Settings(host_unity_path="/nowhere/Unity"))
@@ -78,7 +107,8 @@ class TestAProfileComesFromConfigurationAndRefusesWhenMissing(unittest.TestCase)
 
     def test_a_profile_says_where_it_came_from(self):
         described = engines.unity_profile(Settings(host_unity_path="/x/Unity")).describe()
-        self.assertEqual(described["configured_by"], "HOST_UNITY_PATH")
+        self.assertEqual(described["configured_by"], "HOST_UNITY_PATH",
+                         "the profile names the setting the caller actually used")
         self.assertEqual(described["name"], "unity")
         self.assertFalse(described["available"])
 
@@ -125,7 +155,8 @@ class TestTheHealthReadNamesWhatIsMissing(unittest.TestCase):
         answer = engines.profiles_from_settings(Settings(host_unity_path=path))
         self.assertTrue(answer["unity"]["available"])
         self.assertEqual(answer["unity"]["reason"], "")
-        self.assertEqual(answer["unity"]["configured_by"], "HOST_UNITY_PATH")
+        self.assertEqual(answer["unity"]["configured_by"], "HOST_UNITY_PATH",
+                         "the old name still configures Unity, and is named as the source")
 
 
 class TestTheRunnerSupervisesARealProcess(unittest.TestCase):
