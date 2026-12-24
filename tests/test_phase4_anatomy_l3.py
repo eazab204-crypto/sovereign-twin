@@ -27,8 +27,11 @@ REASON = ("no BodyParts3D here: set P4_BP3D_DIR to a checkout of the archive (th
           "CC BY-SA 2.1 Japan and its attribution travels with it). CI does not run these "
           "tests.")
 BLENDER = os.environ.get("BLENDER_PATH", "")
-BLENDER_REASON = ("no Blender on this machine: set BLENDER_PATH, or run the CI job `blender`, "
-                  "which fetches it with scripts/fetch_blender.py")
+#: This class needs both, so it says so once: a skip whose reason names only half the missing
+#: thing sends a reader to install the wrong half.
+BOTH_REASON = ("no BodyParts3D and Blender together here: set P4_BP3D_DIR to a BodyParts3D "
+               "checkout and BLENDER_PATH to a Blender binary. CI runs neither, because the "
+               "archive is not in the repository.")
 
 
 @unittest.skipUnless(HAVE_NUMPY and BP3D and OBJ.is_file(), REASON)
@@ -145,7 +148,8 @@ class TestThePartitionOfARealVertebra(unittest.TestCase):
         self.assertEqual(total, geometry["source_faces"])
 
 
-@unittest.skipUnless(BLENDER and Path(BLENDER).is_file(), BLENDER_REASON)
+@unittest.skipUnless(BLENDER and Path(BLENDER).is_file() and BP3D and OBJ and OBJ.is_file(),
+                     BOTH_REASON)
 class TestThePartitionInBlender(unittest.TestCase):
     """The same partition, built: one selectable object per structure, under one root."""
 
@@ -154,7 +158,6 @@ class TestThePartitionInBlender(unittest.TestCase):
         from core.blender.bridge import BlenderBridge
         cls.bridge = BlenderBridge(executable=BLENDER, timeout_s=300.0)
 
-    @unittest.skipUnless(BP3D and OBJ and OBJ.is_file(), REASON)
     def test_each_structure_arrives_as_its_own_object_under_one_root(self):
         geometry = anatomy_l3.geometry(str(OBJ))
         record = anatomy_l3.partition(str(OBJ))

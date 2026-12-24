@@ -123,6 +123,46 @@ jobs:
           xvfb-run -a "$BLENDER_PATH" --version | head -1
           python -m unittest tests.test_phase4_blender_editor -v
 
+  blender-windows:
+    # Item 6 of the completion directive. Every Blender result in this project before this job
+    # came from a Linux runner, and Linux evidence says nothing about Windows: the executable
+    # is a different build, the path separator is different, and the process handling is
+    # different. This job fetches the Windows build Blender publishes (same version, its own
+    # published checksum) and runs the same background tests against it.
+    name: Blender on Windows, background tests
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Fetch the Blender this project was built against, for Windows
+        shell: pwsh
+        run: |
+          $path = python scripts/fetch_blender.py --dest "$env:RUNNER_TEMP/tools" | Select-Object -Last 1
+          "BLENDER_PATH=$path" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "Blender binary: $path"
+
+      - name: Say which Blender answered
+        shell: pwsh
+        run: |
+          & $env:BLENDER_PATH --version | Select-Object -First 2
+
+      - name: Blender background tests on Windows
+        # The same module the Linux job runs. If a test is Linux-only it fails here rather
+        # than being quietly excluded, because an exclusion is the claim this job exists to
+        # test.
+        run: python -m unittest tests.test_phase4_blender_real -v
+
   windows:
     # A real Windows runner: the timeout path calls APIs that do not exist there,
     # and only this job can prove the fix on the platform it was written for.

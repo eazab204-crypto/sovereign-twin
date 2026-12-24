@@ -135,10 +135,13 @@ def _retopo_steps(inputs):
 
 
 def _retopo_verify(result):
-    decimated = result[0].get("result") or {}
+    # A check has to fail on an empty result rather than raise: the roster test proves each
+    # specialist refuses an empty one, and a check that crashes is not a check.
+    decimated = (result[0].get("result") or {}) if result else {}
+    validated = (result[1].get("result") or {}) if len(result) > 1 else {}
+    levels = ((result[2].get("result") or {}).get("levels") or []) if len(result) > 2 else []
     kept = float(decimated.get("kept_fraction") or 1.0)
-    levels = (result[2].get("result") or {}).get("levels") or []
-    ok = kept < 1.0 and (result[1].get("result") or {}).get("degenerate_faces", 1) == 0
+    ok = bool(decimated) and kept < 1.0 and validated.get("degenerate_faces", 1) == 0
     notes = []
     if not ok:
         notes.append("the decimation kept everything or left degenerate faces")
@@ -173,8 +176,8 @@ def _uv_steps(inputs):
 
 
 def _uv_verify(result):
-    unwrapped = result[0].get("result") or {}
-    checked = result[1].get("result") or {}
+    unwrapped = (result[0].get("result") or {}) if result else {}
+    checked = (result[1].get("result") or {}) if len(result) > 1 else {}
     notes = []
     ok = unwrapped.get("loops", 0) > 0 and unwrapped.get("fraction_inside", 0) > 0.9
     if not ok:
@@ -186,6 +189,8 @@ def _uv_verify(result):
         notes.append("%d UV triangles have no area" % (checked["degenerate_triangles"],))
     if len(result) > 3:
         baked = result[3].get("result") or {}
+    else:
+        baked = {}
         if not baked.get("all_vary"):
             blank = [item["map"] for item in baked.get("maps") or [] if not item.get("varies")]
             notes.append("these maps baked to a flat image: %r" % (blank,))

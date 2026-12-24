@@ -25,12 +25,24 @@ import tempfile
 from pathlib import Path
 
 #: The version this project was built and tested against. Not a guess: every Blender
-#: result quoted in the Phase 4 report came from this build.
+#: result quoted in the Phase 4 report came from this build. Both platforms are named with
+#: the checksum Blender publishes beside the archive, so a Windows run is the same build as
+#: the Linux one rather than whatever was nearest.
 VERSION = "4.2.9"
-URL = ("https://download.blender.org/release/Blender4.2/"
-       "blender-4.2.9-linux-x64.tar.xz")
-SHA256 = "dfbc127a7d28f9c2175b23bf9d6701b2855f31eedfb391f9a6e60adb24572846"
-ARCHIVE_ROOT = "blender-4.2.9-linux-x64"
+PLATFORMS = {
+    "linux": {"url": ("https://download.blender.org/release/Blender4.2/"
+                      "blender-4.2.9-linux-x64.tar.xz"),
+              "sha256": "dfbc127a7d28f9c2175b23bf9d6701b2855f31eedfb391f9a6e60adb24572846",
+              "root": "blender-4.2.9-linux-x64", "binary": "blender", "kind": "tar.xz"},
+    "windows": {"url": ("https://download.blender.org/release/Blender4.2/"
+                        "blender-4.2.9-windows-x64.zip"),
+                "sha256": "223cd22afc5cab3f8cb43006574f1c962ff9bb9e07418c3f4f2542b7c34899cb",
+                "root": "blender-4.2.9-windows-x64", "binary": "blender.exe", "kind": "zip"},
+}
+PLATFORM = "windows" if os.name == "nt" else "linux"
+URL = PLATFORMS[PLATFORM]["url"]
+SHA256 = PLATFORMS[PLATFORM]["sha256"]
+ARCHIVE_ROOT = PLATFORMS[PLATFORM]["root"]
 
 #: Where the binary ends up: scratch by default, because 1.3 GB does not belong in a repo
 #: or on a small volume.
@@ -38,7 +50,7 @@ DEFAULT_DEST = Path(tempfile.gettempdir()) / "sovereign-twin-tools"
 
 
 def binary_in(directory: Path) -> Path:
-    return directory / ARCHIVE_ROOT / "blender"
+    return directory / ARCHIVE_ROOT / PLATFORMS[PLATFORM]["binary"]
 
 
 def digest(path: Path) -> str:
@@ -75,12 +87,18 @@ def main(argv=None) -> int:
     if found != SHA256:
         print(f"checksum mismatch: {found} != {SHA256}", file=sys.stderr)
         return 1
-    with tarfile.open(archive, "r:xz") as tar:
-        tar.extractall(dest)  # noqa: S202 - a fixed, checksummed archive from blender.org
+    if PLATFORMS[PLATFORM]["kind"] == "zip":
+        import zipfile
+        with zipfile.ZipFile(archive) as bundle:
+            bundle.extractall(dest)  # noqa: S202 - fixed, checksummed, from blender.org
+    else:
+        with tarfile.open(archive, "r:xz") as tar:
+            tar.extractall(dest)  # noqa: S202 - a fixed, checksummed archive from blender.org
     if not binary.is_file():
         print(f"the archive did not produce {binary}", file=sys.stderr)
         return 1
-    os.chmod(binary, 0o755)
+    if PLATFORMS[PLATFORM]["kind"] != "zip":
+        os.chmod(binary, 0o755)
     print(binary)
     return 0
 
