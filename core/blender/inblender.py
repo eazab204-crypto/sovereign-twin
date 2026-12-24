@@ -273,6 +273,128 @@ def modifier_add(parameters):
             "modifiers": [item.type for item in obj.modifiers]}
 
 
+def asset_fetch(parameters):
+    """Fetch a published asset, keep its bytes, and record what it is.
+
+    The URL, the file name, the byte size and the SHA-256 all go into the answer, because a
+    fetched asset without its hash is a claim that the file that arrived is the file that was
+    meant. An archive is extracted when a destination is named, and the members are listed.
+    """
+    import hashlib
+    import urllib.request
+    url = parameters.get("url", "")
+    if not url:
+        raise ValueError("asset.fetch needs a url")
+    destination = parameters.get("path", "")
+    if not destination:
+        raise ValueError("asset.fetch needs a path to write the bytes to")
+    directory = os.path.dirname(destination)
+    if directory and not os.path.isdir(directory):
+        os.makedirs(directory, exist_ok=True)
+    request = urllib.request.Request(url, headers={"User-Agent": "sovereign-twin/phase4"})
+    digest = hashlib.sha256()
+    size = 0
+    with urllib.request.urlopen(request, timeout=float(parameters.get("timeout_s", 120))) as source:
+        with open(destination, "wb") as handle:
+            while True:
+                chunk = source.read(65536)
+                if not chunk:
+                    break
+                handle.write(chunk)
+                digest.update(chunk)
+                size += len(chunk)
+    answer = {"url": url, "path": os.path.abspath(destination),
+              "bytes": size, "sha256": digest.hexdigest(),
+              "licence": parameters.get("licence", ""),
+              "attribution": parameters.get("attribution", "")}
+    extract_to = parameters.get("extract_to", "")
+    if extract_to:
+        import zipfile
+        if not zipfile.is_zipfile(destination):
+            raise RuntimeError("asset.fetch was asked to extract %r, which is not a zip"
+                               % (destination,))
+        os.makedirs(extract_to, exist_ok=True)
+        with zipfile.ZipFile(destination) as archive:
+            names = archive.namelist()
+            archive.extractall(extract_to)
+        answer["extracted_to"] = os.path.abspath(extract_to)
+        answer["members"] = names[:50]
+        answer["member_count"] = len(names)
+    return answer
+
+
+def object_transform(parameters):
+    """Scale, rotate and place named objects, and report where each one ended up."""
+    names = parameters.get("objects") or ([parameters["object"]] if parameters.get("object") else [])
+    if not names:
+        raise ValueError("object.transform needs objects")
+    import mathutils
+    rows = []
+    for name in names:
+        obj = bpy.data.objects.get(name)
+        if obj is None:
+            raise KeyError("there is no object %r" % (name,))
+        if "scale" in parameters:
+            value = parameters["scale"]
+            obj.scale = (float(value),) * 3 if isinstance(value, (int, float)) else tuple(value)
+        if "rotation_euler" in parameters:
+            obj.rotation_euler = tuple(float(v) for v in parameters["rotation_euler"])
+        if "location" in parameters:
+            obj.location = tuple(float(v) for v in parameters["location"])
+        if parameters.get("apply"):
+            bpy.context.view_layer.objects.active = obj
+            bpy.ops.object.select_all(action="DESELECT")
+            obj.select_set(True)
+            bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+        rows.append({"object": obj.name, "scale": [round(v, 6) for v in obj.scale],
+                     "rotation_euler": [round(v, 6) for v in obj.rotation_euler],
+                     "location": [round(v, 6) for v in obj.location]})
+    return {"objects": rows, "applied": bool(parameters.get("apply"))}
+
+
+def world_setup(parameters):
+    """A world with the colour and strength asked for, and nothing else."""
+    world = bpy.data.worlds.get(parameters.get("name", "World")) or bpy.data.worlds.new(
+        parameters.get("name", "World"))
+    world.use_nodes = True
+    background = world.node_tree.nodes.get("Background")
+    if background is None:
+        raise RuntimeError("the world has no Background node")
+    colour = parameters.get("color", [0.05, 0.05, 0.05])
+    background.inputs["Color"].default_value = (float(colour[0]), float(colour[1]),
+                                                float(colour[2]), 1.0)
+    background.inputs["Strength"].default_value = float(parameters.get("strength", 1.0))
+    bpy.context.scene.world = world
+    return {"world": world.name, "color": [float(c) for c in colour],
+            "strength": float(parameters.get("strength", 1.0))}
+
+
+def mesh_inspect(parameters):
+    """Bounds, vertices, triangles and materials for named objects, in millimetres."""
+    names = parameters.get("objects") or [o.name for o in bpy.data.objects if o.type == "MESH"]
+    rows = []
+    for name in names:
+        obj = bpy.data.objects.get(name)
+        if obj is None:
+            raise KeyError("there is no object %r" % (name,))
+        if obj.type != "MESH":
+            raise TypeError("%r is a %s, not a mesh" % (name, obj.type))
+        corners = [obj.matrix_world @ mathutils.Vector(corner) for corner in obj.bound_box]
+        low = [min(c[i] for c in corners) * 1000.0 for i in range(3)]
+        high = [max(c[i] for c in corners) * 1000.0 for i in range(3)]
+        rows.append({"object": obj.name,
+                     "vertices": len(obj.data.vertices),
+                     "polygons": len(obj.data.polygons),
+                     "triangles": sum(1 for p in obj.data.polygons if len(p.vertices) == 3),
+                     "quads": sum(1 for p in obj.data.polygons if len(p.vertices) == 4),
+                     "bounds_mm": {"low": [round(v, 3) for v in low],
+                                   "high": [round(v, 3) for v in high],
+                                   "extent": [round(high[i] - low[i], 3) for i in range(3)]},
+                     "materials": [slot.material.name if slot.material else None
+                                   for slot in obj.material_slots]})
+    return {"objects": rows}
+
+
 def material_create(parameters):
     name = parameters.get("name", "Material")
     material = bpy.data.materials.get(name) or bpy.data.materials.new(name)
@@ -1711,6 +1833,10 @@ OPERATIONS = {
     "mesh.repair": mesh_repair,
     "asset.export": asset_export,
     "asset.import_any": asset_import_any,
+    "asset.fetch": asset_fetch,
+    "object.transform": object_transform,
+    "world.setup": world_setup,
+    "mesh.inspect": mesh_inspect,
 }
 
 

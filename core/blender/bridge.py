@@ -69,6 +69,10 @@ OPERATIONS: Dict[str, str] = {
     "mesh.repair": "fill holes and fix normals, before and after",
     "asset.export": "write the chosen objects to fbx, obj, gltf, glb or stl",
     "asset.import_any": "read one of those formats back, to check the round trip",
+    "asset.fetch": "download a published asset, keep its bytes, and record size and sha256",
+    "object.transform": "scale, rotate and place named objects",
+    "world.setup": "a world with the colour and strength asked for",
+    "mesh.inspect": "bounds, vertex and triangle counts, and materials, for named objects",
 }
 
 #: What a response must carry to be read at all.
