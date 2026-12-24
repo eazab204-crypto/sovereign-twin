@@ -107,6 +107,11 @@ class TestTheDocumentsAgreeWithTheCode(unittest.TestCase):
                    "count in words")
 
         with self.subTest(mutation="a 'gets N' line that disagrees with the count"):
+            if numbers.numbers()["commits"] is None:
+                # A shallow CI checkout cannot count the branch, so the guard skips this
+                # comparison there by design; the mutation cannot be refused by a check
+                # that is not looking.
+                self.skipTest("this checkout cannot count the branch's commits")
             refuse(re.sub(r"on this branch gets \d+\.", "on this branch gets 5.", report,
                           count=1), "real count at the commit that carries")
 
