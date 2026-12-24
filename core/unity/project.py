@@ -140,11 +140,28 @@ class UnityProject:
 
 
 def _walk(root: Path) -> Iterable[Path]:
-    for path in sorted(root.rglob("*")):
-        if any(part in SKIP_DIRS for part in path.parts):
+    """Every file under ``root``, never descending into the directories Unity caches in.
+
+    The skip list is matched against the path *inside* the project. Matching it against
+    the whole absolute path looks equivalent and is not: a project that happens to sit
+    under a directory called ``Temp`` - which is exactly where a test puts a temporary
+    copy on Windows - would then be skipped entirely and reported as empty.
+    """
+    root = Path(root)
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = sorted(current.iterdir())
+        except OSError:
             continue
-        if path.is_file():
-            yield path
+        for entry in entries:
+            if entry.name in SKIP_DIRS:
+                continue
+            if entry.is_dir():
+                stack.append(entry)
+            elif entry.is_file():
+                yield entry
 
 
 def read_editor_version(root: Path) -> Fact:

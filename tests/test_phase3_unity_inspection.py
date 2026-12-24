@@ -93,6 +93,37 @@ class TestWhatTheProjectSaysAboutItself(ProjectCase):
         self.assertIn("ProjectSettings", str(caught.exception))
 
 
+class TestAProjectAnywhereIsStillRead(unittest.TestCase):
+    """Where a project sits must not decide whether it is read.
+
+    A temporary directory is called ``Temp`` on Windows and the walk skips Unity's
+    ``Temp/`` cache by name. Matching that against the whole path rather than the path
+    inside the project made every copied fixture read as empty on the Windows leg while
+    every Linux leg was green.
+    """
+
+    def test_a_project_under_a_directory_named_temp_is_read_in_full(self):
+        with tempfile.TemporaryDirectory() as outer:
+            nested = Path(outer) / "Temp" / "unity-mini"
+            nested.parent.mkdir(parents=True)
+            shutil.copytree(FIXTURE, nested)
+            project = inspect_project(nested)
+        self.assertEqual(len(project.scripts), 3)
+        self.assertEqual(len(project.scenes), 1)
+        self.assertEqual(project.scene("Main.unity").find("Ground").name.value, "Ground")
+
+    def test_a_unity_cache_directory_inside_the_project_is_still_skipped(self):
+        with tempfile.TemporaryDirectory() as outer:
+            root = Path(outer) / "unity-mini"
+            shutil.copytree(FIXTURE, root)
+            (root / "Library").mkdir()
+            (root / "Library" / "Library.meta").write_text("fileFormatVersion: 2\n"
+                                                          "guid: " + "f" * 32 + "\n",
+                                                          encoding="utf-8")
+            project = inspect_project(root)
+        self.assertIsNone(project.resolve("f" * 32), "Library/ is Unity's cache, not the project")
+
+
 class TestGuidsAndReferences(ProjectCase):
     def test_every_meta_contributes_its_guid(self):
         project = self.inspect()
