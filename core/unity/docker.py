@@ -314,6 +314,29 @@ def probe(image: str, project: Any, *, timeout_s: float = 300.0) -> Dict[str, An
     return _run(command, timeout_s)
 
 
+#: Unity's own switch for running tests in a batch Editor. The bridge cannot answer this
+#: one: a project that does not compile never reaches an `-executeMethod`, so the Editor has
+#: to be the one that compiles and reports.
+def run_tests(image: str, project: Any, *, license_dir: Any = None,
+              platform: str = "EditMode", timeout_s: float = 1800.0) -> Dict[str, Any]:
+    """Run the project's tests in the container and read the results file it writes."""
+    from core.unity.testrun import parse_results
+
+    if not docker_available():
+        raise DockerUnavailable("docker is not available, so the tests cannot be run here")
+    with tempfile.TemporaryDirectory() as bridge_dir:
+        results = Path(bridge_dir) / "results.xml"
+        command = _base_command(image, Path(project), Path(bridge_dir),
+                                Path(license_dir) if license_dir is not None else None, {})
+        command += [UNITY_BINARY, "-batchmode", "-quit", "-nographics",
+                    "-projectPath", PROJECT_MOUNT, "-runTests", "-testPlatform", platform,
+                    "-testResults", f"{BRIDGE_MOUNT}/results.xml", "-logFile", "-"]
+        receipt = _run(command, timeout_s)
+        text = results.read_text(encoding="utf-8", errors="replace") if results.is_file() else ""
+    run = parse_results(text)
+    return {"receipt": receipt, "run": run}
+
+
 def run_operation(image: str, project: Any, operation: str, *,
                   parameters: Optional[Mapping[str, Any]] = None,
                   license_dir: Any = None, method: str = DEFAULT_METHOD,

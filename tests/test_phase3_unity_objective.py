@@ -1,0 +1,105 @@
+"""The end-to-end flow: that each step carries evidence, and that a gap is named."""
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from core.unity import objective as flow
+from core.unity.project import inspect_project
+
+FIXTURE = Path(__file__).resolve().parent.parent / "fixtures" / "unity-mini"
+
+OBJECTIVE = flow.Objective("raise the default speed to 9", "PlayerController.speed", "9")
+
+
+class FakeOperation:
+    def __init__(self, payload):
+        self.result = payload
+
+
+class FakeResult:
+    def __init__(self, payload, status="ok"):
+        self.status = status
+        self.operations = [FakeOperation(payload)]
+
+
+class TestTheFlow(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.root = Path(self.tmp) / "project"
+        shutil.copytree(FIXTURE, self.root)
+        self.project = inspect_project(self.root)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def editor_reading(self, value):
+        def call(operation, parameters):
+            return FakeResult({"path": parameters.get("prefab", ""),
+                               "objects": [{"name": "Player", "components": [
+                                   {"type": "PlayerController", "properties": {"speed": value}}]}]})
+        return call
+
+    def test_the_plan_names_the_file_the_field_and_the_value(self):
+        edits, fact = flow.plan(self.project, OBJECTIVE)
+        self.assertTrue(edits, "the fixture's PlayerController has a serialized speed")
+        self.assertEqual(fact.provenance, "inspected")
+        self.assertTrue(any(edit.field == "speed" and edit.after == "9" for edit in edits))
+
+    def test_a_field_that_is_not_there_is_a_failure_that_names_it(self):
+        edits, fact = flow.plan(self.project, flow.Objective("x", "PlayerController.jump", "3"))
+        self.assertEqual(edits, [])
+        self.assertEqual(fact.provenance, "failed-to-inspect")
+        self.assertIn("jump", fact.detail)
+
+    def test_the_change_reports_the_diff_it_wrote(self):
+        edits, _ = flow.plan(self.project, OBJECTIVE)
+        written, fact, diff = flow.apply(self.project, edits)
+        self.assertEqual(fact.provenance, "inspected")
+        self.assertIn("+  speed: 9", diff.replace("\n", "\n"), "the diff shows the new value")
+        text = (self.root / written[0].path).read_text(encoding="utf-8")
+        self.assertIn("speed: 9", text)
+
+    def test_the_editor_proves_the_change_only_when_it_reads_the_new_value(self):
+        edits, _ = flow.plan(self.project, OBJECTIVE)
+        flow.apply(self.project, edits)
+        good = flow.verify_in_editor(self.project, OBJECTIVE,
+                                     self.editor_reading("9"), "prefab.inspect",
+                                     {"prefab": edits[0].path})
+        self.assertEqual(good.provenance, "verified-through-unity")
+        stale = flow.verify_in_editor(self.project, OBJECTIVE,
+                                      self.editor_reading("5"), "prefab.inspect",
+                                      {"prefab": edits[0].path})
+        self.assertEqual(stale.provenance, "failed-to-inspect")
+        self.assertIn("still reads", stale.detail)
+
+    def test_without_an_editor_the_report_names_the_dependency_and_is_not_complete(self):
+        report = flow.run(self.project, OBJECTIVE)
+        self.assertFalse(report.complete)
+        blockers = report.blockers()
+        self.assertTrue(any("prove" in blocker and "licensed Editor" in blocker
+                            for blocker in blockers))
+        self.assertTrue(any("test" in blocker for blocker in blockers))
+
+    def test_a_full_run_is_complete_only_with_both_proofs(self):
+        def test_runner():
+            return {"run": _Run()}
+
+        report = flow.run(self.project, OBJECTIVE, editor=self.editor_reading("9"),
+                          test_runner=test_runner)
+        self.assertTrue(report.complete, json.dumps(report.as_dict(), indent=1))
+        self.assertEqual(report.step("prove")["provenance"], "verified-through-unity")
+        self.assertEqual(report.step("test")["provenance"], "verified-through-unity")
+
+
+class _Run:
+    ok = True
+
+    def fact(self, detail=""):
+        from core.unity.provenance import verified
+        return verified({"total": 2, "passed": 2}, detail=detail or "2 of 2 passed")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -149,6 +149,15 @@ jobs:
             --docker-license-dir "$RUNNER_TEMP/unity-license" \
             --activate --require-editor
 
+      - name: One objective, end to end
+        # Understand the project, plan the change, write it, have Unity prove it reads the
+        # new value, then run Unity's own tests. The project is a copy so the checkout stays
+        # clean, and the license directory is the one the previous step activated.
+        run: |
+          rm -rf "$RUNNER_TEMP/objective-project"
+          cp -r fixtures/unity-mini "$RUNNER_TEMP/objective-project"
+          python3 scripts/unity_objective.py             --project "$RUNNER_TEMP/objective-project"             --field PlayerController.speed --value 9             --statement "raise the default speed to 9"             --docker-image unityci/editor:ubuntu-2022.3.22f1-linux-il2cpp-3             --docker-license-dir "$RUNNER_TEMP/unity-license"
+
       - name: If the bridge step failed
         if: failure()
         run: |

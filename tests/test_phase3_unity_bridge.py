@@ -376,6 +376,32 @@ class TestTheContainerLayer(unittest.TestCase):
         self.assertNotIn("Downloaded", " ".join(receipt["stdout_tail"]),
                          "docker's chatter never lands in Unity's stream")
 
+    def test_the_test_run_uses_unity_s_own_switch_and_reads_the_results_file(self):
+        """The bridge cannot answer this: a project that does not compile never gets there."""
+        from core.unity import docker
+        seen = {}
+
+        def fake_run(command, timeout_s):
+            seen["command"] = command
+            return {"status": "completed", "exit_code": 0, "argv": command,
+                    "stdout_head": [], "stdout_diagnostic": [], "stderr_diagnostic": [],
+                    "stdout_tail": [], "stderr_tail": []}
+
+        original, available = docker._run, docker.docker_available
+        docker._run, docker.docker_available = fake_run, lambda: True
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                outcome = docker.run_tests("unityci/editor:tag", FIXTURE,
+                                           license_dir=directory)
+        finally:
+            docker._run, docker.docker_available = original, available
+        command = seen["command"]
+        self.assertIn("-runTests", command)
+        self.assertIn("EditMode", command)
+        self.assertIn("/bridge/results.xml", command)
+        self.assertFalse(outcome["run"].ok, "no results file is not a pass")
+        self.assertIn("no results file", outcome["run"].reason)
+
     def test_a_machine_without_docker_says_so_rather_than_failing_obscurely(self):
         from core.unity import docker
         if docker.docker_available():
