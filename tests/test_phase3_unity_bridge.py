@@ -336,9 +336,12 @@ class TestTheContainerLayer(unittest.TestCase):
                       "the file it wrote is the real success signal, not the exit code")
 
     def test_the_entitlement_is_validated_like_the_ulf(self):
+        """It lands under the home Unity is given, not at the top of the mount."""
         from core.unity.docker import license_state
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "UnityEntitlementLicense.xml"
+            nested = Path(directory) / ".config" / "unity3d" / "Unity"
+            nested.mkdir(parents=True)
+            path = nested / "UnityEntitlementLicense.xml"
             path.write_text("<?xml version=\"1.0\"?><EntitlementLicense>", encoding="utf-8")
             state = license_state(directory)
             self.assertFalse(state["usable"], "a truncated entitlement is not a license")
@@ -347,7 +350,8 @@ class TestTheContainerLayer(unittest.TestCase):
                             + "x" * 2000 + "</EntitlementLicense>", encoding="utf-8")
             state = license_state(directory)
             self.assertTrue(state["usable"])
-            self.assertEqual(state["file"], "UnityEntitlementLicense.xml")
+            self.assertTrue(state["file"].endswith("UnityEntitlementLicense.xml"),
+                            "the validator finds it under the home, not only at the top")
 
     def test_docker_and_unity_output_never_share_a_key(self):
         """A container that dies before Unity starts must not look like a Unity failure."""

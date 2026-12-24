@@ -33,10 +33,12 @@ from core.unity.provenance import failed
 PROJECT_MOUNT = "/project"
 BRIDGE_MOUNT = "/bridge"
 
-#: Where the Editor keeps its license inside the GameCI images, as root - which is
-#: how the image itself runs Unity, and the only user that can write the mounted
-#: directory the runner creates.
-LICENSE_HOME = "/root/.local/share/unity3d/Unity"
+#: The home directory both containers run with, mounted from the license directory. Unity
+#: keeps its license under the home directory, and the licensing client writes the
+#: entitlement somewhere under it too - the first attempt mounted only the Editor's own
+#: subdirectory and the entitlement landed outside the mount, so the next container could
+#: not see it. One home, one mount, and everything either of them writes is cached.
+LICENSE_HOME = "/unity-home"
 
 #: The Editor binary inside the GameCI images.
 UNITY_BINARY = "/opt/unity/Editor/Unity"
@@ -61,7 +63,8 @@ def _base_command(image: str, project: Path, bridge_dir: Path,
     ]
     if license_dir is not None:
         license_dir.mkdir(parents=True, exist_ok=True)
-        command += ["--volume", f"{license_dir.resolve()}:{LICENSE_HOME}"]
+        command += ["--volume", f"{license_dir.resolve()}:{LICENSE_HOME}",
+                    "--env", f"HOME={LICENSE_HOME}"]
     for name, value in env.items():
         command += ["--env", f"{name}={value}"]
     # The image goes last, after every option: without it docker reads the Editor binary
@@ -191,13 +194,15 @@ def license_state(license_dir: Any) -> Dict[str, Any]:
     """
     if not license_dir:
         return {"usable": False, "reason": "no license directory was given", "bytes": 0}
-    present = [name for name in LICENSE_FILES if (Path(license_dir) / name).is_file()]
+    present = [path for path in Path(license_dir).rglob("*")
+               if path.is_file() and path.name in LICENSE_FILES]
     if not present:
         return {"usable": False, "bytes": 0,
-                "reason": f"there is neither {LICENSE_FILES[0]} nor {LICENSE_FILES[1]}"}
+                "reason": f"there is neither {LICENSE_FILES[0]} nor {LICENSE_FILES[1]} "
+                          "anywhere under the license directory"}
     reasons = []
-    for name in present:
-        path = Path(license_dir) / name
+    for path in present:
+        name = path.name
         try:
             data = path.read_bytes()
         except OSError as exc:
@@ -211,8 +216,8 @@ def license_state(license_dir: Any) -> Dict[str, Any]:
         if "<?xml" not in text[:200] or "<" not in text[200:]:
             reasons.append(f"{name} does not parse as the XML file Unity writes")
             continue
-        return {"usable": True, "bytes": len(data), "file": name,
-                "reason": f"a {name} from an earlier run"}
+        return {"usable": True, "bytes": len(data), "file": str(path),
+                "reason": f"a {name} from an earlier run, at {path}"}
     return {"usable": False, "bytes": 0, "reason": "; ".join(reasons)}
 
 
@@ -242,8 +247,8 @@ ACTIVATION_SCRIPT = (
     'echo "activation: $C $F"; '
     '"$C" $F --username "$UNITY_EMAIL" --password "$UNITY_PASSWORD" > /tmp/activate.log 2>&1; '
     'rc=$?; echo "activation-exit:$rc"; cat /tmp/activate.log; '
-    'ls -l ' + LICENSE_HOME + ' 2>&1; '
-    'if [ -s ' + LICENSE_HOME + '/UnityEntitlementLicense.xml ]; then exit 0; fi; '
+    'find ' + LICENSE_HOME + ' -name "*lic*" -o -name "*.xml" -o -name "*.ulf" 2>/dev/null | head -20; '
+    'if find ' + LICENSE_HOME + ' -name UnityEntitlementLicense.xml | grep -q .; then exit 0; fi; '
     'if grep -q "' + ACTIVATION_MARKER + '" /tmp/activate.log; then exit 0; fi; exit 1'
 )
 
@@ -256,7 +261,7 @@ def activation_command(image: str, license_dir: Any) -> List[str]:
     account is ever part of an argv this project builds.
     """
     return ["docker", "run", "--rm", "--user", "0",
-            "--env", "HOME=/root",
+            "--env", f"HOME={LICENSE_HOME}",
             "--env", "UNITY_EMAIL", "--env", "UNITY_PASSWORD",
             "--volume", f"{Path(license_dir).resolve()}:{LICENSE_HOME}",
             image, "bash", "-lc", ACTIVATION_SCRIPT]
@@ -275,8 +280,8 @@ def activate(image: str, *, license_dir: Any, timeout_s: float = 900.0) -> Dict[
 #: Where the licensing client keeps its own account of the refusal. The Editor's log says
 #: the license was not accepted; this one says why, and it is inside the container's home.
 _FORENSIC_SCRIPT = (
-    "ls -lR /root/.local/share/unity3d /root/.config/unity3d 2>&1 | head -40; "
-    'for f in $(find /root/.config /root/.local/share -iname "*licens*" -type f 2>/dev/null'
+    "ls -lR " + LICENSE_HOME + " 2>&1 | head -40; "
+    'for f in $(find ' + LICENSE_HOME + ' -iname "*licens*" -type f 2>/dev/null'
     ' | head -5); do echo "== $f"; tail -n 60 "$f"; done'
 )
 
