@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 329 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 335 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1265,12 +1265,12 @@ the owner's decisions, not this assessment's.
 
 ## The commits
 
-329 commits on this branch, this one included; the list below ends at the commit before it. Its own sha
+335 commits on this branch, this one included; the list below ends at the commit before it. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 329.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 335.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1282,6 +1282,12 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+629da83 The Unity bridge refused the new operation before Unity saw it, and SimpleITK was undeclared
+5fd4769 The atlas method's numbers, including the attempt that made it worse
+f4f7ac8 Item 3B: a segmentation method that is not another threshold
+25dd632 Item 5: a real FBX, imported by a real Editor, and measured there
+62120a6 Two checks that raised instead of failing, and Blender on Windows
+53dfc06 Baking, levels of detail and a UV check, in the workflow and not beside it
 42382ca The L3 vertebra taken apart into twelve structures, and a side label corrected
 4ac431a Numbers: the commit list regenerated at this tip (326 commits)
 d86959b Register the second DICOM class's skip, which the enforcement caught
