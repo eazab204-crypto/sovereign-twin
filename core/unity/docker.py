@@ -80,6 +80,16 @@ def _run(command: List[str], timeout_s: float) -> Dict[str, Any]:
             "exit_code": completed.returncode, "tail": tail, "command": command}
 
 
+#: The file Unity writes when an activation succeeds. If it is already in the mounted
+#: directory there is nothing to activate: activating again spends a seat for nothing and
+#: fails outright when the account has none to give.
+LICENSE_FILE = "Unity_lic.ulf"
+
+
+def already_licensed(license_dir: Any) -> bool:
+    return bool(license_dir) and (Path(license_dir) / LICENSE_FILE).is_file()
+
+
 def activate(image: str, project: Any, *, license_dir: Any, email: str, password: str,
              timeout_s: float = 900.0) -> Dict[str, Any]:
     """Activate the Editor once, into ``license_dir``. The account is never printed."""

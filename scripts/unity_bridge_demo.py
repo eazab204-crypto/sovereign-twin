@@ -76,7 +76,10 @@ def main(argv=None) -> int:
         from core.unity import docker as docker_bridge
 
         license_dir = Path(args.docker_license_dir) if args.docker_license_dir else None
-        if args.activate:
+        if args.activate and license_dir is not None and docker_bridge.already_licensed(license_dir):
+            print(f"activation: not needed, {docker_bridge.LICENSE_FILE} is already in the "
+                  "mounted directory")
+        elif args.activate:
             email = os.environ.get("UNITY_EMAIL", "")
             password = os.environ.get("UNITY_PASSWORD", "")
             if not email or not password:
