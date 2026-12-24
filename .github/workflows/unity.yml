@@ -118,11 +118,10 @@ jobs:
           restore-keys: unity-library-bridge-
 
       - name: Activate the Editor, then run the bridge inside it
-        # The Editor lives in the GameCI image, so this step is a container: activate once
-        # with the two secrets, then run this repository's host code, which builds the
-        # request, calls -executeMethod and reads the response. The activation log goes to
-        # a file inside the container and is never uploaded; GitHub masks the values in any
-        # line that reaches this log.
+        # The Editor lives in the GameCI image, so this step is a container. The script it
+        # runs is a file in the tree, not a string here: see the comment at its top for why.
+        # The account values are passed as environment variables and are never printed,
+        # never written to the tree, and never uploaded.
         env:
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
@@ -133,28 +132,7 @@ jobs:
             --volume "$PWD":/project \
             --workdir /project \
             unityci/editor:ubuntu-2022.3.22f1-base-4.0.0 \
-            bash -lc '
-              # No variables for the editor path: a login shell inside this image left
-              # UNITY_PATH empty by the time the host read it, so the path is written
-              # where it is used and nowhere else.
-              set -uo pipefail
-              ls -l /opt/unity/Editor/Unity
-              echo "editor: $(/opt/unity/Editor/Unity -version 2>/dev/null || echo unknown)"
-              set +e
-              /opt/unity/Editor/Unity -batchmode -quit -nographics \
-                -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" \
-                -projectPath fixtures/unity-mini -logFile /tmp/activation.log
-              activation=$?
-              set -e
-              echo "activation exit: $activation"
-              echo "--- the Editor log, minus any line that could hold the account ---"
-              grep -viE "password|username|email" /tmp/activation.log | tail -n 40 || true
-              echo "--- compiler errors, if there are any ---"
-              grep -E "error CS|warning CS" /tmp/activation.log | head -20 || true
-              python3 -m pip install --quiet -r requirements.txt
-              python3 scripts/unity_bridge_demo.py --project fixtures/unity-mini \
-                --unity-path /opt/unity/Editor/Unity --require-editor
-            '
+            bash /project/scripts/unity_in_container.sh
 
       - name: If the bridge step failed, show the Editor log
         if: failure()
