@@ -152,11 +152,31 @@ jobs:
       - name: One objective, end to end
         # Understand the project, plan the change, write it, have Unity prove it reads the
         # new value, then run Unity's own tests. The project is a copy so the checkout stays
-        # clean, and the license directory is the one the previous step activated.
+        # clean, and the license directory is the one the earlier step activated.
         run: |
           rm -rf "$RUNNER_TEMP/objective-project"
           cp -r fixtures/unity-mini "$RUNNER_TEMP/objective-project"
-          python3 scripts/unity_objective.py             --project "$RUNNER_TEMP/objective-project"             --field PlayerController.speed --value 9             --statement "raise the default speed to 9"             --docker-image unityci/editor:ubuntu-2022.3.22f1-linux-il2cpp-3             --docker-license-dir "$RUNNER_TEMP/unity-license"
+          python3 scripts/unity_objective.py \
+            --project "$RUNNER_TEMP/objective-project" \
+            --field Rigidbody.m_Mass --value 3 \
+            --statement "give the player three times its mass" \
+            --docker-image unityci/editor:ubuntu-2022.3.22f1-linux-il2cpp-3 \
+            --docker-license-dir "$RUNNER_TEMP/unity-license"
+
+      - name: The same flow on a change the project's tests reject
+        # A demonstration that only ever succeeds proves nothing about the QA role. This
+        # objective changes the default speed, the fixture's own test asserts it is 5, and
+        # the step passes only when the flow reports the failure instead of smoothing it
+        # over.
+        run: |
+          rm -rf "$RUNNER_TEMP/regression-project"
+          cp -r fixtures/unity-mini "$RUNNER_TEMP/regression-project"
+          python3 scripts/unity_objective.py \
+            --project "$RUNNER_TEMP/regression-project" \
+            --field PlayerController.speed --value 9 \
+            --statement "raise the default speed to 9" --expect regression \
+            --docker-image unityci/editor:ubuntu-2022.3.22f1-linux-il2cpp-3 \
+            --docker-license-dir "$RUNNER_TEMP/unity-license"
 
       - name: If the bridge step failed
         if: failure()

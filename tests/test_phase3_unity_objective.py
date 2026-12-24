@@ -93,6 +93,37 @@ class TestTheFlow(unittest.TestCase):
         self.assertEqual(report.step("test")["provenance"], "verified-through-unity")
 
 
+class TestTheRegressionObjective(unittest.TestCase):
+    """The half of the demonstration that matters: a change the tests reject."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.root = Path(self.tmp) / "project"
+        shutil.copytree(FIXTURE, self.root)
+        self.project = inspect_project(self.root)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_failing_test_run_makes_the_report_incomplete(self):
+        class FailingRun:
+            ok = False
+            reason = "1 test(s) failed: TheDefaultSpeedIsFive"
+
+            def fact(self, detail=""):
+                from core.unity.provenance import failed
+                return failed(self.reason, value={"total": 2, "failed": 1})
+
+        report = flow.run(self.project, OBJECTIVE,
+                          editor=lambda operation, parameters: FakeResult(
+                              {"objects": [{"name": "Player", "components": [
+                                  {"type": "PlayerController",
+                                   "properties": {"speed": "9"}}]}]}),
+                          test_runner=lambda: {"run": FailingRun()})
+        self.assertFalse(report.complete, "a failing test cannot leave the flow complete")
+        self.assertIn("TheDefaultSpeedIsFive", report.step("test")["detail"])
+
+
 class _Run:
     ok = True
 

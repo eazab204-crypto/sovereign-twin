@@ -31,6 +31,9 @@ def main(argv=None) -> int:
     parser.add_argument("--docker-license-dir", default="")
     parser.add_argument("--timeout", type=float, default=1800.0)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--expect", choices=("complete", "regression"), default="complete",
+                        help="what the flow should prove: a finished change, or a change the "
+                             "project's own tests catch")
     args = parser.parse_args(argv)
 
     project = inspect_project(Path(args.project))
@@ -72,6 +75,14 @@ def main(argv=None) -> int:
         print(f"complete: {payload['complete']}")
         for blocker in payload["blockers"]:
             print(f"  blocked: {blocker}")
+    if args.expect == "regression":
+        # The interesting half of the demonstration: a change that the project's own tests
+        # reject must be reported as rejected, not smoothed over. The step passes when the
+        # flow caught it and fails when it did not.
+        caught = (not report.complete
+                  and (report.step("test") or {}).get("provenance") == "failed-to-inspect")
+        print(f"expected a regression and the flow reported one: {caught}")
+        return 0 if caught else 7
     return 0 if report.complete else 6
 
 
