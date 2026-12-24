@@ -75,15 +75,18 @@ def sinus_cavity(length_mm: float, hilum_z_mm: float, *, resolution_mm: float = 
     bounds = ((-30.0, 26.0), (-thickness_mm / 2 - 4, thickness_mm / 2 + 4),
               (-length_mm / 2 - 4, length_mm / 2 + 4))
     grid, origin = _grid(bounds, resolution_mm)
-    chamber = _ellipsoid(grid, (2.0, 0.0, hilum_z_mm + 4.0),
-                         (16.0, thickness_mm * 0.26, length_mm * 0.30))
-    neck = _ellipsoid(grid, (-20.0, 0.0, hilum_z_mm), (12.0, thickness_mm * 0.19, 15.0))
-    values = _smooth_union(chamber, neck, 4.0)
+    # Deeper and narrower than the first attempt: the chamber reaches further in, and the neck is
+    # a smaller opening, so the hilum is a doorway and not the whole side of a bowl.
+    chamber = _ellipsoid(grid, (4.0, 0.0, hilum_z_mm + 3.0),
+                         (19.0, thickness_mm * 0.28, length_mm * 0.34))
+    neck = _ellipsoid(grid, (-25.0, 0.0, hilum_z_mm), (10.0, thickness_mm * 0.15, 11.0))
+    values = _smooth_union(chamber, neck, 5.0)
     vertices, faces = _surface(values, bounds, resolution_mm, origin)
     return {"vertices": vertices, "faces": faces,
-            "chamber_centre": [2.0, 0.0, hilum_z_mm + 4.0],
-            "chamber_radii": [16.0, round(thickness_mm * 0.26, 2), round(length_mm * 0.30, 2)],
-            "neck_centre": [-20.0, 0.0, hilum_z_mm]}
+            "chamber_centre": [4.0, 0.0, hilum_z_mm + 3.0],
+            "chamber_radii": [19.0, round(thickness_mm * 0.28, 2), round(length_mm * 0.34, 2)],
+            "neck_centre": [-25.0, 0.0, hilum_z_mm],
+            "neck_radii": [10.0, round(thickness_mm * 0.15, 2), 11.0]}
 
 
 def collecting_system(length_mm: float, hilum_z_mm: float, *, resolution_mm: float = 0.9,

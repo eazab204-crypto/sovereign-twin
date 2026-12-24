@@ -109,3 +109,29 @@ and he looks again. This file is the log of those cycles.
 - Validation: zero non-manifold edges, zero boundary edges, zero self-intersecting face pairs on
   every mesh object; the collecting system sits inside the kidney's poles with margin.
 - Time: about 8 minutes of work, including the geometry, four render passes and the corrections.
+
+## Entry 3: the sinus again, and the topology question
+
+- Request (his words): "Replace the current shallow, dish-like depression with a convincing
+  three-dimensional renal sinus cavity"; "a narrowed renal hilum opening leading into a deeper
+  internal cavity"; "Position the renal pelvis and calyceal system inside the sinus"; "without
+  obvious Boolean artifacts or exposed cut surfaces"; "Investigate why QuadriFlow failed despite the
+  reported mesh checks"; "Investigate the unexplained lines outside the kidney mesh and determine
+  whether they are actual geometry or rendering artifacts"; and the topology image must be usable as
+  evidence, the kidney alone with no other geometry in the scene.
+- Mode: **edit**, with one step started from `synthetic-cycle1.blend` - the sinus carve. A boolean
+  cavity cannot be deepened in place, so it was re-cut from the pre-carve state; the silhouette, the
+  poles, the pelvis, the ureter and the calyces are the same geometry as before.
+- Objects touched: `Kidney_Right` and `Kidney_Left` (re-carved, cleaned, voxel remeshed to quads,
+  sinus material reassigned by face position), `Collecting_System_Right/Left` (unchanged geometry,
+  re-linked into the deeper sinus), `Topology_Right/Left` (rebuilt from the cleaned quad mesh).
+  Camera, lights, world, material and the pelvis and ureter objects untouched.
+- Answers to his two questions: QuadriFlow fails in its own precondition check - it converts a
+  control sphere and refuses this surface before and after every cleanup, with the warning quoted in
+  `docs/KIDNEY_ITERATION3.md`. The stray lines were real: degenerate faces in the uncleaned boolean
+  mesh made the Wireframe modifier throw spikes.
+- Self-corrections during the pass: the first voxel remesh used Blender's default voxel size, which
+  is larger than the kidney, and collapsed it to a cube (8 vertices); set to 1.0 mm. The first
+  topology render was black-on-black and useless; moved to a light world with Standard view
+  transform, then to a close-up because 22k quads at full frame read as a dark mass.
+- Time: about 12 minutes of work, including four render passes and the QuadriFlow investigation.
