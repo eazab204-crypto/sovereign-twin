@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 265 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 267 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1265,12 +1265,12 @@ the owner's decisions, not this assessment's.
 
 ## The commits
 
-265 commits on this branch, this one included; the list below ends at the commit before it. Its own sha
+267 commits on this branch, this one included; the list below ends at the commit before it. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 265.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 267.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1282,6 +1282,8 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+d3c44e7 EEVEE needs a display; Cycles does not
+37b7762 A module that runs inside Blender is not a host module, and CI now runs Blender for real
 1d6b7da A workflow is a sequence in one Blender
 0c8c699 A Blender bridge, and a real Blender behind it
 b34dc3d A mutation test that cannot run in a shallow checkout
