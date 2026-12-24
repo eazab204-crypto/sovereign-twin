@@ -27,13 +27,36 @@ SETTINGS = {
               "between scanners, so the metric is on the joint distribution, not the values",
     "sampling": "5% of voxels, random, fixed seed: the full 512x512x90 volume per iteration is "
                 "minutes of CPU per atlas for a difference the fit does not see",
-    "optimizer": "regular step gradient descent, scales from physical shift, over a pyramid of "
-                 "shrink factors 4, 2, 1: the affine fit at a quarter of the resolution first, "
-                 "because asking one optimisation to find the organ and the millimetre at the "
-                 "same time is how the first attempt ended at Dice 0.430",
+    "optimizer": "regular step gradient descent, scales from physical shift, gradient tolerance "
+                 "1e-8: the library default (1e-4) stopped the fit after six iterations, which is "
+                 "a fit that never moved",
+    "pyramid": "off in the configuration whose numbers are recorded here; on, the run at 3% "
+               "sampling and 90 iterations drifted to a -169 mm translation and warped a mask of "
+               "15185 voxels against 120720 without it, so the pyramid is a parameter and not "
+               "yet an improvement",
     "interpolation_for_the_mask": "nearest neighbour: a label is a label, and a linear blend of "
                                   "0 and 1 would invent a boundary that no expert drew",
     "fusion": "majority vote: a voxel is inside when more than half the atlases say it is",
+}
+
+#: What the method has actually produced on MSD Task09 spleen_2, against that case's expert mask.
+#: The first configuration is the one the numbers belong to; the pyramid is recorded with its
+#: own, worse, result rather than being described as an improvement it has not been.
+MEASURED = {
+    "target": "MSD Task09 spleen_2 (CC-BY-SA 4.0)",
+    "atlases": ["spleen_19", "spleen_31"],
+    "configuration": {"sampling": 0.02, "iterations": 120, "pyramid": False},
+    "metrics": {"dice": 0.430169, "iou": 0.274022, "hausdorff_mm": 50.0335,
+                "hausdorff_95_mm": 36.5406, "mean_surface_distance_mm": 13.1394,
+                "predicted_voxels": 47876, "reference_voxels": 96672,
+                "predicted_volume_mm3": 151264.5, "reference_volume_mm3": 305435.7},
+    "verdict": ("six and a half times the threshold's Dice and still a poor segmentation: the "
+                "predicted volume is half the truth, which is what a fit that has not found the "
+                "organ looks like"),
+    "pyramid_attempt": {"sampling": 0.03, "iterations": 90, "pyramid": True,
+                        "atlas_19_voxels_in_target_grid": 15185,
+                        "compared_with": 120720,
+                        "verdict": "worse, and recorded rather than dropped"},
 }
 
 
@@ -49,7 +72,7 @@ def _sitk():
 
 
 def register(fixed_path: str, moving_path: str, moving_mask_path: str, *,
-             sampling: float = 0.05, iterations: int = 200,
+             sampling: float = 0.02, iterations: int = 120, pyramid: bool = False,
              seed: int = 20261224) -> Dict[str, object]:
     """Register one atlas onto the target and carry its mask across.
 
@@ -71,11 +94,17 @@ def register(fixed_path: str, moving_path: str, moving_mask_path: str, *,
     # A multi-resolution pyramid: the affine fit at a quarter of the resolution first, so the
     # optimiser is not asked to find the organ and the millimetre in the same step. The first
     # attempt without it converged to Dice 0.430, which is a fit that has not found the organ.
-    registration.SetShrinkFactorsPerLevel([4, 2, 1])
-    registration.SetSmoothingSigmasPerLevel([2.0, 1.0, 0.0])
-    registration.SmoothingSigmasAreSpecifiedInPhysicalUnitsOn()
+    if pyramid:
+        registration.SetShrinkFactorsPerLevel([4, 2, 1])
+        registration.SetSmoothingSigmasPerLevel([2.0, 1.0, 0.0])
+        registration.SmoothingSigmasAreSpecifiedInPhysicalUnitsOn()
     registration.SetOptimizerAsRegularStepGradientDescent(
-        learningRate=1.0, minStep=1e-4, numberOfIterations=int(iterations))
+        learningRate=2.0, minStep=1e-5, numberOfIterations=int(iterations),
+        # The default gradient tolerance stops the fit after a handful of steps on this data:
+        # the first attempt ended at iteration 6 with a gradient of 8.2e-05, which is a fit that
+        # never moved. The tolerance is loosened by four orders of magnitude so the optimiser
+        # runs until the step size says it is done.
+        gradientMagnitudeTolerance=1e-8)
     registration.SetOptimizerScalesFromPhysicalShift()
     registration.SetInitialTransform(initial, inPlace=False)
     transform = registration.Execute(fixed, moving)
