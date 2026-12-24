@@ -243,6 +243,7 @@ ACTIVATION_SCRIPT = (
     '"$C" $F --username "$UNITY_EMAIL" --password "$UNITY_PASSWORD" > /tmp/activate.log 2>&1; '
     'rc=$?; echo "activation-exit:$rc"; cat /tmp/activate.log; '
     'ls -l ' + LICENSE_HOME + ' 2>&1; '
+    'if [ -s ' + LICENSE_HOME + '/UnityEntitlementLicense.xml ]; then exit 0; fi; '
     'if grep -q "' + ACTIVATION_MARKER + '" /tmp/activate.log; then exit 0; fi; exit 1'
 )
 

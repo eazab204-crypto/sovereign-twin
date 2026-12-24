@@ -332,6 +332,8 @@ class TestTheContainerLayer(unittest.TestCase):
                       "newer clients want it and the script probes the help text first")
         self.assertIn(docker.ACTIVATION_MARKER, command[-1],
                       "personal activation exits 1 on success, so the marker decides")
+        self.assertIn("UnityEntitlementLicense.xml", command[-1],
+                      "the file it wrote is the real success signal, not the exit code")
 
     def test_the_entitlement_is_validated_like_the_ulf(self):
         from core.unity.docker import license_state
