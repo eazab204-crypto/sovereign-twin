@@ -5,11 +5,14 @@ metric arithmetic on tiny grids. The dataset test runs only where the data has b
 it says in its skip reason where to get it. **CI does not run it** - the dataset is 1 GB and is
 not in the repository - so a green CI run is not evidence that a real scan was reconstructed.
 """
+import importlib.util
 import os
 import unittest
 from pathlib import Path
 
 from core.blender import imaging
+
+NUMPY = importlib.util.find_spec("numpy") is not None
 
 DATASET = os.environ.get("P4_DATASET_DIR", "")
 REASON = ("no real dataset here: set P4_DATASET_DIR to a directory holding "
@@ -32,6 +35,7 @@ class TestTheDatasetRecordSaysWhatItIs(unittest.TestCase):
         self.assertIn("not installed", str(caught.exception))
 
 
+@unittest.skipUnless(NUMPY, "numpy is not installed here, so the metric arithmetic cannot run")
 class TestTheMetricsAreTheMetrics(unittest.TestCase):
     def test_dice_and_iou_of_identical_masks(self):
         a = [[[1, 1], [0, 0]], [[0, 0], [0, 0]]]

@@ -68,3 +68,10 @@ google-re2==1.1.20251105
 # unknown", and a deployment that sets HOST_TIMEZONE would get nothing back.
 # On Linux the system database is used and this package is simply not needed.
 tzdata>=2024.1; sys_platform == "win32"
+
+# --- Phase 4 imaging -----------------------------------------------------
+# core/blender/imaging.py reads NIfTI volumes and computes Dice, IoU and surface
+# distances with numpy; the reader (nibabel) and the surface extractor
+# (scikit-image) stay optional because they are only needed for real data, and
+# the module raises a named error rather than guessing when they are absent.
+numpy>=1.26,<3
