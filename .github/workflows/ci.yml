@@ -143,7 +143,10 @@ jobs:
     # not do what the document says it does, so the document and the workflow
     # cannot drift apart.
     name: Smoke test on Windows, Python 3.12
-    if: github.event_name == 'workflow_dispatch'
+    # Every push to main, and by hand when someone wants it. Not on feature branches:
+    # main is what the owner reads, and a skipped leg on the automatic run would put the
+    # evidence for a commit in a different run from the commit's own CI.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: windows-latest
     timeout-minutes: 30
     steps:

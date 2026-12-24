@@ -141,10 +141,11 @@ later, expect `OK` with no teardown errors on your machine. On an earlier commit
 ## The same steps, run by a machine
 
 `.github/workflows/ci.yml` has a `smoke` job that runs exactly the commands in sections
-2 to 5 on `windows-latest` with Python 3.12, started by hand:
+2 to 5 on `windows-latest` with Python 3.12. It runs on every push to `main`, so the
+evidence for a commit sits in that commit's own run, and it can also be started by hand:
 
 ```
-gh workflow run ci.yml --ref phase-2-workforce
+gh workflow run ci.yml --ref main
 ```
 
 or from the Actions tab, "Run workflow". It fails loudly when a step does not do what
