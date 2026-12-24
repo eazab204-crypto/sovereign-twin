@@ -72,7 +72,7 @@ namespace Mini.Editor
             };
 
             var operations = new List<object>();
-            string status;
+            var status = "failed";
             string error = "";
             try
             {
@@ -96,6 +96,7 @@ namespace Mini.Editor
                         status = "ok";
                         break;
                     case "compile.check":
+                    case "test.run":
                     case "build.run":
                     case "scene.modify":
                     case "asset.write":

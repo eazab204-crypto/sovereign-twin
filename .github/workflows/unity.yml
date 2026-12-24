@@ -134,7 +134,11 @@ jobs:
                 -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" \
                 -projectPath fixtures/unity-mini -logFile /tmp/activation.log
               echo "activation exit: $?"
-              tail -n 20 /tmp/activation.log || true
+              # Unity's compiler errors, verbatim, so a failure here names the file and the
+              # line instead of leaving the reader to guess. These lines never hold a
+              # credential; the account is masked in any line that does.
+              grep -E "error CS|warning CS" /tmp/activation.log | head -40 || true
+              grep -cE "error CS" /tmp/activation.log || true
               python3 -m pip install --quiet -r requirements.txt
               python3 scripts/unity_bridge_demo.py --project fixtures/unity-mini --require-editor
             '

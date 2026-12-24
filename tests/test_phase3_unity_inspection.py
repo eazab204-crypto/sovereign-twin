@@ -153,11 +153,15 @@ class TestGuidsAndReferences(ProjectCase):
 
     def test_an_assembly_definition_is_read_with_its_constraints(self):
         project = self.inspect()
-        self.assertEqual(len(project.assemblies), 1)
-        assembly = project.assemblies[0]
-        self.assertEqual(assembly.value["name"], "Mini.Tests")
-        self.assertEqual(assembly.value["include_platforms"], ("Editor",))
-        self.assertEqual(assembly.value["define_constraints"], ("UNITY_INCLUDE_TESTS",))
+        names = sorted(assembly.value["name"] for assembly in project.assemblies)
+        self.assertEqual(names, ["Mini.Runtime", "Mini.Tests"])
+        tests = [assembly for assembly in project.assemblies
+                 if assembly.value["name"] == "Mini.Tests"][0]
+        self.assertEqual(tests.value["include_platforms"], ("Editor",))
+        self.assertEqual(tests.value["define_constraints"], ("UNITY_INCLUDE_TESTS",))
+        self.assertEqual(tests.value["references"],
+                         ("Mini.Runtime", "UnityEngine.TestRunner", "UnityEditor.TestRunner"),
+                         "the test assembly has to reference the runtime it tests")
 
     def test_an_assembly_without_a_name_is_a_failure(self):
         self.write("Assets/Tests/EditMode/Mini.Tests.asmdef", '{"references": []}')

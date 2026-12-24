@@ -1,6 +1,6 @@
 # sovereign-twin: Phase 1, the Windows host agent
 
-Branch `phase-1-windows-host-agent`, 207 commits on top of the Phase 0 tip
+Branch `phase-1-windows-host-agent`, 208 commits on top of the Phase 0 tip
 (`3fc4ab6`). Nothing merged, no pull request, `main` untouched. Every number here
 comes from a command or a CI log in this session; where something cannot be proved
 here, this says so.
@@ -1265,12 +1265,12 @@ the owner's decisions, not this assessment's.
 
 ## The commits
 
-207 commits, then this document, which is the 208th. Its own sha
+208 commits, then this document, which is the 209th. Its own sha
 cannot appear in its own text, so the first line below stands for it rather than
 carrying a sha that would be wrong the moment the file is committed, and the list
 is checked against `git log` so a missing commit fails the check rather than
 being read past. A reader
-who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 208.
+who runs `git rev-list --count 3fc4ab6..HEAD` on this branch gets 209.
 
 One subject in the list below over-claims, and it is left as it is rather than
 rewritten: `986748a` is titled "The engine runner is proved on Windows too". Its CI
@@ -1282,6 +1282,7 @@ a claim; what the module actually establishes, and what it does not, is in
 
 ```
 this commit, the tip of the branch  The report's numbers are this run's numbers
+990973c Phase 3: the Editor side of the bridge, the demonstration, and the Unity workflow
 35c23fa Phase 3: the Editor bridge contract, and a stand-in that cannot be mistaken for Unity
 d74d9d4 The skip list belongs to the project's own paths, not to the machine's
 fdafa9f Phase 3: read a Unity project without an Editor, and label every fact
