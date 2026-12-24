@@ -134,24 +134,26 @@ jobs:
             --workdir /project \
             unityci/editor:ubuntu-2022.3.22f1-base-4.0.0 \
             bash -lc '
-              # No `set -e`: a failing activation must print its own reason and let the
-              # demonstration run and report, rather than taking the shell down silently.
+              # No variables for the editor path: a login shell inside this image left
+              # UNITY_PATH empty by the time the host read it, so the path is written
+              # where it is used and nowhere else.
               set -uo pipefail
-              export UNITY_PATH=/opt/unity/Editor/Unity
-              echo "editor: $($UNITY_PATH -version 2>/dev/null || echo unknown)"
-              "$UNITY_PATH" -batchmode -quit -nographics \
+              ls -l /opt/unity/Editor/Unity
+              echo "editor: $(/opt/unity/Editor/Unity -version 2>/dev/null || echo unknown)"
+              set +e
+              /opt/unity/Editor/Unity -batchmode -quit -nographics \
                 -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" \
                 -projectPath fixtures/unity-mini -logFile /tmp/activation.log
-              echo "activation exit: $?"
-              # Unity's compiler errors, verbatim, so a failure here names the file and the
-              # line instead of leaving the reader to guess. These lines never hold a
-              # credential; the account is masked in any line that does.
-              grep -E "error CS|warning CS" /tmp/activation.log | head -40 || true
-              grep -cE "error CS" /tmp/activation.log || true
-              echo "the editor path being handed to the host: [$UNITY_PATH]"
+              activation=$?
+              set -e
+              echo "activation exit: $activation"
+              echo "--- the Editor log, minus any line that could hold the account ---"
+              grep -viE "password|username|email" /tmp/activation.log | tail -n 40 || true
+              echo "--- compiler errors, if there are any ---"
+              grep -E "error CS|warning CS" /tmp/activation.log | head -20 || true
               python3 -m pip install --quiet -r requirements.txt
               python3 scripts/unity_bridge_demo.py --project fixtures/unity-mini \
-                --unity-path "$UNITY_PATH" --require-editor
+                --unity-path /opt/unity/Editor/Unity --require-editor
             '
 
       - name: If the bridge step failed, show the Editor log
