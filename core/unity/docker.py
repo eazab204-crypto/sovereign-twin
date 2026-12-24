@@ -59,6 +59,9 @@ def _base_command(image: str, project: Path, bridge_dir: Path,
         command += ["--volume", f"{license_dir.resolve()}:{LICENSE_HOME}"]
     for name, value in env.items():
         command += ["--env", f"{name}={value}"]
+    # The image goes last, after every option: without it docker reads the Editor binary
+    # as the image name, which is how the first attempt failed.
+    command.append(image)
     return command
 
 
