@@ -47,9 +47,10 @@ namespace Mini.Editor
                     throw new FormatException("the request is not a JSON object");
                 }
             }
-            catch (Exception error)
+            catch (Exception readFailure)
             {
-                Write(responsePath, Failure("", "the request could not be read: " + error.Message));
+                Write(responsePath, Failure("", "the request could not be read: "
+                    + readFailure.Message));
                 EditorApplication.Exit(2);
                 return;
             }
