@@ -24,6 +24,15 @@ REGISTRY: Dict[str, str] = {
     "TestResearchReadsARealPage": "Playwright is not installed here",
     "TestTheDocumentsAgreeWithTheCode": "this checkout cannot count",
     "TestReadmeCounts": "cannot count",
+    # Subtests report themselves as _SubTest; the reason still has to say why.
+    "_SubTest": "this checkout cannot",
+    "TestARealRequestEndToEnd": "no real browser here",
+    "TestTheGradingTableOnARealPage": "no real browser here",
+    "TestTheCommandPolicy": "no PowerShell on this runner",
+    "TestTheDurableEventMetadata": "the Windows zone API exists on Windows",
+    "TestWhatThisEnvironmentCannotProve": "cannot be proved on this runner",
+    "TestTheContainerLayer": "docker is installed here",
+    "TestRefusals": "pydicom and numpy",
 }
 
 

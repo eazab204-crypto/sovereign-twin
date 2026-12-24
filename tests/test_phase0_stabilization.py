@@ -47,6 +47,10 @@ DISTRIBUTION_MODULES: Dict[str, str] = {
 #: extra the code already explains in a comment.
 LAZY_OR_OPTIONAL = {"playwright", "bpy", "torch", "diffusers", "fastapi", "uvicorn",
                     "imageio", "requests",
+                    # Phase 4 imaging: imported inside the function that needs them, and the
+                    # code raises a named error rather than guessing when they are absent.
+                    # They are for real DICOM and NIfTI data, which CI does not carry.
+                    "nibabel", "pydicom", "skimage",
                     # Phase 1: the host agent's UI Automation reader. Windows only,
                     # imported inside the function, and the Win32 control tree is
                     # what answers when it is absent.
