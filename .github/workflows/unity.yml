@@ -31,6 +31,13 @@ concurrency:
   group: unity-${{ github.ref }}
   cancel-in-progress: true
 
+# The test runner creates a check run for its results, which needs this on the token.
+# Without it the run is green and the job still fails at the last step, which is exactly
+# what happened on the first two runs.
+permissions:
+  contents: read
+  checks: write
+
 jobs:
   secrets:
     # One job decides whether the two secrets exist, so both real jobs say the same thing
@@ -140,7 +147,8 @@ jobs:
               grep -E "error CS|warning CS" /tmp/activation.log | head -40 || true
               grep -cE "error CS" /tmp/activation.log || true
               python3 -m pip install --quiet -r requirements.txt
-              python3 scripts/unity_bridge_demo.py --project fixtures/unity-mini --require-editor
+              python3 scripts/unity_bridge_demo.py --project fixtures/unity-mini \
+                --unity-path "$UNITY_PATH" --require-editor
             '
 
       - name: If the bridge step failed, show the Editor log

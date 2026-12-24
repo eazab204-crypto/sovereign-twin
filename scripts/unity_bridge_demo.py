@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -41,7 +42,15 @@ def main(argv=None) -> int:
                         help="fail unless a real Unity Editor answered")
     parser.add_argument("--json", action="store_true", help="print the raw results as JSON")
     parser.add_argument("--timeout", type=float, default=900.0)
+    parser.add_argument("--unity-path", default="",
+                        help="the Editor executable; sets UNITY_PATH for this run when given")
     args = parser.parse_args(argv)
+
+    if args.unity_path:
+        # Passed explicitly rather than relying on the caller's shell: a container step
+        # that exports it and a Python process that reads it are two different places,
+        # and the one that matters is the one the process can see.
+        os.environ["UNITY_PATH"] = args.unity_path
 
     project = Path(args.project)
     stand_in = ROOT / "tools" / "unity_standin.py" if args.stand_in else None
