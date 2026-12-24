@@ -55,7 +55,7 @@ def answer(operation, parameters):
     if operation == "scene.open":
         return {"path": parameters.get("path", ""), "objects": 1}
     if operation in ("mesh.create", "modifier.add", "material.create", "armature.create",
-                     "object.bind", "action.create"):
+                     "object.bind", "action.create", "camera.create", "light.create"):
         return {"object": parameters.get("name") or parameters.get("object") or "Cube",
                 "primitive": parameters.get("primitive", "cube"), "stand_in": True}
     if operation == "render.still":

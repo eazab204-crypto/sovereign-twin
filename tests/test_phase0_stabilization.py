@@ -57,13 +57,39 @@ LOCAL_PACKAGES = {"core", "config", "tools", "integrations", "main", "scripts", 
 SHIPPED_ROOTS = ("core", "tools", "config", "integrations", "main.py")
 
 
+#: A module can say, in its own first lines, that it is not a host module: it runs inside
+#: another process, where that process's packages exist. The marker has to carry a reason,
+#: and a test below refuses one that does not, so this cannot become a quiet escape hatch.
+HOST_IMPORT_MARKER = "host-import:"
+
+
+def _marker_reason(path: Path) -> str:
+    """The reason a module gave for not being a host module, or an empty string."""
+    import re as _re
+    try:
+        head = path.read_text(encoding="utf-8", errors="ignore")[:2000]
+    except OSError:
+        return ""
+    pattern = _re.compile(r"^\s*(?:#\s*)?" + HOST_IMPORT_MARKER + r"\s*(.*)$")
+    for line in head.splitlines()[:40]:
+        match = pattern.match(line)
+        if match:
+            return match.group(1).strip()
+    return ""
+
+
+def _declared_not_a_host_module(path: Path) -> bool:
+    return bool(_marker_reason(path))
+
+
 def _shipped_files():
     for root in SHIPPED_ROOTS:
         path = PROJECT_ROOT / root
-        if path.is_file():
-            yield path
-        else:
-            yield from path.rglob("*.py")
+        candidates = [path] if path.is_file() else list(path.rglob("*.py"))
+        for candidate in candidates:
+            if _declared_not_a_host_module(candidate):
+                continue
+            yield candidate
 
 
 def _imported_modules() -> Set[str]:
@@ -218,6 +244,29 @@ class TestTheVaultRefusesWhatItMust(unittest.TestCase):
         reopened = EncryptedCredentialVault(self.path, master_key="a-test-key", iterations=1000)
         with self.assertRaises(VaultCorrupt):
             reopened.get("github", gate=AllowAllGate())
+
+
+class TestTheNotAHostModuleMarker(unittest.TestCase):
+    """The marker exists so a module that runs inside another process is not judged as one.
+
+    It is one line of text in the module itself, so it is visible where the claim is made,
+    and it has to say why.
+    """
+
+    def test_every_marker_carries_a_reason(self):
+        marked = []
+        for path in (PROJECT_ROOT / "core").rglob("*.py"):
+            reason = _marker_reason(path)
+            if not reason:
+                continue
+            marked.append(str(path.relative_to(PROJECT_ROOT)))
+            self.assertGreater(len(reason), 20, f"{path} uses the marker with no reason")
+        self.assertTrue(marked, "the marker is in use, so this test is not vacuous")
+
+    def test_the_blender_script_is_the_one_marked(self):
+        self.assertTrue(_declared_not_a_host_module(
+            PROJECT_ROOT / "core" / "blender" / "inblender.py"),
+            "inblender.py runs inside Blender and must say so")
 
 
 class TestEveryModuleImports(unittest.TestCase):

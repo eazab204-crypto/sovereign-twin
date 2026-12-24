@@ -44,6 +44,8 @@ OPERATIONS: Dict[str, str] = {
     "armature.create": "build a bone chain",
     "object.bind": "bind a mesh to an armature with an Armature modifier",
     "action.create": "keyframe a property and report the action that now exists",
+    "camera.create": "place a camera and make it the scene's camera",
+    "light.create": "place a light with the energy and size asked for",
 }
 
 #: What a response must carry to be read at all.

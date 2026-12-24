@@ -1,3 +1,5 @@
+# host-import: this module runs inside Blender, where bpy and bmesh exist, and is never
+# imported by the host process; the marker is what the two import checks look for.
 """What runs inside Blender: one request, one response, no dependencies but bpy.
 
 Blender is started with this file and two paths - the request it must answer and the
@@ -360,6 +362,37 @@ def action_create(parameters):
             "paths": sorted({curve.data_path for curve in action.fcurves})}
 
 
+def camera_create(parameters):
+    """A camera, aimed, and made the scene's camera so a render has something to look through."""
+    bpy.ops.object.camera_add(location=tuple(parameters.get("location", (0, -5, 1.5))),
+                              rotation=tuple(parameters.get("rotation", (1.45, 0, 0))))
+    camera = bpy.context.active_object
+    if parameters.get("name"):
+        camera.name = parameters["name"]
+    if parameters.get("lens"):
+        camera.data.lens = float(parameters["lens"])
+    if parameters.get("make_active", True):
+        bpy.context.scene.camera = camera
+    return {"camera": camera.name, "lens": camera.data.lens,
+            "active": bpy.context.scene.camera.name if bpy.context.scene.camera else None}
+
+
+def light_create(parameters):
+    """A light with the energy and size asked for, placed where asked."""
+    kind = parameters.get("type", "AREA")
+    if kind not in ("AREA", "POINT", "SUN", "SPOT"):
+        raise ValueError("unknown light type %r" % (kind,))
+    bpy.ops.object.light_add(type=kind, location=tuple(parameters.get("location", (3, -3, 4))))
+    light = bpy.context.active_object
+    if parameters.get("name"):
+        light.name = parameters["name"]
+    if parameters.get("energy"):
+        light.data.energy = float(parameters["energy"])
+    if parameters.get("size") and hasattr(light.data, "size"):
+        light.data.size = float(parameters["size"])
+    return {"light": light.name, "type": light.data.type, "energy": light.data.energy}
+
+
 OPERATIONS = {
     "blender.info": blender_info,
     "project.inspect": project_inspect,
@@ -376,6 +409,8 @@ OPERATIONS = {
     "armature.create": armature_create,
     "object.bind": object_bind,
     "action.create": action_create,
+    "camera.create": camera_create,
+    "light.create": light_create,
 }
 
 

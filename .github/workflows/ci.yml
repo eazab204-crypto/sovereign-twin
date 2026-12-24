@@ -66,6 +66,44 @@ jobs:
           fi
           grep -E "^Ran [0-9]+ tests" /tmp/suite.log
 
+  blender:
+    # The brief's item 17.M: Blender background tests, classified separately from the unit
+    # tests, because a test that runs the stand-in says nothing about Blender. This job
+    # fetches the Blender the project was built against - the version, URL and checksum are
+    # in scripts/fetch_blender.py - and runs the real-execution tests against it. Without
+    # this job those tests skip, and a skip is not evidence.
+    name: Blender, background tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Fetch the Blender this project was built against
+        run: |
+          python scripts/fetch_blender.py --dest "$RUNNER_TEMP/tools" | tail -1 > /tmp/blender-path
+          echo "BLENDER_PATH=$(tail -1 /tmp/blender-path)" >> "$GITHUB_ENV"
+          echo "Blender binary: $(tail -1 /tmp/blender-path)"
+
+      - name: Say which Blender answered
+        run: |
+          "$BLENDER_PATH" --version | head -2
+
+      - name: Blender background tests
+        # Real execution: the bridge against the binary, a scene built and saved and reopened
+        # by a second Blender, mesh validation, a rig and an action surviving the round trip,
+        # and a real PNG out of the renderer.
+        run: python -m unittest tests.test_phase4_blender_real -v
+
   windows:
     # A real Windows runner: the timeout path calls APIs that do not exist there,
     # and only this job can prove the fix on the platform it was written for.
