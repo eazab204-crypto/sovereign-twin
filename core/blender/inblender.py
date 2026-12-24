@@ -17,6 +17,8 @@ import traceback
 
 import bpy
 import bmesh
+import math
+import mathutils
 
 
 def _version():
@@ -706,6 +708,326 @@ def render_verify(parameters):
             "non_background_fraction": round(lit / len(luminance), 6),
             "size": os.path.getsize(path)}
 
+
+# --- medical anatomy ---------------------------------------------------------------------
+#
+# The plan arrives from core/blender/anatomy.py, which is where every dimension's source,
+# licence and confidence live. This half builds exactly what the plan names and refuses a
+# structure that arrives without a reference: the refusal is the rule, not a formality.
+
+ANATOMY_COLLECTION = "Anatomy/L3"
+MM = 0.001  # the model is built in metres and the scene is set to read millimetres
+
+
+def _collection(path):
+    """A collection, nested by the path's segments, created if it is not there yet."""
+    parent = bpy.context.scene.collection
+    for segment in path.split("/"):
+        found = bpy.data.collections.get(segment)
+        if found is None:
+            found = bpy.data.collections.new(segment)
+            parent.children.link(found)
+        parent = found
+    return parent
+
+
+def _object_from_bmesh(name, bm, collection):
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    mesh = bpy.data.meshes.new(name)
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(name, mesh)
+    _collection(collection).objects.link(obj)
+    return obj
+
+
+def _ring(segments, width, depth, z_of):
+    points = []
+    for index in range(segments):
+        angle = 2.0 * math.pi * index / segments
+        x = math.cos(angle) * width / 2.0
+        y = math.sin(angle) * depth / 2.0
+        points.append((x, y, z_of(y, depth)))
+    return points
+
+
+def _lofted(name, rings, collection, segments=48):
+    bm = bmesh.new()
+    loops = [[bm.verts.new(point) for point in ring] for ring in rings]
+    for lower, upper in zip(loops, loops[1:]):
+        for index in range(segments):
+            nxt = (index + 1) % segments
+            bm.faces.new((lower[index], lower[nxt], upper[nxt], upper[index]))
+    bm.faces.new(list(reversed(loops[0])))
+    bm.faces.new(loops[-1])
+    return _object_from_bmesh(name, bm, collection)
+
+
+def _prism(name, width, depth, height, centre, collection, segments=48):
+    rings = []
+    for z in (centre[2] - height / 2.0, centre[2] + height / 2.0):
+        rings.append([(centre[0] + math.cos(2.0 * math.pi * i / segments) * width / 2.0,
+                       centre[1] + math.sin(2.0 * math.pi * i / segments) * depth / 2.0, z)
+                      for i in range(segments)])
+    return _lofted(name, rings, collection, segments)
+
+
+def _box(name, width, depth, height, centre, collection):
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    for vertex in bm.verts:
+        vertex.co.x = vertex.co.x * width + centre[0]
+        vertex.co.y = vertex.co.y * depth + centre[1]
+        vertex.co.z = vertex.co.z * height + centre[2]
+    return _object_from_bmesh(name, bm, collection)
+
+
+def _dimension(structure, name):
+    for item in structure.get("dimensions") or []:
+        if item.get("name") == name:
+            return float(item["millimetres"]) * MM
+    raise KeyError("structure %r has no dimension %r"
+                   % (structure.get("name"), name))
+
+
+def _structure_confidence(structure):
+    if not structure.get("source"):
+        raise ValueError("structure %r names no reference and is not built"
+                         % (structure.get("name"),))
+    if structure.get("confidence") not in ("measured", "derived", "assumed"):
+        raise ValueError("structure %r carries confidence %r, which is not a level this "
+                         "project recognises" % (structure.get("name"),
+                                                 structure.get("confidence")))
+    for item in structure.get("dimensions") or []:
+        if not item.get("reference"):
+            raise ValueError("dimension %r of %r names no reference"
+                             % (item.get("name"), structure.get("name")))
+        if item.get("confidence") not in ("measured", "derived", "assumed"):
+            raise ValueError("dimension %r of %r carries confidence %r"
+                             % (item.get("name"), structure.get("name"),
+                                item.get("confidence")))
+
+
+def anatomy_build(parameters):
+    """Build every structure the plan names, at the size its reference reports."""
+    plan = parameters.get("plan") or {}
+    structures = plan.get("structures") or []
+    if not structures:
+        raise ValueError("anatomy.build needs a plan with at least one structure")
+    scene = bpy.context.scene
+    scene.unit_settings.system = "METRIC"
+    scene.unit_settings.length_unit = "MILLIMETERS"
+    scene.unit_settings.scale_length = 1.0
+
+    root = bpy.data.objects.get("L3")
+    if root is None:
+        root = bpy.data.objects.new("L3", None)
+        root.empty_display_type = "PLAIN_AXES"
+        _collection(ANATOMY_COLLECTION).objects.link(root)
+
+    by_name = {structure.get("name"): structure for structure in structures}
+    built = []
+    for structure in structures:
+        _structure_confidence(structure)
+        name = structure["name"]
+        collection = structure.get("collection") or ANATOMY_COLLECTION
+        if name.endswith("VertebralBody"):
+            width_upper = _dimension(structure, "End-plate width upper")
+            depth_upper = _dimension(structure, "End-plate depth upper")
+            width_lower = _dimension(structure, "End-plate width lower")
+            depth_lower = _dimension(structure, "End-plate depth lower")
+            height_front = _dimension(structure, "Vertebral body height anterior")
+            height_back = _dimension(structure, "Vertebral body height posterior")
+            # The posterior wall is height_back tall and the anterior wall height_front, so
+            # the upper end-plate rises from one to the other across the depth. Placing it
+            # that way is what makes both heights come back out of the measurement; the first
+            # version tilted it about the middle and lost 0.08 mm on each.
+            lower = _ring(48, width_lower, depth_lower, lambda y, depth: -height_back / 2.0)
+            upper = _ring(
+                48, width_upper, depth_upper,
+                lambda y, depth, back=height_back, front=height_front, depth_upper=depth_upper:
+                back / 2.0 + (front - back) * ((y / (depth_upper / 2.0)) + 1.0) / 2.0)
+            obj = _lofted(name, [lower, upper], collection)
+        elif name.endswith("VertebralCanal"):
+            width = _dimension(structure, "Spinal canal width")
+            depth = _dimension(structure, "Spinal canal depth")
+            body = by_name.get("L3_VertebralBody") or {}
+            body_depth = (_dimension(body, "End-plate depth lower") if body else 0.03)
+            height = (_dimension(body, "Vertebral body height posterior") if body else 0.026)
+            centre = (0.0, -(body_depth / 2.0) - 0.004 - depth / 2.0, 0.0)
+            obj = _prism(name, width, depth, height, centre, collection)
+        elif "Pedicle" in name:
+            width = _dimension(structure, "Pedicle width")
+            height = _dimension(structure, "Pedicle height")
+            length = _dimension(structure, "Pedicle length")
+            body = by_name.get("L3_VertebralBody") or {}
+            body_width = (_dimension(body, "End-plate width lower") if body else 0.045)
+            body_depth = (_dimension(body, "End-plate depth lower") if body else 0.03)
+            side = -1.0 if name.endswith("Left") else 1.0
+            centre = (side * (body_width / 2.0 - width / 2.0),
+                      -(body_depth / 2.0 + length / 2.0), 0.0)
+            obj = _box(name, width, length, height, centre, collection)
+        else:
+            raise ValueError("the plan names structure %r, which this build does not know "
+                             "how to make" % (name,))
+        obj.parent = root
+        obj.matrix_parent_inverse = root.matrix_world.inverted()
+        built.append({"name": obj.name, "collection": collection,
+                      "vertices": len(obj.data.vertices),
+                      "polygons": len(obj.data.polygons),
+                      "source": structure.get("source"),
+                      "confidence": structure.get("confidence")})
+    bpy.context.view_layer.update()
+    return {"model": plan.get("model", ""), "root": root.name,
+            "structures": built, "count": len(built),
+            "unbuilt": plan.get("unbuilt") or [],
+            "units": "millimetres"}
+
+
+def _mesh_integrity(obj):
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    try:
+        non_manifold = [edge for edge in bm.edges if not edge.is_manifold]
+        loose = [vertex for vertex in bm.verts if not vertex.link_edges]
+        degenerate = [face for face in bm.faces if face.calc_area() <= 1e-12]
+        return {"vertices": len(bm.verts), "faces": len(bm.faces),
+                "non_manifold_edges": len(non_manifold), "loose_vertices": len(loose),
+                "degenerate_faces": len(degenerate),
+                "watertight": not non_manifold and not loose}
+    finally:
+        bm.free()
+
+
+def _extents_mm(obj):
+    corners = [obj.matrix_world @ mathutils.Vector(corner) for corner in obj.bound_box]
+    xs = [corner.x for corner in corners]
+    ys = [corner.y for corner in corners]
+    zs = [corner.z for corner in corners]
+    return {"x": round((max(xs) - min(xs)) / MM, 4),
+            "y": round((max(ys) - min(ys)) / MM, 4),
+            "z": round((max(zs) - min(zs)) / MM, 4)}
+
+
+def _world_vertices(obj):
+    return [obj.matrix_world @ vertex.co for vertex in obj.data.vertices]
+
+
+def _measure_mm(obj, dimension):
+    """Measure the feature the reference measured, not the object's overall bounding box.
+
+    The body is a loft between two end-plates of different sizes, so its bounding box answers
+    neither the upper nor the lower width: the first attempt compared the box against both and
+    reported a 4.3 mm "deviation" that was the other end-plate's width. Each dimension is
+    measured where it is defined instead - a ring at the top or the bottom, or the height at
+    the anterior or posterior edge.
+    """
+    points = _world_vertices(obj)
+    if not points:
+        raise ValueError("%s has no vertices to measure" % (obj.name,))
+    zs = [point.z for point in points]
+    ys = [point.y for point in points]
+    top, bottom = max(zs), min(zs)
+    band = max(1e-6, (top - bottom) * 0.02)
+
+    def extent(values):
+        return (max(values) - min(values)) / MM
+
+    if dimension in ("End-plate width upper", "End-plate depth upper"):
+        ring = [point for point in points if point.z >= top - band]
+        return round(extent([point.x for point in ring]) if dimension.startswith("End-plate width")
+                     else extent([point.y for point in ring]), 4)
+    if dimension in ("End-plate width lower", "End-plate depth lower"):
+        ring = [point for point in points if point.z <= bottom + band]
+        return round(extent([point.x for point in ring]) if dimension.startswith("End-plate width")
+                     else extent([point.y for point in ring]), 4)
+    if dimension == "Vertebral body height anterior":
+        edge = [point for point in points if point.y >= max(ys) - band]
+        return round(extent([point.z for point in edge]), 4)
+    if dimension == "Vertebral body height posterior":
+        edge = [point for point in points if point.y <= min(ys) + band]
+        return round(extent([point.z for point in edge]), 4)
+    if dimension in ("Spinal canal width", "Pedicle width"):
+        return round(extent([point.x for point in points]), 4)
+    if dimension in ("Spinal canal depth", "Pedicle length"):
+        return round(extent([point.y for point in points]), 4)
+    if dimension == "Pedicle height":
+        return round(extent(zs), 4)
+    raise KeyError("no measurement is defined for dimension %r" % (dimension,))
+
+
+def anatomy_validate(parameters):
+    """Measure the built geometry against the numbers it was built from, and say so plainly.
+
+    The comparison proves the model matches its source. It does not prove the source
+    describes a patient, and it is not anatomical approval: the status returned says
+    "Structurally checked" and lists the states not reached and why.
+    """
+    plan = parameters.get("plan") or {}
+    structures = plan.get("structures") or []
+    if not structures:
+        raise ValueError("anatomy.validate needs the plan the model was built from")
+    root = bpy.data.objects.get("L3")
+    if root is None:
+        raise KeyError("there is no L3 in this file: build the model before validating it")
+
+    comparisons = []
+    conforming = 0
+    for structure in structures:
+        name = structure.get("name", "")
+        obj = bpy.data.objects.get(name)
+        if obj is None:
+            comparisons.append({"structure": name, "built": False,
+                                "reason": "the plan names it and the file does not hold it"})
+            continue
+        extents = _extents_mm(obj)
+        integrity = _mesh_integrity(obj)
+        checks = []
+        for item in structure.get("dimensions") or []:
+            try:
+                measured = _measure_mm(obj, item["name"])
+            except KeyError as unknown:
+                checks.append({"dimension": item["name"], "checked": False,
+                               "reason": str(unknown)})
+                continue
+            expected = float(item["millimetres"])
+            tolerance = float(item.get("tolerance_mm", 0.25))
+            checks.append({"dimension": item["name"],
+                           "expected_mm": expected, "measured_mm": measured,
+                           "deviation_mm": round(measured - expected, 4),
+                           "tolerance_mm": tolerance,
+                           "within_tolerance": abs(measured - expected) <= tolerance})
+        ok = (integrity["watertight"] and integrity["degenerate_faces"] == 0
+              and all(check.get("within_tolerance", False) for check in checks
+                      if check.get("checked") is not False))
+        conforming += 1 if ok else 0
+        comparisons.append({"structure": name, "built": True, "source": structure.get("source"),
+                            "confidence": structure.get("confidence"),
+                            "integrity": integrity, "extents_mm": extents,
+                            "dimensions": checks, "conforms": ok})
+
+    return {"model": plan.get("model", ""), "root": root.name,
+            "structures": comparisons,
+            "structures_checked": len([item for item in comparisons if item.get("built")]),
+            "structures_conforming": conforming,
+            "all_conform": conforming == len(structures),
+            "unbuilt": plan.get("unbuilt") or [],
+            "validation_status": "Structurally checked",
+            "not_reached": (plan.get("validation") or {}).get("not_reached") or {},
+            "warning": ("this compares the model to the means it was built from; it is not "
+                        "anatomical validation and never expert approval")}
+
+
+#: Which measured extent answers which reference dimension. Anything not here is reported as
+#: not checked rather than quietly passed.
+_AXIS_FOR = {
+    "End-plate width upper": "x", "End-plate width lower": "x",
+    "End-plate depth upper": "y", "End-plate depth lower": "y",
+    "Vertebral body height anterior": "z", "Vertebral body height posterior": "z",
+    "Spinal canal width": "x", "Spinal canal depth": "y",
+    "Pedicle width": "x", "Pedicle length": "y", "Pedicle height": "z",
+}
+
 OPERATIONS = {
     "blender.info": blender_info,
     "project.inspect": project_inspect,
@@ -730,6 +1052,8 @@ OPERATIONS = {
     "simulation.rigid_body": simulation_rigid_body,
     "simulation.cloth": simulation_cloth,
     "render.verify": render_verify,
+    "anatomy.build": anatomy_build,
+    "anatomy.validate": anatomy_validate,
 }
 
 

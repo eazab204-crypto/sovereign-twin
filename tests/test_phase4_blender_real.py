@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from core.blender import anatomy
 from core.blender.bridge import BlenderBridge
 
 BLENDER = os.environ.get("BLENDER_PATH", "")
@@ -194,6 +195,53 @@ class TestRealBlender(unittest.TestCase):
                                "a flat image has no shading in it")
             self.assertGreater(bright_read["mean_luminance"], dim_read["mean_luminance"],
                                "ten times the light did not brighten the frame")
+
+    def test_the_l3_model_is_built_as_separate_structures_and_measures_up(self):
+        """H. A medical model: sourced structures, real geometry, and what it does not claim.
+
+        Every number in the plan comes from one cited article. The test builds it, reads the
+        geometry back, and checks that each dimension measures what the reference reports -
+        then checks that the validation status did not creep above what a program can prove.
+        """
+        plan = anatomy.record()
+        built = self.bridge.run_many([
+            ("anatomy.build", {"plan": plan}),
+            ("anatomy.validate", {"plan": plan}),
+        ], empty_scene=True)
+        self.assertEqual(built.status, "ok", built.error)
+        model = built.steps[0]["result"]
+        checked = built.steps[1]["result"]
+
+        self.assertEqual(model["count"], 4)
+        names = [structure["name"] for structure in model["structures"]]
+        self.assertEqual(names, ["L3_VertebralBody", "L3_VertebralCanal",
+                                 "L3_Pedicle_Left", "L3_Pedicle_Right"])
+        for structure in model["structures"]:
+            self.assertEqual(structure["source"], anatomy.L3_META_ANALYSIS.key)
+            self.assertGreater(structure["vertices"], 0)
+
+        self.assertEqual(checked["structures_checked"], 4)
+        self.assertTrue(checked["all_conform"],
+                        [item for item in checked["structures"] if not item["conforms"]])
+        for structure in checked["structures"]:
+            self.assertTrue(structure["integrity"]["watertight"], structure["structure"])
+            self.assertEqual(structure["integrity"]["degenerate_faces"], 0)
+            for dimension in structure["dimensions"]:
+                self.assertTrue(dimension["within_tolerance"],
+                                (structure["structure"], dimension))
+
+        # The status is what was actually done, and the states above it are named as not
+        # reached rather than left for a reader to assume.
+        self.assertEqual(checked["validation_status"], "Structurally checked")
+        self.assertIn("Expert reviewed", checked["not_reached"])
+
+    def test_a_structure_without_a_source_is_refused_by_blender_too(self):
+        plan = {"model": "invented", "structures": [
+            {"name": "L3_VertebralBody", "source": "", "confidence": "measured",
+             "dimensions": []}]}
+        result = self.bridge.run("anatomy.build", {"plan": plan})
+        self.assertEqual(result.status, "failed")
+        self.assertIn("no reference", result.error)
 
     def test_a_broken_request_is_refused_with_the_tools_own_words(self):
         result = self.bridge.run("object.inspect", {"name": "NoSuchObject"})

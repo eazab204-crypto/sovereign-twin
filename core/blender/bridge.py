@@ -52,6 +52,8 @@ OPERATIONS: Dict[str, str] = {
     "simulation.rigid_body": "solve a rigid body onto a floor and record the frames",
     "simulation.cloth": "solve a pinned cloth and measure how far its vertices moved",
     "render.verify": "read a rendered PNG back and say what is in it",
+    "anatomy.build": "build the anatomical structures a sourced plan names",
+    "anatomy.validate": "measure them against the numbers they were built from",
 }
 
 #: What a response must carry to be read at all.

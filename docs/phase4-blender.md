@@ -156,3 +156,53 @@ The two frames are the same scene with one light changed from 200 W to 2000 W, a
 luminance rises with it. A PNG existing proves a file was written; a brighter light raising the
 mean proves the lighting reached the render. A blank or single-colour image would fail on
 `distinct_luminance` and on `non_background_fraction`.
+
+## The medical model: L3, and what it refuses to claim (acceptance H)
+
+`core/blender/anatomy.py` holds the plan and every provenance field; `inblender.py` builds
+exactly what the plan names. One source is used, and it is read rather than remembered:
+Bonczar et al., *The morphology of the lumbar vertebrae: a systematic review with
+meta-analysis of 1481 individuals*, Surgical and Radiologic Anatomy 47(1):22, 2024,
+DOI 10.1007/s00276-024-03509-4, PMC11624215, CC BY 4.0. The numbers are Table 4 of that
+article, each with its standard error recorded beside it.
+
+Built, four separate objects parented to an `L3` empty in the `Anatomy/L3` collection:
+
+| Structure | Dimensions (mm) | Confidence |
+|---|---|---|
+| `L3_VertebralBody` | upper end-plate 44.82 x 33.17, lower 49.12 x 33.76, anterior height 26.83, posterior 26.67 | measured |
+| `L3_VertebralCanal` | canal width 22.62, depth 14.69 | measured cross-section; the 4 mm posterior offset is assumed and labelled |
+| `L3_Pedicle_Left`, `L3_Pedicle_Right` | width 9.71, height 14.52, length 10.0 | width and height measured, length assumed |
+
+Not built, and named as not built with the reason: the lamina, the spinous process, the
+transverse processes, the articular processes, the intervertebral disc and the surrounding
+ligaments. The spinous process and transverse process are the pointed case - the article
+reports a length of 65.67 mm and a width of 83.59 mm, but the landmarks behind those
+measurements are not defined in the text this project read and neither is a shape, so a
+process built from them would be a guess wearing a citation.
+
+What the model was checked for, from the geometry itself:
+
+```
+anatomy.build: 4 structures, each carrying its source and confidence
+anatomy.validate: 4/4 conform, all watertight, 0 degenerate faces
+  End-plate width upper 44.82 -> 44.82   deviation 0.0
+  End-plate depth upper 33.17 -> 33.17   deviation 0.0
+  Vertebral body height anterior 26.83 -> 26.83   deviation 0.0
+  Vertebral body height posterior 26.67 -> 26.6707   deviation 0.0007
+  Spinal canal width 22.62 -> 22.62, depth 14.69 -> 14.69
+  Pedicle width 9.71 -> 9.71, height 14.52 -> 14.52
+```
+
+The first version of that check compared each dimension against the object's overall bounding
+box and reported a 4.3 mm "deviation" on the upper end-plate that was in fact the lower
+end-plate's width. The measurement now reads the ring the dimension is defined on, which is
+also why the end-plate heights come back to within 0.0007 mm instead of 0.08.
+
+The validation status is **Structurally checked**, and the record says why it is not higher:
+"Reference reviewed" needs a person to compare the geometry against the article, which has not
+happened; "Quantitatively validated" needs reference data this project does not hold, and with
+no reference mask there is no honest Dice coefficient or Hausdorff distance to compute;
+"Expert reviewed" is not claimed because no anatomist has seen it. The record also carries the
+source's own limitation - the pooled population is mostly Asian (n = 1076 of 1481), which the
+authors say may bias the values, and a pooled mean is not one patient's anatomy.
