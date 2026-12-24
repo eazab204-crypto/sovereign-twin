@@ -232,11 +232,19 @@ ENTRYPOINTS = ("/entrypoint.sh", "/usr/bin/entrypoint.sh", "/docker-entrypoint.s
 #: and stops with "No valid Unity Editor license found". The image's entrypoint instead
 #: calls Unity's licensing API, assigns a seat and writes the entitlement - which is why
 #: the GameCI job on this same fixture works and our Editor invocation did not.
+#:
+#: The three known paths are tried first and then the filesystem is searched, because the
+#: image generation that carries the entrypoint is not the one that says so in its name: a
+#: run that printed "none of these three" cost a cycle when the script was somewhere else.
 ACTIVATION_SCRIPT = (
-    'for e in ' + " ".join(ENTRYPOINTS) + '; do if [ -x "$e" ]; then '
-    'echo "entrypoint: $e"; "$e" /bin/true; rc=$?; '
-    'echo "entrypoint-exit:$rc"; ls -l ' + LICENSE_HOME + ' 2>&1; exit $rc; fi; done; '
-    'echo "entrypoint: none of ' + " ".join(ENTRYPOINTS) + ' is in this image"; exit 2'
+    'E=""; '
+    'for e in ' + " ".join(ENTRYPOINTS) + '; do if [ -x "$e" ]; then E="$e"; break; fi; done; '
+    'if [ -z "$E" ]; then E=$(find / -maxdepth 4 -name "entrypoint*" -type f -perm -u+x '
+    '2>/dev/null | head -1); fi; '
+    'if [ -z "$E" ]; then echo "entrypoint: none found in this image"; ls -l /; '
+    'ls -l /usr/bin | head -30; exit 2; fi; '
+    'echo "entrypoint: $E"; "$E" /bin/true; rc=$?; echo "entrypoint-exit:$rc"; '
+    'ls -l ' + LICENSE_HOME + ' 2>&1; exit $rc'
 )
 
 

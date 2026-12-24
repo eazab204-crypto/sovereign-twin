@@ -322,6 +322,8 @@ class TestTheContainerLayer(unittest.TestCase):
         self.assertIn("UNITY_EMAIL", command, "the entrypoint reads the account from the env")
         self.assertNotIn("UNITY_EMAIL=", joined,
                          "the value is never in the argv, only the name")
+        self.assertIn("find /", command[-1],
+                      "a path list alone is a false negative: search the image as well")
 
     def test_the_entitlement_is_validated_like_the_ulf(self):
         from core.unity.docker import license_state

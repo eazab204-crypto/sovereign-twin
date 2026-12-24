@@ -145,7 +145,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/unity-license"
           python3 scripts/unity_bridge_demo.py \
             --project fixtures/unity-mini \
-            --docker-image unityci/editor:ubuntu-2022.3.22f1-base-4.0.0 \
+            --docker-image unityci/editor:ubuntu-2022.3.22f1-linux-il2cpp-3 \
             --docker-license-dir "$RUNNER_TEMP/unity-license" \
             --activate --require-editor
 
