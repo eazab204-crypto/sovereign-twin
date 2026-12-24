@@ -1086,6 +1086,40 @@ def asset_import_fbx(parameters):
             "units": "millimetres"}
 
 
+
+def asset_import_obj(parameters):
+    """Import an OBJ part and report what it holds, in millimetres."""
+    path = parameters.get("path", "")
+    if not path or not os.path.isfile(path):
+        raise ValueError("asset.import_obj needs a path to a file that exists: %r" % (path,))
+    before = set(bpy.data.objects.keys())
+    if parameters.get("forward_axis") or parameters.get("up_axis"):
+        bpy.ops.wm.obj_import(filepath=path,
+                              forward_axis=parameters.get("forward_axis", "NEGATIVE_Z"),
+                              up_axis=parameters.get("up_axis", "Y"))
+    else:
+        bpy.ops.wm.obj_import(filepath=path)
+    added = [bpy.data.objects[name] for name in bpy.data.objects.keys() if name not in before]
+    if not added:
+        raise RuntimeError("the import added no objects: %s" % (path,))
+    scale = float(parameters.get("scale", 1.0))
+    rows = []
+    for obj in added:
+        if scale != 1.0:
+            # A part published in millimetres arrives in Blender as if it were metres; the
+            # caller says what the file's unit is so the object ends up the right size.
+            obj.scale = (scale, scale, scale)
+        if parameters.get("name") and len(added) == 1:
+            obj.name = parameters["name"]
+            if obj.data is not None:
+                obj.data.name = obj.name
+        bpy.context.view_layer.update()
+        rows.append({"name": obj.name, "vertices": len(obj.data.vertices) if obj.type == "MESH" else 0,
+                     "polygons": len(obj.data.polygons) if obj.type == "MESH" else 0,
+                     "dimensions_mm": [round(value / MM, 3) for value in obj.dimensions]})
+    return {"path": path, "imported": len(rows), "objects": rows, "units": "millimetres"}
+
+
 def anatomy_import_structures(parameters):
     """Keep the structures the plan names, and put them under one anatomical root.
 
@@ -1192,6 +1226,7 @@ OPERATIONS = {
     "asset.import_fbx": asset_import_fbx,
     "anatomy.import_structures": anatomy_import_structures,
     "anatomy.measure": anatomy_measure,
+    "asset.import_obj": asset_import_obj,
 }
 
 

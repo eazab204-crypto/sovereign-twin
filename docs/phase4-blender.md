@@ -376,3 +376,45 @@ volume and dimensions are physical because the affine came with the file.
 `tests/test_phase4_dataset.py` runs this case only where `P4_DATASET_DIR` points at it. **CI
 does not run it** - the dataset is 1 GB and is not in the repository - so a green CI run is not
 evidence that a real scan was reconstructed, and the skip reason says exactly that.
+
+## The complete L3 from BodyParts3D (directive 3.1)
+
+BodyParts3D publishes one OBJ per FMA part. Its parts list maps the anatomy to a part ID, and
+its element list maps that to a file: **third lumbar vertebra = FMA13074 -> BP8227 -> FJ3162.obj**
+and **intervertebral disk of third lumbar vertebra = FMA16035 -> FJ3215.obj**. Licence:
+CC BY-SA 2.1 Japan (BodyParts3D, Database Center for Life Science); the archive also publishes
+its terms as a PDF, which is where that licence was read.
+
+Imported and assembled, with `asset.import_obj` (scale 0.001, because the parts are published in
+millimetres and Blender reads them as metres) and `anatomy.import_structures` (one `L3` root, one
+`Anatomy/L3` collection):
+
+```
+L3_Vertebra            1849 vertices, 3272 faces, 79.044 x 42.037 x 85.839 mm
+L3_IntervertebralDisc  4151 vertices, 3454 faces, 44.726 x 17.413 x 38.275 mm
+L3_Vertebra            non-manifold edges 530, loose vertices 0, degenerate faces 0
+L3_IntervertebralDisc  non-manifold edges 3480, loose vertices 0, degenerate faces 0
+```
+
+The vertebra here is complete - body, pedicles, laminae, spinous and transverse processes,
+articular processes are all in the one mesh, because that is what the FMA part is - which is
+what the earlier code-built model could not be. The disc is a separate object, as the directive
+asks, rather than being folded into the vertebra.
+
+**Compared with the meta-analysis**, dimension by dimension, and only where the two measure the
+same thing:
+
+| Feature | Bonczar 2024 mean | BodyParts3D mesh | Difference |
+|---|---|---|---|
+| End-plate width, upper | 44.82 mm | 44.726 mm (disc, its closest proxy) | -0.09 mm (-0.2%) |
+| Transverse process width | 83.59 mm | 79.044 mm (overall width) | -4.55 mm (-5.4%) |
+| Vertebral body height | 26.83 mm | not comparable | the mesh's 42.037 mm is the whole vertebra including its processes |
+
+The end-plate width agrees to 0.2%, which is a real cross-source check. The transverse span
+differs by 5.4%, and that is reported rather than smoothed: a pooled CT mean and a curated
+surface model are different measurements of different populations. The body height is left as
+"not comparable" rather than measured off a bounding box that includes the processes.
+
+The source meshes are **not watertight** (530 and 3480 non-manifold edges). That is a QA finding
+for the retopology and validation specialist, not something to hide: a complete anatomical shape
+and a clean mesh are two different claims.
